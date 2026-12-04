@@ -15,7 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::identity::GoogleIdentity;
-use super::presence::{file_identity, file_token, Presence, APP_DATA, FORCE_FILE_STORE};
+use super::presence::{file_identity, file_token, Presence, APP_DATA, FORCE_FILE_STORE, TOKEN_FILE};
 use super::{
     antigravity, ensure_unshared_home, AcpClientConfig, AntigravityAuth, Credential, SavedAccount,
     SECRET_STORE,
@@ -180,35 +180,38 @@ impl AntigravityAuth {
     async fn start(
         self: &Arc<Self>,
         config: &AcpClientConfig,
-        intent: Intent,
+        _intent: Intent,
         hint: Option<&str>,
     ) -> Result<SignInFlow, &'static str> {
         let mut slot = self.no_active_flow().await?;
         let program = Self::locate(config).ok_or("antigravity.cli_missing")?;
         let lease = self.acquire_lease().await?;
         let registry = self.read_registry().await?;
-        let active_google = registry
-            .account_id()
-            .and_then(|id| registry.find(id))
-            .filter(|account| matches!(account.credential, Credential::GoogleOauth));
-        let existing = match intent {
-            Intent::SignIn => active_google,
-            Intent::AddAccount => None,
-        };
-        let id = existing
-            .filter(|_| hint.is_none())
-            .map(|account| account.id)
-            .unwrap_or_else(Uuid::new_v4);
-        let home = if let (Some(account), None) = (existing, hint) {
-            self.verify_home(config, &account.gemini_dir).await?
-        } else {
-            let home = self.account_home(config, hint, id).await?;
-            ensure_unshared_home(&registry, &home)?;
-            super::ensure_empty_home(&home).await?;
-            home
-        };
-        self.prepare_home(&home, super::LaunchMethod::Google)
-            .await?;
+        // Always stage every OAuth sign-in in a brand-new isolated home directory.
+        // This guarantees adding a new account can never overwrite an existing
+        // active account slot; if the completed login matches an already-saved
+        // email, `run_flow` merges the refreshed token into that account cleanly.
+        let id = Uuid::new_v4();
+        let cleanup_home_on_abort = hint.is_none();
+        let home = self.account_home(config, hint, id).await?;
+        if let Err(error) = ensure_unshared_home(&registry, &home) {
+            if cleanup_home_on_abort {
+                let _ = tokio::fs::remove_dir_all(&home).await;
+            }
+            return Err(error);
+        }
+        if let Err(error) = super::ensure_empty_home(&home).await {
+            if cleanup_home_on_abort {
+                let _ = tokio::fs::remove_dir_all(&home).await;
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.prepare_home(&home, super::LaunchMethod::Google).await {
+            if cleanup_home_on_abort {
+                let _ = tokio::fs::remove_dir_all(&home).await;
+            }
+            return Err(error);
+        }
         let mut command = create_tokio_command(program);
         command
             .args(["acp", "--login", "--gemini-dir"])
@@ -221,9 +224,24 @@ impl AntigravityAuth {
         apply_command_environment(&mut command, Some(&config.env));
         antigravity::isolate_environment(&mut command, Some(&config.env));
         use_isolated_home(&mut command, &home);
-        let child = command
-            .spawn()
-            .map_err(|_| "antigravity.cli_missing: could not start Antigravity CLI")?;
+        command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        let ssh_conn = config
+            .env
+            .get("SSH_CONNECTION")
+            .cloned()
+            .or_else(|| std::env::var("SSH_CONNECTION").ok())
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".into());
+        command.env("SSH_CONNECTION", ssh_conn);
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if cleanup_home_on_abort {
+                    let _ = tokio::fs::remove_dir_all(&home).await;
+                }
+                return Err("antigravity.cli_missing: could not start Antigravity CLI");
+            }
+        };
         let (actions, receiver) = mpsc::channel(2);
         let view = SignInFlow {
             flow_id: Uuid::new_v4(),
@@ -237,6 +255,7 @@ impl AntigravityAuth {
         });
         let service = self.clone();
         let running = view.clone();
+        let config_clone = config.clone();
         tokio::spawn(async move {
             let account = SavedAccount {
                 id,
@@ -246,7 +265,15 @@ impl AntigravityAuth {
                 last_verified_at: None,
             };
             service
-                .run_flow(running, child, receiver, account, lease)
+                .run_flow(
+                    running,
+                    child,
+                    receiver,
+                    account,
+                    lease,
+                    config_clone,
+                    cleanup_home_on_abort,
+                )
                 .await;
         });
         Ok(view)
@@ -264,6 +291,7 @@ impl AntigravityAuth {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_flow(
         &self,
         mut view: SignInFlow,
@@ -271,6 +299,8 @@ impl AntigravityAuth {
         mut actions: mpsc::Receiver<Action>,
         mut account: SavedAccount,
         lease: ExclusiveFileLease,
+        config: AcpClientConfig,
+        cleanup_home_on_abort: bool,
     ) {
         let deadline = Instant::now() + DEADLINE;
         let (links, mut urls) = mpsc::channel(4);
@@ -341,30 +371,70 @@ impl AntigravityAuth {
             drop(stdin);
             let _ = child.kill().await;
         }
+        let staged_home = account.gemini_dir.clone();
+        let mut cleanup_staged_home = false;
         let result = if matches!(result, Ok(Phase::SignedIn)) {
             account.identity = file_identity(&account.gemini_dir).await;
             account.last_verified_at = Some(Utc::now());
-            self.update_registry(|registry| {
-                let id = account.id;
-                if let Some(existing) = registry.accounts.iter_mut().find(|item| item.id == id) {
-                    if existing.gemini_dir != account.gemini_dir
-                        || !matches!(existing.credential, Credential::GoogleOauth)
-                    {
-                        return Err(super::SWITCH_UNVERIFIED);
+            let duplicate_target = self
+                .find_duplicate_google_account(&config, account.identity.email.as_deref())
+                .await;
+            if let Some((existing_id, existing_home)) = duplicate_target {
+                let src_token = staged_home.join(APP_DATA).join(TOKEN_FILE);
+                let dst_token = existing_home.join(APP_DATA).join(TOKEN_FILE);
+                let copy_result = copy_token_atomically(&src_token, &dst_token).await;
+                if copy_result.is_ok() {
+                    let merged_identity = account.identity.clone();
+                    let verified_at = account.last_verified_at;
+                    let update_res = self
+                        .update_registry(|registry| {
+                            let existing = registry
+                                .accounts
+                                .iter_mut()
+                                .find(|item| item.id == existing_id)
+                                .ok_or(super::NOT_FOUND)?;
+                            existing.identity = merged_identity;
+                            existing.last_verified_at = verified_at;
+                            registry.active_account_id = Some(existing_id.to_string());
+                            Ok(())
+                        })
+                        .await
+                        .map(|()| Phase::SignedIn);
+                    if update_res.is_ok() {
+                        self.invalidate_account_usage_cache(&existing_id.to_string())
+                            .await;
+                        cleanup_staged_home = cleanup_home_on_abort;
                     }
-                    *existing = account;
+                    update_res
                 } else {
-                    ensure_unshared_home(registry, &account.gemini_dir)?;
-                    registry.accounts.push(account);
+                    Err(SECRET_STORE)
                 }
-                registry.active_account_id = Some(id.to_string());
-                Ok(())
-            })
-            .await
-            .map(|()| Phase::SignedIn)
+            } else {
+                let new_id = account.id;
+                let update_res = self
+                    .update_registry(|registry| {
+                        ensure_unshared_home(registry, &account.gemini_dir)?;
+                        registry.accounts.push(account);
+                        registry.active_account_id = Some(new_id.to_string());
+                        Ok(())
+                    })
+                    .await
+                    .map(|()| Phase::SignedIn);
+                if update_res.is_ok() {
+                    self.invalidate_account_usage_cache(&new_id.to_string())
+                        .await;
+                } else {
+                    cleanup_staged_home = cleanup_home_on_abort;
+                }
+                update_res
+            }
         } else {
+            cleanup_staged_home = cleanup_home_on_abort;
             result
         };
+        if cleanup_staged_home {
+            let _ = tokio::fs::remove_dir_all(&staged_home).await;
+        }
         view.phase = result.unwrap_or(Phase::Failed);
         view.error = result
             .err()
@@ -376,10 +446,67 @@ impl AntigravityAuth {
             let _ = reply.send(Ok(view));
         }
     }
+    async fn find_duplicate_google_account(
+        &self,
+        config: &AcpClientConfig,
+        email: Option<&str>,
+    ) -> Option<(Uuid, std::path::PathBuf)> {
+        let target_email = email?.trim();
+        if target_email.is_empty() {
+            return None;
+        }
+        let registry = self.read_registry().await.ok()?;
+        for item in &registry.accounts {
+            if !matches!(item.credential, Credential::GoogleOauth) {
+                continue;
+            }
+            let item_email = match item.identity.email.as_deref() {
+                Some(known) if !known.trim().is_empty() => Some(known.to_owned()),
+                _ => file_identity(&item.gemini_dir).await.email,
+            };
+            if item_email
+                .as_deref()
+                .is_some_and(|known| known.eq_ignore_ascii_case(target_email))
+            {
+                if let Ok(home) = self.verify_home(config, &item.gemini_dir).await {
+                    return Some((item.id, home));
+                }
+            }
+        }
+        None
+    }
+}
+
+async fn copy_token_atomically(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    if let Some(parent) = dst.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = dst.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    tokio::fs::copy(src, &tmp).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    if let Err(err) = tokio::fs::rename(&tmp, dst).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub(super) fn use_isolated_home(command: &mut Command, home: &Path) {
-    command.env("GEMINI_HOME", home).env(FORCE_FILE_STORE, "1");
+    let scope = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| format!("flint-{name}"))
+        .unwrap_or_else(|| "flint-isolated".to_string());
+    command
+        .env("GEMINI_HOME", home)
+        .env(FORCE_FILE_STORE, "1")
+        .env("ANTIGRAVITY_CREDENTIAL_SCOPE", scope)
+        .env_remove("AGY_ACCOUNT");
     command.args(["--app-data-dir", APP_DATA]);
 }
 

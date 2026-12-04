@@ -19,8 +19,8 @@ use tokio::{fs, sync::Mutex};
 use uuid::Uuid;
 
 use super::{antigravity, config::AcpClientConfig, requirements::locate_configured_command};
-use identity::{GoogleAccountIndex, GoogleIdentity};
-use presence::{adc_presence, file_identity, google_login, google_presence, Presence};
+use identity::GoogleIdentity;
+use presence::{adc_presence, file_identity, google_presence, Presence};
 use sign_in::RunningFlow;
 pub use sign_in::{SignInFlow, SignInRequest};
 pub use usage::{AntigravityUsageBucket, AntigravityUsageGroup, AntigravityUsageSnapshot};
@@ -60,6 +60,8 @@ struct Account {
     gemini_dir: Option<PathBuf>,
     active: bool,
     last_verified_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<AntigravityUsageSnapshot>,
 }
 
 #[derive(Serialize)]
@@ -177,6 +179,10 @@ impl AntigravityAuth {
         self.usage_cache.clear().await;
     }
 
+    pub async fn invalidate_account_usage_cache(&self, account_id: &str) {
+        self.usage_cache.invalidate_account(account_id).await;
+    }
+
     fn vault_path(&self) -> PathBuf {
         self.root.join("accounts.json")
     }
@@ -278,16 +284,11 @@ impl AntigravityAuth {
         explicit_dir: Option<&Path>,
         cli_found: bool,
     ) -> AccountList {
-        let native_dir = config
-            .gemini_dir
-            .as_deref()
-            .map(Path::new)
-            .or(self.native_dir.as_deref());
-        let ((native, native_identity), adc) = tokio::join!(
-            google_login(native_dir, &config.env, false, true),
-            adc_presence(&config.env),
-        );
-        let mut accounts = Vec::with_capacity(registry.accounts.len() + 1);
+        // Flint keeps its Antigravity account pool strictly isolated from the
+        // host Antigravity client (`~/.gemini` and OS keyring). Only isolated
+        // accounts saved in Flint's registry and explicit ADC are observed.
+        let (adc, cached_usages) = tokio::join!(adc_presence(&config.env), self.cached_usages());
+        let mut accounts = Vec::with_capacity(registry.accounts.len());
         for account in &registry.accounts {
             let GoogleIdentity {
                 email,
@@ -307,52 +308,32 @@ impl AntigravityAuth {
             } else {
                 account.identity.clone()
             };
+            let id = account.id.to_string();
+            let usage = cached_usages.get(&id).cloned();
             accounts.push(Account {
-                id: account.id.to_string(),
+                id,
                 email,
                 display_name,
                 auth_kind: account.credential.kind(),
                 gemini_dir: Some(account.gemini_dir.clone()),
                 active: false,
                 last_verified_at: account.last_verified_at,
+                usage,
             });
         }
-        if native == Presence::Present || registry.account_id() == Some(NATIVE_ID) {
-            accounts.push(Account {
-                id: NATIVE_ID.into(),
-                email: native_identity.email,
-                display_name: native_identity.display_name,
-                auth_kind: AuthKind::GoogleOauth,
-                gemini_dir: config.gemini_dir.as_ref().map(PathBuf::from),
-                active: false,
-                last_verified_at: None,
-            });
-        }
-        let mut cached_google_emails = Vec::<String>::new();
-        if let Some(home) = native_dir {
-            for email in GoogleAccountIndex::read(home).await.emails() {
-                if !accounts
-                    .iter()
-                    .filter_map(|account| account.email.as_deref())
-                    .any(|known| known.eq_ignore_ascii_case(&email))
-                    && !cached_google_emails
-                        .iter()
-                        .any(|known| known.eq_ignore_ascii_case(&email))
-                {
-                    cached_google_emails.push(email);
-                }
-            }
-        }
-        let active = registry.account_id().or(match (native, adc) {
-            (Presence::Present, _) => Some(NATIVE_ID),
-            (Presence::Absent, Presence::Present) => Some(ADC_ID),
-            _ => None,
-        });
+        let active: Option<String> = match registry.account_id() {
+            Some(ADC_ID) => Some(ADC_ID.to_owned()),
+            Some(id) if id != NATIVE_ID && registry.find(id).is_some() => Some(id.to_owned()),
+            _ => registry
+                .accounts
+                .first()
+                .map(|account| account.id.to_string())
+                .or_else(|| (adc == Presence::Present).then(|| ADC_ID.to_owned())),
+        };
         for account in &mut accounts {
-            account.active = Some(account.id.as_str()) == active;
+            account.active = active.as_deref() == Some(account.id.as_str());
         }
-        let active_kind = match active {
-            Some(NATIVE_ID) => Some(AuthKind::GoogleOauth),
+        let active_kind = match active.as_deref() {
             Some(ADC_ID) => Some(AuthKind::Vertex),
             Some(id) => registry.find(id).map(|account| account.credential.kind()),
             None => None,
@@ -368,32 +349,27 @@ impl AntigravityAuth {
                     Some(account.credential.kind()),
                 )
             } else {
-                let presence = if native_dir == Some(dir) {
-                    native
-                } else {
-                    google_presence(Some(dir), &config.env, true).await
-                };
+                let presence = google_presence(Some(dir), &config.env, true).await;
                 (presence, Some(AuthKind::GoogleOauth))
             }
         } else {
-            let presence = match active {
-                Some(NATIVE_ID) => native,
+            let presence = match active.as_deref() {
                 Some(ADC_ID) => adc,
                 Some(id) => match registry.find(id) {
                     Some(account) => account_presence(account, config).await,
                     None => Presence::Absent,
                 },
-                None if native == Presence::Locked || adc == Presence::Locked => Presence::Locked,
+                None if adc == Presence::Locked => Presence::Locked,
                 None => Presence::Absent,
             };
             (presence, active_kind)
         };
         AccountList {
             accounts,
-            active_account_id: active.map(str::to_owned),
+            active_account_id: active,
             auth_kind,
             adc_available: adc == Presence::Present,
-            cached_google_emails,
+            cached_google_emails: Vec::new(),
             status: if !cli_found {
                 Status::CliMissing
             } else {
@@ -421,17 +397,6 @@ impl AntigravityAuth {
         let presence = if let Some(account) = account {
             self.verify_home(config, &account.gemini_dir).await?;
             account_presence(account, config).await
-        } else if id == NATIVE_ID {
-            google_presence(
-                config
-                    .gemini_dir
-                    .as_deref()
-                    .map(Path::new)
-                    .or(self.native_dir.as_deref()),
-                &config.env,
-                false,
-            )
-            .await
         } else if id == ADC_ID {
             adc_presence(&config.env).await
         } else {
@@ -473,6 +438,7 @@ impl AntigravityAuth {
                 Err(NOT_FOUND)
             };
         }
+        let mut removed_home: Option<PathBuf> = None;
         self.update_registry(|registry| {
             if registry
                 .account_id()
@@ -482,13 +448,42 @@ impl AntigravityAuth {
             {
                 return Err("antigravity.account_in_use");
             }
-            let id = registry.find(id).ok_or(NOT_FOUND)?.id;
-            // Never delete a user's home or disrupt a process still using this directory.
-            registry.accounts.retain(|account| account.id != id);
+            let target = registry.find(id).ok_or(NOT_FOUND)?;
+            let target_id = target.id;
+            removed_home = Some(target.gemini_dir.clone());
+            registry.accounts.retain(|account| account.id != target_id);
             Ok(())
         })
         .await?;
+        self.usage_cache
+            .remove_account(&self.usage_cache_path(), id)
+            .await;
+        let usage_home = self
+            .root
+            .join("usage-homes")
+            .join(usage::sanitize_dir_segment(id));
+        let _ = fs::remove_dir_all(&usage_home).await;
+        if let Some(home) = removed_home {
+            // Best-effort cleanup only for Flint-managed isolated homes.
+            // Never delete a user-supplied custom directory.
+            if self.is_managed_isolated_home(&home).await {
+                let _ = fs::remove_file(home.join(presence::APP_DATA).join(presence::TOKEN_FILE))
+                    .await;
+                let _ = fs::remove_dir_all(&home).await;
+            }
+        }
         self.list(config).await
+    }
+
+    async fn is_managed_isolated_home(&self, path: &Path) -> bool {
+        let managed_root = self.root.join("homes");
+        let Ok(managed_canon) = canonical_home(&managed_root).await else {
+            return false;
+        };
+        let Ok(target_canon) = canonical_home(path).await else {
+            return false;
+        };
+        target_canon != managed_canon && target_canon.starts_with(&managed_canon)
     }
 
     pub async fn set_api_key(
@@ -599,23 +594,19 @@ impl AntigravityAuth {
         config: &AcpClientConfig,
     ) -> Result<String, &'static str> {
         let registry = self.read_registry().await?;
-        Ok(match registry.account_id() {
-            Some(id) => id.to_owned(),
-            None => {
-                let native = config
-                    .gemini_dir
-                    .as_deref()
-                    .map(Path::new)
-                    .or(self.native_dir.as_deref());
-                if adc_presence(&config.env).await == Presence::Present
-                    && google_presence(native, &config.env, false).await == Presence::Absent
-                {
-                    ADC_ID.to_owned()
+        match registry.account_id() {
+            Some(ADC_ID) => Ok(ADC_ID.to_owned()),
+            Some(id) if id != NATIVE_ID && registry.find(id).is_some() => Ok(id.to_owned()),
+            _ => {
+                if let Some(first) = registry.accounts.first() {
+                    Ok(first.id.to_string())
+                } else if adc_presence(&config.env).await == Presence::Present {
+                    Ok(ADC_ID.to_owned())
                 } else {
-                    NATIVE_ID.to_owned()
+                    Err("antigravity.not_signed_in")
                 }
             }
-        })
+        }
     }
 
     /// Check whether `remote_session_id` exists on disk inside a different
@@ -646,33 +637,20 @@ impl AntigravityAuth {
         let Ok(registry) = self.read_registry().await else {
             return false;
         };
-        let native = config
-            .gemini_dir
-            .as_deref()
-            .map(Path::new)
-            .or(self.native_dir.as_deref());
 
         // If the active account already has this remote session on disk, keep it.
-        match active_account_id {
-            NATIVE_ID => {
-                if native.is_some_and(has_session_in_home) {
-                    return false;
-                }
-            }
-            ADC_ID => {}
-            id => {
-                if let Some(account) = registry.find(id) {
-                    if let Ok(home) = self.verify_home(config, &account.gemini_dir).await {
-                        if has_session_in_home(&home) {
-                            return false;
-                        }
+        if !matches!(active_account_id, NATIVE_ID | ADC_ID) {
+            if let Some(account) = registry.find(active_account_id) {
+                if let Ok(home) = self.verify_home(config, &account.gemini_dir).await {
+                    if has_session_in_home(&home) {
+                        return false;
                     }
                 }
             }
         }
 
         // Only treat it as belonging to another account if we actually find it
-        // in another account's home directory.
+        // in another isolated account's home directory.
         for account in &registry.accounts {
             let id = account.id.to_string();
             if id == active_account_id {
@@ -684,16 +662,13 @@ impl AntigravityAuth {
                 }
             }
         }
-        if active_account_id != NATIVE_ID && native.is_some_and(has_session_in_home) {
-            return true;
-        }
         false
     }
 
     /// Resolve the Antigravity launch account, preferring `preferred_account_id`
     /// when provided and still usable (for resuming historical sessions under
     /// the account that created them), otherwise falling back to the globally
-    /// active account. Returns `(launch_account, resolved_account_id)`.
+    /// active isolated account. Returns `(launch_account, resolved_account_id)`.
     pub(super) async fn launch_account_for_id(
         &self,
         config: &AcpClientConfig,
@@ -702,27 +677,14 @@ impl AntigravityAuth {
         let registry = self.read_registry().await?;
         let preferred = preferred_account_id
             .map(str::trim)
-            .filter(|id| !id.is_empty());
+            .filter(|id| !id.is_empty() && *id != NATIVE_ID);
         if let Some(id) = preferred {
             match self.resolve_account_by_id(&registry, config, id).await {
                 Ok(Some(resolved)) => return Ok((Some(resolved), Some(id.to_string()))),
-                Ok(None) if id == NATIVE_ID => {
-                    let native = config
-                        .gemini_dir
-                        .as_deref()
-                        .map(Path::new)
-                        .or(self.native_dir.as_deref());
-                    if google_presence(native, &config.env, false).await == Presence::Present {
-                        return Ok((None, Some(NATIVE_ID.to_string())));
-                    }
-                    log::warn!(
-                        "Preferred Antigravity native account is not signed in; falling back to active account"
-                    );
-                }
                 Ok(None) => {}
                 Err(reason) => {
                     log::warn!(
-                        "Preferred Antigravity account '{}' is unavailable ({}); falling back to active account",
+                        "Preferred Antigravity account '{}' is unavailable ({}); falling back to active isolated account",
                         id,
                         reason
                     );
@@ -730,29 +692,28 @@ impl AntigravityAuth {
             }
         }
         match registry.account_id() {
-            None => {
-                let native = config
-                    .gemini_dir
-                    .as_deref()
-                    .map(Path::new)
-                    .or(self.native_dir.as_deref());
-                if adc_presence(&config.env).await == Presence::Present
-                    && google_presence(native, &config.env, false).await == Presence::Absent
-                {
-                    return Ok((Some(LaunchAccount::Vertex), Some(ADC_ID.to_string())));
-                }
-                Ok((None, Some(NATIVE_ID.to_string())))
-            }
-            Some(NATIVE_ID) => Ok((None, Some(NATIVE_ID.to_string()))),
             Some(ADC_ID) => {
                 if adc_presence(&config.env).await != Presence::Present {
                     return Err("antigravity.not_signed_in: Application Default Credentials are unavailable on the execution host");
                 }
                 Ok((Some(LaunchAccount::Vertex), Some(ADC_ID.to_string())))
             }
-            Some(id) => {
+            Some(id) if id != NATIVE_ID && registry.find(id).is_some() => {
                 let resolved = self.resolve_account_by_id(&registry, config, id).await?;
                 Ok((resolved, Some(id.to_string())))
+            }
+            _ => {
+                if let Some(first) = registry.accounts.first() {
+                    let first_id = first.id.to_string();
+                    let resolved = self
+                        .resolve_account_by_id(&registry, config, &first_id)
+                        .await?;
+                    return Ok((resolved, Some(first_id)));
+                }
+                if adc_presence(&config.env).await == Presence::Present {
+                    return Ok((Some(LaunchAccount::Vertex), Some(ADC_ID.to_string())));
+                }
+                Err("antigravity.not_signed_in: no isolated Antigravity account is signed in; add an account in Flint")
             }
         }
     }
@@ -764,7 +725,7 @@ impl AntigravityAuth {
         id: &str,
     ) -> Result<Option<LaunchAccount>, &'static str> {
         match id {
-            NATIVE_ID => Ok(None),
+            NATIVE_ID => Err("antigravity.not_signed_in: Flint uses isolated Antigravity accounts only"),
             ADC_ID => {
                 if adc_presence(&config.env).await != Presence::Present {
                     return Err("antigravity.not_signed_in: Application Default Credentials are unavailable on the execution host");

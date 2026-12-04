@@ -78,7 +78,7 @@ fn credential_documents_project_only_google_display_metadata() {
 }
 
 #[tokio::test]
-async fn passive_snapshot_checks_file_store_without_starting_the_cli_or_creating_a_vault() {
+async fn passive_snapshot_ignores_host_native_credentials_and_stays_isolated() {
     let (_dir, auth, mut config) = test_home();
     let missing = to_value(auth.snapshot(&config, None).await.unwrap()).unwrap();
     assert_eq!(missing["status"], "cli_missing");
@@ -93,6 +93,9 @@ async fn passive_snapshot_checks_file_store_without_starting_the_cli_or_creating
         .unwrap();
     let out = to_value(auth.snapshot(&config, None).await.unwrap()).unwrap();
     assert_eq!(out["status"], "signed_out");
+
+    // Writing a token to the host native ~/.gemini directory must NEVER leak
+    // into Flint's isolated account list.
     let app_data = auth.native_dir.as_ref().unwrap().join(presence::APP_DATA);
     tokio::fs::create_dir_all(&app_data).await.unwrap();
     tokio::fs::write(
@@ -101,34 +104,38 @@ async fn passive_snapshot_checks_file_store_without_starting_the_cli_or_creating
     )
     .await
     .unwrap();
-    let detected = to_value(auth.snapshot(&config, None).await.unwrap()).unwrap();
-    assert_eq!(detected["status"], "signed_in");
-    assert_eq!(detected["activeAccountId"], "native");
-    assert_eq!(detected["accounts"][0]["authKind"], "google_oauth");
-    assert_eq!(detected["accounts"][0]["email"], "native@example.com");
-    assert_eq!(detected["authKind"], "google_oauth");
-    assert_eq!(detected["adcAvailable"], false);
-    assert!(detected["accounts"][0]["geminiDir"].is_null());
-    assert!(detected["flow"].is_null());
-    assert!(!detected.to_string().contains("opaque-token"));
+    let isolated = to_value(auth.snapshot(&config, None).await.unwrap()).unwrap();
+    assert_eq!(isolated["status"], "signed_out");
+    assert!(isolated["activeAccountId"].is_null());
+    assert_eq!(isolated["accounts"], json!([]));
+    assert_eq!(isolated["adcAvailable"], false);
+    assert!(isolated["flow"].is_null());
+    assert!(!isolated.to_string().contains("opaque-token"));
+    assert!(!isolated.to_string().contains("native@example.com"));
     assert!(!auth.root.exists());
+    assert_eq!(
+        auth.switch(&config, "native").await.err(),
+        Some("antigravity.account_not_found")
+    );
 }
 
 #[tokio::test]
-async fn list_resolves_each_legacy_profile_and_keeps_cached_emails_read_only() {
+async fn list_resolves_isolated_profiles_attaches_disk_usage_cache_and_migrates_legacy_native_active() {
     let (dir, auth, config) = test_home();
     let native = auth.native_dir.as_ref().unwrap();
     tokio::fs::create_dir_all(native).await.unwrap();
     tokio::fs::write(
         native.join("google_accounts.json"),
-        br#"{"active":"not-signed-in@example.com","old":["old@example.com","OLD@example.com","SECOND@example.com","not an email"]}"#,
+        br#"{"active":"not-signed-in@example.com","old":["old@example.com"]}"#,
     )
     .await
     .unwrap();
 
     let mut legacy_accounts = Vec::new();
+    let mut ids = Vec::new();
     for email in ["first@example.com", "second@example.com"] {
         let id = uuid::Uuid::new_v4();
+        ids.push(id.to_string());
         let home = dir.path().join(id.to_string());
         let app_data = home.join(presence::APP_DATA);
         tokio::fs::create_dir_all(&app_data).await.unwrap();
@@ -140,23 +147,52 @@ async fn list_resolves_each_legacy_profile_and_keeps_cached_emails_read_only() {
         .unwrap();
         legacy_accounts.push(json!({"id": id, "gemini_dir": home, "auth_kind": "google_oauth"}));
     }
-    let legacy =
-        json!({"accounts": legacy_accounts, "active_account_id": legacy_accounts[1]["id"]})
-            .to_string();
+    // Legacy vault pointing to "native" must cleanly fall back to the first isolated account.
+    let legacy = json!({"accounts": legacy_accounts, "active_account_id": "native"}).to_string();
     auth.vault()
         .set("registry-v1", legacy.as_bytes())
         .await
         .unwrap();
+
+    // Pre-seed passive disk usage cache for the first account.
+    let usage_cache = json!({
+        ids[0].clone(): {
+            "status": "ok",
+            "accountId": ids[0].clone(),
+            "accountEmail": "first@example.com",
+            "groups": [{
+                "name": "Gemini Models",
+                "buckets": [{
+                    "id": "gemini-5h",
+                    "name": "Five Hour Limit Remaining",
+                    "window": "5h",
+                    "remainingPercent": 72.5,
+                    "usedPercent": 27.5
+                }]
+            }],
+            "checkedAt": "2026-12-04T12:00:00Z",
+            "cached": true
+        }
+    });
+    tokio::fs::write(auth.usage_cache_path(), usage_cache.to_string())
+        .await
+        .unwrap();
+
     let out = to_value(auth.list(&config).await.unwrap()).unwrap();
     assert_eq!(out["accounts"].as_array().unwrap().len(), 2);
     assert_eq!(out["accounts"][0]["email"], "first@example.com");
-    assert_eq!(out["accounts"][1]["email"], "second@example.com");
-    assert_eq!(out["accounts"][1]["active"], true);
+    assert_eq!(out["accounts"][0]["active"], true);
+    assert_eq!(out["activeAccountId"], ids[0]);
     assert_eq!(
-        out["cachedGoogleEmails"],
-        json!(["not-signed-in@example.com", "old@example.com"])
+        out["accounts"][0]["usage"]["groups"][0]["buckets"][0]["remainingPercent"],
+        72.5
     );
+    assert!(out["accounts"][1]["usage"].is_null());
+    assert_eq!(out["accounts"][1]["email"], "second@example.com");
+    assert_eq!(out["accounts"][1]["active"], false);
+    assert_eq!(out["cachedGoogleEmails"], json!([]));
     assert!(!out.to_string().contains("secret"));
+    assert!(!out.to_string().contains("not-signed-in@example.com"));
     assert_eq!(
         auth.vault().get("registry-v1").await.unwrap().unwrap(),
         legacy.as_bytes()
@@ -217,9 +253,12 @@ async fn adc_is_selectable_without_creating_a_google_account_row() {
 }
 
 #[tokio::test]
-async fn locked_probe_does_not_report_signed_out() {
-    let (_dir, mut auth, mut config) = test_home();
-    auth.native_dir = None;
+async fn locked_adc_probe_does_not_report_signed_out() {
+    let (_dir, auth, mut config) = test_home();
+    config.env.insert(
+        "GOOGLE_APPLICATION_CREDENTIALS".into(),
+        "relative-adc.json".into(),
+    );
     config.command = std::env::current_exe()
         .unwrap()
         .into_os_string()
@@ -285,6 +324,9 @@ async fn account_selection_survives_reopen_and_only_selected_key_reaches_acp_env
         env(presence::FORCE_FILE_STORE).and_then(|value| value.to_str()),
         Some("1")
     );
+    assert!(env("ANTIGRAVITY_CREDENTIAL_SCOPE")
+        .and_then(|value| value.to_str())
+        .is_some_and(|scope| scope.starts_with("flint-")));
     let settings: serde_json::Value = serde_json::from_slice(
         &tokio::fs::read(first_home.join(presence::APP_DATA).join("settings.json"))
             .await

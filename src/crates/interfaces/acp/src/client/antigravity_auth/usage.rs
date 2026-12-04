@@ -4,15 +4,13 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use openbitfun_services_core::process_manager::create_tokio_command;
+use openbitfun_services_core::{json_store::JsonFileStore, process_manager::create_tokio_command};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::time;
 
-use super::presence::{
-    file_identity, file_token, google_login, Presence, APP_DATA, FORCE_FILE_STORE, TOKEN_FILE,
-};
+use super::presence::{file_identity, file_token, Presence, APP_DATA, FORCE_FILE_STORE, TOKEN_FILE};
 use super::{AntigravityAuth, Credential, ADC_ID, NATIVE_ID};
 use crate::client::config::AcpClientConfig;
 use crate::client::requirements::apply_command_environment;
@@ -20,10 +18,11 @@ use crate::client::requirements::apply_command_environment;
 const USAGE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const USAGE_ERROR_CACHE_TTL: Duration = Duration::from_secs(30);
 const USAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const USAGE_CACHE_FILE: &str = "usage-cache.json";
 const AGY_ACP_FORCE_FILE_STORAGE: &str = "AGY_ACP_FORCE_FILE_STORAGE";
 const AGY_CLI_DISABLE_AUTO_UPDATE: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageBucket {
     pub id: String,
@@ -31,61 +30,211 @@ pub struct AntigravityUsageBucket {
     pub window: String,
     pub remaining_percent: f64,
     pub used_percent: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_duration_mins: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageGroup {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub buckets: Vec<AntigravityUsageBucket>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageSnapshot {
     pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_email: Option<String>,
+    #[serde(default)]
     pub groups: Vec<AntigravityUsageGroup>,
     pub checked_at: String,
+    #[serde(default)]
     pub cached: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+struct CachedUsageEntry {
+    /// `None` when loaded from disk (shown passively without triggering network probes,
+    /// and refreshed if explicitly requested).
+    stored_at: Option<Instant>,
+    ttl: Duration,
+    snapshot: AntigravityUsageSnapshot,
+}
+
+#[derive(Default)]
+struct UsageCacheState {
+    loaded_from_disk: bool,
+    entries: HashMap<String, CachedUsageEntry>,
 }
 
 #[derive(Default)]
 pub(super) struct UsageCache {
-    entries: Mutex<HashMap<String, (Instant, Duration, AntigravityUsageSnapshot)>>,
+    state: Mutex<UsageCacheState>,
     probe_lock: Mutex<()>,
 }
 
+fn should_persist_usage_status(status: &str) -> bool {
+    matches!(status, "ok" | "signed_out" | "unsupported")
+}
+
 impl UsageCache {
-    async fn get(&self, key: &str) -> Option<AntigravityUsageSnapshot> {
-        let entries = self.entries.lock().await;
-        let (stored_at, ttl, snapshot) = entries.get(key)?;
-        if stored_at.elapsed() < *ttl {
-            let mut hit = snapshot.clone();
+    async fn ensure_loaded(&self, cache_path: &Path) {
+        {
+            let state = self.state.lock().await;
+            if state.loaded_from_disk {
+                return;
+            }
+        }
+        let disk_entries = match JsonFileStore
+            .read_optional::<HashMap<String, AntigravityUsageSnapshot>>(cache_path)
+            .await
+        {
+            Ok(Some(map)) => map,
+            _ => HashMap::new(),
+        };
+        let mut state = self.state.lock().await;
+        if state.loaded_from_disk {
+            return;
+        }
+        for (account_id, mut snapshot) in disk_entries {
+            if !state.entries.contains_key(&account_id) {
+                snapshot.cached = true;
+                state.entries.insert(
+                    account_id,
+                    CachedUsageEntry {
+                        stored_at: None,
+                        ttl: USAGE_CACHE_TTL,
+                        snapshot,
+                    },
+                );
+            }
+        }
+        state.loaded_from_disk = true;
+    }
+
+    async fn persist(&self, cache_path: &Path) {
+        let persisted: HashMap<String, AntigravityUsageSnapshot> = {
+            let state = self.state.lock().await;
+            state
+                .entries
+                .iter()
+                .filter(|(_, entry)| should_persist_usage_status(&entry.snapshot.status))
+                .map(|(id, entry)| {
+                    let mut snap = entry.snapshot.clone();
+                    snap.cached = true;
+                    (id.clone(), snap)
+                })
+                .collect()
+        };
+        if let Some(parent) = cache_path.parent() {
+            if fs::metadata(parent).await.is_err() {
+                if persisted.is_empty() {
+                    return;
+                }
+                if fs::create_dir_all(parent).await.is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = JsonFileStore.write_atomic_strict(cache_path, &persisted).await;
+    }
+
+    pub(super) async fn snapshot_all(
+        &self,
+        cache_path: &Path,
+    ) -> HashMap<String, AntigravityUsageSnapshot> {
+        self.ensure_loaded(cache_path).await;
+        let state = self.state.lock().await;
+        state
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                let mut snap = entry.snapshot.clone();
+                snap.cached = true;
+                (id.clone(), snap)
+            })
+            .collect()
+    }
+
+    async fn get_fresh(&self, cache_path: &Path, key: &str) -> Option<AntigravityUsageSnapshot> {
+        self.ensure_loaded(cache_path).await;
+        let state = self.state.lock().await;
+        let entry = state.entries.get(key)?;
+        if entry
+            .stored_at
+            .is_some_and(|stored_at| stored_at.elapsed() < entry.ttl)
+        {
+            let mut hit = entry.snapshot.clone();
             hit.cached = true;
             return Some(hit);
         }
         None
     }
 
-    async fn put(&self, key: String, ttl: Duration, snapshot: AntigravityUsageSnapshot) {
-        let mut entries = self.entries.lock().await;
-        entries.insert(key, (Instant::now(), ttl, snapshot));
+    async fn put(
+        &self,
+        cache_path: &Path,
+        key: String,
+        ttl: Duration,
+        snapshot: AntigravityUsageSnapshot,
+    ) {
+        self.ensure_loaded(cache_path).await;
+        let should_persist = {
+            let mut state = self.state.lock().await;
+            let keep_previous_ok = snapshot.status != "ok"
+                && !should_persist_usage_status(&snapshot.status)
+                && state
+                    .entries
+                    .get(&key)
+                    .is_some_and(|existing| existing.snapshot.status == "ok");
+            if !keep_previous_ok {
+                state.entries.insert(
+                    key,
+                    CachedUsageEntry {
+                        stored_at: Some(Instant::now()),
+                        ttl,
+                        snapshot: snapshot.clone(),
+                    },
+                );
+            }
+            !keep_previous_ok && should_persist_usage_status(&snapshot.status)
+        };
+        if should_persist {
+            self.persist(cache_path).await;
+        }
+    }
+
+    pub(super) async fn invalidate_account(&self, key: &str) {
+        let mut state = self.state.lock().await;
+        if let Some(entry) = state.entries.get_mut(key) {
+            entry.stored_at = None;
+        }
+    }
+
+    pub(super) async fn remove_account(&self, cache_path: &Path, key: &str) {
+        self.ensure_loaded(cache_path).await;
+        let removed = {
+            let mut state = self.state.lock().await;
+            state.entries.remove(key).is_some()
+        };
+        if removed && fs::metadata(cache_path).await.is_ok() {
+            self.persist(cache_path).await;
+        }
     }
 
     pub(super) async fn clear(&self) {
-        self.entries.lock().await.clear();
+        let mut state = self.state.lock().await;
+        state.entries.clear();
+        state.loaded_from_disk = false;
     }
 }
 
@@ -299,11 +448,6 @@ enum ProbeTarget {
         email: Option<String>,
         token_path: PathBuf,
     },
-    Native {
-        account_id: String,
-        email: Option<String>,
-        token_path: Option<PathBuf>,
-    },
     Rejected {
         status: &'static str,
         account_id: Option<String>,
@@ -312,7 +456,7 @@ enum ProbeTarget {
     },
 }
 
-fn sanitize_dir_segment(value: &str) -> String {
+pub(super) fn sanitize_dir_segment(value: &str) -> String {
     let cleaned: String = value
         .chars()
         .map(|ch| {
@@ -331,6 +475,14 @@ fn sanitize_dir_segment(value: &str) -> String {
 }
 
 impl AntigravityAuth {
+    pub(super) fn usage_cache_path(&self) -> PathBuf {
+        self.root.join(USAGE_CACHE_FILE)
+    }
+
+    pub(super) async fn cached_usages(&self) -> HashMap<String, AntigravityUsageSnapshot> {
+        self.usage_cache.snapshot_all(&self.usage_cache_path()).await
+    }
+
     pub async fn usage(
         &self,
         config: &AcpClientConfig,
@@ -343,21 +495,33 @@ impl AntigravityAuth {
             .map(ToOwned::to_owned)
         {
             Some(id) => id,
-            None => self
-                .active_account_id(config)
-                .await
-                .unwrap_or_else(|_| NATIVE_ID.to_owned()),
+            None => match self.active_account_id(config).await {
+                Ok(id) => id,
+                Err(_) => {
+                    return AntigravityUsageSnapshot {
+                        status: "signed_out".into(),
+                        account_id: None,
+                        account_email: None,
+                        groups: Vec::new(),
+                        checked_at: Utc::now().to_rfc3339(),
+                        cached: false,
+                        message: Some("请先在 Flint 内登录独立的 Antigravity 账号。".into()),
+                    };
+                }
+            },
         };
 
+        let cache_path = self.usage_cache_path();
         if !force {
-            if let Some(hit) = self.usage_cache.get(&resolved_id).await {
+            if let Some(hit) = self.usage_cache.get_fresh(&cache_path, &resolved_id).await {
                 return hit;
             }
         }
 
+        // Strictly serialized single-account probe to avoid concurrent bursts.
         let _probe_guard = self.usage_cache.probe_lock.lock().await;
         if !force {
-            if let Some(hit) = self.usage_cache.get(&resolved_id).await {
+            if let Some(hit) = self.usage_cache.get_fresh(&cache_path, &resolved_id).await {
                 return hit;
             }
         }
@@ -407,22 +571,6 @@ impl AntigravityAuth {
                 )
                 .await
             }
-            ProbeTarget::Native {
-                account_id,
-                email,
-                token_path,
-            } => {
-                self.run_usage_probe(
-                    &agy_path,
-                    config,
-                    account_id,
-                    email,
-                    token_path.as_deref(),
-                    false,
-                    checked_at,
-                )
-                .await
-            }
         };
 
         let ttl = if snapshot.status == "ok" {
@@ -431,7 +579,7 @@ impl AntigravityAuth {
             USAGE_ERROR_CACHE_TTL
         };
         self.usage_cache
-            .put(resolved_id, ttl, snapshot.clone())
+            .put(&cache_path, resolved_id, ttl, snapshot.clone())
             .await;
         snapshot
     }
@@ -451,30 +599,11 @@ impl AntigravityAuth {
         }
 
         if account_id == NATIVE_ID {
-            let native = config
-                .gemini_dir
-                .as_deref()
-                .map(Path::new)
-                .or(self.native_dir.as_deref());
-            let (presence, identity) = google_login(native, &config.env, false, true).await;
-            if presence != Presence::Present {
-                return ProbeTarget::Rejected {
-                    status: "signed_out",
-                    account_id: Some(NATIVE_ID.into()),
-                    email: identity.email,
-                    message: "请先登录 Google Antigravity 账号以查看配额。".into(),
-                };
-            }
-            let explicit_token = config
-                .gemini_dir
-                .as_deref()
-                .map(Path::new)
-                .map(|dir| dir.join(APP_DATA).join(TOKEN_FILE))
-                .filter(|path| path.is_file());
-            return ProbeTarget::Native {
-                account_id: NATIVE_ID.into(),
-                email: identity.email,
-                token_path: explicit_token,
+            return ProbeTarget::Rejected {
+                status: "signed_out",
+                account_id: None,
+                email: None,
+                message: "Flint 已与本机 Antigravity 客户端隔离，请在 Flint 内添加独立账号。".into(),
             };
         }
 

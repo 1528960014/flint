@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use openbitfun_services_core::native_credentials;
 pub(super) use openbitfun_services_core::native_credentials::Presence;
 use tokio::fs;
 
@@ -34,71 +33,15 @@ pub(super) async fn file_identity(home: &Path) -> GoogleIdentity {
         .map_or_else(GoogleIdentity::default, |bytes| credential_identity(&bytes))
 }
 
-async fn fallback_marker(home: &Path) -> Presence {
-    let mut entries = match fs::read_dir(home.join(APP_DATA)).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Presence::Absent,
-        Err(_) => return Presence::Locked,
-    };
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry))
-                if entry
-                    .file_name()
-                    .as_encoded_bytes()
-                    .starts_with(b"keyring-marker-") =>
-            {
-                return file_presence(&entry.path()).await;
-            }
-            Ok(Some(_)) => {}
-            Ok(None) => return Presence::Absent,
-            Err(_) => return Presence::Locked,
-        }
-    }
-}
-
 pub(super) async fn google_presence(
     home: Option<&Path>,
-    env: &HashMap<String, String>,
-    isolated: bool,
+    _env: &HashMap<String, String>,
+    _isolated: bool,
 ) -> Presence {
-    google_login(home, env, isolated, false).await.0
-}
-
-pub(super) async fn google_login(
-    home: Option<&Path>,
-    env: &HashMap<String, String>,
-    isolated: bool,
-    read_identity: bool,
-) -> (Presence, GoogleIdentity) {
     let Some(home) = home else {
-        return (Presence::Locked, GoogleIdentity::default());
+        return Presence::Locked;
     };
-    let file = file_token(home).await;
-    let forced_file = isolated
-        || matches!(
-            env_value(env, FORCE_FILE_STORE)
-                .as_deref()
-                .and_then(|value| value.to_str()),
-            Some("1" | "true" | "TRUE")
-        );
-    if !forced_file {
-        let marker = fallback_marker(home).await;
-        // Normal native launches prefer the keyring; an old fallback file may
-        // belong to a different account. A fallback marker makes the file primary.
-        if marker != Presence::Present || file != Presence::Present {
-            let (presence, identity) = keyring_login(read_identity).await;
-            if presence == Presence::Present || file == Presence::Absent {
-                return (presence, identity);
-            }
-        }
-    }
-    let identity = if read_identity && file == Presence::Present {
-        file_identity(home).await
-    } else {
-        GoogleIdentity::default()
-    };
-    (file, identity)
+    file_token(home).await
 }
 
 pub(super) async fn adc_presence(env: &HashMap<String, String>) -> Presence {
@@ -145,10 +88,4 @@ fn env_value(env: &HashMap<String, String>, name: &str) -> Option<OsString> {
         })
         .map(OsString::from)
         .or_else(|| std::env::var_os(name))
-}
-
-async fn keyring_login(read_identity: bool) -> (Presence, GoogleIdentity) {
-    let project = read_identity.then_some(credential_identity as fn(&[u8]) -> GoogleIdentity);
-    let (presence, identity) = native_credentials::observe("gemini", "antigravity", project).await;
-    (presence, identity.unwrap_or_default())
 }

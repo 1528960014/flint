@@ -99,12 +99,11 @@ pub async fn flint_agy_auth_sign_in(
     let (auth, config) = auth(&state).await?;
     let flow = auth.sign_in(&config, request).await.map_err(str::to_owned)?;
     if flow.is_signed_in() {
-        auth.invalidate_usage_cache().await;
-        if let (Some(service), Ok(active_id)) = (
-            state.acp_client_service.as_ref(),
-            auth.active_account_id(&config).await,
-        ) {
-            service.handle_antigravity_account_switched(&active_id).await;
+        if let Ok(active_id) = auth.active_account_id(&config).await {
+            auth.invalidate_account_usage_cache(&active_id).await;
+            if let Some(service) = state.acp_client_service.as_ref() {
+                service.handle_antigravity_account_switched(&active_id).await;
+            }
         }
     }
     Ok(flow)
@@ -120,7 +119,6 @@ pub async fn flint_agy_auth_switch_account(
         .switch(&config, &request.account_id)
         .await
         .map_err(str::to_owned)?;
-    auth.invalidate_usage_cache().await;
     if let Some(service) = state.acp_client_service.as_ref() {
         let target_id = list
             .active_account_id()
@@ -136,12 +134,9 @@ pub async fn flint_agy_auth_remove_account(
     request: AccountRequest,
 ) -> Result<AccountList, String> {
     let (auth, config) = auth(&state).await?;
-    let list = auth
-        .remove(&config, &request.account_id)
+    auth.remove(&config, &request.account_id)
         .await
-        .map_err(str::to_owned)?;
-    auth.invalidate_usage_cache().await;
-    Ok(list)
+        .map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -154,12 +149,11 @@ pub async fn flint_agy_auth_set_api_key(
         .set_api_key(&config, &request.api_key, request.gemini_dir.as_deref())
         .await
         .map_err(str::to_owned)?;
-    auth.invalidate_usage_cache().await;
-    if let (Some(service), Some(active_id)) = (
-        state.acp_client_service.as_ref(),
-        list.active_account_id(),
-    ) {
-        service.handle_antigravity_account_switched(active_id).await;
+    if let Some(active_id) = list.active_account_id() {
+        auth.invalidate_account_usage_cache(active_id).await;
+        if let Some(service) = state.acp_client_service.as_ref() {
+            service.handle_antigravity_account_switched(active_id).await;
+        }
     }
     Ok(list)
 }

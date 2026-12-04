@@ -121,6 +121,8 @@ pub(super) async fn read_metadata_file(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_METADATA_BYTES).then_some(bytes)
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Default, Deserialize)]
 pub(super) struct GoogleAccountIndex {
     #[serde(default)]
@@ -129,6 +131,8 @@ pub(super) struct GoogleAccountIndex {
     old: Vec<String>,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl GoogleAccountIndex {
     pub(super) async fn read(home: &Path) -> Self {
         read_metadata_file(&home.join("google_accounts.json"))
