@@ -936,9 +936,15 @@ impl FreehandAgent {
             Some(w) if w > 0 => format!(" / {}", format_commas(w)),
             _ => String::new(),
         };
+        let high_hint = match self.cfg.context_window {
+            Some(w) if w > 0 && m.last_context_tokens.saturating_mul(100) >= w.saturating_mul(80) => {
+                " | context >=80%; consider trimming stale outputs in transcript.json"
+            }
+            _ => "",
+        };
         let mins = (unix_now_secs() - m.t0).max(0.0) / 60.0;
         format!(
-            "[harness] turn {} | context {}{} tokens | total in {} (cached {}) out {}{} | {:.1} min elapsed",
+            "[harness] turn {} | context {}{} tokens | total in {} (cached {}) out {}{} | {:.1} min elapsed{}",
             m.turn,
             format_commas(m.last_context_tokens),
             window,
@@ -946,7 +952,8 @@ impl FreehandAgent {
             format_commas(m.cached_tokens),
             format_commas(m.output_tokens),
             cost,
-            mins
+            mins,
+            high_hint
         )
     }
 
@@ -1271,10 +1278,11 @@ impl FreehandAgent {
                     if exc.status == 400 && is_effort_validation_error(&exc.body) {
                         return TurnOutcome::Error(self.format_failure_text(&exc));
                     }
-                    // Opt-in overflow compaction.
-                    if self.cfg.compaction.enabled && is_context_overflow(&exc) {
+                    // Emergency overflow rescue: even when proactive compaction is disabled
+                    // by default, compact once if the remote API rejects the request as too long.
+                    if is_context_overflow(&exc) {
                         if !overflow_compacted
-                            && self.compact_context_inner(true, false, &cancel).await
+                            && self.compact_context_inner(true, true, &cancel).await
                         {
                             overflow_compacted = true;
                             continue;

@@ -1545,3 +1545,123 @@ async fn e2e_in_process_acp_cancel_mid_batch_and_resume() {
         .await
         .unwrap();
 }
+
+#[test]
+fn status_line_appends_trim_hint_only_at_or_above_80_percent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = FreehandConfig {
+        context_window: Some(200_000),
+        ..Default::default()
+    };
+    cfg.workdir = tmp.path().to_path_buf();
+    let mut agent = FreehandAgent::open(tmp.path().join("session"), Some(cfg)).unwrap();
+    agent.meta.turn = 3;
+
+    agent.meta.last_context_tokens = 159_999;
+    assert!(!agent.status_line().contains("consider trimming"));
+
+    agent.meta.last_context_tokens = 160_000;
+    assert!(agent.status_line().contains("context >=80%; consider trimming stale outputs in transcript.json"));
+}
+
+#[tokio::test]
+async fn emergency_overflow_compaction_rescues_even_when_proactive_compaction_is_off() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/responses",
+        post({
+            let counter = counter.clone();
+            move |Json(body): Json<Value>| {
+                let counter = counter.clone();
+                async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        // First call simulates remote API context length exceeded.
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": {
+                                    "code": "context_length_exceeded",
+                                    "message": "Your input exceeds the context window of this model."
+                                }
+                            })),
+                        )
+                            .into_response()
+                    } else if n == 1 {
+                        // Second call is the emergency compaction summary request.
+                        assert!(
+                            body["instructions"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains("summar"),
+                            "expected compaction summary call"
+                        );
+                        Json(json!({
+                            "status": "completed",
+                            "model": "gpt-6-astra",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Concise summary of earlier turns."}]
+                            }],
+                            "usage": {"input_tokens": 200, "output_tokens": 20}
+                        }))
+                        .into_response()
+                    } else {
+                        // Third call retries the user turn with the compacted history.
+                        Json(json!({
+                            "status": "completed",
+                            "model": "gpt-6-astra",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Rescued after emergency compaction!"}]
+                            }],
+                            "usage": {"input_tokens": 300, "output_tokens": 15}
+                        }))
+                        .into_response()
+                    }
+                }
+            }
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = FreehandConfig {
+        model: "gpt-6-astra".to_string(),
+        provider: ProviderKind::OpenAiResponses,
+        api_base: format!("{base}/v1"),
+        api_key: Some("sk-test".to_string()),
+        stream: false,
+        context_window: Some(200_000),
+        workdir: tmp.path().to_path_buf(),
+        // Proactive compaction stays OFF (default).
+        ..Default::default()
+    };
+    assert!(!cfg.compaction.enabled);
+    let mut agent = FreehandAgent::open(tmp.path().join("session"), Some(cfg)).unwrap();
+    // Seed enough history so prepare_compaction has older turns to summarize.
+    let filler = "long history line for compaction testing\n".repeat(1200);
+    for i in 0..8 {
+        agent.items.push(agent.provider().user_message(&[json!({
+            "type": "input_text",
+            "text": format!("turn {i}: {filler}")
+        })]));
+        agent.items.push(json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": format!("reply {i}")}]
+        }));
+    }
+    agent.save_transcript(true);
+    agent.save_meta();
+
+    let out = agent.submit("Final question", vec![], None).await.unwrap();
+    assert_eq!(
+        out,
+        TurnOutcome::Replied("Rescued after emergency compaction!".to_string())
+    );
+    assert_eq!(counter.load(Ordering::SeqCst), 3);
+}

@@ -122,14 +122,22 @@ export function ContextUsagePopover({
   }, [previewSession?.sessionId]);
 
   const hasBreakdown = !!context && CATEGORIES.every(key => isCount(context[key]));
-  const total = hasBreakdown ? CATEGORIES.reduce((sum, key) => sum + context[key], 0) : undefined;
+  const hasOnlyConversationBreakdown = hasBreakdown
+    && !!context
+    && context.conversation > 0
+    && CATEGORIES.every(key => key === 'conversation' || context[key] === 0);
+  const hasDetailedBreakdown = hasBreakdown
+    && !(usageSource === 'acp_context' && hasOnlyConversationBreakdown);
+  const total = hasDetailedBreakdown
+    ? CATEGORIES.reduce((sum, key) => sum + context![key], 0)
+    : undefined;
   const hasTotal = isCount(total);
   const safeCurrentTokens = Number.isFinite(currentTokens) ? Math.max(0, Math.round(currentTokens)) : 0;
   const safeMaxTokens = Number.isFinite(maxTokens) ? Math.max(0, Math.round(maxTokens)) : 0;
   const effectiveFallbackUsed = safeCurrentTokens > 0
     ? safeCurrentTokens
     : sessionSnapshot.totalEstimatedTokens;
-  const useEstimatedFallback = !hasBreakdown
+  const useEstimatedFallback = !hasDetailedBreakdown
     && status !== 'loading'
     && safeMaxTokens > 0
     && (
@@ -150,9 +158,14 @@ export function ContextUsagePopover({
     : 0;
 
   // Older hosts may supply category counts without a capacity. Do not fabricate a denominator.
-  const capacity = isCount(context?.contextWindow) && context.contextWindow > 0 ? context.contextWindow
-    : context ? undefined : safeMaxTokens > 0 ? safeMaxTokens : undefined;
-  const used = hasTotal ? total : context ? undefined : effectiveFallbackUsed;
+  const capacity = hasDetailedBreakdown && isCount(context?.contextWindow) && context!.contextWindow > 0
+    ? context!.contextWindow
+    : safeMaxTokens > 0
+      ? safeMaxTokens
+      : isCount(context?.contextWindow) && context!.contextWindow > 0
+        ? context!.contextWindow
+        : undefined;
+  const used = hasTotal ? total : hasDetailedBreakdown ? undefined : effectiveFallbackUsed;
   const percentage = used !== undefined && capacity !== undefined ? used / capacity * 100 : undefined;
   const hasDistribution = hasTotal && capacity !== undefined && total <= capacity;
   const hasFallbackDistribution = useEstimatedFallback && effectiveFallbackUsed <= safeMaxTokens;
@@ -187,14 +200,14 @@ export function ContextUsagePopover({
   const vialRatios = useMemo<[number, number, number]>(() => {
     const cap = capacity ?? safeMaxTokens;
     if (!cap || cap <= 0) return [0, 0, 0];
-    if (hasBreakdown && context) {
+    if (hasDetailedBreakdown && context) {
       const sys = context.systemPrompt + context.rules + context.skills + context.subagentDefinitions;
       const tools = context.toolDefinitions + context.mcpTools;
       const conv = context.conversation + context.summarizedConversation;
       return [sys / cap, conv / cap, tools / cap];
     }
     return [fallbackSystemOverhead / cap, fallbackConversation / cap, fallbackTools / cap];
-  }, [capacity, context, fallbackConversation, fallbackSystemOverhead, fallbackTools, hasBreakdown, safeMaxTokens]);
+  }, [capacity, context, fallbackConversation, fallbackSystemOverhead, fallbackTools, hasDetailedBreakdown, safeMaxTokens]);
 
   return createOverlayPortal(
     <Card ref={popoverRef} id={id} role="dialog" aria-label={t('usage.context.title')}

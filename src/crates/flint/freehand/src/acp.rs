@@ -917,7 +917,7 @@ impl AgentObserver for AcpEventObserver {
                 total_cost_usd,
                 cost_known,
             } => {
-                let size = context_window.unwrap_or(200_000).max(context_tokens);
+                let size = context_window.unwrap_or(200_000).max(1);
                 let mut update = UsageUpdate::new(context_tokens, size);
                 if cost_known {
                     update = update.cost(Cost::new(total_cost_usd, "USD"));
