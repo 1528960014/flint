@@ -1,0 +1,304 @@
+{
+  "account": {
+    "menuLabel": "Account {{login}}",
+    "githubAccount": "Flint account",
+    "dialogTitle": "Sign in",
+    "dialogHeading": "Sign in",
+    "dialogDescription": "Sign in to your account in your browser to continue.",
+    "waiting": "Complete sign-in in your browser.",
+    "cancel": "Cancel",
+    "continue": "Sign in",
+    "reopen": "Reopen sign-in page",
+    "authorizing": "Waiting for sign-in…",
+    "signIn": "Sign in",
+    "signOut": "Sign out",
+    "messages": {
+      "signedIn": "Signed in successfully.",
+      "signedOut": "Signed out.",
+      "authExpired": "The sign-in authorization expired. Try again.",
+      "authFailed": "Sign-in failed: {{error}}",
+      "actionFailed": "Action failed: {{error}}"
+    }
+  },
+  "navigation": {
+    "add": "Pin Spark",
+    "remove": "Unpin Spark",
+    "removeApp": "Unpin {{name}}",
+    "pinned": "Pinned Sparks"
+  },
+  "presentation": {
+    "titlebar": "App window controls",
+    "minimize": "$t(shared:window.minimize)",
+    "maximize": "$t(shared:window.maximize)",
+    "restore": "$t(shared:window.restore)",
+    "close": "$t(shared:window.close)",
+    "moreActions": "More app actions",
+
+    "updateInstallation": "Update system app",
+    "uninstall": "Uninstall system app",
+    "uninstallHint": "Remove the system icon and launcher. App data and running tasks are kept.",
+    "uninstalling": "Removing \"{{name}}\" from the system…",
+    "uninstalled": "\"{{name}}\" was removed from the system. App data and running tasks are kept.",
+    "uninstallFailed": "Could not remove \"{{name}}\" from the system: {{error}}",
+    "retryInstallation": "Could not read system app status. Retry",
+    "openWindow": "Open in a window",
+    "openTab": "Open in app",
+    "install": "Add system app",
+    "installing": "Adding \"{{name}}\" to the system…",
+    "installed": "\"{{name}}\" was added to the system: {{path}}",
+    "installFailed": "Could not add \"{{name}}\" to the system: {{error}}",
+    "updating": "Updating the system app for \"{{name}}\"…",
+    "updated": "The system app for \"{{name}}\" was updated: {{path}}",
+    "updateFailed": "Could not update the system app for \"{{name}}\": {{error}}",
+    "unsupported": "Independent windows and system icons require a local Desktop workspace.",
+    "transferTitle": "Reopen Spark?",
+    "transferConfirm": "Reopen",
+    "transferWarning": "This reopens the app in the destination. Saved data and accepted background work are kept. Save any unsaved page state before continuing; the original view closes only after the destination is ready.",
+    "transferring": "Opening the destination; the current view will close when it is ready.",
+    "runningWindows": "Independent apps",
+    "focus": "Show window",
+    "retry": "Retry",
+    "send": "Send",
+    "prompt": "Message this app",
+    "eventGap": "Some live events were missed. App data and background tasks remain on the host; reload or use the app's result recovery.",
+    "openFailed": "Could not open Spark: {{error}}",
+    "permissionTitle": "Flint approval required",
+    "allowOnce": "Allow once",
+    "reject": "Reject",
+    "transferFailed": "The destination did not open. Your original view is still available; retry when ready."
+  },
+  "title": "Sparks",
+  "subtitle": "Open and manage every Spark installed on this device.",
+  "searchPlaceholder": "Search Sparks...",
+  "importFromFolder": "Import from folder",
+  "importAction": "Import Spark",
+  "importMenuLabel": "Choose an import source",
+  "creationMode": {
+    "action": "Create with Creation Mode",
+    "started": "Creation Mode is ready for your Spark request.",
+    "startFailed": "Could not start Creation Mode.",
+    "noWorkspace": "Open a local workspace before starting Creation Mode.",
+    "remoteUnsupported": "Spark creation is local-only and is unavailable in a remote workspace."
+  },
+  "running": "Running",
+  "allApps": "All Sparks",
+  "noRunningApps": "No running Sparks",
+  "stopFailed": "Could not stop {{name}}. Its background process may still be running: {{error}}",
+  "all": "All",
+  "count": "{{count}}",
+  "empty": {
+    "generate": "Generate as you chat, ready instantly. Start a conversation with AI to create your first Spark.",
+    "noMatch": "No matching Sparks."
+  },
+  "selectFolderTitle": "Select Spark directory (must contain meta.json and source/)",
+  "card": {
+    "start": "Start",
+    "stop": "Stop",
+    "delete": "Delete"
+  },
+  "bundleImport": {
+    "menuLabel": "Import .spark bundle",
+    "selectTitle": "Select a .spark bundle",
+    "fileFilter": "Spark bundle",
+    "title": "Import .spark bundle",
+    "body": "This bundle was inspected before import. Review the app identity and every permission it requests. Imported code runs with the permissions you approve here.",
+    "name": "App",
+    "id": "ID",
+    "version": "Version",
+    "size": "Size",
+    "fileSummary": "{{files}} files · {{size}}",
+    "digest": "SHA-256",
+    "permissions": "Requested permissions",
+    "noPermissions": "This bundle requests no permissions.",
+    "warnings": "Warnings",
+    "cancel": "Cancel",
+    "confirm": "Import and grant permissions",
+    "importing": "Importing…",
+    "imported": "\"{{name}}\" was imported: {{path}}",
+    "inspectFailed": "Could not inspect the bundle: {{error}}",
+    "importFailed": "Import failed: {{error}}"
+  },
+  "runtime": {
+    "title": "Version snapshots",
+    "description": "Capture the current source, roll back to an earlier snapshot, or export this Spark as a .spark bundle.",
+    "loading": "Loading snapshots…",
+    "empty": "No snapshots yet. Capture one before changing this Spark.",
+    "capture": "Capture snapshot",
+    "captureSucceeded": "Snapshot v{{revision}} captured.",
+    "captureFailed": "Could not capture a snapshot: {{error}}",
+    "export": "Export .spark",
+    "exportTitle": "Export Spark bundle",
+    "bundleFilter": "Spark bundle",
+    "exportSucceeded": "Exported {{count}} files to {{path}}",
+    "exportWarnings": "Export finished with {{count}} warnings.",
+    "exportFailed": "Could not export the bundle: {{error}}",
+    "rollback": "Roll back",
+    "rollbackTitle": "Roll back this Spark?",
+    "rollbackMessage": "Restore snapshot v{{revision}}? A safety snapshot of the current source is captured first.",
+    "rollbackConfirm": "Roll back",
+    "rollbackCancel": "Cancel",
+    "rollbackSucceeded": "Rolled back to v{{revision}}: restored {{restored}} files, removed {{removed}} files.",
+    "rollbackFailed": "Rollback failed: {{error}}",
+    "revision": "Snapshot v{{revision}}",
+    "snapshotMeta": "{{files}} files · {{size}}",
+    "loadFailed": "Could not load snapshots: {{error}}"
+  },
+  "detail": {
+    "back": "Back to Sparks",
+    "navigation": "Sparks navigation",
+    "preview": "App preview",
+    "information": "Information",
+    "versionLabel": "Version",
+    "sourceLabel": "Source",
+    "statusLabel": "Status",
+    "authorLabel": "Author",
+    "categoryLabel": "Category",
+    "management": "Manage app",
+    "source": {
+      "builtin": "Built-in app",
+      "installed": "Installed app"
+    },
+    "highlights": "Highlights",
+    "activity": {
+      "running": "App is running"
+    },
+    "status": {
+      "installed": "Installed and ready to open",
+      "running": "Running now — return to continue",
+      "customizing": "Customization in progress; the current version remains available"
+    },
+    "capabilities": {
+      "ai": {
+        "title": "AI collaboration",
+        "description": "Can call AI or an Agent when the task needs it"
+      },
+      "workspace": {
+        "title": "Workspace access",
+        "description": "Can read or update the workspace within its approval"
+      },
+      "export": {
+        "title": "Deck rendering",
+        "description": "Can render presentation content through the desktop host"
+      },
+      "shell": {
+        "title": "Command access",
+        "description": "Can run approved commands: {{commands}}"
+      },
+      "network": {
+        "title": "Controlled network",
+        "description": "Can reach {{count}} approved domains"
+      },
+      "worker": {
+        "title": "Background tasks",
+        "description": "Can run its own background logic"
+      },
+      "storage": {
+        "title": "Local saves",
+        "description": "Keeps data in its app-specific storage"
+      },
+      "desktop": {
+        "title": "Desktop actions",
+        "description": "Can use {{count}} approved desktop capabilities"
+      },
+      "surface": {
+        "title": "Dedicated interface",
+        "description": "Complete this work in its own focused surface"
+      },
+      "controlled": {
+        "title": "Controlled permissions",
+        "description": "Uses only host capabilities declared in its manifest"
+      },
+      "instant": {
+        "title": "Ready to use",
+        "description": "Starts without additional setup"
+      }
+    },
+    "start": "Start",
+    "stop": "Stop",
+    "uninstall": "Uninstall",
+    "delete": "Delete",
+    "open": "Open"
+  },
+  "confirmDelete": {
+    "title": "Delete \"{{name}}\"?",
+    "message": "This action cannot be undone. The app and all its data will be permanently deleted.",
+    "confirm": "Delete",
+    "cancel": "Cancel"
+  },
+  "scene": {
+    "conversation": "Conversation",
+    "loading": "Loading...",
+    "loadFailed": "Load failed: {{error}}",
+    "retry": "Retry",
+    "reload": "Reload"
+  },
+  "library": {
+    "catalog": "Catalog",
+    "createShort": "New Spark",
+    "customizing": "Customizing",
+    "deleteFailed": "Could not delete the Spark: {{error}}",
+    "empty": "No Sparks are available yet.",
+    "importFailed": "Import failed: {{error}}",
+    "importShort": "Import",
+    "moreApps": "More Sparks",
+    "pinnedHint": "Quick-launch favorites pinned at the top",
+    "remoteUnsupported": "This app needs a local workspace.",
+    "runningCount": "{{count}} running",
+    "showcaseAlt": "{{name}} showcase image",
+    "switchToApp": "Switch",
+    "viewDetails": "View details for {{name}}"
+  },
+  "categories": {
+    "all": "All",
+    "developer": "Developer",
+    "productivity": "Productivity",
+    "data": "Data",
+    "creative": "$t(shared:agents.Creative)",
+    "education": "Education",
+    "utilities": "Utilities",
+    "entertainment": "Entertainment",
+    "other": "Other"
+  },
+  "customize": {
+    "trigger": "Customize Spark",
+    "title": "Customize Spark",
+    "close": "Close customizer",
+    "riskTitle": "Changes are previewed before they replace the Spark",
+    "riskBody": "The active Spark is unchanged until Apply. The current version is saved before replacement, and new permissions require a separate confirmation.",
+    "requestLabel": "What should change?",
+    "requestPlaceholder": "Example: make the interface lighter, or improve interaction feedback and layout details",
+    "start": "Start editing",
+    "retryEditor": "Send again",
+    "refreshPreview": "Refresh preview",
+    "openPreview": "Open preview",
+    "hidePreview": "Hide preview",
+    "previewTitle": "Preview",
+    "previewHint": "Refresh after edits",
+    "editorOpened": "Spark editor is running here",
+    "chatLoading": "Opening editor...",
+    "sessionName": "Customize Spark: {{name}}",
+    "workspaceRequired": "A workspace is required to launch the Spark editor.",
+    "builtinUpdateTitle": "Built-in update v{{version}} is available",
+    "builtinUpdateBody": "This Spark has local changes. Updating to the bundled version can overwrite those edits, so keep the local copy until you explicitly choose to update.",
+    "dismissBuiltinUpdate": "Do not remind for this version",
+    "launchFailed": "Preview copy is ready, but the editor failed to start: {{error}}",
+    "refreshFailed": "Preview refresh failed: {{error}}",
+    "dismissBuiltinUpdateFailed": "Could not dismiss this update: {{error}}",
+    "permissionCheckFailed": "Permission check failed: {{error}}",
+    "applyFailed": "Apply failed: {{error}}",
+    "discardFailed": "Discard failed: {{error}}",
+    "discard": "Cancel changes",
+    "apply": "Apply changes",
+    "applying": "Applying changes...",
+    "applySaved": "Applied. Previous version saved; use Spark versions to roll back.",
+    "permissionDialog": {
+      "title": "New permissions need confirmation",
+      "body": "This change adds or expands permissions. Review the changes before applying them to the active app.",
+      "added": "Added",
+      "expanded": "Expanded",
+      "removed": "Removed",
+      "cancel": "Back to preview",
+      "confirm": "Apply and grant permissions"
+    }
+  }
+}

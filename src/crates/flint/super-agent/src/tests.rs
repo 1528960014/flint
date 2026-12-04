@@ -1,0 +1,1321 @@
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use tempfile::TempDir;
+
+use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
+use flint_memory2::engine::InMemorySecretStore;
+use flint_memory2::types::CloudEmbeddingSettings;
+use crate::memory_bridge::ChiefMemoryBridge;
+use crate::orchestrator::{
+    LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
+};
+use crate::store::SuperAgentStore;
+use crate::types::{
+    item_claim_key, validate_delegation_edge, ActiveThreadStatus, AgentTier, ApprovalDecision,
+    ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard, ChiefConfig,
+    ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus, DigestCategory,
+    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview, MissionKind,
+    MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, ReinforceSquadRequest,
+    ResumeWorkerRequest, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
+    VectorProviderKind, WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+};
+
+fn init_git(dir: &std::path::Path) -> String {
+    let output = openbitfun_services_core::process_manager::create_command("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir)
+        .output()
+        .expect("run git init");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir.to_string_lossy().into_owned()
+}
+
+struct Sandbox {
+    _dir: TempDir,
+    store: SuperAgentStore,
+    memory: ChiefMemoryBridge,
+    coord: SuperAgentCoordinator,
+    root: std::path::PathBuf,
+}
+
+impl Sandbox {
+    fn new(merger: Arc<dyn MergeExecutor>) -> Self {
+        let dir = TempDir::new().expect("create temp dir");
+        let root = dir.path().to_path_buf();
+        let store = SuperAgentStore::at(root.join("flint_super_agent.db"));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let memory =
+            ChiefMemoryBridge::new(store.clone(), root.join("memory").join("chief"), secrets);
+        let coord = SuperAgentCoordinator::new(store.clone(), memory.clone(), merger);
+        Self {
+            _dir: dir,
+            store,
+            memory,
+            coord,
+            root,
+        }
+    }
+
+    fn start(&self, worker_id: &str) {
+        let claimed = self.coord.claim_runnable_workers().unwrap();
+        assert!(claimed.iter().any(|(worker, _)| worker.id == worker_id));
+        assert!(self.coord.begin_worker(worker_id).unwrap());
+    }
+
+    async fn handoff_and_exit(&self, worker_id: &str) -> String {
+        let approval = self
+            .coord
+            .record_worker_handoff(
+                WorkerHandoff {
+                    worker_id: worker_id.into(),
+                    summary: "Work complete".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(approval.status, ApprovalStatus::Pending);
+        self.coord.runtime_finished(worker_id).unwrap();
+        approval.id
+    }
+}
+
+struct SelectiveConflictMerger {
+    conflict_worker_id: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl MergeExecutor for SelectiveConflictMerger {
+    async fn capture_review(&self, _req: &MergeRequest) -> anyhow::Result<MergeReview> {
+        Ok(test_review())
+    }
+
+    async fn release_merged_claim(&self, _req: &MergeRequest) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn execute_merge(&self, req: &MergeRequest) -> MergeOutcome {
+        if self.conflict_worker_id.lock().unwrap().as_deref() == Some(req.worker_id.as_str()) {
+            MergeOutcome::Conflict {
+                conflicting_files: vec!["src/shared/config.rs".to_string()],
+                message: "Merge conflict in src/shared/config.rs".to_string(),
+            }
+        } else {
+            MergeOutcome::Merged {
+                note: format!("Cleanly merged {}", req.worker_id),
+                git_result: Some("Test merge result".into()),
+            }
+        }
+    }
+}
+
+fn test_review() -> MergeReview {
+    MergeReview {
+        source_oid: "0123456789abcdef0123456789abcdef01234567".into(),
+        target_ref: "refs/heads/main".into(),
+    }
+}
+
+#[tokio::test]
+async fn rejects_invalid_write_workspaces_before_creating_ledger_rows() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    for path in [None, Some(sb.root.to_string_lossy().into_owned())] {
+        assert!(sb
+            .coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: "lead".into(),
+                title: "Edit files".into(),
+                workspace_path: path,
+                template_ids: vec!["coder".into()],
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("Git"));
+    }
+    let overview = sb.coord.overview().await.unwrap();
+    assert!(overview.missions.is_empty());
+    assert!(overview.workers.is_empty());
+}
+
+#[tokio::test]
+async fn failed_worker_settles_mission_and_blocks_queued_dependents() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let mission = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "lead".into(),
+            title: "Edit and verify files".into(),
+            workspace_path: Some(init_git(&sb.root)),
+            template_ids: vec!["coder".into(), "verifier".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let failed_id = &mission.workers[0].id;
+    sb.start(failed_id);
+    sb.coord
+        .settle_worker_exit(
+            failed_id,
+            WorkerRunStatus::Failed,
+            "Engine unavailable".into(),
+        )
+        .unwrap();
+    sb.coord.runtime_finished(failed_id).unwrap();
+    assert!(sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: failed_id.clone(),
+                ..Default::default()
+            },
+            None
+        )
+        .await
+        .is_err());
+    let overview = sb.coord.overview().await.unwrap();
+    assert_eq!(overview.missions[0].status, MissionStatus::Failed);
+    assert_eq!(
+        overview.pool_stats.active_write_workers + overview.pool_stats.active_readonly_workers,
+        0
+    );
+    let failed = overview
+        .workers
+        .iter()
+        .find(|w| &w.id == failed_id)
+        .unwrap();
+    assert_eq!(
+        failed.handoff.as_ref().unwrap().summary,
+        "Engine unavailable"
+    );
+    let blocked = overview
+        .workers
+        .iter()
+        .find(|w| w.id == mission.workers[1].id)
+        .unwrap();
+    assert_eq!(blocked.status, WorkerRunStatus::Stopped);
+}
+
+#[tokio::test]
+async fn successful_completion_creates_one_approval_and_replays_cannot_replace_it() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let mission = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "lead".into(),
+            title: "Inspect project".into(),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    sb.start(&mission.workers[0].id);
+    let handoff = WorkerHandoff {
+        worker_id: mission.workers[0].id.clone(),
+        mission_id: "wrong-mission".into(),
+        lead_assistant_id: "wrong-owner".into(),
+        summary: "Inspection complete".into(),
+        ..Default::default()
+    };
+    let approval = sb
+        .coord
+        .record_worker_handoff(handoff.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(approval.kind, ApprovalKind::AcceptReadonly);
+    assert_eq!(approval.lead_assistant_id, "lead");
+    assert_eq!(approval.mission_id, mission.mission.id);
+    assert!(sb
+        .coord
+        .record_worker_handoff(handoff.clone(), None)
+        .await
+        .is_err());
+    assert_eq!(
+        sb.store
+            .list_approvals(Some(ApprovalStatus::Pending))
+            .unwrap()
+            .len(),
+        1
+    );
+    let denied = sb
+        .coord
+        .resolve_approvals(&[approval.id.clone()], ApprovalDecision::Approve, None)
+        .await
+        .unwrap();
+    assert_eq!(denied.failed_count, 1);
+    assert_eq!(denied.results[0].status, ApprovalStatus::Pending);
+    sb.coord.runtime_finished(&mission.workers[0].id).unwrap();
+    let result = sb
+        .coord
+        .resolve_approvals(&[approval.id], ApprovalDecision::Approve, None)
+        .await
+        .unwrap();
+    assert_eq!(result.approved_count, 1);
+    let replay = WorkerHandoff {
+        summary: "Overwrite".into(),
+        ..handoff
+    };
+    assert!(sb.coord.record_worker_handoff(replay, None).await.is_err());
+    let overview = sb.coord.overview().await.unwrap();
+    assert_eq!(overview.missions[0].status, MissionStatus::Completed);
+    assert_eq!(
+        overview.workers[0].handoff.as_ref().unwrap().summary,
+        "Inspection complete"
+    );
+}
+
+#[test]
+fn enforces_strict_l2_l1_l0_delegation_hierarchy() {
+    assert!(validate_delegation_edge(AgentTier::Chief, AgentTier::Assistant).is_ok());
+    assert!(validate_delegation_edge(AgentTier::Assistant, AgentTier::Worker).is_ok());
+    assert!(validate_delegation_edge(AgentTier::Assistant, AgentTier::Assistant).is_err());
+    assert!(validate_delegation_edge(AgentTier::Worker, AgentTier::Worker).is_err());
+    assert!(validate_delegation_edge(AgentTier::Chief, AgentTier::Worker).is_err());
+    assert!(validate_delegation_edge(AgentTier::Assistant, AgentTier::Chief).is_err());
+}
+
+#[test]
+fn binds_worktree_claim_key_to_item_id_when_present() {
+    assert_eq!(item_claim_key(Some("item-42"), "wrk-1"), "item:item-42");
+    assert_eq!(item_claim_key(Some("  "), "wrk-1"), "worker:wrk-1");
+    assert_eq!(item_claim_key(None, "wrk-1"), "worker:wrk-1");
+}
+
+#[tokio::test]
+async fn enforces_global_write_concurrency_cap_and_fills_on_runtime_exit() {
+    let mut sb = Sandbox::new(Arc::new(SelectiveConflictMerger {
+        conflict_worker_id: Mutex::new(None),
+    }));
+    let workspace_path = init_git(&sb.root);
+    sb.coord
+        .update_chief_config(ChiefConfigPatch {
+            max_concurrent_write_workers: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    let started = Arc::new(Mutex::new(Vec::<WorkerRunRecord>::new()));
+    let hook = Arc::clone(&started);
+    sb.coord = sb.coord.with_worker_launch_hook(Arc::new(move |_, worker| {
+        assert_eq!(worker.status, WorkerRunStatus::Starting);
+        hook.lock().unwrap().push(worker);
+    }));
+    let dispatch = |lead: &str, template: &str| {
+        sb.coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: lead.into(),
+                title: format!("Mission for {lead}"),
+                template_ids: vec![template.into()],
+                workspace_path: Some(workspace_path.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .workers[0]
+            .id
+            .clone()
+    };
+    let first = dispatch("hakimi", "coder");
+    let second = dispatch("xiaopai", "frontend");
+    let third = dispatch("ashi", "coder");
+    let readonly = dispatch("ashi", "researcher");
+    let launched = || {
+        started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|worker| worker.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        launched(),
+        vec![first.clone(), second.clone(), readonly.clone()]
+    );
+    assert_eq!(
+        sb.store.get_worker(&third).unwrap().unwrap().status,
+        WorkerRunStatus::Queued
+    );
+    for id in [&first, &second, &readonly] {
+        assert!(sb.coord.begin_worker(id).unwrap());
+    }
+    assert!(!sb.coord.begin_worker(&first).unwrap());
+    let approval = sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: first.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(approval.status, ApprovalStatus::Pending);
+    assert_eq!(
+        launched().len(),
+        3,
+        "handoff does not release the live write lease"
+    );
+    let first_worker = sb.store.get_worker(&first).unwrap().unwrap();
+    let cancelled = sb.coord.cancel_mission(&first_worker.mission_id).unwrap();
+    assert_eq!(cancelled, vec![first.clone()]);
+    assert_eq!(
+        sb.store.get_approval(&approval.id).unwrap().unwrap().status,
+        ApprovalStatus::Superseded
+    );
+    assert_eq!(
+        sb.store
+            .get_mission(&first_worker.mission_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        launched().len(),
+        3,
+        "cancellation cannot release a physical runtime lease"
+    );
+    sb.coord.runtime_finished(&first).unwrap();
+    sb.coord.runtime_finished(&first).unwrap();
+    assert_eq!(launched(), vec![first, second, readonly, third.clone()]);
+    assert!(sb.coord.begin_worker(&third).unwrap());
+}
+
+#[test]
+fn concurrent_claimers_cannot_overbook_write_slots() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let path = init_git(&sb.root);
+    sb.coord
+        .update_chief_config(ChiefConfigPatch {
+            max_concurrent_write_workers: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    for lead in ["first", "second"] {
+        sb.coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: lead.into(),
+                title: format!("Write for {lead}"),
+                template_ids: vec!["coder".into()],
+                workspace_path: Some(path.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let barrier = std::sync::Barrier::new(2);
+    let claim = || {
+        barrier.wait();
+        sb.coord.claim_runnable_workers().unwrap().len()
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(&claim);
+        let second = claim();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(first + second, 1);
+    assert_eq!(sb.store.count_active_write_workers().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn squad_dag_unlocks_downstream_and_supports_dynamic_reinforcement() {
+    let sb = Sandbox::new(Arc::new(SelectiveConflictMerger {
+        conflict_worker_id: Mutex::new(None),
+    }));
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "hakimi".into(),
+            title: "Refactor orchestration core".into(),
+            kind: Some(MissionKind::Squad),
+            template_ids: vec!["coder".into(), "verifier".into()],
+            workspace_path: Some(init_git(&sb.root)),
+            ..Default::default()
+        })
+        .expect("dispatch squad");
+    assert!(!dispatched.mission.delegated_by_chief);
+    assert_eq!(dispatched.workers.len(), 2);
+    assert_eq!(dispatched.workers[0].status, WorkerRunStatus::Queued);
+    assert_eq!(dispatched.workers[1].status, WorkerRunStatus::Queued);
+    assert_eq!(
+        dispatched.workers[1].depends_on,
+        vec![dispatched.workers[0].id.clone()]
+    );
+
+    // Dynamically reinforce with an extra read-only researcher
+    let extra = sb
+        .coord
+        .reinforce_squad(ReinforceSquadRequest {
+            mission_id: dispatched.mission.id.clone(),
+            template_id: "researcher".into(),
+            title: Some("Audit diff boundaries".into()),
+            done_means: None,
+        })
+        .expect("reinforce squad");
+    assert_eq!(extra.layer, 1);
+    assert_eq!(extra.status, WorkerRunStatus::Queued);
+
+    // Pending review alone must not unblock downstream workers.
+    let coder_id = dispatched.workers[0].id.clone();
+    sb.start(&coder_id);
+    let approval = sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: coder_id,
+                summary: "Implemented schema v4 and passed unit tests".into(),
+                files_changed: vec!["src/flint_super_agent.rs".into()],
+                diff_stats: Some("+120 -8".into()),
+                suggest_cross_assistant: Some("Ask xiaopai to update docs".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("handoff");
+    assert_eq!(approval.kind, ApprovalKind::MergeWorktree);
+    assert_eq!(approval.status, ApprovalStatus::Pending);
+    assert!(sb.coord.claim_runnable_workers().unwrap().is_empty());
+    sb.coord
+        .runtime_finished(&dispatched.workers[0].id)
+        .unwrap();
+    assert!(sb.coord.claim_runnable_workers().unwrap().is_empty());
+    let batch = sb
+        .coord
+        .resolve_approvals(&[approval.id], ApprovalDecision::Approve, None)
+        .await
+        .unwrap();
+    assert_eq!(batch.approved_count, 1);
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(claimed.iter().any(|(worker, _)| worker.id == extra.id));
+
+    let workers_after = sb
+        .store
+        .list_workers_for_mission(&dispatched.mission.id)
+        .expect("list workers");
+    let verifier = workers_after
+        .iter()
+        .find(|w| w.id == dispatched.workers[1].id)
+        .expect("verifier");
+    assert_eq!(verifier.status, WorkerRunStatus::Starting);
+
+    // Cross-assistant suggestion became a Chief proactive alert
+    let alerts = sb.store.list_alerts(None).expect("list alerts");
+    assert!(alerts
+        .iter()
+        .any(|a| a.kind == ProactiveAlertKind::CrossDomainSuggestion));
+}
+
+#[tokio::test]
+async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
+    let merger = Arc::new(SelectiveConflictMerger {
+        conflict_worker_id: Mutex::new(None),
+    });
+    let sb = Sandbox::new(merger.clone());
+    let workspace_path = init_git(&sb.root);
+    let m1 = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "hakimi".into(),
+            title: "Change shared config A".into(),
+            item_id: Some("item-1".into()),
+            template_ids: vec!["coder".into(), "verifier".into()],
+            workspace_path: Some(workspace_path.clone()),
+            ..Default::default()
+        })
+        .expect("m1");
+    let m2 = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "xiaopai".into(),
+            title: "Update docs theme".into(),
+            item_id: Some("item-2".into()),
+            template_ids: vec!["frontend".into()],
+            workspace_path: Some(workspace_path),
+            ..Default::default()
+        })
+        .expect("m2");
+
+    let first_id = &m1.workers[0].id;
+    let verifier_id = &m1.workers[1].id;
+    let second_id = &m2.workers[0].id;
+    *merger.conflict_worker_id.lock().unwrap() = Some(first_id.clone());
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(sb.coord.begin_worker(first_id).unwrap());
+    assert!(sb.coord.begin_worker(second_id).unwrap());
+    let a1 = sb.handoff_and_exit(first_id).await;
+    let a2 = sb.handoff_and_exit(second_id).await;
+    let batch = sb
+        .coord
+        .resolve_approvals(&[a1, a2], ApprovalDecision::Approve, None)
+        .await
+        .expect("batch resolve");
+
+    assert_eq!(batch.conflict_count, 1);
+    assert_eq!(batch.approved_count, 1);
+    assert_eq!(batch.results[0].status, ApprovalStatus::ConflictReturned);
+    let retry_id = batch.results[0].rebase_worker_id.as_deref().unwrap();
+    assert_eq!(batch.results[1].status, ApprovalStatus::Approved);
+
+    let mission_status = |id: &str| sb.store.get_mission(id).unwrap().unwrap().status;
+    assert_eq!(mission_status(&m2.mission.id), MissionStatus::Completed);
+    assert_eq!(mission_status(&m1.mission.id), MissionStatus::Running);
+    let worker = |id: &str| sb.store.get_worker(id).unwrap().unwrap();
+    assert_ne!(retry_id, first_id.as_str());
+    assert_eq!(worker(first_id).superseded_by.as_deref(), Some(retry_id));
+    assert_eq!(worker(retry_id).retry_round, 1);
+    assert_eq!(worker(verifier_id).depends_on, vec![retry_id.to_owned()]);
+    sb.start(retry_id);
+    let retry_approval = sb.handoff_and_exit(retry_id).await;
+    assert!(sb.coord.claim_runnable_workers().unwrap().is_empty());
+    let merged = sb
+        .coord
+        .resolve_approvals(&[retry_approval], ApprovalDecision::Approve, None)
+        .await
+        .unwrap();
+    assert_eq!(merged.approved_count, 1);
+    sb.start(verifier_id);
+    let verified = sb.handoff_and_exit(verifier_id).await;
+    let accepted = sb
+        .coord
+        .resolve_approvals(&[verified], ApprovalDecision::Approve, None)
+        .await
+        .unwrap();
+    assert_eq!(accepted.approved_count, 1);
+    assert_eq!(mission_status(&m1.mission.id), MissionStatus::Completed);
+}
+
+#[tokio::test]
+async fn overlapping_approval_resolution_only_applies_once() {
+    #[derive(Default)]
+    struct BlockingMerger {
+        entered: tokio::sync::Notify,
+        proceed: tokio::sync::Notify,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl MergeExecutor for BlockingMerger {
+        async fn capture_review(&self, _req: &MergeRequest) -> anyhow::Result<MergeReview> {
+            Ok(test_review())
+        }
+
+        async fn release_merged_claim(&self, _req: &MergeRequest) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn execute_merge(&self, _req: &MergeRequest) -> MergeOutcome {
+            use std::sync::atomic::Ordering::SeqCst;
+            assert_eq!(self.calls.fetch_add(1, SeqCst), 0);
+            self.entered.notify_one();
+            self.proceed.notified().await;
+            MergeOutcome::Merged {
+                note: "merged".into(),
+                git_result: Some("merge result".into()),
+            }
+        }
+    }
+
+    let merger = Arc::new(BlockingMerger::default());
+    let sb = Sandbox::new(merger.clone());
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "lead".into(),
+            title: "Edit once".into(),
+            template_ids: vec!["coder".into()],
+            workspace_path: Some(init_git(&sb.root)),
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = &dispatched.workers[0].id;
+    sb.start(worker_id);
+    let ids = [sb.handoff_and_exit(worker_id).await];
+    let competing_coord =
+        SuperAgentCoordinator::new(sb.store.clone(), sb.memory.clone(), merger.clone());
+    let winner = sb
+        .coord
+        .resolve_approvals(&ids, ApprovalDecision::Approve, None);
+    let competing = async {
+        merger.entered.notified().await;
+        assert!(competing_coord.reconcile_on_startup().unwrap().is_empty());
+        let lost = competing_coord
+            .resolve_approvals(&ids, ApprovalDecision::Approve, None)
+            .await
+            .unwrap();
+        assert_eq!(lost.failed_count, 1);
+        assert_eq!(lost.approved_count, 0);
+        assert_eq!(lost.results[0].status, ApprovalStatus::Applying);
+        merger.proceed.notify_one();
+    };
+    let (won, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(winner, competing)
+    })
+    .await
+    .expect("approval overlap did not finish");
+    assert_eq!(won.unwrap().approved_count, 1);
+    assert_eq!(
+        sb.store.get_approval(&ids[0]).unwrap().unwrap().status,
+        ApprovalStatus::Approved
+    );
+}
+
+#[test]
+fn reactivated_alert_returns_the_persisted_id() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let first = ProactiveAlert {
+        id: "existing-alert".into(),
+        kind: ProactiveAlertKind::CrossDomainSuggestion,
+        dedup_key: "stable-key".into(),
+        severity: "info".into(),
+        title: "Original".into(),
+        summary: "Original summary".into(),
+        related_assistant_ids: Vec::new(),
+        related_item_ids: Vec::new(),
+        requires_user_approval: true,
+        draft_action: None,
+        status: ProactiveAlertStatus::Dismissed,
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        cooldown_until: "2026-01-01T01:00:00.000Z".into(),
+    };
+    sb.store.upsert_proactive_alert(&first).unwrap().unwrap();
+    let replacement = ProactiveAlert {
+        id: "new-candidate-id".into(),
+        summary: "Updated summary".into(),
+        status: ProactiveAlertStatus::Active,
+        created_at: "2026-01-02T00:00:00.000Z".into(),
+        cooldown_until: "2026-01-02T01:00:00.000Z".into(),
+        ..first.clone()
+    };
+    let surfaced = sb
+        .store
+        .upsert_proactive_alert(&replacement)
+        .unwrap()
+        .unwrap();
+    assert_eq!(surfaced.id, first.id);
+    assert_eq!(surfaced.summary, replacement.summary);
+    let active = sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, surfaced.id);
+}
+
+#[tokio::test]
+async fn startup_reconciliation_distinguishes_epochs_and_marks_applying_for_review() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "hakimi".into(),
+            title: "Research migration v4".into(),
+            item_id: Some("item-99".into()),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .expect("dispatch");
+    let worker_id = dispatched.workers[0].id.clone();
+
+    let old = sb.store.claim_runnable_workers("old-host").unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].0.id, worker_id);
+    assert!(sb.store.begin_worker(&worker_id, "old-host").unwrap());
+    let dispatch_current = |title: &str| {
+        sb.coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: "hakimi".into(),
+                title: title.into(),
+                template_ids: vec!["researcher".into()],
+                ..Default::default()
+            })
+            .unwrap()
+            .workers[0]
+            .id
+            .clone()
+    };
+    let applying_id = dispatch_current("Unfinished approval");
+    sb.start(&applying_id);
+    let approval_id = sb.handoff_and_exit(&applying_id).await;
+    assert!(sb.store.claim_approval(&approval_id, "old-host").unwrap());
+    let current_id = dispatch_current("Live worker");
+    sb.start(&current_id);
+
+    let interrupted = sb.coord.reconcile_on_startup().expect("reconcile");
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0].id, worker_id);
+    assert_eq!(interrupted[0].status, WorkerRunStatus::Interrupted);
+    assert!(interrupted[0].claim_key.is_none());
+    assert_eq!(
+        sb.store.get_worker(&current_id).unwrap().unwrap().status,
+        WorkerRunStatus::Running
+    );
+    assert_eq!(
+        sb.store.get_approval(&approval_id).unwrap().unwrap().status,
+        ApprovalStatus::NeedsReview
+    );
+    assert!(!sb.store.claim_approval(&approval_id, "old-host").unwrap());
+    assert!(sb.coord.reconcile_on_startup().unwrap().is_empty());
+
+    let alerts = sb.store.list_alerts(None).expect("alerts");
+    assert!(alerts
+        .iter()
+        .any(|a| a.kind == ProactiveAlertKind::InterruptedRecovery && a.requires_user_approval));
+
+    // Resume on an alternate engine (e.g. after quota exhaustion on acp:agy)
+    let resumed = sb
+        .coord
+        .resume_interrupted_worker(ResumeWorkerRequest {
+            worker_id: worker_id.clone(),
+            override_engine: Some("acp:codex".into()),
+        })
+        .expect("resume");
+    assert_ne!(resumed.id, worker_id);
+    assert_eq!(resumed.status, WorkerRunStatus::Queued);
+    assert_eq!(
+        sb.store
+            .get_worker(&worker_id)
+            .unwrap()
+            .unwrap()
+            .superseded_by
+            .as_deref(),
+        Some(resumed.id.as_str())
+    );
+    assert_eq!(resumed.engine, "acp:codex");
+    assert!(resumed.claim_key.is_none());
+    sb.start(&resumed.id);
+}
+
+#[test]
+fn proactive_patrol_detects_cross_assistant_overlap_and_deduplicates_alerts() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let workspace_path = init_git(&sb.root);
+    let other_repo = TempDir::new().expect("separate repository");
+    sb.coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "other-repo".into(),
+            title: "Same relative path in another repository".into(),
+            allowed_paths: vec!["src/auth/types.rs".into()],
+            template_ids: vec!["coder".into()],
+            workspace_path: Some(init_git(other_repo.path())),
+            ..Default::default()
+        })
+        .unwrap();
+    sb.coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "hakimi".into(),
+            title: "Refactor auth types".into(),
+            allowed_paths: vec!["src/auth/types.rs".into()],
+            template_ids: vec!["coder".into()],
+            workspace_path: Some(workspace_path.clone()),
+            ..Default::default()
+        })
+        .expect("hakimi mission");
+    assert!(sb
+        .coord
+        .run_chief_patrol()
+        .expect("cross-repo patrol")
+        .is_empty());
+    sb.coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "xiaopai".into(),
+            title: "Add auth docs comments".into(),
+            allowed_paths: vec!["src/auth/types.rs".into()],
+            template_ids: vec!["frontend".into()],
+            workspace_path: Some(workspace_path),
+            ..Default::default()
+        })
+        .expect("xiaopai mission");
+
+    let first = sb.coord.run_chief_patrol().expect("patrol 1");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].kind, ProactiveAlertKind::CrossAssistantConflict);
+
+    // Running patrol again inside cooldown must suppress duplicate spam
+    let second = sb.coord.run_chief_patrol().expect("patrol 2");
+    assert!(second.is_empty());
+
+    let threads = sb.store.list_active_threads(false).expect("threads");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].status, ActiveThreadStatus::Conflict);
+}
+
+#[test]
+fn patrol_distinguishes_permission_wait_from_stalled_execution() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let dispatch = |title: &str| {
+        sb.coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: "lead".into(),
+                title: title.into(),
+                template_ids: vec!["researcher".into()],
+                ..Default::default()
+            })
+            .unwrap()
+            .workers[0]
+            .id
+            .clone()
+    };
+    let waiting = dispatch("Await permission");
+    let stalled = dispatch("Stalled execution");
+    assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 2);
+    assert!(sb.coord.begin_worker(&waiting).unwrap());
+    assert!(sb.coord.begin_worker(&stalled).unwrap());
+    sb.store.set_permission_wait(&waiting, true).unwrap();
+    assert_eq!(
+        sb.store.get_worker(&waiting).unwrap().unwrap().status,
+        WorkerRunStatus::Waiting
+    );
+    let db = rusqlite::Connection::open(sb.root.join("flint_super_agent.db")).unwrap();
+    db.execute(
+        "UPDATE worker_runs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id IN (?1, ?2)",
+        [&waiting, &stalled],
+    )
+    .unwrap();
+    let alerts = sb.coord.run_chief_patrol().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, ProactiveAlertKind::StalledWorker);
+    assert_eq!(alerts[0].dedup_key, format!("stalled:{stalled}"));
+}
+
+#[tokio::test]
+async fn three_tier_memory_distillation_superseding_and_vector_switch_work_end_to_end() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let hakimi_ws = sb.root.join("assistant-hakimi");
+    std::fs::create_dir_all(&hakimi_ws).unwrap();
+
+    // 1. L0 -> L1 isolated handoff + pull-on-demand read-only peek
+    sb.memory
+        .persist_handoff_to_assistant(
+            &hakimi_ws,
+            &WorkerHandoff {
+                worker_id: "wrk-1".into(),
+                mission_id: "msn-1".into(),
+                lead_assistant_id: "hakimi".into(),
+                engine: "acp:agy".into(),
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "Migrated worktree locks to item claim keys".into(),
+                files_changed: vec!["workers.rs".into()],
+                pitfalls: vec!["Must release claim on cancel".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("persist L1 handoff");
+
+    let peeked = sb
+        .memory
+        .peek_recent_assistant_context(&hakimi_ws, "worktree", 5)
+        .await
+        .expect("peek L1");
+    assert!(!peeked.is_empty());
+
+    // 2. Track 2 cooldown distillation: empty signals = NO-OP
+    let noop = sb
+        .memory
+        .distill_session_cooldown(DistillCooldownRequest {
+            assistant_id: "hakimi".into(),
+            session_id: "sess-1".into(),
+            watermark_seq: 10,
+            signals: Vec::new(),
+        })
+        .expect("noop distill");
+    assert!(noop.skipped_noop);
+    assert_eq!(
+        sb.store.get_distill_watermark("hakimi", "sess-1").unwrap(),
+        0
+    );
+
+    // 3. Track 2 records decision A, then supersedes it with decision B
+    let first = sb
+        .memory
+        .distill_session_cooldown(DistillCooldownRequest {
+            assistant_id: "hakimi".into(),
+            session_id: "sess-1".into(),
+            watermark_seq: 10,
+            signals: vec![CooldownSignal {
+                category: DigestCategory::Decision,
+                title: "Icon policy v1".into(),
+                summary: "Use unicode emoji icons in status bar".into(),
+                tags: vec!["ui".into(), "icons".into()],
+                supersedes_entry_id: None,
+            }],
+        })
+        .expect("decision A");
+    assert_eq!(
+        sb.store.get_distill_watermark("hakimi", "sess-1").unwrap(),
+        10
+    );
+    let old_id = first.written_entries[0].id.clone();
+
+    let second = sb
+        .memory
+        .distill_session_cooldown(DistillCooldownRequest {
+            assistant_id: "hakimi".into(),
+            session_id: "sess-1".into(),
+            watermark_seq: 30,
+            signals: vec![CooldownSignal {
+                category: DigestCategory::Decision,
+                title: "Icon policy v2".into(),
+                summary: "Replace all unicode emoji with 1.85px Lucide SVG icons".into(),
+                tags: vec!["ui".into(), "svg".into()],
+                supersedes_entry_id: Some(old_id),
+            }],
+        })
+        .expect("decision B");
+    assert_eq!(second.superseded_count, 1);
+
+    // Markdown mirror exists and is human-readable
+    let timeline_md = std::fs::read_to_string(sb.memory.chief_root().join("timeline.md"))
+        .expect("timeline markdown");
+    assert!(timeline_md.contains("[SUPERSEDED]"));
+    assert!(timeline_md.contains("Lucide SVG"));
+
+    // 4. Vector switch OFF: FTS5/keyword search only returns active v2, not superseded v1
+    let kw_res = sb
+        .memory
+        .search_chief_memory("Icon policy", false, 10)
+        .await
+        .expect("keyword search");
+    assert!(!kw_res.vector_enabled);
+    assert_eq!(kw_res.hits.len(), 1);
+    assert_eq!(kw_res.hits[0].entry.title, "Icon policy v2");
+    assert_eq!(kw_res.hits[0].matched_by, "keyword");
+
+    // 5. Turn Vector switch ON with deterministic local provider -> hybrid recall works!
+    let vec_memory = sb
+        .memory
+        .clone()
+        .with_embedding_provider(Arc::new(HashEmbeddingProvider::new(32)));
+    let cfg = vec_memory
+        .set_vector_config(VectorModelConfigWrite {
+            enabled: true,
+            provider_kind: VectorProviderKind::LocalOllama,
+            endpoint: "http://127.0.0.1:11434/v1".into(),
+            model: "local-bge-test".into(),
+            dimensions: Some(32),
+            api_key: None,
+        })
+        .await
+        .expect("enable vector");
+    assert!(cfg.enabled);
+
+    let hyb_res = vec_memory
+        .search_chief_memory("Lucide SVG", false, 10)
+        .await
+        .expect("hybrid search");
+    assert!(hyb_res.vector_enabled);
+    assert!(hyb_res.degraded.is_none());
+    assert_eq!(hyb_res.hits.len(), 1);
+    assert_eq!(hyb_res.hits[0].matched_by, "hybrid");
+
+    // 6. Toggle Vector switch OFF -> instant zero-loss fallback to keyword search
+    vec_memory
+        .set_vector_config(VectorModelConfigWrite {
+            enabled: false,
+            provider_kind: VectorProviderKind::LocalOllama,
+            endpoint: "http://127.0.0.1:11434/v1".into(),
+            model: "local-bge-test".into(),
+            dimensions: Some(32),
+            api_key: None,
+        })
+        .await
+        .expect("disable vector");
+    let off_again = vec_memory
+        .search_chief_memory("Lucide SVG", false, 10)
+        .await
+        .expect("off search");
+    assert!(!off_again.vector_enabled);
+    assert_eq!(off_again.hits.len(), 1);
+    assert_eq!(off_again.hits[0].matched_by, "keyword");
+
+    // 7. Manual profile update writes both SQLite and Markdown mirror
+    let profile = sb
+        .memory
+        .update_assistant_profile(UpdateAssistantProfileRequest {
+            assistant_id: "hakimi".into(),
+            display_name: Some("Hakimi".into()),
+            engine: Some("Antigravity".into()),
+            specialties: Some(vec!["Rust backend".into(), "Architecture".into()]),
+            preferred_worker_engines: None,
+            notes: Some("Always prefers strict tests before merge".into()),
+        })
+        .expect("update profile");
+    assert_eq!(profile.display_name, "Hakimi");
+    let profile_md =
+        std::fs::read_to_string(sb.memory.chief_root().join("profiles").join("hakimi.md"))
+            .expect("profile markdown");
+    assert!(profile_md.contains("Always prefers strict tests before merge"));
+}
+
+#[test]
+fn local_loopback_embedding_endpoint_does_not_require_api_key_while_cloud_does() {
+    let local = CloudEmbeddingSettings {
+        enabled: true,
+        endpoint: "http://127.0.0.1:11434/v1".into(),
+        model: "nomic-embed-text".into(),
+        ..Default::default()
+    };
+    assert!(OpenAiEmbeddingClient::from_settings(&local, "").is_ok());
+
+    let cloud = CloudEmbeddingSettings {
+        enabled: true,
+        endpoint: "https://api.openai.com/v1".into(),
+        model: "text-embedding-3-small".into(),
+        ..Default::default()
+    };
+    assert!(OpenAiEmbeddingClient::from_settings(&cloud, "").is_err());
+}
+
+#[test]
+fn upgrade_compatibility_deserializes_minimal_legacy_payloads() {
+    let cfg: ChiefConfig = serde_json::from_str("{}").expect("empty ChiefConfig");
+    assert_eq!(cfg.max_concurrent_write_workers, 4);
+    assert_eq!(cfg.max_retry_rounds, 2);
+
+    let mandate: WorkerMandate =
+        serde_json::from_str(r#"{"goal":"fix bug"}"#).expect("minimal WorkerMandate");
+    assert_eq!(mandate.goal, "fix bug");
+    assert!(mandate.allowed_paths.is_empty());
+
+    let profile: AssistantProfileCard =
+        serde_json::from_str(r#"{"assistantId":"hakimi"}"#).expect("minimal profile");
+    assert_eq!(profile.assistant_id, "hakimi");
+    assert_eq!(profile.total_completed, 0);
+
+    let vec_cfg: VectorModelConfig =
+        serde_json::from_str(r#"{"enabled":false}"#).expect("minimal VectorModelConfig");
+    assert!(!vec_cfg.enabled);
+
+    let old_approval = serde_json::json!({
+        "id": "old-approval",
+        "missionId": "old-mission",
+        "leadAssistantId": "hakimi",
+        "kind": "merge_worktree",
+        "title": "Review old worktree",
+        "summary": "Missing newer Git review fields",
+        "status": "pending",
+        "createdAt": "2026-01-01T00:00:00.000Z"
+    });
+    let approval: ApprovalItem = serde_json::from_value(old_approval).unwrap();
+    let encoded = serde_json::to_value(approval).unwrap();
+    assert!(encoded.get("mergeReview").is_none());
+    assert!(encoded.get("gitResult").is_none());
+    assert!(encoded.get("claimCleanup").is_none());
+    let decoded: ApprovalItem = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded.id, "old-approval");
+    assert_eq!(decoded.kind, ApprovalKind::MergeWorktree);
+    assert_eq!(decoded.status, ApprovalStatus::Pending);
+}
+
+#[test]
+fn chief_engine_hot_swaps_to_antigravity_and_persists_across_reopen() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let updated = sb
+        .coord
+        .update_chief_config(ChiefConfigPatch {
+            display_name: Some("Flint Chief".into()),
+            engine: Some("acp:antigravity".into()),
+            model_id: Some("gemini-4-neon".into()),
+            ..Default::default()
+        })
+        .expect("update chief engine");
+    assert_eq!(updated.engine, "acp:antigravity");
+    assert_eq!(updated.model_id.as_deref(), Some("gemini-4-neon"));
+
+    let reloaded = sb.store.get_chief_config().expect("reload config");
+    assert_eq!(reloaded.engine, "acp:antigravity");
+    assert_eq!(reloaded.model_id.as_deref(), Some("gemini-4-neon"));
+}
+
+#[tokio::test]
+async fn chief_delegation_persists_the_receiving_turn_and_its_lifecycle() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&launched);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _, mandate| {
+                *capture.lock().unwrap() = Some((record, mandate));
+            }));
+    let result = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "xiaopai".into(),
+            title: "Review project boundaries".into(),
+            summary: Some("Inspect the workspace ownership logic".into()),
+            project_workspace_id: Some("project".into()),
+            template_ids: vec!["researcher".into()],
+            allowed_paths: vec!["src".into()],
+            forbidden_paths: vec!["src/secrets".into()],
+            done_means: Some("Report two concrete findings".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(result.mission.delegated_by_chief);
+    assert!(result.workers.is_empty());
+    let delegation = result.delegation.unwrap();
+    let (received, mandate) = launched.lock().unwrap().take().unwrap();
+    assert_eq!(received.delegation_id, delegation.delegation_id);
+    assert!(mandate.readonly);
+    let prompt = mandate.execution_prompt();
+    for text in [
+        "Review project boundaries",
+        "Summary: Inspect the workspace ownership logic",
+        "Done means: Report two concrete findings",
+        "Read-only: do not modify files",
+        "Allowed paths: src",
+        "Forbidden paths (take precedence): src/secrets",
+    ] {
+        assert!(prompt.contains(text), "missing mandate clause: {text}");
+    }
+
+    let id = &delegation.delegation_id;
+    assert!(!sb
+        .store
+        .transition_delegation(id, DelegationStatus::Running, None)
+        .unwrap());
+    let bind = || {
+        sb.store
+            .bind_delegation(
+                id,
+                DelegationBinding {
+                    target_workspace_id: "assistant-workspace",
+                    project_workspace_id: Some("project"),
+                    session_id: "receiving-session",
+                    turn_id: "receiving-turn",
+                    engine: "acp:omp",
+                },
+            )
+            .unwrap()
+    };
+    assert!(bind());
+    assert!(!bind());
+    for status in [
+        DelegationStatus::Running,
+        DelegationStatus::Waiting,
+        DelegationStatus::Running,
+    ] {
+        assert!(sb.store.transition_delegation(id, status, None).unwrap());
+    }
+    assert!(sb
+        .store
+        .transition_delegation(id, DelegationStatus::Completed, Some("Two findings"))
+        .unwrap());
+    assert!(!sb
+        .store
+        .transition_delegation(id, DelegationStatus::Running, None)
+        .unwrap());
+
+    let overview = coord.overview().await.unwrap();
+    let durable = overview
+        .delegations
+        .iter()
+        .find(|row| row.delegation_id == *id)
+        .unwrap();
+    assert_eq!(durable.target_assistant_id, "xiaopai");
+    assert_eq!(
+        durable.target_workspace_id.as_deref(),
+        Some("assistant-workspace")
+    );
+    assert_eq!(durable.project_workspace_id.as_deref(), Some("project"));
+    assert_eq!(durable.session_id.as_deref(), Some("receiving-session"));
+    assert_eq!(durable.turn_id.as_deref(), Some("receiving-turn"));
+    assert_eq!(durable.engine.as_deref(), Some("acp:omp"));
+    assert_eq!(durable.status, DelegationStatus::Completed);
+    assert_eq!(durable.last_report.as_deref(), Some("Two findings"));
+    assert_eq!(
+        sb.store
+            .get_mission(&result.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Completed
+    );
+}
+
+#[test]
+fn readonly_engine_inherits_assistant_before_chief() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    sb.coord
+        .update_chief_config(ChiefConfigPatch {
+            engine: Some("acp:antigravity".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        sb.coord
+            .inherited_worker_engine("xiaopai", Some("acp:omp"))
+            .unwrap(),
+        "acp:omp"
+    );
+    assert_eq!(
+        sb.coord.inherited_worker_engine("xiaopai", None).unwrap(),
+        "acp:antigravity"
+    );
+}
+
+#[tokio::test]
+async fn track2_distills_assistant_memory_entries_and_syncs_identity_idempotently() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let assistant_ws = sb._dir.path().join("assistant-hakimi");
+    let global_root = sb.memory.chief_root().parent().unwrap().to_path_buf();
+    let roots = flint_memory2::types::MemoryRoots::new(global_root)
+        .with_assistant(assistant_ws.clone());
+    let engine = flint_memory2::engine::MemoryEngine::open_with_secrets(
+        roots,
+        Arc::new(InMemorySecretStore::new()),
+    )
+    .expect("open assistant memory engine");
+
+    engine
+        .remember(flint_memory2::types::MemoryRememberRequest {
+            text: "User prefers concise Rust patches with unit tests.".into(),
+            title: Some("Concise Rust patches".into()),
+            scope: Some(flint_memory2::types::MemoryScope::Assistant),
+            durability: Some(flint_memory2::types::MemoryDurability::Evergreen),
+            tags: vec!["rust".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("remember assistant entry");
+
+    assert!(sb
+        .memory
+        .sync_assistant_workspace_identity("assistant-01", "Alpha", Some("acp:antigravity"))
+        .expect("initial identity sync"));
+    assert!(!sb
+        .memory
+        .sync_assistant_workspace_identity("assistant-01", "Alpha", Some("acp:antigravity"))
+        .expect("idempotent identity sync"));
+    let profile = sb
+        .store
+        .get_assistant_profile("assistant-01")
+        .unwrap()
+        .expect("profile");
+    assert_eq!(profile.display_name, "Alpha");
+    assert_eq!(profile.engine, "acp:antigravity");
+
+    let first = sb
+        .memory
+        .distill_assistant_memory_entries("assistant-01", &assistant_ws)
+        .expect("first distill");
+    assert!(!first.skipped_noop);
+    assert_eq!(first.written_entries.len(), 1);
+    assert_eq!(first.written_entries[0].title, "Concise Rust patches");
+
+    let second = sb
+        .memory
+        .distill_assistant_memory_entries("assistant-01", &assistant_ws)
+        .expect("second distill");
+    assert!(
+        second.skipped_noop,
+        "unchanged assistant memory must be NO-OP"
+    );
+}

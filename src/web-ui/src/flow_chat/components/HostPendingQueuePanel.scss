@@ -1,0 +1,130 @@
+// Scheme A: independent detached floating queue card hovering above the composer.
+.host-pending-queue {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-subtle));
+  box-shadow: var(--openbitfun-shadow-sm);
+
+  &__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--openbitfun-space-2);
+    margin: 0;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+    color: var(--openbitfun-color-status-danger-content);
+    overflow-wrap: anywhere;
+  }
+
+  &__error-text {
+    flex: 1 1 12em;
+    min-width: 0;
+  }
+
+  &__dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-content-muted);
+    opacity: 0.72;
+
+    &--sending {
+      background: var(--openbitfun-color-accent-default);
+      opacity: 1;
+    }
+
+    &--failed {
+      background: var(--openbitfun-color-status-warning-emphasis);
+      opacity: 1;
+    }
+  }
+
+  &__preview-edit {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    border-radius: var(--openbitfun-radius-xs);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    cursor: pointer;
+    transition: color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:hover > [data-overflow],
+    &:focus-visible > [data-overflow] {
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  [data-openbitfun-part='item'] {
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
+    padding-block: 2px;
+    padding-inline: var(--openbitfun-space-1);
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+
+    &:first-child::before {
+      display: none;
+    }
+  }
+
+  [data-openbitfun-part='leading-icon'] {
+    flex: 0 0 12px;
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
+  }
+
+  [data-openbitfun-part='content'] {
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
+    font-size: var(--openbitfun-type-flow-control-font-size);
+    line-height: var(--openbitfun-type-flow-support-line-height);
+  }
+
+  [data-openbitfun-part='message'] {
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
+  }
+
+  [data-openbitfun-product-part='actions'] {
+    display: inline-flex;
+    inline-size: auto;
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
+    align-items: center;
+    gap: 2px;
+  }
+
+  [data-openbitfun-product-part='action'] {
+    color: var(--openbitfun-color-content-muted);
+    transition:
+      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    svg {
+      width: 13px;
+      height: 13px;
+      stroke-width: 1.75;
+    }
+
+    &:hover:not(:disabled) {
+      color: var(--openbitfun-color-content-primary);
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+    }
+  }
+
+  [data-testid='host-queue-steer']:hover:not(:disabled) {
+    color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+  }
+}

@@ -1,0 +1,105 @@
+@layer openbitfun.tokens.system, openbitfun.tokens.theme, openbitfun.reset, openbitfun.base, openbitfun.components, openbitfun.overrides;
+
+@layer openbitfun.reset {
+  [data-openbitfun-design-system-root],
+  [data-openbitfun-design-system-root] *,
+  [data-openbitfun-design-system-root] *::before,
+  [data-openbitfun-design-system-root] *::after {
+    box-sizing: border-box;
+  }
+
+  [data-openbitfun-design-system-root] button,
+  [data-openbitfun-design-system-root] input,
+  [data-openbitfun-design-system-root] textarea,
+  [data-openbitfun-design-system-root] select {
+    font: inherit;
+  }
+}
+
+@layer openbitfun.base {
+  [data-openbitfun-design-system-root] select option,
+  [data-openbitfun-design-system-root] select optgroup {
+    color: var(--openbitfun-color-content-primary);
+    background-color: var(--openbitfun-color-surface-panel);
+  }
+
+  [data-openbitfun-design-system-root] select option:disabled {
+    color: var(--openbitfun-color-content-disabled);
+  }
+
+  @media (forced-colors: active) {
+    [data-openbitfun-design-system-root] select option,
+    [data-openbitfun-design-system-root] select optgroup {
+      color: FieldText;
+      background-color: Field;
+    }
+  }
+}
+
+@layer openbitfun.components {
+  /*
+   * Public icon slots own the visual weight of default Lucide glyphs as well
+   * as their size and color. Match only Lucide's default stroke attribute so
+   * reviewed fill icons and intentionally custom line artwork remain intact.
+   */
+  [data-openbitfun-icon-slot="true"] > :where(svg.lucide[stroke-width="2"]) {
+    color: inherit;
+    stroke-width: var(--openbitfun-control-icon-stroke-width);
+  }
+}
+
+/* One 8px hit target, centered on the resting 1px rail. */
+[data-pane-divider] {
+  touch-action: none;
+  outline: none;
+}
+
+[data-pane-divider='x'] { cursor: col-resize; }
+[data-pane-divider='y'] { cursor: row-resize; }
+
+[data-pane-divider]::before,
+[data-pane-divider]::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+[data-pane-divider='x']::before,
+[data-pane-divider='x']::after { inset: 0 0; margin-inline: auto; }
+[data-pane-divider='y']::before,
+[data-pane-divider='y']::after { inset: 0 0; margin-block: auto; }
+[data-pane-divider='x']::before { width: 1px; }
+[data-pane-divider='y']::before { height: 1px; }
+[data-pane-divider='x']::after { width: 2px; }
+[data-pane-divider='y']::after { height: 2px; }
+[data-pane-divider]::before { background: var(--openbitfun-color-border-subtle); }
+[data-pane-divider]::after {
+  background: var(--openbitfun-color-accent-default);
+  opacity: 0;
+  transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+}
+
+@media (hover: hover) {
+  [data-pane-divider]:hover::after { opacity: 1; transition-delay: 80ms; }
+}
+[data-pane-divider]:focus-visible::after { opacity: 1; background: var(--openbitfun-color-focus-ring); }
+[data-pane-divider][data-resize-active]::after { opacity: 1; background: var(--openbitfun-color-accent-default); }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-pane-divider]::after { transition: none; }
+}
+
+/* Suppress even unlayered appearance transitions, including pseudo-elements. */
+[data-resizing='true'], [data-resizing='true'] *,
+[data-resizing='true']::before, [data-resizing='true']::after,
+[data-resizing='true'] *::before, [data-resizing='true'] *::after { transition: none !important; }
+
+body[data-pane-resizing='true'] :is(iframe, webview) { pointer-events: none !important; }
+/* Shield native webviews and keep the resize cursor over controls with their own cursor. */
+body[data-pane-resizing='true']::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: var(--openbitfun-layer-fullscreen);
+  cursor: inherit;
+}

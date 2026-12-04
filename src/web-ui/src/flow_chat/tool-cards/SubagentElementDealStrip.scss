@@ -1,0 +1,368 @@
+.flint-agent-deal-strip {
+  --flint-deal-duration: 360ms;
+  --flint-deal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--openbitfun-space-1);
+  margin-block: var(--openbitfun-space-1);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--openbitfun-color-content-secondary);
+  font-family: var(--openbitfun-type-flow-meta-font-family);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  font-weight: var(--openbitfun-type-flow-meta-font-weight);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+}
+
+.flint-agent-deal-strip__row {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  gap: var(--openbitfun-space-1);
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-md);
+  background: var(--openbitfun-color-surface-subtle);
+  transition:
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    border-color: var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-raised);
+  }
+}
+
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__row {
+  padding: 8px 10px 8px 10px;
+  border-radius: var(--openbitfun-radius-lg);
+  border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 24%, var(--openbitfun-color-border-subtle));
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, var(--openbitfun-color-status-info-content) 4%);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 38%, var(--openbitfun-color-border-default));
+    background: var(--openbitfun-color-surface-raised);
+  }
+}
+
+.flint-agent-deal-strip__summary {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  gap: var(--openbitfun-space-2);
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__summary {
+  gap: 10px;
+  padding: 2px 6px 2px 0;
+}
+
+.flint-agent-deal-strip__workstation {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.flint-agent-deal-strip__submeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.flint-agent-deal-strip__open {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.flint-agent-deal-strip__deal {
+  display: inline-block;
+  flex: 0 0 auto;
+  inline-size: 8px;
+  block-size: 1.5px;
+  border-radius: var(--openbitfun-radius-pill);
+  background: color-mix(in srgb, var(--openbitfun-color-content-secondary) 42%, transparent);
+  transform-origin: left center;
+}
+
+.flint-agent-deal-strip__tile {
+  flex: 0 0 auto;
+  transform-origin: center;
+}
+
+.flint-agent-deal-strip__identity {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  gap: 6px;
+}
+
+.flint-agent-deal-strip__role {
+  flex: 0 0 auto;
+  max-inline-size: 220px;
+  overflow: hidden;
+  color: var(--openbitfun-color-content-primary);
+  font-weight: var(--openbitfun-type-label-sm-font-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-agent-deal-strip__model {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 220px;
+  overflow: hidden;
+  padding: 1px 7px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-action-neutral-surface);
+  color: var(--openbitfun-color-content-secondary);
+  font-family: var(--openbitfun-type-code-sm-font-family);
+  font-size: var(--openbitfun-type-micro-font-size);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-agent-deal-strip__elapsed {
+  flex: 0 0 auto;
+  color: var(--openbitfun-color-content-muted);
+  font-family: var(--openbitfun-type-code-sm-font-family);
+  font-size: var(--openbitfun-type-micro-font-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.flint-agent-deal-strip__status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-flow-support-font-size);
+  white-space: nowrap;
+
+  &[data-state='running'],
+  &[data-state='waiting'] {
+    color: var(--openbitfun-color-status-info-content);
+  }
+
+  &[data-state='failed'] {
+    color: var(--openbitfun-color-status-warning-content);
+  }
+
+  &[data-state='cancelled'] {
+    opacity: 0.72;
+  }
+}
+
+.flint-agent-deal-strip__status-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--openbitfun-radius-pill);
+  background: currentColor;
+
+  &[data-state='running'],
+  &[data-state='waiting'] {
+    animation: flint-deal-pulse 1.6s ease-in-out infinite;
+  }
+
+  &[data-state='completed'] {
+    background: var(--openbitfun-color-status-success-content);
+  }
+}
+
+.flint-agent-deal-strip__chevron {
+  flex: 0 0 auto;
+  color: var(--openbitfun-color-content-muted);
+  opacity: 0.6;
+  transition:
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &[data-expanded='true'] {
+    opacity: 1;
+    transform: rotate(180deg);
+  }
+}
+
+.flint-agent-deal-strip__summary:hover .flint-agent-deal-strip__chevron,
+.flint-agent-deal-strip__summary:focus-visible .flint-agent-deal-strip__chevron {
+  opacity: 1;
+}
+
+.flint-agent-deal-strip__details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-inline-start: 16px;
+  padding: 4px 10px;
+  border-inline-start: 1.5px solid var(--flint-hairline);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-flow-support-font-size);
+}
+
+.flint-agent-deal-strip__detail {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.flint-agent-deal-strip__detail-label {
+  color: var(--openbitfun-color-content-muted);
+}
+
+.flint-agent-deal-strip__detail-value {
+  overflow: hidden;
+  color: var(--openbitfun-color-content-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-agent-deal-strip__description {
+  flex: 1 1 100%;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+/* L2 only: a single 360ms deal-in. Settled L1 and historical strips never animate. */
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__tile {
+  animation: flint-deal-card var(--flint-deal-duration) var(--flint-deal-ease) both;
+}
+
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__deal {
+  animation: flint-deal-rail var(--flint-deal-duration) var(--flint-deal-ease) both;
+}
+
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__identity,
+.flint-agent-deal-strip--dealing .flint-agent-deal-strip__status {
+  animation: flint-deal-copy var(--flint-deal-duration) var(--flint-deal-ease) both;
+}
+
+/* Calm L1 once settled: crisp and legible, lifting to full contrast on hover. */
+.flint-agent-deal-strip--settled {
+  opacity: 0.86;
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    opacity: 1;
+  }
+}
+
+@keyframes flint-deal-card {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0) rotate(-8deg) scale(0.82);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes flint-deal-rail {
+  from {
+    opacity: 0;
+    transform: scaleX(0.1);
+  }
+
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes flint-deal-copy {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes flint-deal-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-agent-deal-strip,
+  .flint-agent-deal-strip__row,
+  .flint-agent-deal-strip__summary,
+  .flint-agent-deal-strip__chevron,
+  .flint-agent-deal-strip__tile,
+  .flint-agent-deal-strip__deal,
+  .flint-agent-deal-strip__identity,
+  .flint-agent-deal-strip__status,
+  .flint-agent-deal-strip__status-dot {
+    animation: none !important;
+    transition: none !important;
+  }
+}

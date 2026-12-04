@@ -1,0 +1,139 @@
+// Shared presentation for runtime-owned settings pages and their embedded sections.
+.openbitfun-runtime-settings {
+  &__content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-6);
+  }
+
+  &__row-control {
+    width: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__decision-model-credential {
+    width: 100%;
+    max-width: 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__decision-model-credential-input {
+    flex: 1 1 0;
+    min-width: 0;
+
+    > [data-openbitfun-component='input'] {
+      width: 100%;
+    }
+  }
+
+  &__subagent-model-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &__subagent-model-settings {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    &__subagent-model-row:hover &__subagent-model-settings,
+    &__subagent-model-row:focus-within &__subagent-model-settings {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  &__status-row {
+    --row-grid-cols: minmax(0, 1fr) minmax(0, var(--openbitfun-overlay-menu-inline-size));
+  }
+
+  &__status-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+  }
+
+  /** Computer use permission row: keep label short, avoid squashing action buttons (nowrap). */
+  &__row-action-btn {
+    flex-shrink: 0;
+  }
+
+  &__platform-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-5);
+    border-top: 1px solid var(--openbitfun-component-config-page-divider);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    font-weight: var(--openbitfun-type-support-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    letter-spacing: var(--openbitfun-type-support-letter-spacing);
+  }
+
+  &__platform-note-icon {
+    flex-shrink: 0;
+    margin-block-start: 2px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__platform-note-copy {
+    min-inline-size: 0;
+    max-inline-size: 60ch;
+    margin: 0;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+
+    strong {
+      color: var(--openbitfun-color-content-primary);
+      font-weight: var(--openbitfun-type-label-selected-font-weight);
+    }
+  }
+
+  &__appearance-host {
+    display: contents;
+  }
+
+  &__warning {
+    max-width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--openbitfun-radius-sm);
+    border: 1px dashed var(--openbitfun-color-status-warning-border);
+    color: var(--openbitfun-color-status-warning-content);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    line-height: var(--openbitfun-type-body-lg-line-height);
+    background: transparent;
+  }
+}
+
+.openbitfun-runtime-settings .openbitfun-runtime-settings__decision-model-credential-row {
+  --row-grid-cols: minmax(0, 1fr) minmax(0, var(--openbitfun-overlay-menu-inline-size));
+}
+
+@container config-panel (max-width: 520px) {
+  .openbitfun-runtime-settings {
+    &__row-control {
+      align-items: flex-start;
+    }
+
+    &__status-actions {
+      width: 100%;
+      justify-content: space-between;
+    }
+
+    &__platform-note {
+      padding-inline: var(--openbitfun-space-4);
+    }
+  }
+}
+

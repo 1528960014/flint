@@ -1,0 +1,90 @@
+.openbitfun-antigravity-sign-in {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-3);
+  min-width: 0;
+
+  &__start,
+  &__footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__heading {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__title {
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-body-md-font-size);
+    font-weight: var(--openbitfun-type-body-md-font-weight);
+    line-height: var(--openbitfun-type-body-md-line-height);
+  }
+
+  &__description,
+  &__hint {
+    margin: 0;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  &__hint {
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__browser {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+  }
+
+  &__url {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-family: var(--openbitfun-type-code-sm-font-family);
+    font-size: var(--openbitfun-type-code-sm-font-size);
+    line-height: var(--openbitfun-type-code-sm-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__code-form {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+
+    > :first-child {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
+
+  &__alert {
+    width: 100%;
+  }
+
+  &--compact {
+    gap: var(--openbitfun-space-2);
+  }
+
+  @media (max-width: 640px) {
+    &__code-form {
+      align-items: stretch;
+      flex-direction: column;
+    }
+  }
+}

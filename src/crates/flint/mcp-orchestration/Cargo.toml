@@ -1,0 +1,39 @@
+[package]
+name = "flint-mcp-orchestration"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Flint loopback MCP orchestration server, primitives, and worker orchestration state"
+
+[lib]
+name = "flint_mcp_orchestration"
+crate-type = ["rlib"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+dunce = { workspace = true }
+flint-host-paths = { path = "../host-paths" }
+flint-memory2 = { path = "../memory2", optional = true }
+flint-super-agent = { path = "../super-agent", optional = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+openbitfun-services-core = { path = "../../services/services-core", features = ["product-identity"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+uuid = { workspace = true }
+
+[features]
+default = ["flint-memory2"]
+flint-memory2 = ["dep:flint-memory2", "dep:flint-super-agent"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,98 @@
+{
+  "skills": [
+    {
+      "name": "commit-push-pr",
+      "source": "flint",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "94821e15fcd53e5231bd3937c316213e031870fcfff775f49fd8c662756c64eb"
+        }
+      ]
+    },
+    {
+      "name": "plan-work",
+      "source": "flint",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "08f5467542232b2b1bc18081d32a594ada7c462fea9f27fb7b0b08883ec886ad"
+        }
+      ]
+    },
+    {
+      "name": "spark-dev",
+      "source": "flint",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "0d73436838d2634496749169f7e452a6a30ed12afeb2f07a33fe54e4756d03db"
+        }
+      ]
+    },
+    {
+      "name": "systematic-debugging",
+      "source": "https://github.com/obra/superpowers",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "a54575dee0b3765a0641a3bf6e11a94e5b330f8a7eed347d541e10c9f8d237d5",
+          "upstream_path": "skills/systematic-debugging/SKILL.md",
+          "upstream_sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202"
+        },
+        {
+          "local_path": "LICENSE",
+          "local_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400"
+        }
+      ],
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2025 Jesse Vincent",
+      "adaptation": "Adapt root-cause phases to Flint evidence and scoped verification; omit host-specific helpers and supporting files."
+    },
+    {
+      "name": "test-and-review",
+      "source": "flint",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "51ac59280a58834192f05b2e9e2a6ed3c0772c28976f16d7e93d8c827f7f1d50"
+        }
+      ]
+    },
+    {
+      "name": "verify-before-completion",
+      "source": "https://github.com/obra/superpowers",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "d77a7907e1fdd9c3aaa816d068ea747a2514b301f6a27d5417b8af1f2ec698be",
+          "upstream_path": "skills/verification-before-completion/SKILL.md",
+          "upstream_sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+        },
+        {
+          "local_path": "LICENSE",
+          "local_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400"
+        }
+      ],
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2025 Jesse Vincent",
+      "adaptation": "Adapt the evidence-first gate to owning-host checks and permission boundaries; preserve user-observed failures without redundant runs."
+    },
+    {
+      "name": "writing-skills",
+      "source": "flint",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "ac2eea2cb554f1b154b0a651b597369c2573cf5f3795dd4d80ef2004b1099505"
+        }
+      ]
+    }
+  ]
+}

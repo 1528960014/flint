@@ -1,0 +1,142 @@
+.assistant-avatar {
+  --assistant-avatar-size: 32px;
+  --avatar-bg: var(--openbitfun-color-surface-subtle);
+
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 var(--assistant-avatar-size);
+  width: var(--assistant-avatar-size);
+  height: var(--assistant-avatar-size);
+  place-items: center;
+  overflow: visible;
+  border: none;
+  border-radius: 28%;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  isolation: isolate;
+
+  &[data-size='sm'] {
+    --assistant-avatar-size: var(--openbitfun-control-height-sm);
+  }
+
+  &[data-size='md'] {
+    --assistant-avatar-size: var(--openbitfun-control-height-md);
+  }
+
+  &[data-size='lg'] {
+    --assistant-avatar-size: var(--openbitfun-control-height-lg);
+  }
+
+  &__art {
+    display: grid;
+    width: 100%;
+    height: 100%;
+    place-items: center;
+    overflow: visible;
+    border-radius: inherit;
+  }
+
+  &__character {
+    width: 100%;
+    height: 100%;
+  }
+
+  &__image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  &__image.is-custom {
+    object-fit: cover;
+    border-radius: inherit;
+  }
+
+  &__emoji {
+    display: block;
+    /* typography-audit: allow -- emoji is graphic content scaled from the avatar box */
+    font-size: calc(var(--assistant-avatar-size) * 0.54);
+    line-height: var(--openbitfun-type-modifier-leading-none-line-height);
+    transform: translateY(-1%);
+  }
+
+  /* Frameless sticker style for scene-graph characters: no box border or grey fill. */
+  &.is-character {
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  &.is-character &__art {
+    overflow: visible;
+    padding: 0;
+  }
+
+  &.is-character.is-active &__art {
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent));
+  }
+
+  /* Soft contact shadow beneath large hero/welcome characters. */
+  &__pedestal {
+    position: absolute;
+    left: 16%;
+    right: 16%;
+    bottom: -4%;
+    height: 16%;
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse at center,
+      color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent) 0%,
+      transparent 72%
+    );
+    pointer-events: none;
+    z-index: -1;
+  }
+
+  &.is-emoji {
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &.is-custom-photo {
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-subtle);
+    overflow: hidden;
+  }
+
+  &.is-custom-photo &__art {
+    overflow: hidden;
+  }
+
+  &.is-custom-photo.is-active,
+  &.is-emoji.is-active {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 72%, var(--openbitfun-color-field-border-hover));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 15%, transparent);
+  }
+
+  &__status-dot {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    z-index: 3;
+    width: max(6px, calc(var(--assistant-avatar-size) * 0.22));
+    height: max(6px, calc(var(--assistant-avatar-size) * 0.22));
+    border: 1.5px solid var(--openbitfun-color-surface-canvas);
+    border-radius: 50%;
+    background: var(--openbitfun-color-accent-default);
+  }
+
+  &.is-attention &__status-dot {
+    background: var(--openbitfun-color-status-warning-emphasis);
+  }
+
+  &.is-error &__status-dot {
+    background: var(--openbitfun-color-status-danger-emphasis);
+  }
+}

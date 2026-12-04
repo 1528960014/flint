@@ -1,0 +1,687 @@
+//! Native wire-protocol LLM provider abstraction, error classification, HTTP/SSE helpers,
+//! and unified dispatch across OpenAI Responses, Anthropic Messages, and OpenAI Chat Completions.
+
+pub mod anthropic;
+pub mod openai_chat;
+pub mod openai_responses;
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use chrono::DateTime;
+use regex::Regex;
+use reqwest::header::HeaderMap;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{FreehandConfig, ProviderKind, FREEHAND_VERSION};
+use crate::pricing::TurnUsage;
+
+/// Events emitted live while streaming a single model call.
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    TextDelta(String),
+    ReasoningPartAdded,
+    ReasoningDelta(String),
+    ReasoningPartDone,
+    OutputItemDone,
+    Completed,
+}
+
+pub type StreamCallback<'a> = &'a mut (dyn FnMut(StreamEvent) + Send);
+
+/// A single extracted tool invocation from a normalized provider response.
+#[derive(Debug, Clone)]
+pub struct ExtractedToolCall {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+    /// If present, the call was malformed or truncated (e.g. cut off at `max_tokens`) and must not execute.
+    pub invalid: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseStatus {
+    Completed,
+    Incomplete,
+}
+
+impl ResponseStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Incomplete => "incomplete",
+        }
+    }
+}
+
+/// Normalized response returned by every provider adapter while keeping `output` in native wire JSON.
+#[derive(Debug, Clone)]
+pub struct NormalizedResponse {
+    pub output: Value,
+    pub usage: TurnUsage,
+    pub model: Option<String>,
+    pub status: ResponseStatus,
+    pub stop_reason: Option<String>,
+    pub incomplete_details: Option<Value>,
+    pub refusal: Option<Value>,
+    pub input_transformations: Option<Value>,
+    pub latency_s: f64,
+}
+
+/// Structured result of recording an outgoing request in `CallTrace` before transmission.
+pub struct OutgoingRequestInfo {
+    pub body: Value,
+    pub items_key: &'static str,
+    pub cache_points: Vec<usize>,
+}
+
+pub type BeforeSendCallback<'a> = &'a mut (dyn FnMut(&OutgoingRequestInfo) + Send);
+
+/// Per-call runtime context handed from `FreehandAgent` into a provider adapter.
+pub struct SendContext<'a> {
+    pub cfg: &'a FreehandConfig,
+    pub prompt: &'a str,
+    pub items: &'a [Value],
+    pub tools: &'a [Value],
+    pub session_id: &'a str,
+    pub api_key: Option<&'a str>,
+    pub request_ends: &'a mut Vec<usize>,
+    pub no_stream_options: &'a mut bool,
+    pub cancel: CancellationToken,
+    pub before_send: BeforeSendCallback<'a>,
+    pub on_stream: StreamCallback<'a>,
+}
+
+/// Low-level failure from one provider HTTP/SSE attempt.
+#[derive(Debug, Clone)]
+pub enum ProviderError {
+    HttpStatus {
+        status: u16,
+        body: String,
+        retry_after_s: Option<f64>,
+    },
+    StreamFailure {
+        code: Option<String>,
+        body: String,
+        retry_after_s: Option<f64>,
+    },
+    StreamInterrupted(String),
+    Network {
+        message: String,
+        is_connection_failure: bool,
+        is_localhost_refused: bool,
+        is_ssl_cert: bool,
+    },
+    Cancelled,
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HttpStatus { status, body, .. } => {
+                write!(f, "HTTP {status}: {}", truncate_chars(body, 2000))
+            }
+            Self::StreamFailure { code, body, .. } => write!(
+                f,
+                "{}: {}",
+                code.as_deref().unwrap_or("stream_error"),
+                truncate_chars(body, 2000)
+            ),
+            Self::StreamInterrupted(msg) => write!(f, "{msg}"),
+            Self::Network { message, .. } => write!(f, "{message}"),
+            Self::Cancelled => write!(f, "cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+/// High-level failed model call after retry layers conclude.
+#[derive(Debug, Clone)]
+pub struct ModelError {
+    /// HTTP status code (`0` for transport/connection failure, `200` for in-stream failure).
+    pub status: u16,
+    pub body: String,
+    pub code: Option<String>,
+    pub retried_s: f64,
+}
+
+impl ModelError {
+    pub fn new(status: u16, body: impl Into<String>) -> Self {
+        let body = body.into();
+        let code = extract_error_code(&body);
+        Self {
+            status,
+            body,
+            code,
+            retried_s: 0.0,
+        }
+    }
+
+    pub fn with_code(status: u16, code: Option<String>, body: impl Into<String>) -> Self {
+        let body = body.into();
+        let code = code.or_else(|| extract_error_code(&body));
+        Self {
+            status,
+            body,
+            code,
+            retried_s: 0.0,
+        }
+    }
+
+    /// True if this error indicates the provider rejected a model-edited `transcript.json`.
+    pub fn rejects_transcript_edit(&self) -> bool {
+        if self.status == 400 {
+            return true;
+        }
+        if self.status == 422 {
+            let msg = error_detail(&self.body);
+            return content_schema_re().is_match(&msg) && schema_error_re().is_match(&msg);
+        }
+        if self.status != 200
+            || !matches!(
+                self.code.as_deref(),
+                Some("validation_error" | "invalid_request_error")
+            )
+        {
+            return false;
+        }
+        let msg = error_detail(&self.body);
+        msg.to_ascii_lowercase()
+            .contains("no tool call found for function call output")
+            || is_unpaired_tool_error(&msg)
+    }
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.status != 0 {
+            write!(f, "HTTP {}: {}", self.status, truncate_chars(&self.body, 2000))
+        } else {
+            write!(f, "{}", truncate_chars(&self.body, 2000))
+        }
+    }
+}
+
+pub const NON_RETRYABLE_CODES: &[&str] = &[
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_user_not_eligible",
+    "subscription_sharing_unsupported_capability",
+    "subscription_sharing_route_not_supported",
+    "subscription_sharing_invalid_user",
+    "chatpass_v2_scope_not_authorized",
+    "chatpass_v2_invalid_authorization_context",
+    "insufficient_quota",
+    "quota_exceeded",
+    "usage_limit_reached",
+    "billing_hard_limit_reached",
+    "invalid_api_key",
+    "authentication_error",
+    "permission_error",
+    "invalid_request_error",
+    "context_length_exceeded",
+    "model_not_found",
+    "content_policy_violation",
+];
+
+pub fn is_non_retryable_code(code: Option<&str>) -> bool {
+    code.is_some_and(|c| NON_RETRYABLE_CODES.contains(&c))
+}
+
+pub fn is_unpaired_tool_error(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|must be followed by tool messages responding to each|number of function response parts|not the same number of function calls and responses",
+        )
+        .expect("valid regex")
+    })
+    .is_match(text)
+}
+
+pub fn is_image_input_error(body: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)input_image image_url normalization error|\binvalid_image(?:_[a-z]+)?\b|\binvalid image\b|\bimage data\b.*\b(?:invalid|valid image|decode)\b",
+        )
+        .expect("valid regex")
+    })
+    .is_match(body)
+}
+
+fn content_schema_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:messages|input)(?:\[\d+\]|\.\d+)\.content\b").expect("valid regex")
+    })
+}
+
+fn schema_error_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:missing field|invalid type|unknown variant|unknown field)\b")
+            .expect("valid regex")
+    })
+}
+
+/// Extract machine-readable error code (`error.code` or `error.type` or top-level `code`) from body.
+pub fn extract_error_code(body: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(body.trim()).ok()?;
+    let obj = match &val {
+        Value::Array(arr) => arr.first()?.as_object()?,
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    if let Some(inner) = obj.get("error").and_then(Value::as_object) {
+        if let Some(c) = inner
+            .get("code")
+            .or_else(|| inner.get("type"))
+            .and_then(Value::as_str)
+        {
+            return Some(c.to_string());
+        }
+    }
+    obj.get("code")
+        .or_else(|| obj.get("type"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+/// Extract the clearest human-readable error message from a JSON, HTML, or plain-text API error body.
+pub fn error_detail(body: &str) -> String {
+    let text = body.trim();
+    if let Ok(mut data) = serde_json::from_str::<Value>(text) {
+        if let Value::Array(arr) = data {
+            if let Some(first) = arr.into_iter().next() {
+                data = first;
+            } else {
+                data = Value::Null;
+            }
+        }
+        if let Value::Object(map) = data {
+            let inner = map.get("error").unwrap_or(&Value::Null);
+            if let Some(s) = inner.as_str() {
+                return innermost_error(s);
+            }
+            if let Some(obj) = inner.as_object() {
+                for key in ["message", "detail", "error_description"] {
+                    if let Some(s) = obj.get(key).and_then(Value::as_str) {
+                        if !s.trim().is_empty() {
+                            return innermost_error(s);
+                        }
+                    }
+                }
+            }
+            for key in ["message", "detail", "error_description"] {
+                if let Some(s) = map.get(key).and_then(Value::as_str) {
+                    if !s.trim().is_empty() {
+                        return innermost_error(s);
+                    }
+                }
+            }
+        }
+    }
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    let title_re =
+        TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title>(.*?)</title>").expect("valid regex"));
+    if let Some(cap) = title_re.captures(text) {
+        if let Some(m) = cap.get(1) {
+            return truncate_chars(m.as_str().trim(), 200);
+        }
+    }
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid regex"));
+    let stripped = tag_re.replace_all(text, " ");
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "no details".to_string()
+    } else {
+        truncate_chars(&collapsed, 400)
+    }
+}
+
+fn innermost_error(message: &str) -> String {
+    if let Some(start) = message.find('{') {
+        let mut de = serde_json::Deserializer::from_str(&message[start..]).into_iter::<Value>();
+        if let Some(Ok(inner)) = de.next() {
+            if inner.is_object() || inner.is_array() {
+                let deeper = error_detail(&inner.to_string());
+                if deeper != "no details" && !deeper.starts_with('{') {
+                    return deeper;
+                }
+            }
+        }
+    }
+    let collapsed = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, 400)
+}
+
+pub fn parse_retry_after(headers: &HeaderMap) -> Option<f64> {
+    let raw = headers
+        .get("retry-after")
+        .or_else(|| headers.get("Retry-After"))
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+    if let Ok(secs) = raw.parse::<f64>() {
+        return secs.is_finite().then_some(secs.max(0.0));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
+        let diff = dt.timestamp() as f64 - crate::config::unix_now_secs();
+        return diff.is_finite().then_some(diff.max(0.0));
+    }
+    None
+}
+
+pub fn parse_retry_after_ms_from_body(body: &str) -> Option<f64> {
+    let val: Value = serde_json::from_str(body).ok()?;
+    let err = val.get("error").unwrap_or(&val);
+    let ms = err.get("retry_after_ms")?.as_f64()?;
+    (ms.is_finite() && ms >= 0.0).then_some(ms / 1000.0)
+}
+
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    out
+}
+
+pub fn is_loopback_url(url_str: &str) -> bool {
+    url::Url::parse(url_str)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "localhost" || h == "::1" || h == "0.0.0.0" || h.starts_with("127."))
+}
+
+/// Resolve an endpoint URL cleanly whether the user configured a base URL (`https://host/v1`)
+/// or a complete endpoint (`https://host/v1/responses`), with explicit `request_url` winning.
+pub fn resolve_endpoint_url(
+    explicit_request_url: Option<&str>,
+    api_base: &str,
+    suffix: &str,
+) -> String {
+    if let Some(req_url) = explicit_request_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return req_url.to_string();
+    }
+    let trimmed = api_base.trim().trim_end_matches('/');
+    if trimmed.ends_with(suffix) {
+        trimmed.to_string()
+    } else if suffix == "/v1/messages" && trimmed.ends_with("/v1") {
+        format!("{trimmed}/messages")
+    } else {
+        format!("{trimmed}{suffix}")
+    }
+}
+
+/// Optional explicit HTTP/SOCKS proxy settings forwarded from Flint Desktop.
+#[derive(Debug, Clone, Copy)]
+pub struct HttpProxy<'a> {
+    pub url: &'a str,
+    pub username: Option<&'a str>,
+    pub password: Option<&'a str>,
+}
+
+impl FreehandConfig {
+    pub fn http_proxy(&self) -> Option<HttpProxy<'_>> {
+        let url = self
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        Some(HttpProxy {
+            url,
+            username: self
+                .proxy_username
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            password: self.proxy_password.as_deref(),
+        })
+    }
+}
+
+/// Build a `reqwest::Client` using Flint's ring TLS provider, respecting loopback no-proxy,
+/// Flint's optional configured proxy, and optional self-signed TLS bypass.
+pub fn build_http_client(
+    skip_ssl_verify: bool,
+    idle_timeout_ms: u64,
+    target_url: &str,
+    proxy: Option<HttpProxy<'_>>,
+) -> Result<reqwest::Client, ProviderError> {
+    openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .user_agent(format!("flint-freehand/{FREEHAND_VERSION}"))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_millis(idle_timeout_ms.max(1000)));
+    if skip_ssl_verify {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    if is_loopback_url(target_url) {
+        builder = builder.no_proxy();
+    } else if let Some(p) = proxy {
+        let mut req_proxy = reqwest::Proxy::all(p.url).map_err(|err| ProviderError::Network {
+            message: format!("invalid proxy URL '{}': {err}", p.url),
+            is_connection_failure: false,
+            is_localhost_refused: false,
+            is_ssl_cert: false,
+        })?;
+        if let Some(user) = p.username {
+            req_proxy = req_proxy.basic_auth(user, p.password.unwrap_or(""));
+        }
+        builder = builder.proxy(req_proxy);
+    }
+    builder.build().map_err(|err| ProviderError::Network {
+        message: format!("failed to build HTTP client: {err}"),
+        is_connection_failure: false,
+        is_localhost_refused: false,
+        is_ssl_cert: false,
+    })
+}
+
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !parts.iter().any(|p| p.contains(&s)) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(": ")
+}
+
+pub fn classify_reqwest_error(err: &reqwest::Error, target_url: &str) -> ProviderError {
+    let msg = format_error_chain(err);
+    let lower = msg.to_ascii_lowercase();
+    let is_ssl_cert = lower.contains("certificate")
+        || lower.contains("unknown issuer")
+        || lower.contains("invalid peer certificate");
+    let is_refused = lower.contains("connection refused")
+        || lower.contains("actively refused")
+        || lower.contains("os error 111")
+        || lower.contains("os error 61")
+        || lower.contains("os error 10061");
+    let is_localhost_refused = is_refused && is_loopback_url(target_url);
+    let is_connection_failure = err.is_connect()
+        || is_refused
+        || lower.contains("dns error")
+        || lower.contains("failed to lookup")
+        || lower.contains("network is unreachable")
+        || lower.contains("no route to host");
+    let friendly = if err.is_timeout() || lower.contains("timed out") {
+        format!("connection/request timed out ({msg})")
+    } else if is_refused {
+        format!("the connection was refused ({msg})")
+    } else if lower.contains("dns") || lower.contains("lookup") {
+        format!("DNS lookup failed; check network or api_base ({msg})")
+    } else {
+        format!("could not reach the service: {msg}")
+    };
+    ProviderError::Network {
+        message: friendly,
+        is_connection_failure,
+        is_localhost_refused,
+        is_ssl_cert,
+    }
+}
+
+/// Apply user-configured `custom_headers` onto a reqwest `RequestBuilder`.
+pub fn apply_custom_headers(
+    mut req: reqwest::RequestBuilder,
+    cfg: &FreehandConfig,
+) -> reqwest::RequestBuilder {
+    for (k, v) in &cfg.custom_headers {
+        let key = k.trim();
+        if !key.is_empty() {
+            req = req.header(key, v.as_str());
+        }
+    }
+    req
+}
+
+/// Format UUID string from hex `session_id` (for `session_id` / `x-session-id` affinity headers).
+pub fn format_session_uuid(session_id: &str) -> String {
+    uuid::Uuid::parse_str(session_id)
+        .map(|u| u.hyphenated().to_string())
+        .unwrap_or_else(|_| session_id.to_string())
+}
+
+/// Check non-streamed HTTP 200 JSON responses for gateway-embedded errors or truncated bodies.
+pub fn check_json_reply<F>(data: Value, is_complete: F) -> Result<Value, ProviderError>
+where
+    F: FnOnce(&Value) -> bool,
+{
+    let Some(obj) = data.as_object() else {
+        return Err(ProviderError::StreamInterrupted(
+            "the API returned a non-object JSON payload".to_string(),
+        ));
+    };
+    if let Some(err) = obj.get("error").filter(|v| !v.is_null()) {
+        let err_obj = if err.is_object() {
+            err.clone()
+        } else {
+            json!({"message": err.to_string()})
+        };
+        let code = err_obj
+            .get("code")
+            .or_else(|| err_obj.get("type"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let body = json!({"error": err_obj}).to_string();
+        let retry_after_s = parse_retry_after_ms_from_body(&body);
+        return Err(ProviderError::StreamFailure {
+            code,
+            body,
+            retry_after_s,
+        });
+    }
+    if !is_complete(&data) {
+        return Err(ProviderError::StreamInterrupted(format!(
+            "the API returned an unfinished response: {}",
+            truncate_chars(&data.to_string(), 500)
+        )));
+    }
+    Ok(data)
+}
+
+/// Unified provider dispatcher wrapping the three native wire-protocol implementations.
+#[derive(Debug, Clone, Copy)]
+pub struct Provider {
+    pub kind: ProviderKind,
+}
+
+impl Provider {
+    pub fn new(kind: ProviderKind) -> Self {
+        Self { kind }
+    }
+
+    /// Build a native user message from Responses-style content parts (`input_text` / `input_image`).
+    pub fn user_message(self, parts: &[Value]) -> Value {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::user_message(parts),
+            ProviderKind::Anthropic => anthropic::user_message(parts),
+            ProviderKind::OpenAiChat => openai_chat::user_message(parts),
+        }
+    }
+
+    /// Append a harness note or status line into `items` in the provider's native shape.
+    pub fn append_note(self, items: &mut Vec<Value>, model: &str, text: &str) {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::append_note(items, text),
+            ProviderKind::Anthropic => anthropic::append_note(items, model, text),
+            ProviderKind::OpenAiChat => openai_chat::append_note(items, text),
+        }
+    }
+
+    /// Build a native tool result item for `call_id`.
+    pub fn tool_result(self, call_id: &str, output: &str) -> Value {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::tool_result(call_id, output),
+            ProviderKind::Anthropic => anthropic::tool_result(call_id, output),
+            ProviderKind::OpenAiChat => openai_chat::tool_result(call_id, output),
+        }
+    }
+
+    /// Extract `(items_to_append, tool_calls, assistant_reply_text)` from a normalized response.
+    pub fn digest(
+        self,
+        resp: &NormalizedResponse,
+        keep_reasoning: bool,
+    ) -> (Vec<Value>, Vec<ExtractedToolCall>, String) {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::digest(resp, keep_reasoning),
+            ProviderKind::Anthropic => anthropic::digest(resp, keep_reasoning),
+            ProviderKind::OpenAiChat => openai_chat::digest(resp, keep_reasoning),
+        }
+    }
+
+    /// Return call IDs that currently have no paired tool result in `items`.
+    pub fn open_calls(self, items: &[Value]) -> Vec<String> {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::open_calls(items),
+            ProviderKind::Anthropic => anthropic::open_calls(items),
+            ProviderKind::OpenAiChat => openai_chat::open_calls(items),
+        }
+    }
+
+    /// Repair unpaired tool calls in place by inserting synthetic error results.
+    pub fn pair_calls(self, items: &mut Vec<Value>, error_text: &str) -> usize {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::pair_calls(items, error_text),
+            ProviderKind::Anthropic => anthropic::pair_calls(items, error_text),
+            ProviderKind::OpenAiChat => openai_chat::pair_calls(items, error_text),
+        }
+    }
+
+    /// Replace all attached images with a text placeholder after an image validation error.
+    pub fn strip_images(self, items: &mut [Value]) -> usize {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::strip_images(items),
+            ProviderKind::Anthropic => anthropic::strip_images(items),
+            ProviderKind::OpenAiChat => openai_chat::strip_images(items),
+        }
+    }
+
+    /// Remove provider-specific reasoning items/blocks after a signature/verification rejection.
+    pub fn strip_reasoning(self, items: &mut Vec<Value>) -> usize {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::strip_reasoning(items),
+            ProviderKind::Anthropic => anthropic::strip_reasoning(items),
+            ProviderKind::OpenAiChat => openai_chat::strip_reasoning(items),
+        }
+    }
+
+    /// Send one HTTP/SSE request to the active provider.
+    pub async fn send(self, ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+        match self.kind {
+            ProviderKind::OpenAiResponses => openai_responses::send(ctx).await,
+            ProviderKind::Anthropic => anthropic::send(ctx).await,
+            ProviderKind::OpenAiChat => openai_chat::send(ctx).await,
+        }
+    }
+}

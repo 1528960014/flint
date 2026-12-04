@@ -1,0 +1,198 @@
+{
+  "title": "Automations",
+  "header": {
+    "subtitle": "Plan, manage, and run scheduled and event-driven automations",
+    "summary": "{{total}} total · {{dueSoon}} due within 24 hours"
+  },
+  "actions": {
+    "newTodo": "New automation",
+    "refresh": "Refresh",
+    "edit": "Edit automation",
+    "delete": "Delete automation",
+    "toggleEnabled": "Toggle enabled state"
+  },
+  "list": {
+    "title": "Upcoming runs",
+    "countTitle": "Upcoming runs ({{total}})",
+    "hint": "Runs due within a day, soonest first.",
+    "empty": "No upcoming runs yet."
+  },
+  "overview": {
+    "title": "Automation overview",
+    "unit": "items",
+    "total": "Upcoming runs",
+    "dueSoon": "Due within 24 hours"
+  },
+  "calendar": {
+    "title": "Calendar",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "today": "Today",
+    "dayDetailTitle": "Selected day",
+    "dayEmpty": "Nothing scheduled on this day.",
+    "clearDay": "Clear",
+    "dayCount": "Scheduled: {{total}}",
+    "moreCount": "+{{total}} more"
+  },
+  "badges": {
+    "nextRun": "Next run",
+    "overdue": "Overdue"
+  },
+  "relative": {
+    "now": "Any moment",
+    "overdue": "Overdue",
+    "inMinutes": "in {{value}} min",
+    "inHours": "in {{value}} hr",
+    "inOneDay": "in 1 day",
+    "inDays": "in {{value}} days"
+  },
+  "schedule": {
+    "once": "Once at {{at}}",
+    "cron": "Cron: {{expr}}",
+    "cronWithTz": "Cron: {{expr}} · {{tz}}",
+    "kinds": {
+      "at": "One-time",
+      "every": "Interval",
+      "cron": "Cron"
+    },
+    "everyUnit": {
+      "minute": "Every {{value}} minutes",
+      "hour": "Every {{value}} hours",
+      "day": "Every {{value}} days"
+    },
+    "intervalUnits": {
+      "minute": "Minutes",
+      "hour": "Hours",
+      "day": "Days"
+    }
+  },
+  "target": {
+    "existingSession": "Existing session",
+    "newSession": "New {{agentType}} session"
+  },
+  "inactive": {
+    "disabled": "Paused",
+    "invalid": "Invalid schedule",
+    "title": "No upcoming run ({{total}})"
+  },
+  "editor": {
+    "createTitle": "Create automation",
+    "editTitle": "Edit automation",
+    "createDescription": "Create an automation and Flint will run it at the scheduled time or when an event fires.",
+    "editDescription": "Update the automation details and how Flint should run it.",
+    "noWorkspace": "Open a workspace before creating an automation — a run needs somewhere to execute.",
+    "sections": {
+      "information": "Automation details",
+      "prompt": "Prompt"
+    },
+    "enabled": {
+      "title": "Enable automation",
+      "description": "When enabled, the automation runs on its schedule or when an event fires."
+    },
+    "smartExecution": {
+      "title": "Context-aware execution",
+      "description": "Flint runs the prompt at the scheduled time with the selected Agent and workspace context."
+    },
+    "advanced": {
+      "title": "Advanced settings (optional)",
+      "empty": "A one-time task does not need any additional settings."
+    },
+    "fields": {
+      "name": "Name",
+      "agentType": "Agent type",
+      "scheduleKind": "Schedule",
+      "at": "Run at",
+      "anchor": "Anchor time (optional)",
+      "cronExpr": "Cron expression",
+      "timezone": "Timezone (optional)",
+      "enabled": "Enabled",
+      "prompt": "Prompt",
+      "runsIn": "Runs in",
+      "every": "Interval"
+    },
+    "placeholders": {
+      "name": "For example: Daily standup summary",
+      "workspace": "Select a workspace",
+      "agentType": "For example: Standard or Cowork",
+      "anchor": "Leave blank to use the creation time",
+      "timezone": "For example: Asia/Shanghai",
+      "prompt": "What should the agent do when this automation fires?"
+    },
+    "hints": {
+      "cronExpr": "Fields are minute hour day month weekday. Weekday runs 1-7 with Sunday as 1, so 0 8 * * 2 is every Monday at 08:00.",
+      "boundSession": "This automation is bound to an existing session and keeps running there."
+    },
+    "actions": {
+      "create": "Create automation",
+      "save": "Save changes"
+    }
+  },
+  "eventAutomations": {
+    "title": "Event triggers",
+    "hint": "Run when a webhook, GitHub event, or wait deadline fires.",
+    "new": "New event trigger",
+    "loading": "Loading event triggers…",
+    "empty": "No event triggers yet.",
+    "disabled": "Disabled",
+    "test": "Test",
+    "testFor": "Test {{name}}",
+    "testHint": "Send a synthetic event to matching enabled triggers.",
+    "testUnavailable": "Wait triggers fire at their deadline; they have no synthetic event.",
+    "runs": "Runs",
+    "runsHint": "View recent runs.",
+    "runsFor": "Runs for {{name}}",
+    "editFor": "Edit {{name}}",
+    "deleteFor": "Delete {{name}}",
+    "toggle": "Toggle {{name}}",
+    "trigger": {
+      "webhook": "Webhook · {{path}}",
+      "github": "GitHub · {{repository}} · {{events}}",
+      "wait": "Wait until {{at}}"
+    },
+    "githubEvents": {
+      "pull_request": "pull requests",
+      "check_suite": "check suites"
+    },
+    "githubEventSeparator": ", ",
+    "runsDialog": {
+      "aria": "Runs for {{name}}",
+      "title": "Runs · {{name}}",
+      "loading": "Loading runs…",
+      "error": "Could not load runs: {{error}}",
+      "retry": "Retry",
+      "empty": "No runs yet.",
+      "status": {
+        "succeeded": "Succeeded",
+        "failed": "$t(shared:statuses.failed)"
+      },
+      "trigger": {
+        "webhook": "Webhook",
+        "github": "GitHub",
+        "wait": "Wait",
+        "schedule": "Schedule",
+        "unknown": "Unknown"
+      },
+      "durationMs": "{{value}} ms",
+      "durationSeconds": "{{value}} s"
+    },
+    "testRan": "Test event recorded {{count}} run(s).",
+    "testNoMatch": "The test event matched no enabled trigger.",
+    "testFailed": "Could not run the test event: {{error}}",
+    "testWaitUnavailable": "Wait triggers cannot be tested before their deadline.",
+    "loadFailed": "Could not load event triggers: {{error}}",
+    "toggleFailed": "Could not update the trigger: {{error}}",
+    "deleteFailed": "Could not delete the trigger: {{error}}",
+    "deleteTitle": "Delete event trigger \"{{name}}\"?"
+  },
+  "deleteDialog": {
+    "title": "Delete \"{{name}}\"?"
+  },
+  "messages": {
+    "loadFailed": "Failed to load automations: {{error}}",
+    "saveFailed": "Failed to save automation: {{error}}",
+    "deleteFailed": "Failed to delete automation: {{error}}",
+    "updateFailed": "Failed to update automation: {{error}}",
+    "workspaceRequired": "Select a workspace for this automation first.",
+    "conversionCleanupFailed": "Saved the new trigger, but could not remove the previous one: {{error}}"
+  }
+}

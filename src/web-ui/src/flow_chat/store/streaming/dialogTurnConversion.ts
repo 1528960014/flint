@@ -1,0 +1,332 @@
+import { isExternalSessionEcosystem } from '@/shared/types/external-session';
+import type { AnyFlowItem, DialogTurn, FlowToolItem, ModelRound } from '../../types/flow-chat';
+import {
+  normalizeRecoveredRoundStatus,
+  normalizeRecoveredTextStatus,
+  normalizeRecoveredThinkingStatus,
+  normalizeRecoveredToolStatus,
+  normalizeRecoveredTurnFinishReason,
+  normalizeRecoveredTurnStatus,
+} from '../../utils/dialogTurnStability';
+import { resolveThreadGoalUserMessageDisplay } from '../../utils/threadGoalDisplay';
+import { cleanRemoteUserInput } from '../../utils/userInputText';
+import {
+  mergeModelRoundAttemptDiagnostics,
+  normalizePersistedToolInterruptionReason,
+  synchronizeRoundAttempts,
+} from './roundAttempts';
+import {
+  normalizeLiveItemStatus,
+  normalizeLiveRoundStatus,
+  normalizeLiveTurnStatus,
+} from './streamReconciliation';
+
+/**
+ * Heal legacy ACP transcripts where a long-running tool (e.g. `schedule`
+ * or background command) started in round N and completed in round N+k,
+ * leaving a stale shadow entry with the same tool ID in round N.
+ */
+export function healDuplicateToolEntriesAcrossRounds(hydratedRounds: ModelRound[]): void {
+  const firstToolOwner = new Map<string, { roundIndex: number; itemIndex: number }>();
+  const touchedRounds = new Set<number>();
+
+  for (let roundIdx = 0; roundIdx < hydratedRounds.length; roundIdx += 1) {
+    const round = hydratedRounds[roundIdx];
+    const keptItems: AnyFlowItem[] = [];
+    let roundChanged = false;
+
+    for (const item of round.items) {
+      if (item.type !== 'tool') {
+        keptItems.push(item);
+        continue;
+      }
+      const toolId = item.id || item.toolCall?.id;
+      if (!toolId) {
+        keptItems.push(item);
+        continue;
+      }
+      const owner = firstToolOwner.get(toolId);
+      if (!owner) {
+        firstToolOwner.set(toolId, { roundIndex: roundIdx, itemIndex: keptItems.length });
+        keptItems.push(item);
+        continue;
+      }
+      // Merge later duplicate's terminal/richer state into the original item
+      const targetRound = hydratedRounds[owner.roundIndex];
+      const prevItem = targetRound.items[owner.itemIndex];
+      if (prevItem && prevItem.type === 'tool') {
+        const hasUsefulInput = (input: unknown): boolean =>
+          input !== null &&
+          input !== undefined &&
+          (typeof input !== 'object' || Object.keys(input as Record<string, unknown>).length > 0);
+        const prevHasResult = prevItem.toolResult !== undefined && prevItem.toolResult !== null;
+        const nextHasResult = item.toolResult !== undefined && item.toolResult !== null;
+        const adoptOutcome =
+          (nextHasResult && (!prevHasResult || item.toolResult?.success === true)) ||
+          (!prevHasResult && !nextHasResult && prevItem.status !== 'completed' && item.status === 'completed');
+        const mergedTool: FlowToolItem = {
+          ...prevItem,
+          toolCall: {
+            ...prevItem.toolCall,
+            input: hasUsefulInput(prevItem.toolCall?.input) ? prevItem.toolCall.input : item.toolCall?.input,
+          },
+          ...(adoptOutcome
+            ? {
+                toolResult: item.toolResult ?? prevItem.toolResult,
+                status: item.status,
+                endTime: item.endTime ?? prevItem.endTime,
+                durationMs: item.durationMs ?? prevItem.durationMs,
+                interruptionReason:
+                  item.status === 'completed'
+                    ? undefined
+                    : (item.interruptionReason ?? prevItem.interruptionReason),
+              }
+            : {}),
+        };
+        targetRound.items[owner.itemIndex] = mergedTool;
+        touchedRounds.add(owner.roundIndex);
+      }
+      roundChanged = true;
+    }
+
+    if (roundChanged) {
+      round.items = keptItems;
+      touchedRounds.add(roundIdx);
+    }
+  }
+
+  for (const roundIdx of touchedRounds) {
+    hydratedRounds[roundIdx] = synchronizeRoundAttempts(hydratedRounds[roundIdx]);
+  }
+}
+
+/**
+ * Convert persisted `DialogTurnData` records into FlowChat `DialogTurn` view models.
+ */
+export function convertPersistedTurnsToDialogTurns(
+  turns: any[],
+  options?: {
+    activeTurnId?: string;
+    onPersistedTurn?: (turn: DialogTurn) => void;
+  },
+): DialogTurn[] {
+  return turns.map((turn) => {
+    const isLiveTurn = options?.activeTurnId === turn.turnId;
+    const metadata = turn.userMessage.metadata;
+    const metaImages = metadata?.images;
+    const hasImages = Array.isArray(metaImages) && metaImages.length > 0;
+    const images = hasImages
+      ? metaImages.map((img: any) => ({
+          id: img.id || img.name || `img-${Date.now()}`,
+          name: img.name || 'image',
+          dataUrl: img.data_url,
+          imagePath: img.image_path,
+          mimeType: img.mime_type,
+        }))
+      : undefined;
+
+    const rawDisplay =
+      metadata?.localCommandKind === 'usage_report' ||
+      metadata?.threadGoalKickoff ||
+      metadata?.threadGoalObjectiveUpdated ||
+      metadata?.threadGoalContinuation
+        ? turn.userMessage.content
+        : metadata?.original_text || cleanRemoteUserInput(turn.userMessage.content);
+    const displayContent = resolveThreadGoalUserMessageDisplay(
+      rawDisplay,
+      metadata as Record<string, unknown> | undefined,
+    );
+    const normalizedTurnStatus = isLiveTurn
+      ? normalizeLiveTurnStatus(turn.status)
+      : normalizeRecoveredTurnStatus(turn.status, { error: undefined });
+    const persistedFinishReason =
+      typeof turn.finishReason === 'string'
+        ? turn.finishReason
+        : typeof turn.finish_reason === 'string'
+          ? turn.finish_reason
+          : undefined;
+    const rawTokenUsage = turn.tokenUsage ?? turn.token_usage;
+
+    const hydratedRounds: ModelRound[] = turn.modelRounds.map((round: any) => {
+      const normalizedRoundStatus = isLiveTurn
+        ? normalizeLiveRoundStatus(round.status, normalizedTurnStatus)
+        : normalizeRecoveredRoundStatus(round.status, normalizedTurnStatus);
+      const flatItems = [
+        ...round.textItems.map((text: any) => ({
+          id: text.id,
+          type: 'text' as const,
+          content: text.content,
+          isStreaming: isLiveTurn ? text.isStreaming === true : false,
+          isMarkdown: text.isMarkdown !== undefined ? text.isMarkdown : true,
+          timestamp: text.timestamp,
+          status: isLiveTurn
+            ? normalizeLiveItemStatus(
+                text.status,
+                text.isStreaming === true ? 'streaming' : 'completed',
+              )
+            : normalizeRecoveredTextStatus(text.status, normalizedTurnStatus),
+          orderIndex: text.orderIndex,
+          subagentSessionId: text.subagentSessionId,
+          attemptId: text.attemptId,
+          attemptIndex: text.attemptIndex,
+        })),
+        ...round.toolItems.map((tool: any) => ({
+          id: tool.id,
+          type: 'tool' as const,
+          toolName: tool.toolName,
+          importedSource: isExternalSessionEcosystem(metadata?.importedFrom)
+            ? metadata.importedFrom
+            : undefined,
+          toolCall: tool.toolCall,
+          interruptionReason: normalizePersistedToolInterruptionReason(
+            tool.interruptionReason,
+            tool.status,
+          ),
+          toolResult: tool.toolResult,
+          aiIntent: tool.aiIntent,
+          requiresConfirmation: tool.requiresConfirmation,
+          userConfirmed: tool.userConfirmed,
+          acpPermission: tool.acpPermission,
+          startTime: tool.startTime,
+          endTime: tool.endTime,
+          durationMs: tool.durationMs,
+          queueWaitMs: tool.queueWaitMs,
+          preflightMs: tool.preflightMs,
+          confirmationWaitMs: tool.confirmationWaitMs,
+          executionMs: tool.executionMs,
+          timestamp: tool.startTime,
+          status: isLiveTurn
+            ? tool.toolResult
+              ? tool.toolResult.success
+                ? 'completed'
+                : 'error'
+              : normalizeLiveItemStatus(tool.status, 'running')
+            : normalizeRecoveredToolStatus(
+                tool.status,
+                normalizedTurnStatus,
+                tool.toolResult,
+              ),
+          orderIndex: tool.orderIndex,
+          subagentSessionId: tool.subagentSessionId,
+          subagentDialogTurnId: tool.subagentDialogTurnId,
+          subagentModelId: tool.subagentModelId,
+          subagentModelDisplayName: tool.subagentModelDisplayName,
+          attemptId: tool.attemptId,
+          attemptIndex: tool.attemptIndex,
+        })),
+        ...(round.thinkingItems || []).map((thinking: any) => ({
+          id: thinking.id,
+          type: 'thinking' as const,
+          content: thinking.content,
+          isStreaming: isLiveTurn ? thinking.isStreaming === true : false,
+          isCollapsed: isLiveTurn
+            ? (thinking.isCollapsed ?? thinking.isStreaming !== true)
+            : (thinking.isCollapsed ?? true),
+          timestamp: thinking.timestamp,
+          status: isLiveTurn
+            ? normalizeLiveItemStatus(
+                thinking.status,
+                thinking.isStreaming === true ? 'streaming' : 'completed',
+              )
+            : normalizeRecoveredThinkingStatus(thinking.status, normalizedTurnStatus),
+          orderIndex: thinking.orderIndex,
+          subagentSessionId: thinking.subagentSessionId,
+          attemptId: thinking.attemptId,
+          attemptIndex: thinking.attemptIndex,
+        })),
+      ].sort((a: any, b: any) => {
+        const aIndex = a.orderIndex !== undefined ? a.orderIndex : a.timestamp || 0;
+        const bIndex = b.orderIndex !== undefined ? b.orderIndex : b.timestamp || 0;
+        return aIndex - bIndex;
+      });
+
+      return mergeModelRoundAttemptDiagnostics(
+        synchronizeRoundAttempts({
+          id: round.id,
+          index: round.roundIndex ?? 0,
+          roundGroupId: round.roundGroupId,
+          renderHints: round.renderHints,
+          items: flatItems,
+          isStreaming:
+            isLiveTurn &&
+            (normalizedRoundStatus === 'pending' ||
+              normalizedRoundStatus === 'streaming' ||
+              normalizedRoundStatus === 'pending_confirmation'),
+          isComplete:
+            normalizedRoundStatus !== 'pending' &&
+            normalizedRoundStatus !== 'streaming' &&
+            normalizedRoundStatus !== 'pending_confirmation',
+          status: normalizedRoundStatus,
+          startTime: round.startTime ?? round.timestamp,
+          endTime: round.endTime,
+          durationMs: round.durationMs,
+          providerId: round.providerId,
+          modelConfigId: round.modelConfigId,
+          effectiveModelName: round.effectiveModelName,
+          routing: round.routing,
+          firstChunkMs: round.firstChunkMs,
+          firstVisibleOutputMs: round.firstVisibleOutputMs,
+          streamDurationMs: round.streamDurationMs,
+          ttftMs: round.ttftMs,
+          attemptCount: round.attemptCount,
+          attemptDiagnostics: round.attemptDiagnostics,
+          failureCategory: round.failureCategory,
+          tokenDetails: round.tokenDetails,
+        }),
+        round.attemptDiagnostics,
+      );
+    });
+
+    healDuplicateToolEntriesAcrossRounds(hydratedRounds);
+
+    const converted = {
+      id: turn.turnId,
+      publishedFigures: turn.publishedFigures,
+      sessionId: turn.sessionId,
+      kind: turn.kind || 'user_dialog',
+      agentType: turn.agentType,
+      userMessage: {
+        id: turn.userMessage.id,
+        type: 'user' as const,
+        content: displayContent,
+        timestamp: turn.userMessage.timestamp,
+        hasImages,
+        metadata,
+        images,
+      },
+      modelRounds: hydratedRounds,
+      timestamp: turn.timestamp,
+      status: normalizedTurnStatus,
+      finishReason: isLiveTurn
+        ? persistedFinishReason
+        : normalizeRecoveredTurnFinishReason(turn.status, persistedFinishReason),
+      recovery: turn.recovery,
+      recoveryEpoch: turn.recoveryEpoch,
+      hasFinalResponse:
+        typeof turn.hasFinalResponse === 'boolean'
+          ? turn.hasFinalResponse
+          : typeof turn.has_final_response === 'boolean'
+            ? turn.has_final_response
+            : undefined,
+      error: typeof turn.error === 'string' ? turn.error : undefined,
+      errorDetail: turn.errorDetail ?? turn.error_detail,
+      startTime: turn.startTime,
+      endTime: turn.endTime,
+      tokenUsage: rawTokenUsage
+        ? {
+            inputTokens: rawTokenUsage.inputTokens ?? rawTokenUsage.input_tokens,
+            outputTokens: rawTokenUsage.outputTokens ?? rawTokenUsage.output_tokens,
+            cachedTokens: rawTokenUsage.cachedTokens ?? rawTokenUsage.cached_tokens,
+            totalTokens: rawTokenUsage.totalTokens ?? rawTokenUsage.total_tokens,
+            timestamp: rawTokenUsage.timestamp,
+          }
+        : undefined,
+      storageTurnIndex: turn.turnIndex,
+      backendTurnIndex: turn.turnIndex,
+    } as DialogTurn;
+    if (!isLiveTurn) {
+      options?.onPersistedTurn?.(converted);
+    }
+    return converted;
+  });
+}

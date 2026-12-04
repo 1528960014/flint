@@ -1,0 +1,264 @@
+.prism-workbench-outline {
+  position: absolute;
+  top: 72px;
+  right: 12px;
+  z-index: 25;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+
+  &__rail {
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 3px;
+    border-radius: 999px;
+    border: 1px solid var(--prism-border-elevated, var(--openbitfun-color-border-subtle));
+    background: var(--prism-glass-popover, var(--openbitfun-color-surface-raised));
+    box-shadow: var(--flint-shadow-card, none);
+    opacity: 0.72;
+    transition: opacity 150ms ease, transform 150ms ease;
+
+    &:hover {
+      opacity: 1;
+    }
+  }
+
+  &__rail-btn,
+  &__rail-trigger {
+    appearance: none;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 24px;
+    min-height: 22px;
+    padding: 2px 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 9.5px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover,
+    &.is-open {
+      color: var(--openbitfun-color-accent-default);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+    }
+  }
+
+  &__popover {
+    pointer-events: auto;
+    width: 256px;
+    max-height: 360px;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--prism-border-elevated, var(--openbitfun-color-border-default));
+    background: var(--prism-glass-popover, var(--openbitfun-color-surface-raised));
+    box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  &__title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__fold-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-panel);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 10.5px;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--openbitfun-color-accent-default);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 70%, transparent);
+    color: var(--openbitfun-color-content-muted);
+
+    input {
+      width: 100%;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--openbitfun-color-content-primary);
+      font-size: 11.5px;
+
+      &::placeholder {
+        color: var(--openbitfun-color-content-muted);
+      }
+    }
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  &__empty {
+    padding: 12px 6px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__item {
+    appearance: none;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-active {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+      color: var(--openbitfun-color-content-primary);
+      font-weight: 500;
+    }
+  }
+
+  &__idx {
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--openbitfun-color-accent-default);
+    flex-shrink: 0;
+  }
+
+  &__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__footer {
+    font-size: 10px;
+    color: var(--openbitfun-color-content-muted);
+    padding-top: 4px;
+    border-top: 1px solid var(--openbitfun-color-border-subtle);
+  }
+}
+
+/* Ch15 Long Code Block Sticky Header & Fold */
+:root[data-openbitfun-appearance^='flint-prism-'] pre.prism-ch15-long-pre {
+  position: relative;
+
+  &.is-prism-folded {
+    max-height: 156px;
+    overflow: hidden;
+    mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+  }
+}
+
+.prism-ch15-code-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border-etched, rgba(255, 255, 255, 0.08));
+  background: var(--prism-glass-popover, var(--openbitfun-color-surface-raised));
+  font-family: var(--openbitfun-font-sans, sans-serif);
+
+  &__meta {
+    font-size: 10.5px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__btn {
+    appearance: none;
+    padding: 2px 8px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+    color: var(--openbitfun-color-content-primary);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+    }
+  }
+}
+
+/* Sonar highlight ring when jumping via outline or Alt+Up/Down */
+:root[data-openbitfun-appearance^='flint-prism-'] [data-prism-sonar='active'] {
+  animation: prism-ch15-sonar 760ms cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: 10px;
+}
+
+@keyframes prism-ch15-sonar {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 65%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .prism-workbench-outline__rail,
+  .prism-workbench-outline__popover,
+  .prism-ch15-code-bar {
+    -webkit-backdrop-filter: blur(18px) saturate(155%);
+    backdrop-filter: blur(18px) saturate(155%);
+  }
+}

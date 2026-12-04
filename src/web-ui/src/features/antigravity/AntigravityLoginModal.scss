@@ -1,0 +1,66 @@
+.openbitfun-antigravity-login-modal {
+  &__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+  }
+
+  &__status-box {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+  }
+
+  &__form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+  }
+
+  &__step-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+
+  &__step-title {
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-label-sm-line-height);
+  }
+
+  &__step-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__step-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__hint {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  &__alert {
+    margin-top: var(--openbitfun-space-1);
+  }
+}

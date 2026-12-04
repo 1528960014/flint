@@ -1,0 +1,198 @@
+{
+  "title": "自動化",
+  "header": {
+    "subtitle": "規劃、管理與執行排程及事件自動化",
+    "summary": "共 {{total}} 項 · {{dueSoon}} 項將在 24 小時內執行"
+  },
+  "actions": {
+    "newTodo": "新增自動化",
+    "refresh": "重新整理",
+    "edit": "編輯自動化",
+    "delete": "刪除自動化",
+    "toggleEnabled": "切換啟用狀態"
+  },
+  "list": {
+    "title": "待執行自動化",
+    "countTitle": "待執行自動化（{{total}}）",
+    "hint": "一天內即將執行的任務，依時間先後排列",
+    "empty": "目前還沒有待執行自動化"
+  },
+  "overview": {
+    "title": "計畫概覽",
+    "unit": "項",
+    "total": "待執行自動化",
+    "dueSoon": "未來 24 小時待執行"
+  },
+  "calendar": {
+    "title": "日曆",
+    "previousMonth": "上個月",
+    "nextMonth": "下個月",
+    "today": "今天",
+    "dayDetailTitle": "選取日期",
+    "dayEmpty": "這一天沒有安排任務",
+    "clearDay": "清除選取",
+    "dayCount": "已安排 {{total}} 項",
+    "moreCount": "還有 {{total}} 項"
+  },
+  "badges": {
+    "nextRun": "下次執行",
+    "overdue": "已逾期"
+  },
+  "relative": {
+    "now": "即將執行",
+    "overdue": "已逾期",
+    "inMinutes": "{{value}} 分鐘後",
+    "inHours": "{{value}} 小時後",
+    "inOneDay": "1 天後",
+    "inDays": "{{value}} 天後"
+  },
+  "schedule": {
+    "once": "單次：{{at}}",
+    "cron": "Cron：{{expr}}",
+    "cronWithTz": "Cron：{{expr}} · {{tz}}",
+    "kinds": {
+      "at": "單次",
+      "every": "間隔",
+      "cron": "Cron"
+    },
+    "everyUnit": {
+      "minute": "每 {{value}} 分鐘",
+      "hour": "每 {{value}} 小時",
+      "day": "每 {{value}} 天"
+    },
+    "intervalUnits": {
+      "minute": "分鐘",
+      "hour": "小時",
+      "day": "天"
+    }
+  },
+  "target": {
+    "existingSession": "既有工作階段",
+    "newSession": "新增 {{agentType}} 工作階段"
+  },
+  "inactive": {
+    "disabled": "已暫停",
+    "invalid": "排程無效",
+    "title": "沒有後續執行（{{total}}）"
+  },
+  "editor": {
+    "createTitle": "建立自動化",
+    "editTitle": "編輯自動化",
+    "createDescription": "建立一項自動化，Flint 將在排程時間或事件觸發時自動執行。",
+    "editDescription": "調整自動化資訊與 Flint 的執行方式。",
+    "noWorkspace": "請先開啟一個工作區：自動化需要有執行的位置。",
+    "sections": {
+      "information": "自動化資訊",
+      "prompt": "提示詞"
+    },
+    "enabled": {
+      "title": "啟用自動化",
+      "description": "開啟後，自動化將在排程時間或事件觸發時執行。"
+    },
+    "smartExecution": {
+      "title": "智慧執行",
+      "description": "Flint 會在排定時間使用所選智能體與工作區內容執行任務。"
+    },
+    "advanced": {
+      "title": "進階設定（選填）",
+      "empty": "單次任務目前不需要額外設定"
+    },
+    "fields": {
+      "name": "名稱",
+      "agentType": "智能體類型",
+      "scheduleKind": "排程類型",
+      "at": "執行時間",
+      "anchor": "起算時間（選填）",
+      "cronExpr": "Cron 運算式",
+      "timezone": "時區（選填）",
+      "enabled": "啟用",
+      "prompt": "提示詞",
+      "runsIn": "執行位置",
+      "every": "間隔"
+    },
+    "placeholders": {
+      "name": "例如：每日站立會議摘要",
+      "workspace": "選擇工作區",
+      "agentType": "例如：Standard 或 Cowork",
+      "anchor": "留空則以建立時間為準",
+      "timezone": "例如：Asia/Taipei",
+      "prompt": "到點時希望智能體做什麼？"
+    },
+    "hints": {
+      "cronExpr": "欄位依序為：分 時 日 月 週。星期取值 1-7，其中 1 代表週日，因此 0 8 * * 2 表示每週一 08:00。",
+      "boundSession": "此自動化綁定了既有工作階段，儲存後仍在該工作階段中執行。"
+    },
+    "actions": {
+      "create": "建立自動化",
+      "save": "儲存變更"
+    }
+  },
+  "eventAutomations": {
+    "title": "事件觸發",
+    "hint": "收到 Webhook、GitHub 事件或到達等待時間時執行。",
+    "new": "新增事件觸發",
+    "loading": "正在載入事件觸發…",
+    "empty": "還沒有事件觸發。",
+    "disabled": "已停用",
+    "test": "測試",
+    "testFor": "測試 {{name}}",
+    "testHint": "對符合的已啟用觸發傳送模擬事件。",
+    "testUnavailable": "等待觸發在到期時執行，沒有可模擬的事件。",
+    "runs": "執行紀錄",
+    "runsHint": "查看最近的執行紀錄。",
+    "runsFor": "查看 {{name}} 的執行紀錄",
+    "editFor": "編輯 {{name}}",
+    "deleteFor": "刪除 {{name}}",
+    "toggle": "啟用或停用 {{name}}",
+    "trigger": {
+      "webhook": "Webhook · {{path}}",
+      "github": "GitHub · {{repository}} · {{events}}",
+      "wait": "等待至 {{at}}"
+    },
+    "githubEvents": {
+      "pull_request": "拉取請求",
+      "check_suite": "CI 檢查"
+    },
+    "githubEventSeparator": "、",
+    "runsDialog": {
+      "aria": "{{name}} 的執行紀錄",
+      "title": "執行紀錄 · {{name}}",
+      "loading": "正在載入執行紀錄…",
+      "error": "載入執行紀錄失敗：{{error}}",
+      "retry": "重試",
+      "empty": "還沒有執行紀錄。",
+      "status": {
+        "succeeded": "成功",
+        "failed": "$t(shared:statuses.failed)"
+      },
+      "trigger": {
+        "webhook": "Webhook",
+        "github": "GitHub",
+        "wait": "等待",
+        "schedule": "排程",
+        "unknown": "未知"
+      },
+      "durationMs": "{{value}} 毫秒",
+      "durationSeconds": "{{value}} 秒"
+    },
+    "testRan": "測試產生了 {{count}} 次執行。",
+    "testNoMatch": "此測試事件沒有符合的已啟用觸發。",
+    "testFailed": "測試事件失敗：{{error}}",
+    "testWaitUnavailable": "等待觸發在到期前無法測試。",
+    "loadFailed": "載入事件觸發失敗：{{error}}",
+    "toggleFailed": "更新觸發失敗：{{error}}",
+    "deleteFailed": "刪除觸發失敗：{{error}}",
+    "deleteTitle": "確定刪除事件觸發「{{name}}」？"
+  },
+  "deleteDialog": {
+    "title": "確定刪除「{{name}}」？"
+  },
+  "messages": {
+    "loadFailed": "載入自動化失敗：{{error}}",
+    "saveFailed": "儲存自動化失敗：{{error}}",
+    "deleteFailed": "刪除自動化失敗：{{error}}",
+    "updateFailed": "更新自動化失敗：{{error}}",
+    "workspaceRequired": "請先為此自動化選擇一個工作區。",
+    "conversionCleanupFailed": "已儲存新的觸發，但無法移除舊的觸發：{{error}}"
+  }
+}

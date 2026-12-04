@@ -1,0 +1,9 @@
+{
+  "allow": [
+    {
+      "id": "too-broad",
+      "host": "*.openbitfun.com",
+      "reason": "Fixture only: a wildcard host must be rejected instead of allowing every subdomain."
+    }
+  ]
+}

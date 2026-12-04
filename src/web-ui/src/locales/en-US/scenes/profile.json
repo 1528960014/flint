@@ -1,0 +1,669 @@
+{
+  "defaultDesc": "A focused AI partner for programming, skilled in code analysis and project management",
+  "modelSlots": {
+    "primary": {
+      "label": "Primary",
+      "desc": "General conversation & reasoning"
+    },
+    "fast": {
+      "label": "Fast",
+      "desc": "Lightweight fast responses"
+    },
+    "compression": {
+      "label": "Compress",
+      "desc": "Context length compression"
+    },
+    "image": {
+      "label": "Image",
+      "desc": "Image generation & understanding"
+    },
+    "voice": {
+      "label": "Voice",
+      "desc": "Voice synthesis & recognition"
+    },
+    "retrieval": {
+      "label": "Retrieval",
+      "desc": "Vector retrieval & embedding"
+    }
+  },
+  "slotDefault": {
+    "primary": "Primary Model",
+    "fast": "Fast Model",
+    "unconfigured": "Not configured"
+  },
+  "modelGroups": {
+    "presets": "System Presets",
+    "models": "Available Models"
+  },
+  "hero": {
+    "editNameTitle": "Click to edit name",
+    "editDescTitle": "Click to edit description",
+    "descPlaceholder": "Add description...",
+    "radarTitle": "Click to expand · Click dimension labels to navigate"
+  },
+  "identity": {
+    "emoji": "Emoji Marker",
+    "emojiPlaceholder": "Set emoji marker",
+    "avatarChange": "Change assistant avatar",
+    "avatarPickerTitle": "Choose an avatar",
+    "avatarPickerHint": "Pick a marker or enter your own symbol",
+    "avatarPickerClose": "Close avatar picker",
+    "avatarPresets": "Avatar choices",
+    "avatarOfficialPresets": "IP avatars",
+    "avatarEmojiPresets": "Emoji",
+    "avatarUseOfficialPreset": "Use {{name}} avatar",
+    "avatarFamilies": {
+      "joystick": "black joystick companion"
+    },
+    "avatarUsePreset": "Use {{emoji}} as avatar",
+    "avatarCustom": "Custom avatar symbol",
+    "avatarCustomPlaceholder": "Enter one symbol",
+    "avatarApply": "Apply",
+    "avatarAutosave": "Changes save automatically",
+    "avatarSaving": "Saving...",
+    "avatarSaved": "Saved",
+    "avatarSaveFailed": "Could not save",
+    "creature": "Role Type",
+    "creaturePlaceholderShort": "Set role type",
+    "vibe": "Style Vibe",
+    "vibePlaceholderShort": "Set style vibe",
+    "resetTooltip": "Reset assistant persona",
+    "resetConfirmTitle": "Reset assistant persona",
+    "resetConfirmMessage": "This will restore BOOTSTRAP.md, SOUL.md, USER.md, and IDENTITY.md to their default templates and overwrite the current contents. Continue?",
+    "resetConfirmAction": "Reset",
+    "resetCancel": "Cancel",
+    "resetSuccess": "Assistant persona reset",
+    "resetFailed": "Failed to reset assistant persona"
+  },
+  "home": {
+    "descHint": "Click to edit the IDENTITY.md body."
+  },
+  "sections": {
+    "brain": "Brain",
+    "capabilities": "Capabilities",
+    "interaction": "Interaction"
+  },
+  "cards": {
+    "model": "Models",
+    "rules": "Behavior Rules",
+    "memory": "Memory",
+    "toolsMcp": "Tools & MCP",
+    "skills": "Skills",
+    "preferences": "Preferences"
+  },
+  "actions": {
+    "globalManage": "Global Manage",
+    "manage": "Manage",
+    "selectAll": "Select all",
+    "clearAll": "Clear all",
+    "reset": "Reset",
+    "collapse": "Collapse"
+  },
+  "kpi": {
+    "rules": "User {{user}} · Project {{project}} · {{enabled}} active",
+    "memory": "{{count}} active",
+    "skills": "{{count}} active",
+    "toolStats": "{{enabled}}/{{total}} built-in",
+    "toolStatsMcp": "{{enabled}}/{{total}} built-in · MCP {{mcpHealthy}}/{{mcpTotal}}"
+  },
+  "empty": {
+    "rules": "No rules configured",
+    "memory": "No memories",
+    "tools": "No tools available",
+    "toolsUnsupported": "The connected peer host does not expose a tool catalog.",
+    "toolsFailed": "Could not load the tool catalog. Try refreshing.",
+    "skills": "No skills"
+  },
+  "notifications": {
+    "modelUpdated": "Model updated",
+    "updateFailed": "Update failed",
+    "toggleFailed": "Toggle failed",
+    "resetSuccess": "Reset complete",
+    "resetFailed": "Reset failed",
+    "resetConfirm": "Reset tool configuration?"
+  },
+  "radar": {
+    "title": "Persona Radar",
+    "subtitle": "Click dimension labels to navigate to the corresponding settings",
+    "dims": {
+      "creativity": "Creativity",
+      "rigor": "Rigor",
+      "autonomy": "Autonomy",
+      "memory": "Memory",
+      "expression": "Expression",
+      "adaptability": "Adaptability"
+    }
+  },
+  "prefs": {
+    "visualMode": "Visual Mode",
+    "visualModeDesc": "Show visual feedback during execution",
+    "sessionTitle": "Auto-name Sessions",
+    "sessionTitleDesc": "Auto-generate titles for new sessions"
+  },
+  "nursery": {
+    "backToGallery": "$t(shared:agents.Claw) home",
+    "gallery": {
+      "title": "$t(shared:agents.Claw)",
+      "subtitle": "Your personal AI companion, using your preferences and context to support your work and everyday tasks over time.",
+      "newAssistant": "Create assistant",
+      "createConfirmMessage": "Create a new assistant? After creation, you can configure its identity, tools, and personality.",
+      "creating": "Creating...",
+      "createFailed": "Assistant could not be created.",
+      "loadFailed": "Assistants could not be loaded.",
+      "emptyTitle": "No assistants yet",
+      "emptySubtitle": "Create an assistant to give it a role, tools, and personality.",
+      "assistantsTitle": "Your assistants"
+    },
+    "tabs": {
+      "identity": "Identity",
+      "personality": "Personality",
+      "ability": "Ability",
+      "memory": "Memory"
+    },
+    "card": {
+      "unnamed": "Unnamed Assistant",
+      "noVibe": "An assistant waiting to be defined",
+      "configure": "Configure assistant",
+      "open": "Open assistant",
+      "openFailed": "Failed to open assistant",
+      "close": "Close assistant",
+      "closeFailed": "Failed to close assistant",
+      "tokenTitle": "Context usage estimate",
+      "primaryBadge": "Primary",
+      "setPrimary": "Set as primary",
+      "setPrimarySuccess": "Primary assistant updated.",
+      "setPrimaryFailed": "Could not set primary assistant.",
+      "delete": "Delete assistant",
+      "deleteFailed": "Assistant could not be deleted.",
+      "deleteConfirmTitle": "Delete assistant",
+      "deleteConfirmMessage": "Delete assistant \"{{name}}\"? This cannot be undone.",
+      "deleteConfirm": "Delete",
+      "deleteCancel": "Cancel",
+      "leadingBadge": "Leading · {{count}} workers"
+    },
+    "assistant": {
+      "inheritGroup": "Inherit from Template",
+      "inheritPrimary": "Inherit from template (primary)",
+      "inheritFast": "Inherit from template (fast)",
+      "personaDocsTitle": "Key documents",
+      "newSessionTitle": "Start a conversation",
+      "sessionsSectionTitle": "Sessions",
+      "scheduledSessionsTitle": "Scheduled sessions",
+      "scheduledSessionsNoWorkspace": "Select an assistant workspace to manage scheduled sessions.",
+      "personaDocs": {
+        "IDENTITY": "Identity",
+        "SOUL": "Core persona",
+        "USER": "User profile"
+      },
+      "personaDocSaveFailed": "Failed to save document",
+      "personaDocLoadFailed": "Failed to load document",
+      "closeDetail": "Close detail"
+    }
+  },
+  "settings": {
+    "backToList": "Back",
+    "avatarDialogTitle": "Customize assistant picture",
+    "avatarDialogDescription": "Choose a mascot, palette, and outfit, or upload a custom image.",
+    "groups": {
+      "agent": "Agent",
+      "scheduleAndMemory": "Schedule & Memory Maintenance",
+      "soulAndMemory": "Soul & Memory",
+      "toolsAndSkills": "Tools & Skills",
+      "sessions": "Recent Sessions",
+      "manage": "Manage"
+    },
+    "rows": {
+      "engine": {
+        "label": "Agent engine",
+        "description": "Runtime backend used for new conversations with this assistant"
+      },
+      "model": {
+        "label": "Default model",
+        "description": "Primary chat and reasoning model for this assistant",
+        "followGlobal": "Follow global default",
+        "loading": "Loading models..."
+      },
+      "reasoning": {
+        "label": "Reasoning effort",
+        "description": "Balance between deeper reasoning and response speed",
+        "default": "Default",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High"
+      },
+      "permission": {
+        "label": "Permission mode",
+        "description": "Default approval policy for tools and file edits",
+        "inherit": "Same as chat",
+        "ask": "Ask every time",
+        "auto_approve": "Auto-approve",
+        "full_access": "Full access",
+        "readonly": "Read-only"
+      },
+      "workspace": {
+        "label": "Working directory",
+        "localHost": "This computer",
+        "openFolder": "Open folder",
+        "openFolderFailed": "Could not open working directory"
+      },
+      "enabled": {
+        "label": "Enabled",
+        "description": "Allow this assistant to handle chats, schedules, and background runs"
+      },
+      "memoryMaintenance": {
+        "label": "Memory maintenance",
+        "description": "Automatically distill and consolidate long-term memories from sessions"
+      },
+      "automations": {
+        "label": "Automations",
+        "description": "Scheduled recurring tasks owned by this assistant"
+      },
+      "soul": {
+        "label": "Soul",
+        "description": "Edit SOUL.md persona and system instructions",
+        "action": "Edit SOUL.md",
+        "quickFiles": "All persona files"
+      },
+      "memory": {
+        "label": "Memory",
+        "description": "Browse assistant-scoped MEMORY.md entries in Memory Workbench",
+        "count": "{{count}} memories",
+        "openWorkbench": "Open Memory Workbench"
+      },
+      "tools": {
+        "label": "Tools & Subagents",
+        "description": "Inspect available tools and subagent configurations"
+      },
+      "mcp": {
+        "label": "MCP servers",
+        "description": "Manage Model Context Protocol server connections",
+        "count": "{{enabled}}/{{total}} active",
+        "empty": "None configured"
+      },
+      "skills": {
+        "label": "Skills",
+        "description": "Manage reusable workflow skills available to this assistant"
+      }
+    },
+    "harnesses": {
+      "builtin": "Flint Built-in",
+      "freehand": "Flint Freehand",
+      "antigravity": "Antigravity",
+      "claude-code": "Claude Code",
+      "codex": "Codex",
+      "omp": "Oh My Pi",
+      "opencode": "OpenCode",
+      "cursor": "Cursor",
+      "dsh": "DeepSeek Harness",
+      "installed": "Installed",
+      "uninstalled": "Not detected"
+    },
+    "actions": {
+      "hide": "Hide assistant",
+      "hideHint": "Remove from the sidebar while keeping all sessions and memory files",
+      "hiddenSuccess": "Assistant hidden",
+      "hideFailed": "Could not hide assistant",
+      "delete": "Delete personal assistant",
+      "reset": "Reset primary assistant",
+      "resetConfirmTitle": "Reset primary assistant",
+      "resetConfirmMessage": "Restore \"{{name}}\" back to its default template while keeping the workspace?",
+      "resetConfirm": "Reset",
+      "resetSuccess": "Primary assistant reset",
+      "resetFailed": "Could not reset primary assistant",
+      "engineSaved": "Agent engine updated",
+      "modelSaved": "Default model updated",
+      "saveFailed": "Could not save setting"
+    },
+    "superAgent": {
+      "l1TierBadge": "L1 Persistent Assistant",
+      "standbyBadge": "1v1 Standby",
+      "crossHarnessMcpNote": "{{engine}} automatically receives Flint local MCP tools, enabling cross-harness delegation to Codex, Claude Code, Antigravity, or Oh My Pi via ACP.",
+      "groupTitle": "Super-Agent Capability Profile & Dispatch Preferences",
+      "profileTitle": "Chief Capability Profile Card (Living Table #2)",
+      "profileDescription": "Aggregated read-only by the L2 Chief for cross-domain routing and editable at any time",
+      "specialtiesLabel": "Specialties (comma-separated)",
+      "specialtiesPlaceholder": "e.g. Rust backend, React UI, Integration QA",
+      "preferredEnginesLabel": "Preferred L0 Stateless Worker Engines",
+      "notesLabel": "Routing notes for L2 Chief",
+      "notesPlaceholder": "e.g. Run DB migration verification serially before merging UI worktrees",
+      "recentPitfalls": "Recent pitfalls: {{items}}",
+      "profileMirrorHint": "Updates SQLite and the chief/profiles Markdown mirror on save",
+      "saveProfile": "Save profile card",
+      "profileSaved": "Capability profile synced to L2 Chief",
+      "threeTierMemoryNote": "3-tier isolated memory: L0 worker handoffs compress into this assistant private memory; L2 Chief reads Track 1 events + Track 2 1v1 cooldown distillations unidirectionally without mutating private files.",
+      "chiefMemoryRowLabel": "L2 Chief Global Memory & Vector Model Switch",
+      "chiefMemoryRowDesc": "Inspect the 3 living tables, hot-swap Chief engine, or toggle Cloud/Ollama vector search"
+    }
+  },
+  "chief": {
+    "zoneTitle": "L2 Super Agent",
+    "title": "Super Agent",
+    "tierBadge": "L2 · Global",
+    "subtitle": "Global memory, proactive patrol, and unified approval hub with a hot-swappable engine and cross-harness MCP + ACP dispatch.",
+    "spotlightSubtitle": "Absorbs read-only memory digests from all assistants, maintains the global timeline, capability profiles, and conflict threads, and runs serial merge approvals.",
+    "groups": {
+      "engineAndGuardrails": "Chief Engine & Orchestration Guardrails",
+      "memoryAndVector": "Global Memory & Pluggable Vector Model Switch",
+      "livingTables": "Chief 3 Living Tables"
+    },
+    "metrics": {
+      "writeSlots": "Write Worktree Slots",
+      "pendingApprovals": "Pending Approvals",
+      "activeAlerts": "Proactive Alerts",
+      "vectorSearch": "Vector Recall",
+      "vectorOn": "Enabled (Hybrid RRF)",
+      "vectorFtsOnly": "Off (FTS5 Only)"
+    },
+    "rows": {
+      "engine": {
+        "label": "Chief Runtime Engine (Hot-Swappable)",
+        "description": "Switch between Antigravity, Claude Code, Codex, Oh My Pi, or Flint Built-in at any time",
+        "crossHarnessHint": "Whether the Chief runs on Antigravity or another ACP harness, Flint injects local MCP tools so it can orchestrate any target harness via ACP."
+      },
+      "displayName": {
+        "label": "Chief Display Name"
+      },
+      "model": {
+        "label": "Default Model ID (blank follows engine default)"
+      },
+      "maxWriteWorkers": {
+        "label": "Global Concurrent Write Worktree Cap",
+        "hint": "Read-only research workers do not consume write slots"
+      },
+      "maxRetryRounds": {
+        "label": "Retry Circuit Breaker Rounds",
+        "hint": "Escalates to a user decision approval item once exceeded"
+      },
+      "proactive": {
+        "label": "Proactive Patrol & Alerts",
+        "description": "Side-effect-free patrols run automatically; side-effect actions always surface as draft proposals for your approval"
+      }
+    },
+    "guardrailsHint": "Enforces strict L2 -> L1 -> L0 topology: no direct L1-to-L1 delegation and no recursive L0 spawning.",
+    "actions": {
+      "openDashboard": "Open Super Agent",
+      "configureChief": "Settings",
+      "runPatrol": "Patrol",
+      "saved": "Super Agent configuration saved",
+      "patrolDone": "Patrol finished with {{count}} active alert(s)",
+      "patrolFailed": "Failed to run Chief patrol"
+    },
+    "vector": {
+      "toggleLabel": "Enable Vector Semantic Recall",
+      "toggleDescription": "Toggle freely; enables hybrid FTS5 + Vector RRF recall when ON and instant zero-dependency FTS5 fallback when OFF",
+      "ftsSourceOfTruthNote": "Markdown + SQLite FTS5 remain the sole source of truth. Provider outages or model switches degrade gracefully without losing memories.",
+      "providerLabel": "Vector Provider",
+      "providers": {
+        "cloudOpenAi": "Cloud OpenAI-Compatible API",
+        "localOllama": "Local Ollama (No API Key)",
+        "localOpenAiCompat": "Local OpenAI-Compatible (No API Key)"
+      },
+      "endpointLabel": "Endpoint URL",
+      "modelLabel": "Embedding Model",
+      "dimensionsLabel": "Dimensions (optional)",
+      "apiKeyLabel": "API Key",
+      "apiKeyPlaceholder": "Enter API key (leave blank to keep existing)",
+      "apiKeyOptionalLocal": "No API key required on loopback",
+      "localLoopbackHint": "Loopback endpoints (localhost / 127.0.0.1 / ::1) work without an API key",
+      "cloudHint": "API key is stored locally in your application data directory",
+      "saveButton": "Save Vector Settings",
+      "saved": "Vector model settings saved",
+      "disabledNotice": "Vector recall disabled; using SQLite FTS5 keyword recall"
+    },
+    "tables": {
+      "timelineTab": "Global Timeline ({{count}})",
+      "profilesTab": "Capability Profiles ({{count}})",
+      "threadsTab": "Active Threads ({{count}})",
+      "searchPlaceholder": "Search global timeline, preferences, and decisions...",
+      "includeSuperseded": "Include superseded",
+      "searchButton": "Search memory",
+      "searchFailed": "Failed to search Chief memory",
+      "searchModeHybrid": "Recall mode: FTS5 + Vector Hybrid ({{model}})",
+      "searchModeDegraded": "Vector provider unavailable ({{reason}}); fell back to FTS5 keyword recall",
+      "searchModeFts": "Recall mode: SQLite FTS5 keyword recall (zero external dependencies)",
+      "emptyTimeline": "No global timeline entries yet. Completed handoffs and 1v1 cooldown distillations appear here.",
+      "emptyProfiles": "No assistant capability profiles yet. Complete a mission or save a profile in Assistant Settings.",
+      "emptyThreads": "No active cross-assistant threads or conflicts.",
+      "profileMetrics": "{{completed}} done · {{failed}} failed · {{rejected}} rejected"
+    }
+  },
+  "superAgent": {
+    "leadSwitcherLabel": "Switch command perspective",
+    "canvasLabel": "Mission orchestration and worker topology",
+    "railLabel": "Chief unified approvals and global memory",
+    "pool": {
+      "writeSlots": "Write slots {{active}}/{{max}}",
+      "readonlyCount": "Read-only {{count}}"
+    },
+    "actions": {
+      "dispatchWorker": "Dispatch Workers"
+    },
+    "empty": {
+      "chiefTitle": "All Assistants in 1v1 Standby",
+      "assistantTitle": "{{name}} is in 1v1 Standby",
+      "description": "Everyday chats stay calm and uncluttered. Escalate in place by dispatching stateless L0 workers whenever a task needs parallel execution."
+    },
+    "mission": {
+      "delegatedByChief": "Delegated by Chief",
+      "retryBadge": "Retries {{count}}/{{max}}",
+      "openLeadSettings": "Assistant Settings",
+      "layerLabel": "Stage Layer {{layer}}"
+    },
+    "worker": {
+      "worktreeBadge": "Isolated Worktree",
+      "readonlyBadge": "Zero-Worktree Read-only"
+    },
+    "reinforce": {
+      "button": "Reinforce",
+      "pickTemplate": "Add a stateless worker from the pool:",
+      "successToast": "Reinforcement worker dispatched to squad",
+      "failedToast": "Failed to reinforce squad"
+    },
+    "recovery": {
+      "bannerTitle": "{{count}} interrupted worker(s) detected (worktrees preserved, no blind restart)",
+      "keepEngine": "Resume with same engine",
+      "overrideEngineLabel": "Choose recovery engine",
+      "resumeButton": "Resume Worker",
+      "resumedToast": "Interrupted worker resumed",
+      "failedToast": "Failed to resume worker"
+    },
+    "rail": {
+      "approvalsTab": "Approvals ({{count}})",
+      "alertsTab": "Alerts ({{count}})",
+      "memoryTab": "Chief Memory"
+    },
+    "approvals": {
+      "approveSelected": "Approve Selected ({{count}})",
+      "approveAll": "Approve All ({{count}})",
+      "approve": "Approve",
+      "reject": "Reject",
+      "applying": "Approval in progress",
+      "needsReview": "Manual review required",
+      "sourceCommit": "Reviewed source commit",
+      "targetRef": "Reviewed target ref",
+      "worktreePath": "Worktree path",
+      "gitResult": "Git result",
+      "claimCleanup": "Claim cleanup",
+      "empty": "No pending approvals.",
+      "batchSummary": "Batch result: {{approved}} approved · {{conflicts}} conflict bounce-back · {{rejected}} rejected",
+      "conflictFilesNote": "Conflicting files: {{files}} (auto-spawned rebase worker {{worker}})",
+      "batchApprovedToast": "Approved {{approved}} item(s)",
+      "batchConflictToast": "{{approved}} approved, {{conflicts}} bounced back to rebase due to merge conflict",
+      "singleConflictToast": "Git merge conflict detected; merge aborted and rebase worker spawned",
+      "approvedToast": "Approved and merged",
+      "rejectedToast": "Approval item rejected",
+      "actionFailed": "Failed to resolve approval"
+    },
+    "alerts": {
+      "empty": "No active proactive alerts.",
+      "snooze": "Snooze 15m",
+      "dismiss": "Dismiss"
+    },
+    "memory": {
+      "configureVector": "Vector Switch"
+    },
+    "dispatch": {
+      "title": "Dispatch Stateless Workers",
+      "description": "Draw one or more stateless L0 workers from the global engine pool to run in isolated worktrees and dispose after handoff.",
+      "delegateTitle": "Delegate to an Assistant",
+      "delegateDescription": "Open a new chat in the selected assistant’s workspace and send the mission as its first turn.",
+      "delegateScope": "Mission Scope",
+      "submitDelegation": "Delegate Mission",
+      "leadLabel": "Leading L1 Assistant",
+      "defaultLead": "Default Assistant",
+      "missionTitleLabel": "Mission Goal",
+      "missionTitlePlaceholder": "e.g. Refactor auth middleware and add integration tests",
+      "doneMeansLabel": "Done Means",
+      "doneMeansPlaceholder": "e.g. All unit tests and type checks pass with no breaking changes",
+      "summaryLabel": "Additional Context (optional)",
+      "summaryPlaceholder": "Boundaries, file paths, or constraints...",
+      "templatesLabel": "Select Worker Roles (multiple roles form a Squad DAG)",
+      "submitSolo": "Dispatch Solo Worker",
+      "submitSquad": "Launch {{count}}-Worker Squad",
+      "dispatchedToast": "Dispatched mission: {{title}}",
+      "failedToast": "Failed to dispatch mission"
+    },
+    "templates": {
+      "coder": {
+        "label": "Code Implementation",
+        "desc": "Isolated worktree coding, bug fixes, and unit tests"
+      },
+      "ui": {
+        "label": "UI & Interaction",
+        "desc": "Components, styling, and interaction polish"
+      },
+      "verifier": {
+        "label": "Independent Verification",
+        "desc": "Code review, regression tests, and quality checks"
+      },
+      "researcher": {
+        "label": "Read-only Research",
+        "desc": "Worktree-free investigation, architecture analysis, and proposals"
+      }
+    },
+    "enums": {
+      "missionKind": {
+        "solo": "Solo",
+        "squad": "Squad"
+      },
+      "missionStatus": {
+        "running": "Running",
+        "needs_approval": "Needs Approval",
+        "interrupted": "Interrupted",
+        "completed": "Completed",
+        "failed": "Failed",
+        "stopped": "Stopped"
+      },
+      "workerStatus": {
+        "queued": "Queued",
+        "starting": "Starting",
+        "running": "Running",
+        "waiting": "Waiting",
+        "ready_for_approval": "Ready to Merge",
+        "interrupted": "Interrupted",
+        "merged": "Merged",
+        "completed": "Completed",
+        "failed": "Failed",
+        "stopped": "Stopped"
+      },
+      "approvalKind": {
+        "merge_worktree": "Merge Branch",
+        "accept_readonly": "Accept Deliverable",
+        "decision": "Decision",
+        "chief_proposal": "Chief Proposal"
+      },
+      "alertKind": {
+        "cross_assistant_conflict": "Cross-Assistant Conflict",
+        "stalled_worker": "Stalled Worker",
+        "batch_ready_for_approval": "Ready for Approval",
+        "interrupted_recovery": "Interrupted Recovery"
+      },
+      "memoryTrack": {
+        "structured_event": "Structured Event",
+        "session_cooldown": "Session Cooldown"
+      },
+      "memoryStatus": {
+        "active": "Active",
+        "superseded": "Superseded"
+      },
+      "threadStatus": {
+        "active": "Active",
+        "conflict": "Conflict",
+        "blocked": "Blocked",
+        "resolved": "Resolved"
+      }
+    },
+    "mc": {
+      "backToOverview": "← All Workstreams",
+      "tempWorkersCount": "{{count}} temporary worker(s)",
+      "leadModeActive": "Leading",
+      "leadModeStandby": "1v1 Assistant",
+      "leadSubActive": "{{missions}} workstream(s) · {{pending}} pending",
+      "leadSubStandby": "{{engine}} · 1v1 standby, ready to escalate",
+      "poolTitle": "{{name}} Workstreams",
+      "poolGlobalHint": "Shared pool · {{active}}/{{max}} write slots · {{readonly}} read-only",
+      "enterTopology": "Topology →",
+      "inspectLive": "Inspect",
+      "mergeNow": "Merge",
+      "acceptNow": "Accept",
+      "promoteToSquad": "Promote to Squad ↗",
+      "addReinforcement": "Reinforce",
+      "addReinforcementSub": "Pull from subagent pool",
+      "reinforceTitle": "Pull reinforcement into \"{{title}}\"",
+      "dagSectionTitle": "Squad Dependency Flow",
+      "dagSectionHint": "Hover to highlight dependencies · Click to inspect live status & diff",
+      "dagLegendWait": "Dependency pending",
+      "dagLegendOk": "Dependency satisfied",
+      "readonlyNoWorktree": "Read-only · No worktree",
+      "noWorktree": "No worktree",
+      "quickBug": "Dispatch Solo Bugfix",
+      "quickSquad": "Launch 2-Agent Squad",
+      "quickResearch": "Dispatch Read-only Research",
+      "chatWithLead": "Chat with {{name}}",
+      "internalFeed": "Internal Feed",
+      "globalFeed": "Global Feed",
+      "unifiedApprovalsTitle": "Unified Approvals",
+      "capabilityProfilesTitle": "Assistant Capability Cards",
+      "memoryShort": "Memory",
+      "backToChat": "← Back to {{name}}",
+      "liveTab": "Live Window",
+      "diffTab": "Diff",
+      "discussWithLead": "Discuss with {{name}}",
+      "discussItem": "Discuss",
+      "negotiateFirst": "Discuss First",
+      "quotingPrefix": "Discussing: {{label}}",
+      "chatPlaceholder": "Discuss with {{name}}…",
+      "chatDispatchHint": "Messages stay in this discussion. Use Dispatch to launch a mission.",
+      "writeRepoRequired": "Open and select a Git project workspace for write workers, or choose only read-only workers.",
+      "discard": "Discard",
+      "unsupportedApprovalHint": "Disabled actions cannot be performed here.",
+      "homogeneousApprovalHint": "Select approvals of the same kind to approve them together.",
+      "chatQuotePlaceholder": "Tell {{name}} your thoughts or constraints…",
+      "steerPlaceholder": "Send a direct instruction to {{worker}}…",
+      "steerSent": "Sent direct instruction to {{worker}}",
+      "steerFailed": "Failed to send direct instruction",
+      "steerNotDelivered": "The worker did not accept the instruction. Your draft is still here.",
+      "openChatFailed": "Could not open the receiving chat",
+      "openLiveChat": "Open Chat ↗",
+      "approveDraft": "Approve Draft",
+      "batchFailedToast": "{{approved}} approved, {{failed}} failed, {{conflicts}} conflict(s)",
+      "internalEmpty": "No subagent reports for {{name}} yet. Dispatch a subagent to see live progress here.",
+      "seeLiveArrow": "Inspect →",
+      "noDiffYet": "No code changes recorded yet (or read-only subagent).",
+      "noLiveYet": "Waiting for live updates from this subagent.",
+      "dispatchModeLabel": "Dispatch Mode",
+      "dispatchModeSolo": "Solo (1 subagent)",
+      "dispatchModeSquad": "Squad (Multi-subagent DAG)",
+      "targetRepoLabel": "Target Project Repository (Worktree Root)",
+      "targetRepoNone": "No open Git project workspace (read-only tasks only)",
+      "loadErrorBanner": "Failed to load Super Agent: {{error}}",
+      "retryLoad": "Retry",
+      "alertActionFailed": "Failed to update alert",
+      "alertNotUpdated": "The alert was not updated",
+      "filesChangedLabel": "Changed Files",
+      "pitfallsLabel": "Notes & Pitfalls",
+      "mandateLabel": "Goal",
+      "doneMeansLabel": "Acceptance Criteria"
+    }
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "defaultLightAppearanceId": "flint-paper",
+  "defaultDarkAppearanceId": "flint-obsidian",
+  "appearances": [
+    {
+      "id": "flint-paper",
+      "bgPrimary": "#efeee9",
+      "bgSecondary": "#f2f1ec",
+      "bgScene": "#f8f7f4",
+      "isLight": true,
+      "textPrimary": "#1f1e1c",
+      "textMuted": "#57534c",
+      "accentColor": "#a34612"
+    },
+    {
+      "id": "flint-obsidian",
+      "bgPrimary": "#171614",
+      "bgSecondary": "#23221f",
+      "bgScene": "#1e1d1b",
+      "isLight": false,
+      "textPrimary": "#eceae6",
+      "textMuted": "#aba69e",
+      "accentColor": "#e89b52"
+    },
+    {
+      "id": "flint-prism-obsidian",
+      "bgPrimary": "#09090b",
+      "bgSecondary": "#151519",
+      "bgScene": "#0e0e11",
+      "isLight": false,
+      "textPrimary": "#f2f2f5",
+      "textMuted": "#9898a6",
+      "accentColor": "#5b89d6"
+    },
+    {
+      "id": "flint-prism-warm",
+      "bgPrimary": "#10100f",
+      "bgSecondary": "#1b1b19",
+      "bgScene": "#141413",
+      "isLight": false,
+      "textPrimary": "#f3f1ec",
+      "textMuted": "#a6a196",
+      "accentColor": "#d99252"
+    },
+    {
+      "id": "flint-prism-crystal",
+      "bgPrimary": "#e8eef6",
+      "bgSecondary": "#ffffff",
+      "bgScene": "#f4f7fb",
+      "isLight": true,
+      "textPrimary": "#0f172a",
+      "textMuted": "#52627a",
+      "accentColor": "#2563eb"
+    },
+    {
+      "id": "flint-prism-alabaster",
+      "bgPrimary": "#ebe6dc",
+      "bgSecondary": "#fcfbf7",
+      "bgScene": "#f6f4ee",
+      "isLight": true,
+      "textPrimary": "#1d1b18",
+      "textMuted": "#5e584e",
+      "accentColor": "#9e5422"
+    },
+    {
+      "id": "openbitfun-light",
+      "bgPrimary": "#f8f8f9",
+      "bgSecondary": "#ffffff",
+      "bgScene": "#ffffff",
+      "isLight": true,
+      "textPrimary": "rgba(0, 0, 0, 0.80)",
+      "textMuted": "#6a6a6a",
+      "accentColor": "#101a27"
+    },
+    {
+      "id": "openbitfun-monochrome",
+      "bgPrimary": "#1c1c1f",
+      "bgSecondary": "#262626",
+      "bgScene": "#ffffff",
+      "isLight": true,
+      "textPrimary": "#f3f3f5",
+      "textMuted": "#858585",
+      "accentColor": "#f3f3f5"
+    },
+    {
+      "id": "openbitfun-slate",
+      "bgPrimary": "#1c1c1f",
+      "bgSecondary": "#262626",
+      "bgScene": "#262626",
+      "isLight": false,
+      "textPrimary": "#e8e8e8",
+      "textMuted": "#a1a1aa",
+      "accentColor": "#94a3b8"
+    },
+    {
+      "id": "openbitfun-dark",
+      "bgPrimary": "#0e0e10",
+      "bgSecondary": "#1c1c1f",
+      "bgScene": "#1c1c1f",
+      "isLight": false,
+      "textPrimary": "#e8e8e8",
+      "textMuted": "#858585",
+      "accentColor": "#60a5fa"
+    },
+    {
+      "id": "openbitfun-midnight",
+      "bgPrimary": "#1c1c1f",
+      "bgSecondary": "#313335",
+      "bgScene": "#2b2d30",
+      "isLight": false,
+      "textPrimary": "#c8c8c8",
+      "textMuted": "#a1a1aa",
+      "accentColor": "#60a5fa"
+    },
+    {
+      "id": "openbitfun-china-style",
+      "bgPrimary": "#f0ede0",
+      "bgSecondary": "#faf8f0",
+      "bgScene": "#faf8f0",
+      "isLight": true,
+      "textPrimary": "#1c1c1f",
+      "textMuted": "#6a6a6a",
+      "accentColor": "#2e5e8a"
+    },
+    {
+      "id": "openbitfun-china-night",
+      "bgPrimary": "#1c1c1f",
+      "bgSecondary": "#313335",
+      "bgScene": "#262626",
+      "isLight": false,
+      "textPrimary": "#e8e8e8",
+      "textMuted": "#a1a1aa",
+      "accentColor": "#73a5cc"
+    },
+    {
+      "id": "openbitfun-cyber",
+      "bgPrimary": "#0e0e10",
+      "bgSecondary": "#1c1c1f",
+      "bgScene": "#1c1c1f",
+      "isLight": false,
+      "textPrimary": "#e0f2ff",
+      "textMuted": "#7fadcc",
+      "accentColor": "#00e6ff"
+    },
+    {
+      "id": "openbitfun-tokyo-night",
+      "bgPrimary": "#1a1b26",
+      "bgSecondary": "#2f334d",
+      "bgScene": "#24283b",
+      "isLight": false,
+      "textPrimary": "#c0caf5",
+      "textMuted": "#9aa5ce",
+      "accentColor": "#7aa2f7"
+    }
+  ]
+}

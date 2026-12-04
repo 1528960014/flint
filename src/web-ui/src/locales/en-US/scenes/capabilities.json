@@ -1,0 +1,667 @@
+{
+  "skills": "Skills",
+  "subagents": "Agents",
+  "mcp": "MCP",
+  "refresh": "Refresh capability states",
+  "reconnect": "Reconnect",
+  "mcpWarning": "{{count}} MCP server(s) need attention",
+  "loadFailed": "Failed to load capabilities",
+  "toggleFailed": "Failed to update capability switch",
+  "mcpReconnectSuccess": "{{name}} reconnected",
+  "mcpReconnectFailed": "Failed to reconnect {{name}}",
+  "emptySkills": "No skills configured",
+  "emptySubagents": "No agents available",
+  "emptyAgents": "No agents available",
+  "emptyMcp": "No MCP servers configured",
+  "path": "Path",
+  "toolCount": "Tools",
+  "serverType": "Type",
+  "clickToCopy": "Click to copy path",
+  "pathCopied": "Path copied",
+  "pathCopyFailed": "Failed to copy path",
+  "search": {
+    "categories": {
+      "assistant": "AI & collaboration",
+      "workspace": "Projects & development",
+      "automation": "Extensions & automation",
+      "connect": "Connect & publish",
+      "application": "Application settings",
+      "data": "Data & diagnostics"
+    },
+    "kinds": {
+      "feature": "Feature",
+      "setting": "$t(shared:features.settings)"
+    },
+    "capabilities": {
+      "feature": {
+        "home-search": {
+          "title": "Home, global search & split workbench",
+          "summary": "Jump into agents, apps, skills, and devices from Home, press ⌘K / Ctrl+K to search messages, files, commands, and settings anywhere, and arrange work across split panes or a compact floating window.",
+          "items": {
+            "home-overview": "Review your activity heatmap and connected devices on Home, with quick actions for Agents, Assistants, Sparks, and Skills",
+            "global-search": "Search across messages, sessions, files, features, and settings with ⌘K / Ctrl+K, or type > to run commands",
+            "split-workbench": "Work side by side in the split workbench with draggable tabs, pane maximize, and canvas overview shortcuts",
+            "sidebar-pins": "Customize pinned items and ordering in the left sidebar, plus pin favorite Spark shortcuts",
+            "floating-window": "Switch into compact Floating window mode to chat alongside other desktop apps and restore the main window anytime"
+          }
+        },
+        "ai-assistant": {
+          "title": "AI sessions & multi-mode collaboration",
+          "summary": "Collaborate in durable project sessions: switch between Standard, Ultimate, Cowork, Deep Research, Paper Writing, Computer Use, or Creative modes, attach files and past sessions with @, drive multi-turn goals with /goal, and generate images or Office files.",
+          "items": {
+            "create-session": "Open the Session view and start a new AI conversation",
+            "session-lifecycle": "Filter, rename, duplicate, fork from any turn, archive, restore, and export sessions",
+            "model-mode-permissions": "Switch the model, reasoning effort, work mode, memory toggle, and approval mode per session",
+            "composer-context-slash": "Attach files, folders, past sessions, and Skills with @, and run slash commands with / or $",
+            "mcp-mentions": "Use @ in chat to select MCP servers available to the current mode",
+            "selection-annotations-sideask": "Select transcript text to collect numbered batch annotations or ask a focused Side Question",
+            "turn-control": "Steer a running turn mid-flight, manage queued follow-up messages, interrupt with Esc, or recover interrupted turns",
+            "permission-mailbox": "Answer tool and command permission prompts once, remember scoped project grants, batch-approve, or reject with feedback",
+            "goals": "Set a persistent multi-turn session goal with /goal so the agent keeps driving until completion",
+            "goal-maintenance": "Edit the active goal objective or clear the session goal from the goal banner",
+            "working-plan": "Let the agent track step-by-step todos, write .openbitfun/plans specs, and ask clarifying questions when choices matter",
+            "btw-editor-ai": "Ask quick ephemeral side questions with /btw (or Ctrl+Alt+B) and invoke inline AI inside the code editor",
+            "creative-frontend-authoring": "Switch to Creative mode to customize the live Flint interface with automatic 15-second rollback protection",
+            "image-generation": "Generate illustrations, icons, and visual assets directly in chat with your configured image model",
+            "office-document-generation": "Create and revise Word, Excel, and PowerPoint files with GenOfficeFile — no Office installation required",
+            "tool-activity": "Inspect tool call capsules and monitor, send input to, or stop background shell commands",
+            "usage": "Click the context and usage badge to inspect token breakdown across prompts, rules, Skills, MCP, and KV cache hits",
+            "context-memory": "Compact long chats with /compact, initialize AGENTS.md with /init, reload context, and manage long-term memory",
+            "history-search": "Page smoothly through long transcripts or let the agent search indexed history across past sessions",
+            "agent-session-coordination": "Let an agent create or list sessions across workspaces and hand off work to another persisted session",
+            "flint-items": "Track work in Flint Items, review activity, and reply with comments or images",
+            "flint-memory": "Review and curate durable project and agent memory in the Memory workbench",
+            "flint-workers": "Track background workers and review their progress on Flint Items",
+            "session-storage-directory": "Reveal the local session storage folder from workspace or session menus for backup and troubleshooting"
+          }
+        },
+        "agents": {
+          "title": "Agents & parallel subagent delegation",
+          "summary": "Browse and customize specialized agents, tailor each role’s allowed tools and Skills, and let your primary agent spawn parallel subagents for codebase exploration, implementation, and review.",
+          "items": {
+            "browse-agents": "Browse built-in, personal, project, and external agents available in the current environment",
+            "custom-agent-create": "Create custom primary agents with their own name, description, and role instructions",
+            "custom-agent-manage": "Inspect, edit instructions, hot-reload, or remove custom agents anytime",
+            "subagent-manage": "Create and configure personal or project-scoped subagents that primary agents can delegate to",
+            "capability-summary": "Inspect each agent’s enabled tools, Skills, and read-only safety posture at a glance",
+            "tools-skills": "Toggle tool groups, individual tools, and Skills per agent — with one-click reset to defaults",
+            "delegation": "Let the primary agent spawn parallel subagents for research, coding, and review and synthesize their output"
+          }
+        },
+        "personal-assistants": {
+          "title": "Personal assistants (persistent persona & workspace)",
+          "summary": "Create long-lived AI companions with their own workspace, memory, and Markdown persona documents — ideal for ongoing daily planning, writing, research, and assistant-scoped scheduled jobs beyond any single repo.",
+          "items": {
+            "assistant-gallery": "Browse all your personal assistants, review their persona and capability summaries, and create new ones in one click",
+            "assistant-open-close": "Hide inactive assistants from the sidebar while keeping their persona and history intact, and reopen them anytime",
+            "primary-delete-reset": "Designate your Primary Assistant, remove extra assistants, or reset an assistant workspace back to defaults",
+            "identity-avatar": "Edit an assistant’s name, role archetype, and conversational vibe, and pick a preset avatar, emoji, or custom glyph",
+            "persona-documents": "Read and edit autosaved IDENTITY.md, SOUL.md, and USER.md persona documents in plain Markdown",
+            "assistant-sessions": "Pick a model, send a quick message, and browse all past conversations from the assistant’s page",
+            "assistant-schedules": "Create and manage scheduled sessions and recurring automated jobs scoped to a specific assistant"
+          }
+        },
+        "projects": {
+          "title": "Projects, workspaces & Project Resources",
+          "summary": "Open local folders or remote environments as workspaces, and use each project’s Project Resources hub to manage default models, linked directories, permission rules, scheduled jobs, and project-scoped agents or Skills.",
+          "items": {
+            "open-create": "Open an existing project folder or launch the new-project wizard for local and remote environments",
+            "project-defaults-permissions": "Configure per-project default models and mode in Project Resources, alongside project permissions, schedules, subagents, and Skills",
+            "close-switch-reorder": "Switch, drag to reorder, or close open project workspaces in the sidebar",
+            "recent-workspaces": "Browse recently opened projects, reopen them in one click, or clean up stale entries",
+            "workspace-metadata": "Link or unlink Related Directories and maintain workspace metadata and persona files",
+            "workspace-icon": "Customize project icons with presets and colors, or upload separate light and dark images",
+            "file-watch": "Watch workspace file changes automatically and retry the watcher if OS limits interrupt it",
+            "workspace-search": "Search local workspaces by filename, path, or full-text content",
+            "remote-open": "Connect to SSH hosts, Docker containers, or WSL directly from the New Project wizard",
+            "project-health": "Check changed Git path counts, conversation totals, scheduled tasks, and config health"
+          }
+        },
+        "files-editor": {
+          "title": "Files, code editor & rich document previews",
+          "summary": "Browse and edit code right beside your chat, review or roll back AI changes by file or turn, and work natively with Markdown, LaTeX PDF compilation, and annotated PDF reviews.",
+          "items": {
+            "file-tree": "Browse the Workspace Resources file tree and create, read, rename, or delete files and folders",
+            "edit-save": "Edit and save files in the split code editor with unsaved-change close protection",
+            "diffs": "Inspect diffs and line-change stats by file, single tool operation, turn, or full session",
+            "accept-reject": "Accept or reject AI code changes by individual operation, file, or entire session",
+            "snapshots-rollback": "Browse automatic file-change snapshots and roll back a session and its files to any earlier turn",
+            "rich-previews-pdf-latex": "Edit and preview Markdown, implementation plans, and LaTeX builds, and annotate PDFs with highlights, notes, and ink",
+            "indexed-search": "Search the workspace by filename globs, plain text, or regular expressions with streaming context previews",
+            "search-index-management": "Maintain accelerated local workspace search indexes for instant large-repo lookups",
+            "language-actions": "Show formatting, definition and type navigation, references, rename, quick fixes, and symbol navigation only when supported by the active language provider",
+            "attachments": "Paste clipboard images or drag local files and folders straight into Desktop sessions",
+            "image-analysis": "Let the agent inspect and analyze UI screenshots, error captures, diagrams, and workspace images",
+            "reveal-in-system": "Reveal any local file or folder directly in Finder or your OS file manager"
+          }
+        },
+        "terminal": {
+          "title": "Integrated terminal & shell collaboration",
+          "summary": "Run multiple shells scoped to your local or remote workspace: separate Mine vs. Agent terminals, save reusable startup configurations, and close terminal tabs without killing running dev servers.",
+          "items": {
+            "create-terminal": "Open the terminal view and create a new shell session in the active workspace",
+            "terminal-session-management": "Browse and switch terminals across Mine and Agent views, and save reusable terminal configurations",
+            "shells": "Auto-detect installed shells (zsh, bash, PowerShell, Git Bash, WSL) and pick a default or per-terminal shell",
+            "working-directory": "Open a terminal directly inside any subfolder from the file tree, or let the agent run commands in a target directory",
+            "command-control": "Let the agent run build and test commands, send interactive stdin, or interrupt and terminate hung processes",
+            "resize": "Resize docked bottom or split-pane terminals smoothly with automatic row/column adaptation for TUI tools",
+            "history-integration": "Browse terminal command history and detect Shell Integration support",
+            "shutdown": "Detach views safely when closing tabs, or explicitly stop and shut down individual or all terminal processes"
+          }
+        },
+        "cli-tui": {
+          "title": "Flint CLI & interactive TUI",
+          "summary": "Run `openbitfun` right in your system terminal: enjoy a full-featured interactive TUI (with `!` Shell mode, image paste, and `--shared` multi-terminal sessions) plus scriptable `exec`, `daemon`, `dispatch`, and stdio `server` commands.",
+          "items": {
+            "install-quickstart": "Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health",
+            "interactive-tui": "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view",
+            "shell-and-attachments": "Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths",
+            "headless-exec": "Run non-interactive tasks with `openbitfun exec`, `--output-format text|json|stream-json`, and explicit `--auto` approval",
+            "shared-tui": "Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`",
+            "daemon-dispatch-server": "Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host"
+          }
+        },
+        "git": {
+          "title": "Git version control & isolated Worktrees",
+          "summary": "Inspect changes, stage, commit, manage branches, and cherry-pick through AI sessions and terminals — and use Git worktrees to run multiple parallel sessions on the same repository without branch collisions.",
+          "items": {
+            "status-diff": "Inspect working-tree status, tracked change counts, and per-file diffs",
+            "trust-worktrees": "Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees",
+            "stage-reset": "Stage selected files, unstage changes, or reset to a chosen commit with safety checks",
+            "commit": "Generate clear commit messages from actual diffs and create commits after your review",
+            "branches": "List local and tracking branches, create feature branches, switch branches, or clean up merged ones",
+            "sync": "Pull upstream updates and push local commits to remotes with force-push protection",
+            "cherry-pick": "Start, continue, or cleanly abort a Git cherry-pick across branches",
+            "graph-history": "Explore commit history and graphs to pinpoint when a behavior or regression was introduced",
+            "revision-content": "Resolve any branch, tag, or commit SHA and read historical file contents without checking out"
+          }
+        },
+        "code-review": {
+          "title": "Deep Review & pull request workflows",
+          "summary": "Load pull request diffs, linked issues, and failing CI logs from GitHub, GitLab, GitCode, or Gitee — and launch multi-agent Deep Review against local edits, commits, or PRs.",
+          "items": {
+            "deep-review": "Run multi-agent Deep Review against uncommitted workspace changes, a commit, or a pull request",
+            "pull-request": "Read pull-request descriptions, review threads, and paged file changes directly in context",
+            "ci-logs": "Fetch CI run logs for a pull request to pinpoint build, lint, or test failures",
+            "workspace-context": "Detect the active repository’s remotes, branch snapshot, and matching review-platform target automatically",
+            "issues": "Load linked Issue titles, descriptions, acceptance criteria, and discussion context",
+            "authentication": "Reuse local GitHub CLI (`gh`) login or securely store and clear GitLab, GitCode, and Gitee access tokens",
+            "commit-message": "Preview, generate, or quick-fill commit messages tailored to your staged changes"
+          }
+        },
+        "browser": {
+          "title": "Built-in browser & element picker",
+          "summary": "Preview local dev servers and web pages right beside your chat: click any DOM node with the Element Picker to send its exact selector and HTML into your prompt, or let the agent click, fill forms, scroll, and capture screenshots.",
+          "items": {
+            "open-urls": "Open full URLs, local hostnames, or development-service ports inside Flint",
+            "scene-and-panel": "Use the browser as a standalone scene or an auxiliary panel beside a session",
+            "element-picker": "Start the element picker to highlight hovered elements and show tag, ID, and class details",
+            "element-context": "Click an element to capture its CSS path, attributes, text, and HTML into the current session context",
+            "element-picker-cancel": "Click the picker again or press Escape to cancel selection and remove overlays",
+            "agent-page-automation": "Let an agent snapshot, read, click, hover, fill, press keys, scroll, wait, evaluate scripts, and capture the built-in page",
+            "agent-web-research": "Let an agent search the web and fetch clean article text on demand for fast research",
+            "history-navigation": "Navigate page history with Back, Forward, and the address bar",
+            "reload-status": "Reload pages and synchronize the live URL, loading state, and error feedback",
+            "shared-browser-action-contract": "Use one BrowserActions parameter, element-ref, result, and error contract across the built-in WebView and external CDP browsers",
+            "browser-target-selection": "Choose the built-in or external browser with target and locate a page by session_id, URL, or title",
+            "embedded-webview": "Render with a native WebView on desktop and a sandboxed iframe on web, opening new-window links cleanly in place"
+          }
+        },
+        "computer-use": {
+          "title": "Browser & Desktop Control",
+          "summary": "Let agents connect to your everyday Chrome or Edge browser (reusing signed-in web sessions) or, with explicit authorization, share a specific App window or screen to inspect, click, type, and scroll—complete with a live preview card and instant stop.",
+          "items": {
+            "status": "Check Computer Use availability plus Accessibility and Screen Recording status",
+            "request-permissions": "Request required operating-system permissions for desktop control",
+            "system-settings": "Jump straight to the matching OS Privacy & Security settings pane",
+            "browser-discovery": "Discover installed supported browsers and inspect live CDP connection status",
+            "launch-connect": "Launch browser control, or connect to and disconnect from a CDP-enabled browser",
+            "default-cdp": "Enable default CDP debugging setup and restart the browser when needed",
+            "agent-actions": "Let authorized agents capture, locate elements, click, type, and scroll",
+            "control-session-preview": "Watch the current target, control mode, and live capture preview in the session card",
+            "stop-control-session": "Stop the active desktop-control session immediately and release all resources",
+            "app-sharing": "Share an individual App window and grant or revoke input control separately",
+            "preview-input": "Click, drag, scroll, and type directly through the authorized shared preview",
+            "remembered-control": "Remember or revoke control grants per application executable and input mode"
+          }
+        },
+        "skills": {
+          "title": "Skills",
+          "summary": "Turn domain know-how, team conventions, debugging playbooks, and helper scripts into reusable Skills—install from the Marketplace, commit project-scoped Skills with your repo, or invoke them on demand with $, /, or @ in chat.",
+          "items": {
+            "installed-catalog": "Browse built-in, user, project, and imported Skills in one unified catalog",
+            "market": "Explore, search, and refresh community workflows in the Skill Market",
+            "market-install": "Install a Marketplace Skill to your user profile or active project",
+            "local-add": "Validate a local SKILL.md folder and add it at user or project scope",
+            "remove": "Remove an installed user-level or project-level Skill safely",
+            "global-enable": "Enable or temporarily disable any Skill globally without uninstalling it",
+            "mode-selection": "Customize which Skills and skill groups each Agent mode can use, with one-click reset",
+            "shadowing": "Automatically prioritize project Skills over same-named user Skills with clear badges",
+            "invoke": "Load and follow a visible Skill on demand or via $ mention in chat"
+          }
+        },
+        "miniapps": {
+          "title": "Sparks",
+          "summary": "Install ready-made tools from the Sparks Market, or ask an agent in plain language to build a lightweight Spark with its own UI, persistent storage, background Worker, and embedded AI—complete with live customization drafts, version rollback, and market publishing.",
+          "items": {
+            "gallery-lifecycle": "List, inspect source, create, update, or delete installed Sparks",
+            "market": "Browse the Sparks Market, inspect listings, and install or update releases",
+            "market-account": "Sign in to favorite and rate Market Sparks and track installed origins",
+            "permissions": "Grant scoped folder or workspace access and review permission diffs before applying",
+            "runtime": "Run Spark UI and background Workers, manage dependencies, and stop workers",
+            "storage": "Persist state separately for installed Sparks and customization drafts",
+            "agent-ai": "Power Sparks with built-in model completions, chat streams, and agent sessions",
+            "customization": "Create live customization drafts to preview edits before applying or discarding",
+            "versions": "Browse Spark version history and roll back to an earlier release anytime",
+            "slide-rendering": "Render Spark showcase slides for Market listings and previews",
+            "agent-authoring": "Let an agent scaffold, author, compile, and validate a complete Spark",
+            "slide-rendering": "Render slide pages in the built-in PPT Live Mini App",
+            "agent-market-submit": "Ask an agent to package release notes and submit your Spark for Market review",
+            "agent-operate-app": "Let an agent understand a Spark’s source and operate its live UI for you",
+            "publishing": "Track your Market submissions, withdraw pending releases, and render showcase slides"
+          }
+        },
+        "canvas": {
+          "title": "Canvas & interactive artifacts",
+          "summary": "Display and save visualizations, interactive pages, and structured artifacts generated beside a session.",
+          "items": {
+            "artifact-open": "Load and open persistent Canvas artifacts from session tool results",
+            "html-react": "Render and iteratively edit HTML or React interfaces, charts, and interactive visualizations",
+            "inline-generative-ui": "Generate compact HTML/SVG charts, explainers, or interactive widgets inline in a session",
+            "state": "Load and save interactive state when a Canvas is reopened or refreshed",
+            "source-inspection": "Inspect Canvas source, compiled revisions, and the last known good revision",
+            "element-context": "Select an element inside Canvas and add its reference to session context",
+            "runtime-errors": "Capture runtime errors, report diagnostics, and ask the agent to repair them",
+            "export-html": "Export the current Canvas as a standalone HTML file"
+          }
+        },
+        "tasks-automation": {
+          "title": "Automations",
+          "summary": "Plan and run scheduled and event-driven automations in one place—view upcoming runs and a monthly calendar, trigger on one-time, interval, custom Cron, webhooks, GitHub pull requests and CI, or a deadline, and run in an existing thread or a fresh session.",
+          "items": {
+            "board-views": "Track work across Automation Overview, Upcoming Runs, Calendar, and Inactive sections",
+            "create-edit": "Create, edit, pause/enable, delete, or immediately trigger automations",
+            "schedule-types": "Choose one-time, interval, custom Cron, or event triggers",
+            "calendar-occurrences": "Click any date on the calendar to preview next and future run occurrences",
+            "agent-workspace": "Configure the workspace, agent role, model, and session target per automation",
+            "local-remote-target": "Schedule automated work for local projects or connected remote environments",
+            "host-readiness": "Wait for host runtime readiness on startup before firing due schedules"
+          }
+        },
+        "ecosystem-compatibility": {
+          "title": "External import",
+          "summary": "Discover existing configurations and histories from Claude Code, Codex, OpenCode, ZCode, and other AI tools—continue Codex or ZCode sessions safely on independent branches, and import supported Skills, MCP servers, and Hooks after conflict review.",
+          "items": {
+            "source-discovery": "Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets",
+            "codex-session-import": "Discover, remove, and restore Codex source sessions, then continue in independent Flint branches",
+            "zcode-session-import": "Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches",
+            "mcp-import": "Preview external MCP import plans, resolve server conflicts individually, and save copies",
+            "hooks": "Inspect external Hook catalogs and plan, edit, and apply Hook imports",
+            "source-policy": "Enable or disable integration per source and choose managed, preview, or read-only policy",
+            "prompts-commands": "Expand external Prompt/Command content and resolve naming conflicts with native commands",
+            "subagents": "Enable external subagents, resolve naming conflicts, and bind Flint models",
+            "tool-targets": "Choose external tool targets, resolve conflicts, and control activation",
+            "security-review": "Review configuration conflicts, security impact, and source-control snapshots before importing",
+            "reveal-source": "Reveal external configuration source files in your file manager or remote environment"
+          }
+        },
+        "remote-workspaces": {
+          "title": "Remote workspaces (SSH, Docker & WSL)",
+          "summary": "Open projects directly on a remote SSH server, inside a Docker container, or in Windows WSL—browse and chat smoothly on your machine while file I/O, search, terminals, and agent tools run natively in the target environment.",
+          "items": {
+            "ssh-profiles": "Save, test, and manage reusable SSH connection profiles",
+            "ssh-auth": "Authenticate via passwords, keys, certificates, ~/.ssh/config, and jump hosts",
+            "docker": "Discover remote Docker containers and work directly inside a container",
+            "wsl": "Open a Windows WSL distribution directly as a Linux workspace",
+            "remote-open": "Open, close, or remove remote workspaces and inspect host details",
+            "remote-files": "Browse, search, edit, rename, and delete files directly on the remote host",
+            "transfer": "Upload and download files or archives between local and remote hosts",
+            "remote-execution": "Run builds and long-running commands natively in the remote environment",
+            "port-forwarding": "Detect remote listening ports and start or stop local port forwarding",
+            "connection-lifecycle": "Monitor live SSH connection state and disconnect one or all sessions"
+          }
+        },
+        "remote-connect": {
+          "title": "Remote Connect, Bots & Peer Devices",
+          "summary": "Follow sessions, approve permissions, and keep working from Mobile Web or a WeChat, Feishu, or Telegram bot—or enter Peer Device Mode to browse and drive another same-account computer right from your current Flint window.",
+          "items": {
+            "device-control-permission": "Allow control of this device",
+            "connection-methods": "Use the zero-setup official Relay or Desktop LAN Relay concurrently",
+            "start-stop-status": "Start or stop Remote Connect channels and inspect live connection status",
+            "network": "Inspect LAN IP addresses, network interfaces, and shareable QR invitations",
+            "bots": "Connect a WeChat (QR login), Feishu, or Telegram bot alongside Mobile Web",
+            "account": "Sign in with GitHub or an email verification code and check account status",
+            "devices": "Browse same-account devices, OS/model info, custom aliases, and device removal",
+            "peer-device": "Use Peer Device Mode to operate another computer’s workspaces in your current window"
+          }
+        },
+        "detached-dispatch": {
+          "title": "Detached Dispatch",
+          "summary": "Send long-running coding, test, or refactoring jobs from your current Git workspace to another same-account device or SSH host. Close your laptop right after submitting—the target runs in an isolated Git worktree, records every event, and lets you answer permissions or sync changes back whenever you reconnect.",
+          "items": {
+            "targets": "List same-account devices and saved SSH dispatch targets",
+            "provision": "Provision the target host and install or update the Flint CLI",
+            "model-sync": "Sync required model configuration to the target before job submission",
+            "submit": "Submit a durable Git-worktree job to a same-account device or SSH target",
+            "status-list": "List dispatched jobs and inspect live status, incremental events, and errors",
+            "transcript": "Save, append, and reload reconnectable job execution transcripts",
+            "permission-continuation": "Answer pending target-side permission requests remotely and continue work",
+            "cancel": "Cancel an active dispatch job submitted from this host",
+            "result-sync": "Sync completed target-side code changes back to your local workspace"
+          }
+        },
+        "desktop-cards": {
+          "title": "Desktop cards",
+          "summary": "Let agents place lightweight, draggable cards outside the main window for glanceable info like countdowns, checklists, PR status, service metrics, or quotes—with automatic HTTP/command refresh, Windows desktop-layer pinning, and exact position/size restore on relaunch.",
+          "items": {
+            "agent-cards": "Create countdown, checklist, note, progress, metric, and chart cards with optional live refresh",
+            "home-management": "View all cards in Home → Desktop cards and show, hide, or delete any card",
+            "card-actions": "Refresh data, check off items, toggle always-on-top, open links, or jump to the source session",
+            "desktop-pinning": "Pin cards to the Windows desktop layer from the card menu, Home list, or Settings",
+            "drag-restore": "Drag and resize cards freely on screen, with positions and sizes restored on relaunch"
+          }
+        },
+        "generative-ui": {
+          "title": "Chat visualizations",
+          "summary": "Use the visualize skill to explore charts, calendars, and performance traces inside an answer.",
+          "items": {
+            "app-generation": "Create interactive charts and specialist views",
+            "visual-explainers": "Create static HTML or SVG illustrations",
+            "interactive-state": "Restore filters and selections on this device",
+            "library-verification": "Validate component data and render with the chat theme"
+          }
+        }
+      },
+      "setting": {
+        "application": {
+          "general": {
+            "title": "General settings",
+            "summary": "Configure interface language, launch at login, sleep prevention during active runs, close-to-tray behavior, notifications, and app updates.",
+            "items": {
+              "interface-language": "Switch the UI language among Simplified Chinese, English, and Traditional Chinese in General",
+              "launch-at-login": "Choose whether Flint launches automatically after desktop sign-in",
+              "prevent-sleep": "Prevent idle system sleep while Flint is running",
+              "close-behavior": "Choose whether clicking the window close button minimizes to tray, quits, or asks each time",
+              "notifications": "Independently toggle turn-completion and permission-request notifications"
+            }
+          },
+          "appearance": {
+            "title": "Appearance",
+            "summary": "Switch between system mode and all 9 built-in themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.",
+            "items": {
+              "built-in-appearance": "Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance",
+              "visual-skins": "Import, preview, activate, or deactivate custom visual skin packs (including video backdrops)",
+              "ui-font-size": "Adjust global UI font-size presets or set a custom 12–20 px size with live preview",
+              "sidebar-navigation": "Pin, unpin, reorder, or reset left sidebar navigation entries",
+              "chat-content-width": "Adjust or reset the preferred pixel width of the conversation stream",
+              "session-panel-layout": "Switch the session side-panel display mode between Side by side and Overlay",
+              "language": "Switch the interface language among Simplified Chinese, English, and Traditional Chinese"
+            }
+          },
+          "input": {
+            "title": "Input & interaction",
+            "summary": "Configure mid-turn message sending (immediate steering vs queueing), /btw close confirmation, and text-selection actions.",
+            "items": {
+              "message-sending": "Choose whether messages sent during an active turn steer immediately or wait in queue",
+              "btw-close-confirmation": "Enable or disable the confirmation prompt before closing a /btw side conversation",
+              "auto-show-selection-toolbar": "Enable or disable the automatic floating toolbar when selecting conversation text"
+            }
+          },
+          "shortcuts": {
+            "title": "Keyboard shortcuts",
+            "summary": "Browse and search every shortcut by scope, record custom bindings with live conflict checks, remap number-range groups at once, and revert single items or reset all.",
+            "items": {
+              "shortcut-browser": "Search and browse all shortcuts across Global, Agent Session, Code Editor, Terminal, and Git scopes",
+              "shortcut-remap": "Record new shortcuts, detect conflicts live, revert single bindings or reset all, and click Apply to save"
+            }
+          },
+          "development": {
+            "title": "Editor",
+            "summary": "Tune code typography, indentation, word wrap, minimap, and auto-formatting across Appearance, Behavior, Display, and Advanced sections, plus underlying autosave policy via Agent.",
+            "items": {
+              "editor-appearance": "Configure editor appearance: editor font, weight, size (10–32 px), line height, and cursor behavior",
+              "indent-wrap": "Configure editor behavior: tab size, space indentation, auto-detected indentation, word wrap, line numbers, and smooth scrolling",
+              "editor-display": "Control editor display: minimap, whitespace rendering, current-line highlight, and scroll-beyond-last-line",
+              "editor-advanced": "Control advanced editing: semantic highlighting, bracket colors, format on save/paste, whitespace trimming, and underlying autosave"
+            }
+          },
+          "terminal": {
+            "title": "Terminal",
+            "summary": "Choose the default shell used by newly opened terminal tabs and local workspace Agent commands (auto-detected or selected from installed shells like zsh, bash, or PowerShell).",
+            "items": {
+              "default-shell": "Auto-detect or choose your default terminal shell from installed shells",
+              "terminal-position": "Maintain legacy terminal-panel position compatibility setting (superseded by workbench split-pane layout)"
+            }
+          }
+        },
+        "ai": {
+          "models": {
+            "title": "Models & providers",
+            "summary": "Manage AI providers and subscription accounts in one place, assign Primary, Fast, and Economy default slots, and configure Smart Mode routing, model pools, standalone image generation, proxies, and streaming timeouts.",
+            "items": {
+              "providers": "Add built-in or custom providers, probe Magpie gateways, and set up standalone image services",
+              "credentials-endpoint": "Configure API keys, base URLs, API formats with live derived URL preview, and fallback channels",
+              "subscription-auth": "Sign in to Codex, ZCode, OpenCode, Grok, Hermes, and multi-account subscription pools",
+              "default-models": "Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults",
+              "reasoning": "Choose reasoning presets or a custom thinking budget per model",
+              "smart-routing": "Configure Smart Mode routing with Primary, Economy, and router classifier models",
+              "model-pools": "Manage multi-member model pools, routing strategies, health status, and session selection",
+              "connection-test": "Test model connections or standalone image generation and refresh the runtime client",
+              "stream-timeouts": "Set or disable First response timeout and Response idle timeout (600s default)",
+              "proxy": "Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests",
+              "advanced-request": "Add custom headers, extra request-body fields, and SSL verification behavior per provider",
+              "available-models": "Let an agent inspect models and capabilities available under the current configuration",
+              "model-catalog": "Inspect models.dev catalog sync status, refresh manually, and reveal the local cache folder"
+            }
+          },
+          "memory": {
+            "title": "Long-term memory settings",
+            "summary": "Control whether Flint generates memories automatically and uses memories in sessions, with fine-grained privacy rules for external tool outputs, BTW side-chat opt-in, two-stage models, lookback and candidate retention windows, and local folder access.",
+            "items": {
+              "generation-recall": "Enable or disable Generate memories automatically and Use memories in sessions",
+              "btw": "Choose whether lightweight BTW side-questions contribute to memory",
+              "external-context": "Choose whether external tool context clears tool results, is allowed, or skips the session",
+              "rollout-policy": "Set minimum idle hours, Session lookback days, and startup scan limits",
+              "extraction": "Set Phase 1 memory-extraction concurrency and the raw-candidate limit",
+              "extraction-model": "Choose the Phase 1 memory-extraction model or follow the Primary model",
+              "consolidation": "Choose the Phase 2 consolidation model (follow Primary, Extraction, or a specific model)",
+              "retention": "Set Candidate retention days for unused raw memories",
+              "maintenance": "Open the local memory folder, restore default settings, or erase all memories from the ⋯ menu"
+            }
+          },
+          "permissions": {
+            "title": "Permission Rules & Auto-Approval",
+            "summary": "Set the default safety posture for agent tool calls (Ask, Auto-approve, or Full access), configure the auto-approval screener model and timeout fallbacks, and manage global Allow / Ask / Deny rules.",
+            "items": {
+              "default-permission-posture": "Switch the default permission mode between Ask (default), Auto-approve, and Full access",
+              "auto-approval-screener": "Choose a chat screener model or dedicated Jev decision model for auto-approval with encrypted credentials",
+              "auto-approval-fallbacks": "Configure auto-approval timeout (30s default) and fallback actions on uncertainty or errors",
+              "global-permission-rules": "Edit and order global Allow, Ask, and Deny permission rules",
+              "composer-permission-switcher": "Choose whether to show the quick permission-mode switcher below the chat input"
+            }
+          }
+        },
+        "workspace": {
+          "session": {
+            "title": "Session & workspace search settings",
+            "summary": "Configure the Default agent execution mode for new sessions, automatic session titles and their model, post-reply next-step suggestions, and accelerated local workspace search.",
+            "items": {
+              "default-agent-harness": "Set Default agent execution mode: follow the last chat input selection or fix a default mode",
+              "automatic-titles": "Enable or disable automatic titles generated from session content",
+              "title-model": "Make title generation inherit the Fast or Primary model, or use a selected lightweight model",
+              "next-input-suggestion": "Enable or disable the one-sentence next-step suggestion in the chat input after replies",
+              "remote-behavior": "Use an explicit remote-workspace search path without silently falling back to local files",
+              "accelerated-search": "Enable Flashgrep-backed accelerated search for local workspaces",
+              "search-index": "Maintain local Flashgrep search indexes automatically and inspect status from search surfaces"
+            }
+          },
+          "worktrees": {
+            "title": "Workspace & Git",
+            "summary": "Configure local accelerated workspace search, AI Git commit co-author attribution (`Co-authored-by`), and managed Git worktree root path, branch prefix, cleanup rules, and lifecycle.",
+            "items": {
+              "workspace-search": "Enable or disable accelerated workspace search for local projects",
+              "git-commit-coauthor": "Enable or disable Flint Co-authored-by attribution on agent-created Git commits",
+              "isolation": "Understand per-session isolated worktrees and configure creation and cleanup defaults",
+              "root-path": "Set the common storage root directory for managed worktrees (`~/.openbitfun/worktrees` by default)",
+              "branch-prefix": "Set the branch-name prefix used for automatically created worktree branches (`openbitfun/` by default)",
+              "copy-changes": "Choose whether uncommitted local edits are copied into newly created isolated worktrees",
+              "auto-cleanup": "Enable automatic worktree cleanup and set the maximum retained count (15 by default)",
+              "management": "Inspect managed worktree lifecycle, dirty files, unpublished commits, and linked sessions",
+              "open-restore-delete": "Open or restore linked sessions and safely delete or force-delete worktrees after protection checks"
+            }
+          }
+        },
+        "tools": {
+          "execution": {
+            "title": "Execution & Collaboration",
+            "summary": "Tune tool call and user-question timeouts, subagent default models and concurrency, Load tools as needed, PTC presentation, JSON argument repair, Deep Review capacity alongside linked permission and device controls.",
+            "items": {
+              "deferred-tools": "Enable Load tools as needed (deferred tool loading) to reduce initial agent context",
+              "timeouts": "Set or disable the per-tool call timeout",
+              "question-timeout": "Set how long user questions wait for your reply (180s default)",
+              "subagent-default-model": "Choose the default model for subagents: inherit parent, Fast/Primary, a model, or a model pool",
+              "parallelism": "Set subagent and Swarm concurrency limits plus batch parallelism policy",
+              "tool-presentation": "Choose native tool calling, PTC TypeScript, or PTC Python mode for the model",
+              "json-repair": "Choose whether minor malformed tool-argument JSON from models is safely auto-repaired",
+              "review-capacity": "Set maximum parallel Deep Review reviewers and queue wait time",
+              "permission-mode": "Choose Ask, Auto-approve, or Full access permission mode and confirm high-risk warnings",
+              "permission-selector": "Choose whether the permission-mode switcher appears below the chat input",
+              "global-project-rules": "Create, reorder, and save global or project-level Allow, Ask, and Deny rules",
+              "remembered-grants": "Review, revoke, or clear remembered project permission grants and audit records",
+              "computer-use": "Enable or disable the Allow desktop control switch after OS authorization",
+              "computer-use-permissions": "Inspect and request Accessibility and Screen Recording OS permissions",
+              "browser-auto-connect": "Choose whether Flint automatically connects to your CDP browser on startup",
+              "browser-setup": "Discover and choose an external browser, enable default CDP, or reconnect on demand",
+              "subagent-model-override": "Choose whether agents can override subagent models when launching or continuing work"
+            }
+          },
+          "desktop-control": {
+            "title": "Desktop control (Computer Use)",
+            "summary": "Manage the Allow desktop control master switch for native desktop GUI automation, inspect Accessibility and Screen Recording OS grants, and jump straight to system privacy settings.",
+            "items": {
+              "external-control": "Authorize workspaces for local integrations",
+              "permissions": "Inspect Allow desktop control plus Accessibility and Screen Recording grants and authorize in OS settings",
+              "safety-posture": "Keep desktop automation bounded with the in-app toggle, per-window sharing, and host isolation"
+            }
+          },
+          "browser-control": {
+            "title": "Browser control & web links",
+            "summary": "Choose whether chat web links open in the built-in browser or your system default browser, and connect Chrome or Edge over CDP remote debugging so agents can work with your signed-in tabs.",
+            "items": {
+              "default-link-target": "Choose whether web links in chat open in the built-in browser or your system default browser",
+              "connection": "Choose Chrome or Edge and inspect, establish, or disconnect its CDP remote-debugging connection"
+            }
+          },
+          "automation": {
+            "title": "Automation: Quick actions & hooks",
+            "summary": "Customize one-click post-coding Quick actions (Commit, Create PR, or custom prompts) and manage Codex-compatible lifecycle hooks protected by a two-gate safety model.",
+            "items": {
+              "built-in-actions": "Enable and customize the built-in Commit and Create Pull Request post-coding quick actions",
+              "custom-actions": "Add, edit, and delete custom post-coding quick action buttons and prompts",
+              "hooks-enabled": "Enable or disable agent lifecycle hooks globally (user-level hooks on by default)",
+              "project-hooks": "Opt in to Gate 2 for trusted repos: enable project-level .openbitfun/config/hooks.json",
+              "hook-files": "Locate and edit user or project hooks.json files with instant hot-reload on save",
+              "hook-events": "Run handlers on Codex hook events across session, prompt, tool, and stop stages",
+              "external-hooks": "Browse read-only external-AI hook catalogs from tools like Claude Code and Codex",
+              "hook-import": "Preview, customize, and apply external hook import plans with conflict diagnostics"
+            }
+          },
+          "web-search": {
+            "title": "Web Search",
+            "summary": "Choose the runtime search provider backing the agent WebSearch tool—from zero-setup Exa MCP (free) to Exa Search API, Tavily Search API, DeepSeek Search API, Keenable Search API, or Custom HTTP service—with host-encrypted credential storage.",
+            "items": {
+              "provider": "Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service",
+              "device-credential": "Inspect search credential status on the current execution host and save, replace, or clear API keys",
+              "http-endpoint": "Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol",
+              "http-protocol": "Inspect and copy the Flint Search HTTP Protocol v1 request, response, and transport spec"
+            }
+          },
+          "mcp": {
+            "title": "MCP servers",
+            "summary": "Add and manage Model Context Protocol (MCP) servers via form or JSON across local stdio processes, Docker containers, and remote Streamable HTTP (Bearer or OAuth), while inspecting health, tools, prompts, resources, and interactive MCP Apps.",
+            "items": {
+              "json-config": "Inspect server state and save non-secret configuration via form or JSON",
+              "server-types": "Add local stdio-process, Docker-container, or remote Streamable HTTP MCP servers",
+              "lifecycle": "Start, stop, restart, or delete individual MCP servers",
+              "status": "Inspect live initialization, connected, reconnecting, auth-required, and failure states",
+              "remote-auth": "Configure remote Bearer/custom headers and local env secrets, or clear stored credentials",
+              "oauth": "Start, poll, cancel, or reconnect remote MCP browser OAuth authorization",
+              "tools-prompts": "List server-provided MCP Prompts and load a chosen prompt with arguments",
+              "resources": "List and read MCP Resources by URI from connected servers",
+              "mcp-tool-ui": "Browse discovered MCP tool inventories and identify tool-provided App/UI surfaces",
+              "mcp-apps": "Open interactive MCP App/UI panels, exchange messages, and complete in-app interactions"
+            }
+          },
+          "acp": {
+            "title": "ACP external agents",
+            "summary": "Connect external CLI coding agents into Flint over Agent Client Protocol (ACP) across Local, SSH, and Advanced JSON tabs—covering presets, Predownload ACP, remote detection, and per-agent tool confirmation.",
+            "items": {
+              "presets": "Enable native ACP CLIs (opencode, dsh, omp) or npx-bridged presets (Claude Code, Codex) on the Local tab",
+              "probe": "Probe CLI binary paths, versions, adapter cache status, and connection readiness",
+              "install": "Install supported external-agent CLIs or click Predownload ACP to cache adapters",
+              "remote-detection": "Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons",
+              "json-config": "View, add custom commands, and save raw ACP configuration on the Advanced JSON tab",
+              "session-model-options": "Choose models and client-declared configuration options inside ACP sessions",
+              "session-commands": "Browse and execute session commands exposed by an external ACP agent",
+              "antigravity-accounts": "Sign in, switch Antigravity accounts, or configure an API key",
+              "dialog-permissions": "Start or cancel ACP dialog turns and answer external-agent permission prompts locally or remotely"
+            }
+          },
+          "modules": {
+            "title": "Modules and panels",
+            "summary": "Manage optional modules or import a local panel from JSON.",
+            "items": {
+              "manage-modules": "Manage optional modules and import local panels"
+            }
+          }
+        },
+        "data": {
+          "usage": {
+            "title": "Call Statistics",
+            "summary": "Review your local AI usage through an activity heatmap, summary cards, Input + Output token trend bars, cache hit-rate metrics, and breakdowns by model, provider, and endpoint.",
+            "items": {
+              "activity-heatmap": "Review daily AI collaboration intensity on the top Activity Heatmap",
+              "time-range": "Switch the time window among Last 24 Hours, Today, This Week, This Month (default), or All Time",
+              "granularity": "Automatically match hourly or daily trend granularity to the selected time range",
+              "summary": "Inspect total tokens, input/output tokens, request count, cached tokens, and cache-hit rate",
+              "distribution": "Compare usage across Model and Provider tabs and inspect per-endpoint details",
+              "filter": "Filter model, provider, or endpoint usage rows by search keyword",
+              "trend": "Track Input and Output token volume over time in the stacked bar chart"
+            }
+          },
+          "storage": {
+            "title": "Storage",
+            "summary": "Inspect local file snapshot usage by workspace and clean up eligible session histories.",
+            "items": {
+              "clean": "Preview and clean up session file snapshots"
+            }
+          },
+          "archived": {
+            "title": "Archived sessions",
+            "summary": "Review archived conversations grouped by collapsible workspace headers, restore sessions back to their original workspace, delete individual native or imported entries, or clear all archives.",
+            "items": {
+              "browse": "Browse archived sessions and timestamps grouped by collapsible workspace sections",
+              "restore": "Unarchive and restore a selected session with all its turns back to its original workspace",
+              "delete-selected": "Permanently delete a selected archived session or remove an imported external source after confirmation",
+              "delete-all": "Permanently delete all archived sessions at once after explicit confirmation",
+              "search": "Search historical sessions by title and content from the session panel or `@` picker"
+            }
+          },
+          "diagnostics": {
+            "title": "Logs & diagnostics",
+            "summary": "Change backend log verbosity without restarting, open the runtime log folder, review crash or config-recovery notices, and export privacy-checked local ZIP diagnostic bundles.",
+            "items": {
+              "log-level": "Switch backend runtime logging among Trace, Debug, Info, Warn, Error, or Off immediately",
+              "sensitive-diagnostics": "Control whether logs and diagnostic bundles may include sensitive debug context (off by default)",
+              "log-path": "Inspect the active session log directory path and open the log folder in one click",
+              "export-bundle": "Confirm the privacy notice to export a local ZIP diagnostics bundle and reveal it in your file manager",
+              "crash-recovery": "Inspect previous crashes, unclean shutdown notices, and startup or configuration recovery details",
+              "devtools": "Development builds only: check desktop DevTools availability and open or close them",
+              "element-inspector": "Development builds only: inspect main-window UI elements and report the selected element"
+            }
+          }
+        }
+      }
+    }
+  }
+}

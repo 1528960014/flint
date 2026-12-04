@@ -1,0 +1,26 @@
+[package]
+name = "flint-spark-runtime"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Flint Spark runtime: manifest/permission contracts, SQLite store, micro-snapshots, and .spark bundles"
+
+[lib]
+name = "flint_spark_runtime"
+crate-type = ["rlib"]
+
+[dependencies]
+hex = { workspace = true }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,41 @@
+.prism-wallpaper-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+
+  &__media {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: opacity 220ms ease, filter 220ms ease;
+  }
+
+  &__scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    transition: background-color 220ms ease;
+  }
+}
+
+/* When a Prism theme has custom wallpaper enabled, let the shell & scene breathe softly */
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .openbitfun-workspace-body__scene-surface,
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .personal-overview,
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .welcome-scene {
+  background: color-mix(
+    in srgb,
+    var(--openbitfun-color-surface-scene) calc((0.35 + var(--prism-wallpaper-scrim, 0.46) * 0.65) * 100%),
+    transparent
+  );
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .openbitfun-nav-panel {
+  background: color-mix(
+    in srgb,
+    var(--openbitfun-color-surface-sidebar) 82%,
+    transparent
+  );
+}

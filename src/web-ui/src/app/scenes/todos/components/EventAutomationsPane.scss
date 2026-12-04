@@ -1,0 +1,255 @@
+/**
+ * Event automation rail under the calendar. Token-driven to match the rest of
+ * the Todos scene, including its Flint hairline aliases.
+ */
+
+.flint-event-automations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-2);
+  padding: var(--openbitfun-space-3);
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--flint-radius-md);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 60%, transparent);
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+  }
+
+  &__title {
+    margin: 0;
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__empty {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+  }
+
+  &__rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+    padding: var(--openbitfun-space-2);
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--flint-radius-sm);
+    background: var(--openbitfun-color-surface-raised);
+
+    &[data-openbitfun-state='disabled'] {
+      opacity: 0.72;
+    }
+  }
+
+  &__row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  &__row-title {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    min-width: 0;
+  }
+
+  &__row-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-font-weight-medium);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__badge {
+    flex: 0 0 auto;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__trigger {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    svg {
+      flex: 0 0 auto;
+    }
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    flex: 0 0 auto;
+  }
+
+  &__icon-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+}
+
+@container todos-scene (max-width: 760px) {
+  .flint-event-automations__row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .flint-event-automations__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+.flint-automation-runs__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--openbitfun-space-3);
+  padding: var(--openbitfun-space-4) var(--openbitfun-space-5);
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.flint-automation-runs__title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--openbitfun-type-flow-title-font-size);
+  color: var(--openbitfun-color-content-primary);
+}
+
+.flint-automation-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-2);
+  padding: var(--openbitfun-space-4) var(--openbitfun-space-5);
+}
+
+.flint-automation-runs__empty {
+  margin: 0;
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-label-sm-font-size);
+}
+
+.flint-automation-runs__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--openbitfun-space-3);
+  padding: var(--openbitfun-space-3);
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-danger-content) 24%, transparent);
+  border-radius: var(--openbitfun-radius-base);
+  background: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 6%, transparent);
+  color: var(--openbitfun-color-status-danger-content);
+  font-size: var(--openbitfun-type-label-sm-font-size);
+
+  p {
+    margin: 0;
+  }
+}
+
+.flint-automation-runs__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flint-automation-runs__item {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-base);
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  color: var(--openbitfun-color-content-secondary);
+
+  &[data-status='failed'] {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 24%, transparent);
+  }
+}
+
+.flint-automation-runs__status {
+  padding: 0 var(--openbitfun-space-1);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-subtle);
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-micro-font-size);
+
+  [data-status='succeeded'] & {
+    color: var(--openbitfun-color-status-success-content);
+  }
+
+  [data-status='failed'] & {
+    color: var(--openbitfun-color-status-danger-content);
+  }
+}
+
+.flint-automation-runs__kind {
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-micro-font-size);
+}
+
+.flint-automation-runs__time {
+  font-variant-numeric: tabular-nums;
+}
+
+.flint-automation-runs__duration {
+  color: var(--openbitfun-color-content-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--openbitfun-type-micro-font-size);
+}
+
+.flint-automation-runs__detail {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-micro-font-size);
+}

@@ -1,0 +1,31 @@
+{
+  "card": {
+    "label": "Spark",
+    "status": {
+      "ready": "Spark ready",
+      "running": "Spark running",
+      "error": "Spark error",
+      "stopped": "Spark stopped"
+    },
+    "actions": {
+      "label": "Spark actions",
+      "pin": "Pin to Spark library",
+      "unpin": "Unpin from Spark library",
+      "dock": "Dock to right panel",
+      "undock": "Undock from right panel",
+      "popOut": "Open in floating window",
+      "unavailable": "This action is unavailable here"
+    },
+    "permissions": {
+      "summary": "Permissions",
+      "fs": "File access",
+      "shell": "Shell access",
+      "net": "Network access"
+    },
+    "frame": {
+      "label": "Spark preview"
+    },
+    "renderError": "This Spark could not be rendered.",
+    "bridgeUnavailable": "The Spark host bridge is unavailable."
+  }
+}

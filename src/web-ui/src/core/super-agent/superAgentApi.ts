@@ -1,0 +1,573 @@
+/**
+ * Super-Agent IPC client wrapping all 15 `flint_super_agent_*` Tauri commands.
+ * Standalone browser preview / unit tests use a local in-memory/localStorage
+ * mirror; native Tauri errors always propagate loudly to callers.
+ */
+
+import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { getActiveSurfaceId, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
+import { isTauriRuntime } from '@/infrastructure/runtime';
+import { createLogger } from '@/shared/utils/logger';
+import {
+  BUILTIN_SUBAGENT_TEMPLATES,
+  DEFAULT_CHIEF_ENGINE,
+  DEFAULT_CHIEF_ID,
+  DEFAULT_CHIEF_NAME,
+  SUPER_AGENT_EVENTS,
+  type ApprovalItem,
+  type ApprovalResolutionItem,
+  type AssistantProfileCard,
+  type BatchApprovalResult,
+  type ChiefConfig,
+  type ChiefConfigPatch,
+  type ChiefMemorySearchRequest,
+  type ChiefMemorySearchResponse,
+  type DismissAlertRequest,
+  type DispatchMissionRequest,
+  type DispatchMissionResult,
+  type DistillCooldownRequest,
+  type DistillCooldownResult,
+  type GlobalPoolStats,
+  type MissionRecord,
+  type ProactiveAlert,
+  type ReinforceSquadRequest,
+  type ResolveApprovalsRequest,
+  type ResumeWorkerRequest,
+  type SuperAgentOverview,
+  type UpdateAssistantProfileRequest,
+  type VectorModelConfig,
+  type VectorModelConfigWrite,
+  type WorkerHandoff,
+  type WorkerRunRecord,
+} from './types';
+
+const log = createLogger('superAgentApi');
+const STORAGE_KEY_PREFIX = 'flint.superAgent.v1.';
+
+function storage(): Storage | undefined {
+  try {
+    if (typeof window === 'undefined') return undefined;
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function surfaceStorageKey(): string {
+  let surface = 'local';
+  try {
+    surface = getActiveSurfaceId() || 'local';
+  } catch {
+    surface = 'local';
+  }
+  return `${STORAGE_KEY_PREFIX}${surface}`;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function newId(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+    : `${Date.now().toString(36)}${Math.random().toString(16).slice(2, 8)}`;
+  return `${prefix}_${random}`;
+}
+
+function defaultPreviewOverview(): SuperAgentOverview {
+  const now = nowIso();
+  return {
+    chiefConfig: {
+      chiefId: DEFAULT_CHIEF_ID,
+      displayName: DEFAULT_CHIEF_NAME,
+      engine: DEFAULT_CHIEF_ENGINE,
+      modelId: null,
+      proactiveEnabled: true,
+      patrolCooldownSecs: 900,
+      stallThresholdSecs: 1800,
+      maxConcurrentWriteWorkers: 4,
+      maxRetryRounds: 2,
+      updatedAt: now,
+    },
+    templates: BUILTIN_SUBAGENT_TEMPLATES,
+    poolStats: {
+      activeWriteWorkers: 0,
+      maxConcurrentWriteWorkers: 4,
+      activeReadonlyWorkers: 0,
+      activeLeadAssistants: 0,
+      interruptedWorkers: 0,
+      pendingApprovals: 0,
+      activeAlerts: 0,
+    },
+    profiles: [],
+    missions: [],
+    workers: [],
+    pendingApprovals: [],
+    activeAlerts: [],
+    activeThreads: [],
+    recentTimeline: [],
+    vectorConfig: {
+      enabled: false,
+      providerKind: 'cloud_open_ai',
+      endpoint: '',
+      model: '',
+      dimensions: null,
+      hasApiKey: false,
+      apiKeyMasked: null,
+    },
+  };
+}
+
+function computePoolStats(snapshot: SuperAgentOverview): GlobalPoolStats {
+  const activeWorkers = snapshot.workers.filter(
+    (w) => w.status === 'starting' || w.status === 'running' || w.status === 'waiting',
+  );
+  const activeWriteWorkers = activeWorkers.filter((w) => w.usesWorktree).length;
+  const activeReadonlyWorkers = activeWorkers.filter((w) => !w.usesWorktree).length;
+  const activeLeadAssistants = new Set(activeWorkers.map((w) => w.leadAssistantId)).size;
+  const interruptedWorkers = snapshot.workers.filter((w) => w.status === 'interrupted' && !w.supersededBy).length;
+  const pendingApprovals = snapshot.pendingApprovals.filter((a) => a.status === 'pending').length;
+  const activeAlerts = snapshot.activeAlerts.filter((a) => a.status === 'active').length;
+  return {
+    activeWriteWorkers,
+    maxConcurrentWriteWorkers: snapshot.chiefConfig.maxConcurrentWriteWorkers,
+    activeReadonlyWorkers,
+    activeLeadAssistants,
+    interruptedWorkers,
+    pendingApprovals,
+    activeAlerts,
+  };
+}
+
+function readLocalOverview(): SuperAgentOverview {
+  const store = storage();
+  if (!store) return defaultPreviewOverview();
+  try {
+    const raw = store.getItem(surfaceStorageKey());
+    if (!raw) return defaultPreviewOverview();
+    const parsed = JSON.parse(raw) as Partial<SuperAgentOverview>;
+    const base = defaultPreviewOverview();
+    const merged: SuperAgentOverview = {
+      ...base,
+      ...parsed,
+      chiefConfig: { ...base.chiefConfig, ...(parsed.chiefConfig ?? {}) },
+      vectorConfig: { ...base.vectorConfig, ...(parsed.vectorConfig ?? {}) },
+      templates: parsed.templates?.length ? parsed.templates : base.templates,
+    };
+    merged.poolStats = computePoolStats(merged);
+    return merged;
+  } catch (error) {
+    log.warn('Failed to read local Super-Agent preview state', { error });
+    return defaultPreviewOverview();
+  }
+}
+
+function writeLocalOverview(snapshot: SuperAgentOverview): SuperAgentOverview {
+  const updated: SuperAgentOverview = {
+    ...snapshot,
+    poolStats: computePoolStats(snapshot),
+  };
+  const store = storage();
+  if (store) {
+    try {
+      store.setItem(surfaceStorageKey(), JSON.stringify(updated));
+    } catch (error) {
+      log.warn('Failed to persist local Super-Agent preview state', { error });
+    }
+  }
+  return updated;
+}
+
+async function withFallback<T>(command: string, args: unknown, fallback: () => T | Promise<T>): Promise<T> {
+  if (!isTauriRuntime() && isLocalSurface(getActiveSurfaceId())) {
+    return fallback();
+  }
+  return api.invoke<T>(command, args);
+}
+
+export const superAgentApi = {
+  overview(): Promise<SuperAgentOverview> {
+    return withFallback('flint_super_agent_overview', { request: {} }, () => readLocalOverview());
+  },
+
+  updateChiefConfig(patch: ChiefConfigPatch): Promise<ChiefConfig> {
+    return withFallback('flint_super_agent_update_chief_config', { request: patch }, () => {
+      const state = readLocalOverview();
+      const next: ChiefConfig = {
+        ...state.chiefConfig,
+        ...(patch.displayName !== undefined ? { displayName: patch.displayName } : {}),
+        ...(patch.engine !== undefined ? { engine: patch.engine } : {}),
+        ...(patch.modelId !== undefined ? { modelId: patch.modelId || null } : {}),
+        ...(patch.proactiveEnabled !== undefined ? { proactiveEnabled: patch.proactiveEnabled } : {}),
+        ...(patch.patrolCooldownSecs !== undefined ? { patrolCooldownSecs: patch.patrolCooldownSecs } : {}),
+        ...(patch.stallThresholdSecs !== undefined ? { stallThresholdSecs: patch.stallThresholdSecs } : {}),
+        ...(patch.maxConcurrentWriteWorkers !== undefined
+          ? { maxConcurrentWriteWorkers: Math.max(1, patch.maxConcurrentWriteWorkers) }
+          : {}),
+        ...(patch.maxRetryRounds !== undefined ? { maxRetryRounds: Math.max(1, patch.maxRetryRounds) } : {}),
+        updatedAt: nowIso(),
+      };
+      writeLocalOverview({ ...state, chiefConfig: next });
+      return next;
+    });
+  },
+
+  dispatchMission(request: DispatchMissionRequest): Promise<DispatchMissionResult> {
+    return withFallback('flint_super_agent_dispatch_mission', { request }, () => {
+      if (request.callerTier === 'chief') throw new Error('Chief delegation requires a running host.');
+      const state = readLocalOverview();
+      const now = nowIso();
+      const missionId = newId('msn');
+      const templateIds = request.templateIds.length ? request.templateIds : ['coder'];
+      const kind = request.kind ?? (templateIds.length > 1 ? 'squad' : 'solo');
+      const mission: MissionRecord = {
+        id: missionId,
+        leadAssistantId: request.leadAssistantId,
+        delegatedByChief: false,
+        itemId: request.itemId ?? null,
+        workspacePath: request.workspacePath ?? null,
+        title: request.title,
+        summary: request.summary ?? '',
+        kind,
+        status: 'running',
+        retryCount: 0,
+        maxRetries: state.chiefConfig.maxRetryRounds,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const workers: WorkerRunRecord[] = templateIds.map((tplId, idx) => {
+        const tpl = state.templates.find((t) => t.id === tplId) ?? BUILTIN_SUBAGENT_TEMPLATES[0];
+        const workerId = newId('wrk');
+        return {
+          id: workerId,
+          missionId,
+          leadAssistantId: request.leadAssistantId,
+          itemId: request.itemId ?? null,
+          templateId: tpl.id,
+          roleName: `${tpl.rolePrefix}-${idx + 1}`,
+          title: `${request.title} · ${tpl.label}`,
+          engine: tpl.engine,
+          layer: idx > 0 && tpl.id === 'verifier' ? 1 : 0,
+          status: idx > 0 && tpl.id === 'verifier' ? 'queued' : 'running',
+          usesWorktree: tpl.usesWorktree,
+          worktreeId: null,
+          worktreePath: null,
+          branch: tpl.usesWorktree ? `wt/${tpl.rolePrefix}-${workerId.slice(-6)}` : null,
+          claimKey: tpl.usesWorktree ? `worker:${workerId}` : null,
+          dependsOn: [],
+          retryRound: 0,
+          mandate: {
+            goal: request.title,
+            allowedPaths: request.allowedPaths ?? [],
+            forbiddenPaths: request.forbiddenPaths ?? [],
+            doneMeans: request.doneMeans ?? 'Verified and ready for review',
+            isolateWorktree: tpl.usesWorktree,
+            readonly: tpl.readonly,
+          },
+          handoff: null,
+          startedAt: now,
+          updatedAt: now,
+          finishedAt: null,
+        };
+      });
+      writeLocalOverview({
+        ...state,
+        missions: [mission, ...state.missions],
+        workers: [...workers, ...state.workers],
+      });
+      return { mission, workers };
+    });
+  },
+
+  reinforceSquad(request: ReinforceSquadRequest): Promise<WorkerRunRecord> {
+    return withFallback('flint_super_agent_reinforce_squad', { request }, () => {
+      const state = readLocalOverview();
+      const mission = state.missions.find((m) => m.id === request.missionId);
+      if (!mission) throw new Error(`Mission not found: ${request.missionId}`);
+      const tpl = state.templates.find((t) => t.id === request.templateId) ?? BUILTIN_SUBAGENT_TEMPLATES[0];
+      const now = nowIso();
+      const workerId = newId('wrk');
+      const worker: WorkerRunRecord = {
+        id: workerId,
+        missionId: mission.id,
+        leadAssistantId: mission.leadAssistantId,
+        itemId: mission.itemId ?? null,
+        templateId: tpl.id,
+        roleName: `${tpl.rolePrefix}-${workerId.slice(-4)}`,
+        title: request.title?.trim() || `${mission.title} · ${tpl.label}`,
+        engine: tpl.engine,
+        layer: 0,
+        status: 'running',
+        usesWorktree: tpl.usesWorktree,
+        worktreeId: null,
+        worktreePath: null,
+        branch: tpl.usesWorktree ? `wt/${tpl.rolePrefix}-${workerId.slice(-6)}` : null,
+        claimKey: tpl.usesWorktree ? `worker:${workerId}` : null,
+        dependsOn: [],
+        retryRound: 0,
+        mandate: {
+          goal: mission.title,
+          allowedPaths: [],
+          forbiddenPaths: [],
+          doneMeans: request.doneMeans ?? 'Reinforcement verified',
+          isolateWorktree: tpl.usesWorktree,
+          readonly: tpl.readonly,
+        },
+        handoff: null,
+        startedAt: now,
+        updatedAt: now,
+        finishedAt: null,
+      };
+      writeLocalOverview({
+        ...state,
+        missions: state.missions.map((m) =>
+          m.id === mission.id ? { ...m, kind: 'squad', status: 'running', updatedAt: now } : m,
+        ),
+        workers: [worker, ...state.workers],
+      });
+      return worker;
+    });
+  },
+
+  recordHandoff(request: WorkerHandoff): Promise<ApprovalItem> {
+    return withFallback('flint_super_agent_record_handoff', { request }, () => {
+      const state = readLocalOverview();
+      const now = nowIso();
+      const approval: ApprovalItem = {
+        id: newId('apr'),
+        itemId: null,
+        missionId: request.missionId,
+        workerId: request.workerId,
+        leadAssistantId: request.leadAssistantId,
+        kind: 'merge_worktree',
+        title: request.summary.slice(0, 64) || 'Worker handoff',
+        summary: request.summary,
+        diffStats: request.diffStats ?? null,
+        branch: null,
+        worktreePath: null,
+        options: [],
+        status: 'pending',
+        decisionNote: null,
+        createdAt: now,
+        resolvedAt: null,
+      };
+      writeLocalOverview({
+        ...state,
+        workers: state.workers.map((w) =>
+          w.id === request.workerId ? { ...w, status: 'ready_for_approval', handoff: request, updatedAt: now } : w,
+        ),
+        pendingApprovals: [approval, ...state.pendingApprovals],
+      });
+      return approval;
+    });
+  },
+
+  resolveApprovals(request: ResolveApprovalsRequest): Promise<BatchApprovalResult> {
+    return withFallback('flint_super_agent_resolve_approvals', { request }, () => {
+      const state = readLocalOverview();
+      const now = nowIso();
+      const idSet = new Set<string>();
+      const affectedWorkerIds = new Set<string>();
+      const nextStatus = request.decision === 'approve' ? 'approved' : 'rejected';
+      const results = request.approvalIds.map((approvalId): ApprovalResolutionItem => {
+        const item = state.pendingApprovals.find((approval) => approval.id === approvalId);
+        if (item?.status !== 'pending' || idSet.has(approvalId)) {
+          return {
+            approvalId,
+            status: idSet.has(approvalId) ? nextStatus : item?.status ?? 'pending',
+            message: 'Approval is no longer available',
+            conflictingFiles: [],
+          };
+        }
+        idSet.add(approvalId);
+        if (item.workerId) affectedWorkerIds.add(item.workerId);
+        return {
+          approvalId,
+          status: nextStatus,
+          message: request.decision === 'approve' ? 'Approved' : 'Rejected',
+          conflictingFiles: [],
+        };
+      });
+      const remainingApprovals = state.pendingApprovals.filter((a) => !idSet.has(a.id));
+      writeLocalOverview({
+        ...state,
+        pendingApprovals: remainingApprovals,
+        workers: state.workers.map((w) =>
+          affectedWorkerIds.has(w.id)
+            ? { ...w, status: request.decision === 'approve' ? 'merged' : 'stopped', updatedAt: now, finishedAt: now }
+            : w,
+        ),
+      });
+      return {
+        results,
+        approvedCount: request.decision === 'approve' ? idSet.size : 0,
+        rejectedCount: request.decision === 'reject' ? idSet.size : 0,
+        conflictCount: 0,
+        failedCount: results.length - idSet.size,
+      };
+    });
+  },
+
+  reconcileStartup(): Promise<{ interruptedWorkers: WorkerRunRecord[] }> {
+    return withFallback('flint_super_agent_reconcile_startup', { request: {} }, () => ({
+      interruptedWorkers: readLocalOverview().workers.filter((w) => w.status === 'interrupted' && !w.supersededBy),
+    }));
+  },
+
+  resumeWorker(request: ResumeWorkerRequest): Promise<WorkerRunRecord> {
+    return withFallback('flint_super_agent_resume_worker', { request }, () => {
+      const state = readLocalOverview();
+      const target = state.workers.find((w) => w.id === request.workerId);
+      if (!target) throw new Error(`Worker not found: ${request.workerId}`);
+      const updated: WorkerRunRecord = {
+        ...target,
+        engine: request.overrideEngine?.trim() || target.engine,
+        status: 'running',
+        updatedAt: nowIso(),
+      };
+      writeLocalOverview({
+        ...state,
+        workers: state.workers.map((w) => (w.id === updated.id ? updated : w)),
+      });
+      return updated;
+    });
+  },
+
+  runPatrol(): Promise<{ surfacedAlerts: ProactiveAlert[] }> {
+    return withFallback('flint_super_agent_run_patrol', { request: {} }, () => ({
+      surfacedAlerts: readLocalOverview().activeAlerts,
+    }));
+  },
+
+  dismissAlert(request: DismissAlertRequest): Promise<{ updated: boolean }> {
+    return withFallback('flint_super_agent_dismiss_alert', { request }, () => {
+      const state = readLocalOverview();
+      const found = state.activeAlerts.some((a) => a.id === request.alertId);
+      writeLocalOverview({
+        ...state,
+        activeAlerts: state.activeAlerts.filter((a) => a.id !== request.alertId),
+      });
+      return { updated: found };
+    });
+  },
+
+  chiefSearch(request: ChiefMemorySearchRequest): Promise<ChiefMemorySearchResponse> {
+    return withFallback('flint_super_agent_chief_search', { request }, () => {
+      const state = readLocalOverview();
+      const q = request.query.trim().toLowerCase();
+      const hits = state.recentTimeline
+        .filter((e) => (request.includeSuperseded ? true : e.status === 'active'))
+        .filter((e) => !q || e.title.toLowerCase().includes(q) || e.summary.toLowerCase().includes(q))
+        .slice(0, request.limit ?? 12)
+        .map((entry) => ({ entry, score: 1, matchedBy: 'keyword' }));
+      return {
+        query: request.query,
+        hits,
+        vectorEnabled: state.vectorConfig.enabled,
+        embeddingModel: state.vectorConfig.enabled ? state.vectorConfig.model || null : null,
+        degraded: null,
+      };
+    });
+  },
+
+  distillCooldown(request: DistillCooldownRequest): Promise<DistillCooldownResult> {
+    return withFallback('flint_super_agent_distill_cooldown', { request }, () => {
+      const state = readLocalOverview();
+      if (!request.signals.length) {
+        return { skippedNoop: true, writtenEntries: [], supersededCount: 0 };
+      }
+      const now = nowIso();
+      const entries = request.signals.map((sig) => ({
+        id: newId('tle'),
+        assistantId: request.assistantId,
+        track: 'session_cooldown' as const,
+        category: sig.category,
+        title: sig.title,
+        summary: sig.summary,
+        tags: sig.tags ?? [],
+        itemId: null,
+        status: 'active' as const,
+        supersededBy: null,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      writeLocalOverview({
+        ...state,
+        recentTimeline: [...entries, ...state.recentTimeline],
+      });
+      return { skippedNoop: false, writtenEntries: entries, supersededCount: 0 };
+    });
+  },
+
+  updateProfile(request: UpdateAssistantProfileRequest): Promise<AssistantProfileCard> {
+    return withFallback('flint_super_agent_update_profile', { request }, () => {
+      const state = readLocalOverview();
+      const now = nowIso();
+      const existing = state.profiles.find((p) => p.assistantId === request.assistantId);
+      const next: AssistantProfileCard = {
+        assistantId: request.assistantId,
+        displayName: request.displayName ?? existing?.displayName ?? request.assistantId,
+        engine: request.engine ?? existing?.engine ?? DEFAULT_CHIEF_ENGINE,
+        specialties: request.specialties ?? existing?.specialties ?? [],
+        preferredWorkerEngines: request.preferredWorkerEngines ?? existing?.preferredWorkerEngines ?? [],
+        totalCompleted: existing?.totalCompleted ?? 0,
+        totalFailed: existing?.totalFailed ?? 0,
+        totalRejected: existing?.totalRejected ?? 0,
+        recentPitfalls: existing?.recentPitfalls ?? [],
+        notes: request.notes ?? existing?.notes ?? '',
+        updatedAt: now,
+      };
+      const profiles = existing
+        ? state.profiles.map((p) => (p.assistantId === next.assistantId ? next : p))
+        : [...state.profiles, next];
+      writeLocalOverview({ ...state, profiles });
+      return next;
+    });
+  },
+
+  getVectorConfig(): Promise<VectorModelConfig> {
+    return withFallback('flint_super_agent_vector_config_get', { request: {} }, () => readLocalOverview().vectorConfig);
+  },
+
+  setVectorConfig(request: VectorModelConfigWrite): Promise<VectorModelConfig> {
+    return withFallback('flint_super_agent_vector_config_set', { request }, () => {
+      const state = readLocalOverview();
+      const hasKey = Boolean(request.apiKey?.trim()) || state.vectorConfig.hasApiKey;
+      const next: VectorModelConfig = {
+        enabled: request.enabled,
+        providerKind: request.providerKind,
+        endpoint: request.endpoint.trim(),
+        model: request.model.trim(),
+        dimensions: request.dimensions ?? null,
+        hasApiKey: hasKey,
+        apiKeyMasked: hasKey ? '••••' : null,
+      };
+      writeLocalOverview({ ...state, vectorConfig: next });
+      return next;
+    });
+  },
+
+  steerWorker(workerId: string, content: string): Promise<boolean> {
+    return withFallback('flint_worker_steer', { request: { workerId, content } }, () => false);
+  },
+
+  listenUpdated(callback: () => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      return api.listen(SUPER_AGENT_EVENTS.updated, (() => callback()) as never);
+    } catch (error) {
+      log.warn('Failed to subscribe to super-agent updated event', { error });
+      return () => {};
+    }
+  },
+
+  listenChiefAlert(callback: () => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      return api.listen(SUPER_AGENT_EVENTS.chiefAlert, (() => callback()) as never);
+    } catch (error) {
+      log.warn('Failed to subscribe to chief alert event', { error });
+      return () => {};
+    }
+  },
+};

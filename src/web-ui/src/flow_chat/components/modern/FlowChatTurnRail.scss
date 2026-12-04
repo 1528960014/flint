@@ -1,0 +1,139 @@
+@use '../../transcript-layout' as transcriptLayout;
+
+.flowchat-turn-rail {
+  position: absolute;
+  // Right edge of the chat stream, next to the user's mouse. The reading column
+  // reserves the same lane on both sides, so the rail sits inside that lane
+  // instead of the native scrollbar gutter.
+  right: calc(#{transcriptLayout.$turn-rail-offset} + var(--openbitfun-space-3));
+  top: 20%;
+  bottom: 20%;
+  z-index: 8;
+  width: transcriptLayout.$turn-rail-width;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+
+  &__list {
+    width: 100%;
+    max-height: 100%;
+    padding: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  &__track {
+    position: relative;
+    width: 100%;
+    min-height: 100%;
+  }
+
+  &__item {
+    position: absolute;
+    right: 0;
+    width: transcriptLayout.$turn-rail-width;
+    height: 11px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    outline: none;
+  }
+
+  &__bar {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    width: 8px;
+    height: 2px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-content-primary);
+    opacity: 0.28;
+    transform: translateY(-50%);
+    transform-origin: right center;
+    transition:
+      width var(--flint-dur-fast) var(--flint-ease-spring),
+      height var(--flint-dur-fast) var(--flint-ease-spring),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+  }
+
+  // Hovering the rail brightens every marker so the preview target reads as a
+  // whole before the distance fan picks one row. The fan rules below win on
+  // specificity/order, so the hovered row still reaches full emphasis.
+  &[data-hovering='true'] &__bar {
+    opacity: 0.5;
+  }
+
+  // Hover previews a target without changing the actual current step. The
+  // current marker keeps its resting width and only switches to emphasized ink.
+  &:not([data-hovering='true']) &__item[aria-current='step'] &__bar {
+    width: 10px;
+    height: 2.5px;
+    background: var(--openbitfun-color-content-primary);
+    opacity: 0.45;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+  }
+
+  &__item:focus-visible &__bar {
+    width: 10px;
+    opacity: 0.5;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 35%, transparent);
+  }
+
+  // Fixed hit areas and row heights keep the hover fan from moving its target.
+  &__item[data-hover-distance='3'] &__bar { width: 8px; }
+  &__item[data-hover-distance='2'] &__bar { width: 10px; }
+  &__item[data-hover-distance='1'] &__bar { width: 15px; }
+  &__item[data-hover-distance='0'] &__bar {
+    width: transcriptLayout.$turn-rail-width;
+    height: 2.5px;
+    background: var(--openbitfun-color-content-primary);
+    opacity: 0.8;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent);
+  }
+
+  &__tooltip-content {
+    min-width: 160px;
+    max-width: 260px;
+    display: grid;
+    gap: 4px;
+  }
+
+  &__tooltip-turn {
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-flow-micro-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-flow-meta-line-height);
+    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+  }
+
+  &__tooltip-message {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-flow-control-font-size);
+    line-height: var(--openbitfun-type-flow-support-line-height);
+    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flowchat-turn-rail__bar {
+    transition: none;
+  }
+}

@@ -1,0 +1,608 @@
+.prism-periodic-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 6px 8px;
+  min-width: 0;
+  width: 100%;
+
+  &__toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 6px 4px;
+  }
+
+  &__caption {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-secondary);
+    letter-spacing: 0.01em;
+  }
+
+  &__mode-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  &__pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  &__pager-num {
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--openbitfun-color-content-muted);
+    min-width: 24px;
+    text-align: center;
+  }
+
+  &__icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+    &:hover:not(:disabled) {
+      color: var(--openbitfun-color-content-primary);
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+    }
+
+    &:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    &.is-active {
+      color: var(--openbitfun-color-accent-default);
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    }
+  }
+
+  &__segmented {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 84%, transparent);
+  }
+
+  &__seg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &.is-active {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
+  // Vendored 2D Periodic Table host — upgraded optical instrument craft
+  &__host-2d {
+    width: 100%;
+    min-height: 268px;
+
+    #ag-prism-periodic-picker-root {
+      padding: 0 !important;
+      width: 100%;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-shell {
+      width: 100% !important;
+      min-height: 264px;
+      max-height: min(520px, calc(100vh - 120px));
+      margin: 0 !important;
+      padding: 12px 12px 10px;
+      gap: 10px;
+      border-radius: 14px;
+      background:
+        radial-gradient(
+          ellipse 54% 48% at 44% 16%,
+          rgba(var(--p2-active-rgb, 79, 139, 255), 0.11) 0%,
+          transparent 72%
+        ),
+        var(--p2-mist-bg);
+      border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle, rgba(255, 255, 255, 0.12)) 90%, transparent);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 10px 28px -18px rgba(0, 0, 0, 0.45);
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-shell {
+      background:
+        radial-gradient(
+          ellipse 56% 52% at 44% 16%,
+          rgba(var(--p2-active-rgb, 37, 99, 235), 0.085) 0%,
+          transparent 72%
+        ),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(247, 250, 254, 0.92) 100%);
+      border-color: rgba(15, 23, 42, 0.09);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.96),
+        0 8px 24px -16px rgba(15, 23, 42, 0.14);
+    }
+
+    #ag-prism-periodic-picker-root[data-kit='alabaster-light'] .ag-pp2d-shell {
+      background:
+        radial-gradient(
+          ellipse 56% 52% at 44% 16%,
+          rgba(var(--p2-active-rgb, 180, 104, 52), 0.085) 0%,
+          transparent 72%
+        ),
+        linear-gradient(180deg, rgba(255, 254, 250, 0.96) 0%, rgba(248, 244, 236, 0.92) 100%);
+      border-color: rgba(52, 40, 26, 0.1);
+    }
+
+    // Precision 18x7 matrix grid
+    #ag-prism-periodic-picker-root .ag-pp2d-grid {
+      gap: 3px;
+      grid-template-rows: repeat(7, minmax(26px, 1fr));
+    }
+
+    // Subtle etched mineral cells for inactive periodic elements
+    #ag-prism-periodic-picker-root .ag-pp2d-cell.is-blind {
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid rgba(255, 255, 255, 0.042);
+
+      &:hover {
+        background: rgba(255, 255, 255, 0.07);
+        border-color: rgba(255, 255, 255, 0.14);
+        box-shadow: none;
+      }
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-cell.is-blind {
+      background: rgba(15, 23, 42, 0.022);
+      border: 1px solid rgba(15, 23, 42, 0.048);
+
+      &:hover {
+        background: rgba(15, 23, 42, 0.055);
+        border-color: rgba(15, 23, 42, 0.12);
+        box-shadow: none;
+      }
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-num {
+      top: 2px;
+      left: 3px;
+      font-size: 6.5px;
+      opacity: 0.72;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-sym {
+      font-size: 9.5px;
+      margin-top: 4px;
+    }
+
+    // Available element model keycaps — luminous frosted mineral tiles
+    #ag-prism-periodic-picker-root .ag-pp2d-cell.is-avail {
+      border-radius: 6px;
+      background: linear-gradient(
+        180deg,
+        rgba(var(--p2-el-rgb, 79, 139, 255), 0.16) 0%,
+        rgba(var(--p2-el-rgb, 79, 139, 255), 0.06) 100%
+      );
+      border: 1px solid rgba(var(--p2-el-rgb, 79, 139, 255), 0.36);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        0 2px 8px -4px rgba(var(--p2-el-rgb, 79, 139, 255), 0.32);
+
+      .ag-pp2d-sym {
+        font-size: 10.5px;
+        font-weight: 700;
+        margin-top: 3px;
+      }
+
+      &::before {
+        left: 24%;
+        right: 24%;
+        bottom: 2px;
+        height: 2px;
+        border-radius: 999px;
+        opacity: 0.85;
+      }
+
+      &:hover {
+        transform: translateY(-1.5px);
+        background: linear-gradient(
+          180deg,
+          rgba(var(--p2-el-rgb, 79, 139, 255), 0.24) 0%,
+          rgba(var(--p2-el-rgb, 79, 139, 255), 0.1) 100%
+        );
+        border-color: rgba(var(--p2-el-rgb, 79, 139, 255), 0.62);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.28),
+          0 6px 14px -5px rgba(var(--p2-el-rgb, 79, 139, 255), 0.42);
+      }
+
+      &.is-selected {
+        background:
+          linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.02) 45%, transparent 100%),
+          var(--p2-el-sel);
+        border-color: rgba(255, 255, 255, 0.38);
+        color: var(--p2-sel-ink);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.48),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+          0 0 0 2px rgba(var(--p2-el-rgb, 79, 139, 255), 0.24),
+          0 6px 16px -4px rgba(var(--p2-el-rgb, 79, 139, 255), 0.55);
+
+        &::before {
+          left: 26%;
+          right: 26%;
+          bottom: 2px;
+          background: rgba(255, 255, 255, 0.78);
+        }
+      }
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-cell.is-avail {
+      background: linear-gradient(
+        180deg,
+        #ffffff 0%,
+        rgba(var(--p2-el-rgb, 37, 99, 235), 0.075) 100%
+      );
+      border-color: rgba(var(--p2-el-rgb, 37, 99, 235), 0.32);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 2px 6px -3px rgba(15, 23, 42, 0.1);
+
+      &:hover {
+        background: linear-gradient(
+          180deg,
+          #ffffff 0%,
+          rgba(var(--p2-el-rgb, 37, 99, 235), 0.13) 100%
+        );
+        border-color: rgba(var(--p2-el-rgb, 37, 99, 235), 0.54);
+        box-shadow:
+          inset 0 1px 0 #ffffff,
+          0 5px 12px -4px rgba(var(--p2-el-rgb, 37, 99, 235), 0.28);
+      }
+
+      &.is-selected {
+        background:
+          linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.02) 44%, transparent 100%),
+          var(--p2-el-sel);
+        border-color: rgba(var(--p2-el-rgb, 37, 99, 235), 0.7);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.52),
+          0 0 0 2px rgba(var(--p2-el-rgb, 37, 99, 235), 0.2),
+          0 6px 14px -4px rgba(var(--p2-el-rgb, 37, 99, 235), 0.42);
+      }
+    }
+
+    // Center Element Inspector Well — optical glass plaque
+    #ag-prism-periodic-picker-root .ag-pp2d-well {
+      margin: 2px 8px 4px;
+      padding: 8px 16px;
+      gap: 4px;
+      border-radius: 11px;
+      background:
+        radial-gradient(
+          ellipse 70% 80% at 50% 0%,
+          rgba(var(--p2-active-rgb, 79, 139, 255), 0.12) 0%,
+          transparent 76%
+        ),
+        rgba(255, 255, 255, 0.028);
+      border: 1px solid rgba(var(--p2-active-rgb, 79, 139, 255), 0.18);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-well {
+      background:
+        radial-gradient(
+          ellipse 75% 85% at 50% 0%,
+          rgba(var(--p2-active-rgb, 37, 99, 235), 0.085) 0%,
+          transparent 76%
+        ),
+        rgba(255, 255, 255, 0.78);
+      border-color: rgba(var(--p2-active-rgb, 37, 99, 235), 0.16);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 4px 14px -10px rgba(15, 23, 42, 0.1);
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-well-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-well-sub {
+      font-size: 11px;
+      opacity: 0.88;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-effort-row {
+      margin-top: 3px;
+      min-height: 20px;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-effort-note {
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 500;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-effort-note {
+      background: rgba(15, 23, 42, 0.045);
+      border-color: rgba(15, 23, 42, 0.075);
+      color: #475569;
+    }
+
+    // Bottom Aux Model Dock — structured optical chips with family badges
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-rail {
+      padding-top: 9px;
+      gap: 6px;
+      min-height: 28px;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-list {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      overflow: visible;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-btn {
+      height: 26px;
+      padding: 0 9px 0 4px;
+      border-radius: 7px;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      background: rgba(255, 255, 255, 0.036);
+      border: 1px solid rgba(255, 255, 255, 0.085);
+      color: var(--p2-sub);
+      transition:
+        transform 130ms ease,
+        background-color 130ms ease,
+        border-color 130ms ease,
+        color 130ms ease,
+        box-shadow 130ms ease;
+
+      &::before {
+        display: none;
+      }
+
+      &:hover:not(.is-orch-locked) {
+        transform: translateY(-1px);
+        color: var(--p2-fg);
+        background: rgba(255, 255, 255, 0.085);
+        border-color: rgba(255, 255, 255, 0.18);
+        box-shadow: 0 3px 10px -5px rgba(0, 0, 0, 0.42);
+      }
+
+      &.is-selected {
+        color: var(--p2-fg);
+        font-weight: 600;
+        background: color-mix(in srgb, var(--p2-aux-accent, #e08a5b) 16%, rgba(255, 255, 255, 0.05));
+        border-color: color-mix(in srgb, var(--p2-aux-accent, #e08a5b) 54%, transparent);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.18),
+          0 4px 12px -6px color-mix(in srgb, var(--p2-aux-accent, #e08a5b) 65%, transparent);
+      }
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-aux-btn {
+      background: rgba(255, 255, 255, 0.85);
+      border-color: rgba(15, 23, 42, 0.09);
+      color: #334155;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+
+      &:hover:not(.is-orch-locked) {
+        background: #ffffff;
+        border-color: rgba(15, 23, 42, 0.18);
+        color: #0f172a;
+        box-shadow: 0 4px 10px -6px rgba(15, 23, 42, 0.18);
+      }
+
+      &.is-selected {
+        background: color-mix(in srgb, var(--p2-aux-accent, #c25929) 10%, #ffffff);
+        border-color: color-mix(in srgb, var(--p2-aux-accent, #c25929) 46%, transparent);
+        color: #0f172a;
+        box-shadow:
+          0 0 0 1px color-mix(in srgb, var(--p2-aux-accent, #c25929) 18%, transparent),
+          0 4px 10px -6px color-mix(in srgb, var(--p2-aux-accent, #c25929) 35%, transparent);
+      }
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-code {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 4.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--p2-fg);
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-btn[data-aux-family='orch'] .ag-pp2d-aux-code {
+      background: rgba(139, 92, 246, 0.18);
+      color: #a78bfa;
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-aux-btn[data-aux-family='orch'] .ag-pp2d-aux-code {
+      background: rgba(124, 58, 237, 0.11);
+      color: #6d28d9;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-btn[data-aux-family='claude'] .ag-pp2d-aux-code {
+      background: rgba(234, 114, 67, 0.18);
+      color: #f4a27e;
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-aux-btn[data-aux-family='claude'] .ag-pp2d-aux-code {
+      background: rgba(217, 93, 36, 0.12);
+      color: #c2410c;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-btn[data-aux-family='gemini'] .ag-pp2d-aux-code,
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-btn[data-aux-family='gpt'] .ag-pp2d-aux-code {
+      background: rgba(59, 130, 246, 0.18);
+      color: #93c5fd;
+    }
+
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-aux-btn[data-aux-family='gemini'] .ag-pp2d-aux-code,
+    #ag-prism-periodic-picker-root:is([data-kit='crystal-light'], [data-kit='alabaster-light']) .ag-pp2d-aux-btn[data-aux-family='gpt'] .ag-pp2d-aux-code {
+      background: rgba(37, 99, 235, 0.11);
+      color: #1d4ed8;
+    }
+
+    #ag-prism-periodic-picker-root .ag-pp2d-aux-name {
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+  }
+
+  // Vendored 3D PBR Mechanical Keyboard stage
+  &__stage-3d-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+  }
+
+  &__oled-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent);
+    background: linear-gradient(
+      135deg,
+      rgba(12, 16, 28, 0.92),
+      rgba(22, 28, 46, 0.86)
+    );
+    color: #e6f0ff;
+    font-size: 11px;
+  }
+
+  &__oled-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, transparent);
+    color: #93c5fd;
+  }
+
+  &__oled-title {
+    font-weight: 600;
+    color: #f8fafc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__oled-sub {
+    color: rgba(186, 204, 232, 0.78);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+  }
+
+  &__oled-hint {
+    font-size: 10px;
+    color: rgba(148, 163, 184, 0.72);
+    white-space: nowrap;
+  }
+
+  &__stage-3d {
+    position: relative;
+    width: 100%;
+    height: 360px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--prism-border-etched, var(--openbitfun-color-border-subtle));
+    background: radial-gradient(
+      ellipse 80% 70% at 50% 60%,
+      rgba(36, 48, 74, 0.34),
+      rgba(9, 12, 20, 0.62)
+    );
+    user-select: none;
+    touch-action: none;
+  }
+
+  &__canvas-3d {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__fallback-strip {
+    position: absolute;
+    inset: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 6px;
+    overflow: auto;
+  }
+
+  &__fallback-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 88%, transparent);
+    color: var(--openbitfun-color-content-primary);
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &.is-selected {
+      border-color: var(--openbitfun-color-accent-default);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
+    }
+  }
+
+  &__fallback-sym {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 700;
+    color: var(--openbitfun-color-accent-default);
+  }
+}

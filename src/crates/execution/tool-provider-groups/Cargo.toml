@@ -1,0 +1,28 @@
+[package]
+name = "openbitfun-tool-packs"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "OpenBitFun concrete tool-pack owner crate"
+
+[lib]
+name = "openbitfun_tool_packs"
+crate-type = ["rlib"]
+
+[features]
+default = []
+basic = []
+git = []
+mcp = []
+browser-web = []
+computer-use = []
+image-analysis = []
+image-generation = []
+office-documents = []
+miniapp = []
+creation = []
+agent-control = []
+product-full = ["basic", "git", "mcp", "browser-web", "computer-use", "image-analysis", "image-generation", "office-documents", "miniapp", "creation", "agent-control"]
+
+[lints]
+workspace = true

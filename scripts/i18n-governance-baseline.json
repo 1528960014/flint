@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "description": "No-growth baseline for i18n governance candidates. Lower counts when shared-term or l10n debt is removed; do not raise without review. Agent identity unification removes duplicate labels; agents.Minimal and agents.Standard only inventory existing reasoning, review, and Markdown-preview homonyms.",
+  "budgets": {
+    "confirmedUnusedKeys": {
+      "maxTotal": 0
+    },
+    "sharedTermDuplicates": {
+      "maxTotal": 149,
+      "bySurface": {
+        "core": 15,
+        "installer": 0,
+        "mobile-web": 0,
+        "relay-static-homepage": 0,
+        "web-ui": 134
+      },
+      "bySharedKey": {
+        "agents.claw": 0,
+        "agents.code": 0,
+        "agents.cowork": 0,
+        "agents.default": 0,
+        "connectionMethods.openbitfunServer": 0,
+        "connectionMethods.lan": 0,
+        "features.codeAgent": 1,
+        "features.deepReview": 0,
+        "features.remoteControl": 0,
+        "features.settings": 0,
+        "features.workspace": 2,
+        "modes.assistant": 1,
+        "modes.expert": 2,
+        "modes.review": 0,
+        "product.name": 0,
+        "statuses.cancelled": 24,
+        "statuses.done": 17,
+        "statuses.failed": 31,
+        "statuses.loading": 5,
+        "statuses.running": 5,
+        "tools.edit": 33,
+        "tools.explore": 2,
+        "tools.search": 10,
+        "tools.shell": 7,
+        "agents.Minimal": 3,
+        "agents.Standard": 6
+      }
+    },
+    "l10nQualityCandidates": {
+      "maxTotal": 0,
+      "bySurface": {
+        "core": 0,
+        "installer": 0,
+        "mobile-web": 0,
+        "relay-static-homepage": 0,
+        "web-ui": 0
+      }
+    }
+  }
+}

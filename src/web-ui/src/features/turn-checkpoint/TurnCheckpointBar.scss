@@ -1,0 +1,56 @@
+.turn-checkpoint-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+  min-inline-size: 0;
+}
+
+.turn-checkpoint-bar__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: var(--openbitfun-radius-pill);
+  cursor: default;
+}
+
+.turn-checkpoint-bar__badge-dot {
+  inline-size: 5px;
+  block-size: 5px;
+  border: 1px solid var(--openbitfun-color-content-muted);
+  border-radius: var(--openbitfun-radius-pill);
+  background: transparent;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+.turn-checkpoint-bar__badge[data-quality='exact'] .turn-checkpoint-bar__badge-dot {
+  border-color: var(--openbitfun-color-status-success-content);
+  background: var(--openbitfun-color-status-success-content);
+}
+
+.turn-checkpoint-bar__badge[data-quality='trackedOnly'] .turn-checkpoint-bar__badge-dot {
+  border-color: var(--openbitfun-color-status-warning-content);
+  background: linear-gradient(
+    90deg,
+    var(--openbitfun-color-status-warning-content) 50%,
+    transparent 50%
+  );
+}
+
+.turn-checkpoint-bar__badge[data-quality='unavailable'] .turn-checkpoint-bar__badge-dot {
+  border-style: dashed;
+}
+
+.turn-checkpoint-bar__rewind-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-checkpoint-bar__badge-dot {
+    transition: none;
+  }
+}

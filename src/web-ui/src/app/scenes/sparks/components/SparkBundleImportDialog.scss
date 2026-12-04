@@ -1,0 +1,150 @@
+.spark-bundle-import {
+  overflow: visible;
+
+  &__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+  }
+
+  &__notice {
+    display: flex;
+    gap: var(--openbitfun-space-2);
+    color: var(--openbitfun-color-content-secondary);
+    font-family: var(--openbitfun-type-body-sm-font-family);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    font-weight: var(--openbitfun-type-body-sm-font-weight);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+
+    svg {
+      flex: 0 0 auto;
+      color: var(--openbitfun-color-status-warning-emphasis);
+    }
+
+    p {
+      margin: 0;
+    }
+  }
+
+  &__summary {
+    display: grid;
+    gap: var(--openbitfun-space-1);
+    margin: 0;
+    padding: var(--openbitfun-space-3);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-subtle);
+
+    > div {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      gap: var(--openbitfun-space-2);
+      min-width: 0;
+    }
+
+    dt,
+    dd {
+      margin: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-family: var(--openbitfun-type-body-sm-font-family);
+      font-size: var(--openbitfun-type-body-sm-font-size);
+      font-weight: var(--openbitfun-type-body-sm-font-weight);
+      line-height: var(--openbitfun-type-body-sm-line-height);
+      letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+    }
+
+    dt {
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    dd {
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    code {
+      font-family: var(--openbitfun-type-code-sm-font-family);
+      font-size: var(--openbitfun-type-code-sm-font-size);
+    }
+  }
+
+  &__section {
+    h4 {
+      margin: 0 0 var(--openbitfun-space-1);
+      color: var(--openbitfun-color-content-muted);
+      font-family: var(--openbitfun-type-meta-font-family);
+      font-size: var(--openbitfun-type-meta-font-size);
+      font-weight: var(--openbitfun-type-meta-font-weight);
+      line-height: var(--openbitfun-type-meta-line-height);
+      letter-spacing: var(--openbitfun-type-meta-letter-spacing);
+      text-transform: uppercase;
+    }
+  }
+
+  &__permission-list {
+    max-height: 168px;
+  }
+
+  &__permissions,
+  &__warnings {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    margin: 0;
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-subtle);
+    list-style: none;
+  }
+
+  &__permissions {
+    li {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    code {
+      color: var(--openbitfun-color-content-primary);
+      font-family: var(--openbitfun-type-code-sm-font-family);
+      font-size: var(--openbitfun-type-code-sm-font-size);
+      font-weight: var(--openbitfun-type-code-sm-font-weight);
+      line-height: var(--openbitfun-type-code-sm-line-height);
+      letter-spacing: var(--openbitfun-type-code-sm-letter-spacing);
+    }
+
+    span {
+      color: var(--openbitfun-color-content-muted);
+      font-family: var(--openbitfun-type-body-sm-font-family);
+      font-size: var(--openbitfun-type-body-sm-font-size);
+      font-weight: var(--openbitfun-type-body-sm-font-weight);
+      line-height: var(--openbitfun-type-body-sm-line-height);
+      letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+    }
+  }
+
+  &__warnings {
+    color: var(--openbitfun-color-status-warning-content);
+    font-family: var(--openbitfun-type-body-sm-font-family);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+    list-style: disc;
+    padding-left: var(--openbitfun-space-6);
+  }
+
+  &__none {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-body-sm-font-family);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  &__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--openbitfun-space-2);
+  }
+}

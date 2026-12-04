@@ -1,0 +1,49 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const craftCss = readFileSync(
+  fileURLToPath(new URL('./flintCraft.css', import.meta.url)),
+  'utf8',
+);
+const geometryCss = readFileSync(
+  fileURLToPath(new URL('./flintGeometry.css', import.meta.url)),
+  'utf8',
+);
+
+describe('Flint macOS craft & interaction physics contract', () => {
+  it('defines centralized spring motion tokens and honors prefers-reduced-motion', () => {
+    expect(craftCss).toContain('--flint-ease-spring:');
+    expect(craftCss).toContain('--flint-ease-snappy:');
+    expect(craftCss).toContain('--flint-dur-fast: 140ms;');
+    expect(craftCss).toContain('--flint-dur-mid: 220ms;');
+    expect(craftCss).toContain('--flint-dur-panel: 280ms;');
+    expect(craftCss).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(craftCss).toContain('--flint-press-scale: 1;');
+  });
+
+  it('calibrates dual-layer shadows and specular hairlines separately for dark and light modes', () => {
+    expect(craftCss).toContain(':root[data-openbitfun-appearance-mode=\'light\']');
+    expect(craftCss).toContain('--flint-specular-top:');
+    expect(craftCss).toContain('--flint-shadow-card:');
+    expect(craftCss).toContain('--flint-shadow-composer:');
+    expect(craftCss).toContain('--flint-shadow-floating:');
+    // Must never embed raw hex or rgba color literals; all colors derive from semantic tokens.
+    expect(craftCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(craftCss).not.toMatch(/\brgba?\(/i);
+  });
+
+  it('guards vibrancy backdrop-filters with @supports and reduced-transparency fallbacks', () => {
+    expect(craftCss).toContain('@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px)))');
+    expect(craftCss).toContain('@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)');
+    expect(craftCss).toContain('backdrop-filter: none;');
+  });
+
+  it('provides concentric radii and a GPU-composited Plan armed Ember breathing aura', () => {
+    expect(geometryCss).toContain('--openbitfun-overlay-menu-surface-radius: 12px;');
+    expect(geometryCss).toContain('--openbitfun-overlay-menu-item-radius: 8px;');
+    expect(geometryCss).toContain('--openbitfun-control-composer-surface-radius: 14px;');
+    expect(craftCss).toContain('[data-openbitfun-part=\'planToggle\'][data-openbitfun-state=\'armed\']');
+    expect(craftCss).toContain('@keyframes flint-plan-ember-breathe');
+  });
+});

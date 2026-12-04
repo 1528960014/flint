@@ -1,0 +1,907 @@
+//! Desktop appearance bootstrap and window creation.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use dark_light::Mode;
+use log::{debug, error, warn};
+use openbitfun_core::infrastructure::try_get_path_manager_arc;
+use openbitfun_core::service::config::types::GlobalConfig;
+use tauri::webview::PageLoadEvent;
+use tauri::{Manager, WebviewUrl};
+
+use crate::startup_trace::DesktopStartupTrace;
+
+static STARTUP_APPEARANCE_BOOTSTRAP_MANIFEST: OnceLock<StartupAppearanceBootstrapManifest> =
+    OnceLock::new();
+
+const STARTUP_APPEARANCE_BOOTSTRAP_JSON: &str =
+    include_str!("generated/startup_appearance_bootstrap.json");
+
+/// Keeps the whole outer window inside the work area, so neither the pet nor a
+/// bubble beside it can sit past a screen edge.
+
+#[derive(Debug, Clone)]
+pub struct AppearanceConfig {
+    pub id: String,
+    pub selection_id: Option<String>,
+    pub bg_primary: String,
+    pub bg_secondary: String,
+    pub bg_scene: String,
+    pub is_light: bool,
+    pub text_primary: String,
+    pub text_muted: String,
+    pub accent_color: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupAppearanceBootstrapManifest {
+    schema_version: u8,
+    default_light_appearance_id: String,
+    default_dark_appearance_id: String,
+    appearances: Vec<StartupAppearanceBootstrapEntry>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupAppearanceBootstrapEntry {
+    id: String,
+    bg_primary: String,
+    bg_secondary: String,
+    bg_scene: String,
+    is_light: bool,
+    text_primary: String,
+    text_muted: String,
+    accent_color: String,
+}
+
+impl StartupAppearanceBootstrapEntry {
+    fn to_appearance_config(&self, selection_id: Option<String>) -> AppearanceConfig {
+        AppearanceConfig {
+            id: self.id.clone(),
+            selection_id,
+            bg_primary: self.bg_primary.clone(),
+            bg_secondary: self.bg_secondary.clone(),
+            bg_scene: self.bg_scene.clone(),
+            is_light: self.is_light,
+            text_primary: self.text_primary.clone(),
+            text_muted: self.text_muted.clone(),
+            accent_color: self.accent_color.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StartupBootstrapConfig {
+    appearance: AppearanceConfig,
+    locale: String,
+    keybindings: Option<serde_json::Value>,
+}
+
+const MAX_BOOTSTRAP_KEYBINDINGS_JSON_BYTES: usize = 64 * 1024;
+const MAX_BOOTSTRAP_WORKSPACE_STATE_JSON_BYTES: usize = 64 * 1024;
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        let default_light_appearance_id = Self::startup_appearance_bootstrap_manifest()
+            .default_light_appearance_id
+            .as_str();
+        let mut appearance = Self::get_builtin_appearance(default_light_appearance_id).expect(
+            "startup appearance bootstrap manifest must include the default light appearance",
+        );
+        appearance.selection_id = None;
+        appearance
+    }
+}
+
+impl AppearanceConfig {
+    pub(crate) fn miniapp_mode() -> &'static str {
+        if Self::load_startup_bootstrap_config().appearance.is_light {
+            "light"
+        } else {
+            "dark"
+        }
+    }
+
+    pub fn get_builtin_appearance(appearance_id: &str) -> Option<Self> {
+        Self::startup_appearance_bootstrap_manifest()
+            .appearances
+            .iter()
+            .find(|appearance| appearance.id == appearance_id)
+            .map(|appearance| appearance.to_appearance_config(Some(appearance_id.to_string())))
+    }
+
+    fn startup_appearance_bootstrap_manifest() -> &'static StartupAppearanceBootstrapManifest {
+        STARTUP_APPEARANCE_BOOTSTRAP_MANIFEST.get_or_init(|| {
+            let manifest: StartupAppearanceBootstrapManifest =
+                serde_json::from_str(STARTUP_APPEARANCE_BOOTSTRAP_JSON)
+                    .expect("startup appearance bootstrap manifest must be valid JSON");
+            assert_eq!(
+                manifest.schema_version, 1,
+                "startup appearance bootstrap manifest version is unsupported"
+            );
+            manifest
+        })
+    }
+
+    fn load_startup_bootstrap_config() -> StartupBootstrapConfig {
+        let default_appearance = Self::default();
+        let default = StartupBootstrapConfig {
+            appearance: default_appearance.clone(),
+            locale: "zh-CN".to_string(),
+            keybindings: None,
+        };
+        let path_manager = match try_get_path_manager_arc() {
+            Ok(pm) => pm,
+            Err(e) => {
+                debug!(
+                    "Failed to create PathManager, using default appearance: {}",
+                    e
+                );
+                return default;
+            }
+        };
+
+        let config_file = path_manager.app_config_file();
+        if !config_file.exists() {
+            return default;
+        }
+
+        let config_content = match std::fs::read_to_string(&config_file) {
+            Ok(content) => content,
+            Err(e) => {
+                debug!(
+                    "Failed to read config file, using default appearance: {}",
+                    e
+                );
+                return default;
+            }
+        };
+
+        let config_value: serde_json::Value = match serde_json::from_str(&config_content) {
+            Ok(value) => value,
+            Err(e) => {
+                debug!(
+                    "Failed to parse config file, using default appearance: {}",
+                    e
+                );
+                return default;
+            }
+        };
+
+        let locale = config_value
+            .pointer("/app/language")
+            .and_then(|value| value.as_str())
+            .or_else(|| {
+                config_value
+                    .pointer("/i18n/currentLanguage")
+                    .and_then(|value| value.as_str())
+            })
+            .unwrap_or("zh-CN")
+            .to_string();
+
+        let appearance_selection = config_value
+            .pointer("/appearance/selection")
+            .and_then(|value| value.as_str())
+            .unwrap_or("system")
+            .to_string();
+
+        let global_config: GlobalConfig = match serde_json::from_value(config_value) {
+            Ok(config) => config,
+            Err(e) => {
+                debug!(
+                    "Failed to parse config file, using default appearance: {}",
+                    e
+                );
+                return StartupBootstrapConfig { locale, ..default };
+            }
+        };
+
+        let resolved_id = Self::resolve_builtin_appearance_id(&appearance_selection);
+
+        let appearance = match Self::get_builtin_appearance(resolved_id) {
+            Some(mut config) => {
+                config.selection_id = Some(appearance_selection.clone());
+                config
+            }
+            None => {
+                warn!(
+                    "Unknown appearance ID: {}, using default appearance",
+                    appearance_selection
+                );
+                default_appearance
+            }
+        };
+
+        StartupBootstrapConfig {
+            appearance,
+            locale,
+            keybindings: global_config.app.keybindings,
+        }
+    }
+
+    /// Resolves the selected appearance for splash and window chrome.
+    fn resolve_builtin_appearance_id(appearance_id: &str) -> &str {
+        if appearance_id == "system" {
+            let manifest = Self::startup_appearance_bootstrap_manifest();
+            return match dark_light::detect() {
+                Mode::Dark => manifest.default_dark_appearance_id.as_str(),
+                Mode::Light | Mode::Default => manifest.default_light_appearance_id.as_str(),
+            };
+        }
+        appearance_id
+    }
+
+    fn generate_init_script(
+        &self,
+        startup_trace_id: &str,
+        bootstrap_config: &StartupBootstrapConfig,
+        workspace_startup_state: Option<&serde_json::Value>,
+        native_sidebar_material: bool,
+    ) -> String {
+        let appearance_mode = if self.is_light { "light" } else { "dark" };
+        let startup_locale = &bootstrap_config.locale;
+        let startup_locale_json =
+            serde_json::to_string(&startup_locale).unwrap_or_else(|_| "\"zh-CN\"".to_string());
+        let show_startup_window_controls = !cfg!(target_os = "macos");
+        // The Linux shell paints the frame radius itself because WebKitGTK keeps
+        // the GTK frame square on Wayland. Advertise that so neither this
+        // bootstrap nor the Web UI paints an opaque page background over the
+        // transparent corners.
+        let native_frame_attribute = if cfg!(target_os = "linux") {
+            "root.setAttribute('data-openbitfun-native-frame', 'client');"
+        } else {
+            ""
+        };
+        let transparent_page_background = native_sidebar_material || cfg!(target_os = "linux");
+        let startup_trace_id_json = serde_json::to_string(startup_trace_id)
+            .unwrap_or_else(|_| "\"desktop-unknown\"".to_string());
+        let bootstrap_log_level_json = serde_json::to_string(crate::logging::level_to_str(
+            crate::logging::current_runtime_log_level(),
+        ))
+        .unwrap_or_else(|_| "\"warn\"".to_string());
+        let perf_trace_enabled = cfg!(debug_assertions)
+            || ((cfg!(feature = "devtools")
+                || std::env::var_os("OPENBITFUN_PERF_TRACE").is_some())
+                && std::env::var_os("OPENBITFUN_WEBDRIVER_PORT").is_some());
+        let bootstrap_appearance_id_json =
+            serde_json::to_string(&self.id).unwrap_or_else(|_| "\"openbitfun-light\"".to_string());
+        let bootstrap_appearance_selection_json = self
+            .selection_id
+            .as_ref()
+            .and_then(|selection| serde_json::to_string(selection).ok())
+            .unwrap_or_else(|| "null".to_string());
+        let bootstrap_keybindings_assignment = serde_json::to_string(&bootstrap_config.keybindings)
+            .ok()
+            .filter(|json| json.len() <= MAX_BOOTSTRAP_KEYBINDINGS_JSON_BYTES)
+            .map(|json| format!("window.__OPENBITFUN_BOOTSTRAP_KEYBINDINGS__ = {json};"))
+            .unwrap_or_default();
+        let bootstrap_workspace_startup_state_assignment = workspace_startup_state
+            .and_then(|state| serde_json::to_string(state).ok())
+            .filter(|json| json.len() <= MAX_BOOTSTRAP_WORKSPACE_STATE_JSON_BYTES)
+            .map(|json| {
+                format!("window.__OPENBITFUN_BOOTSTRAP_WORKSPACE_STARTUP_STATE__ = {json};")
+            })
+            .unwrap_or_default();
+
+        format!(
+            r#"
+            (function() {{
+                window.__OPENBITFUN_STARTUP_TRACE_ID__ = {startup_trace_id_json};
+                window.__OPENBITFUN_PERF_TRACE_ENABLED__ = {perf_trace_enabled};
+                window.__OPENBITFUN_BOOTSTRAP_LOG_LEVEL__ = {bootstrap_log_level_json};
+                window.__OPENBITFUN_BOOTSTRAP_LOCALE__ = {startup_locale_json};
+                window.__OPENBITFUN_SHOW_STARTUP_WINDOW_CONTROLS__ = {show_startup_window_controls};
+                window.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__ = {bootstrap_appearance_id_json};
+                window.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__ = {bootstrap_appearance_selection_json};
+                {bootstrap_keybindings_assignment}
+                {bootstrap_workspace_startup_state_assignment}
+                function applyAppearance() {{
+                    var root = document.documentElement;
+                    if (!root) return false;
+                    
+                    root.setAttribute('data-openbitfun-appearance', '{id}');
+                    root.setAttribute('data-openbitfun-appearance-mode', '{appearance_mode}');
+                    root.setAttribute('data-openbitfun-design-system-root', '');
+                    root.setAttribute('data-color-scheme', '{appearance_mode}');
+                    root.setAttribute('data-contrast', 'standard');
+                    root.setAttribute('data-density', 'compact');
+                    if ({native_sidebar_material}) {{
+                        root.setAttribute('data-openbitfun-native-material', 'sidebar');
+                    }} else {{
+                        root.removeAttribute('data-openbitfun-native-material');
+                    }}
+                    {native_frame_attribute}
+                    
+                    root.style.setProperty('--openbitfun-color-surface-canvas', '{bg_primary}');
+                    root.style.setProperty('--openbitfun-color-surface-panel', '{bg_secondary}');
+                    root.style.setProperty('--openbitfun-color-surface-tertiary', '{bg_primary}');
+                    root.style.setProperty('--openbitfun-color-surface-workbench', '{bg_primary}');
+                    root.style.setProperty('--openbitfun-color-surface-scene', '{bg_scene}');
+                    root.style.setProperty('--openbitfun-color-surface-chrome', '{bg_primary}');
+                    root.style.setProperty('--openbitfun-color-content-primary', '{text_primary}');
+                    root.style.setProperty('--openbitfun-color-content-muted', '{text_muted}');
+                    root.style.setProperty('--openbitfun-color-accent-default', '{accent_color}');
+                    root.style.backgroundColor = {transparent_page_background} ? 'transparent' : '{bg_primary}';
+                    
+                    if (document.body) {{
+                        document.body.style.backgroundColor = {transparent_page_background} ? 'transparent' : '{bg_primary}';
+                    }}
+                    
+                    return true;
+                }}
+                
+                if (document.documentElement) {{
+                    applyAppearance();
+                }}
+                
+                if (document.readyState === 'loading') {{
+                    document.addEventListener('DOMContentLoaded', applyAppearance);
+                }} else {{
+                    applyAppearance();
+                }}
+            }})();
+            "#,
+            id = self.id,
+            appearance_mode = appearance_mode,
+            bootstrap_appearance_id_json = bootstrap_appearance_id_json,
+            bootstrap_appearance_selection_json = bootstrap_appearance_selection_json,
+            bg_primary = self.bg_primary,
+            bg_secondary = self.bg_secondary,
+            bg_scene = self.bg_scene,
+            text_primary = self.text_primary,
+            text_muted = self.text_muted,
+            accent_color = self.accent_color,
+            startup_trace_id_json = startup_trace_id_json,
+            perf_trace_enabled = perf_trace_enabled,
+            bootstrap_log_level_json = bootstrap_log_level_json,
+            startup_locale_json = startup_locale_json,
+            show_startup_window_controls = show_startup_window_controls,
+            bootstrap_keybindings_assignment = bootstrap_keybindings_assignment,
+            bootstrap_workspace_startup_state_assignment =
+                bootstrap_workspace_startup_state_assignment,
+        )
+    }
+
+    pub fn to_tauri_color(&self) -> tauri::window::Color {
+        let hex = self.bg_primary.trim_start_matches('#');
+        let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(18);
+        let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(18);
+        let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(20);
+        tauri::window::Color(r, g, b, 255)
+    }
+}
+
+#[cfg(test)]
+mod startup_appearance_tests {
+    use super::{AppearanceConfig, StartupBootstrapConfig};
+
+    #[test]
+    fn startup_init_script_uses_only_appearance_bootstrap_contracts() {
+        let appearance = AppearanceConfig {
+            id: "test.appearance".to_string(),
+            selection_id: Some("test.appearance".to_string()),
+            bg_primary: "#101214".to_string(),
+            bg_secondary: "#181a1d".to_string(),
+            bg_scene: "#202328".to_string(),
+            is_light: false,
+            text_primary: "#f5f7fa".to_string(),
+            text_muted: "#9aa1aa".to_string(),
+            accent_color: "#60a5fa".to_string(),
+        };
+        let bootstrap = StartupBootstrapConfig {
+            appearance: appearance.clone(),
+            locale: "en-US".to_string(),
+            keybindings: None,
+        };
+
+        let script = appearance.generate_init_script("trace-id", &bootstrap, None, false);
+
+        assert!(script.contains("__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__"));
+        assert!(script.contains("__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__"));
+        assert!(script.contains("data-openbitfun-appearance"));
+        assert!(script.contains("data-openbitfun-appearance-mode"));
+        assert!(script.contains("data-openbitfun-design-system-root"));
+        assert!(script.contains("data-color-scheme"));
+        assert!(script.contains("--openbitfun-color-surface-canvas"));
+        assert!(script.contains("--openbitfun-color-surface-scene"));
+        assert!(script.contains("--openbitfun-color-content-primary"));
+        assert!(script.contains("--openbitfun-color-content-muted"));
+        assert!(script.contains("--openbitfun-color-accent-default"));
+        assert!(!script.contains("--openbitfun-appearance-token-"));
+        let retired_bootstrap_global = ["__OPENBITFUN_BOOTSTRAP", "THEME"].join("_");
+        let retired_background_token = ["--", "color-bg-"].concat();
+        let retired_text_token = ["--", "color-text-"].concat();
+        assert!(!script.contains(&retired_bootstrap_global));
+        assert!(!script.contains("data-theme"));
+        assert!(!script.contains(&retired_background_token));
+        assert!(!script.contains(&retired_text_token));
+    }
+
+    #[test]
+    fn startup_manifest_exposes_both_default_appearances() {
+        let manifest = AppearanceConfig::startup_appearance_bootstrap_manifest();
+
+        assert_eq!(manifest.schema_version, 1);
+        assert!(
+            AppearanceConfig::get_builtin_appearance(&manifest.default_light_appearance_id)
+                .is_some()
+        );
+        assert!(
+            AppearanceConfig::get_builtin_appearance(&manifest.default_dark_appearance_id)
+                .is_some()
+        );
+    }
+}
+
+fn use_development_frontend() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        // Isolated E2E can exercise the production protocol using a debug
+        // executable and dist assets, without launching a development server.
+        !(std::env::var("OPENBITFUN_E2E_PACKAGED_FRONTEND").as_deref() == Ok("1")
+            && std::env::var("OPENBITFUN_E2E_STORAGE_GUARD").as_deref() == Ok("1"))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+pub fn create_main_window(
+    app_handle: &tauri::AppHandle,
+    startup_trace_id: &str,
+    startup_trace: &DesktopStartupTrace,
+    workspace_startup_state: Option<serde_json::Value>,
+    frontend_workbench: Arc<crate::frontend_workbench::FrontendWorkbenchManager>,
+) {
+    let total_started_at = Instant::now();
+    let (startup_page_ready, mut startup_page_ready_rx) = tokio::sync::watch::channel(false);
+    let bootstrap_config = AppearanceConfig::load_startup_bootstrap_config();
+    let appearance = bootstrap_config.appearance.clone();
+    let native_sidebar_material = crate::window_material::native_sidebar_material_available();
+    let init_script = appearance.generate_init_script(
+        startup_trace_id,
+        &bootstrap_config,
+        workspace_startup_state.as_ref(),
+        native_sidebar_material,
+    );
+    startup_trace.record_step(
+        "native_step_end",
+        "native_window",
+        "prepare_appearance",
+        total_started_at.elapsed().as_millis(),
+    );
+    debug!(
+        "Main window creation step completed: step=prepare_appearance duration_ms={}",
+        total_started_at.elapsed().as_millis()
+    );
+
+    let main_url = if use_development_frontend() {
+        app_url(app_handle, "")
+    } else {
+        frontend_workbench.active_frontend_url()
+    };
+    let main_url_kind = match &main_url {
+        WebviewUrl::External(_) => "external",
+        WebviewUrl::App(_) => "app",
+        _ => "other",
+    };
+
+    #[cfg(not(debug_assertions))]
+    let materialization_workbench = Arc::clone(&frontend_workbench);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        // Configure the native window as well as its WebView. The WebView-only
+        // builder setter misses Tao's title/resize/fullscreen restoration path.
+        // Both framework paths receive one inset derived from AppKit metrics.
+        let config = tauri::utils::config::WindowConfig {
+            label: "main".into(),
+            url: main_url,
+            title_bar_style: tauri::TitleBarStyle::Overlay,
+            hidden_title: true,
+            traffic_light_position: crate::macos_window_chrome::traffic_light_position(),
+            ..Default::default()
+        };
+        match tauri::WebviewWindowBuilder::from_config(app_handle, &config) {
+            Ok(builder) => builder,
+            Err(error) => {
+                error!("Failed to configure main window: {}", error);
+                return;
+            }
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = tauri::WebviewWindowBuilder::new(app_handle, "main", main_url);
+    #[allow(unused_mut)]
+    let mut builder = builder
+        .title(app_handle.config().product_name.as_deref().unwrap_or("Flint"))
+        .inner_size(
+            crate::MAIN_WINDOW_DEFAULT_WIDTH,
+            crate::MAIN_WINDOW_DEFAULT_HEIGHT,
+        )
+        .center()
+        .resizable(true)
+        .fullscreen(false)
+        .visible(false)
+        .accept_first_mouse(true)
+        .initialization_script(&init_script)
+        .on_page_load({
+            let startup_trace_id = startup_trace_id.to_string();
+            move |_window, payload| {
+                #[cfg(target_os = "macos")]
+                if matches!(payload.event(), PageLoadEvent::Started) {
+                    crate::macos_window_chrome::reset_renderer(_window.app_handle());
+                    let _ = _window.app_handle().run_on_main_thread(crate::macos_window_resize::reset_backdrop);
+                }
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let _ = startup_page_ready.send(true);
+                }
+                let event = match payload.event() {
+                    PageLoadEvent::Started => "started",
+                    PageLoadEvent::Finished => "finished",
+                };
+                debug!(
+                    "Main window page load event: trace_id={}, event={}, url={}, since_create_start_ms={}",
+                    startup_trace_id,
+                    event,
+                    payload.url(),
+                    total_started_at.elapsed().as_millis()
+                );
+                #[cfg(not(debug_assertions))]
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    materialization_workbench.materialize_bundled_revision_in_background();
+                }
+            }
+        });
+
+    builder = crate::window_material::configure_main_window(
+        builder,
+        native_sidebar_material,
+        appearance.to_tauri_color(),
+    );
+
+    // The Linux window is transparent because the shell draws the frame radius
+    // itself: WebKitGTK keeps the GTK frame square on Wayland.
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0));
+    }
+
+    #[cfg(debug_assertions)]
+    if !use_development_frontend() {
+        // Product-path isolation alone does not isolate WKWebView storage.
+        // Default to a private store. Windows persistence tests explicitly opt
+        // into a directory under the already validated isolated product root.
+        let persistent_test_store = cfg!(target_os = "windows")
+            && std::env::var("OPENBITFUN_E2E_PERSISTENT_WEBVIEW").as_deref() == Ok("1");
+        #[cfg(target_os = "windows")]
+        if persistent_test_store {
+            builder = builder.data_directory(
+                openbitfun_core::infrastructure::get_path_manager_arc()
+                    .user_data_dir()
+                    .join("e2e-webview"),
+            );
+        }
+        builder = builder.incognito(!persistent_test_store);
+    }
+
+    // On Windows, Tauri's native file-drop handler replaces WebView2's OLE drop
+    // target and disables every HTML5 drag/drop interaction in the page. Keep
+    // the browser handler there. The frontend keeps dropped File wrappers alive
+    // briefly while the Desktop host resolves their original paths through
+    // WebView2, without copying file contents. The reviewed Wry macOS adapter
+    // delegates non-file drags to WebKit; its native file handler and WebKitGTK's
+    // remain enabled to supply original paths. See third_party/wry/OPENBITFUN-PATCH.md.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.disable_drag_drop_handler();
+        let data_dir = {
+            #[cfg(debug_assertions)]
+            {
+                if !use_development_frontend()
+                    && std::env::var("OPENBITFUN_E2E_PERSISTENT_WEBVIEW").as_deref() == Ok("1")
+                {
+                    Some(
+                        openbitfun_core::infrastructure::get_path_manager_arc()
+                            .user_data_dir()
+                            .join("e2e-webview"),
+                    )
+                } else {
+                    app_handle.path().app_local_data_dir().ok()
+                }
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                app_handle.path().app_local_data_dir().ok()
+            }
+        };
+        match crate::spark_protocol::windows::create_environment(data_dir.as_deref()) {
+            Ok(environment) => {
+                builder = builder.with_environment(environment);
+            }
+            Err(error) => {
+                warn!(
+                    "Failed to create custom WebView2 environment for spark:// protocol: {}",
+                    error
+                );
+            }
+        }
+    }
+
+    // The Desktop host arms each exact Creative preview/rollback transition.
+    // Page-driven navigations remain blocked, including in development where
+    // the initial Vite origin differs from the packaged-frontend protocol.
+    let navigation_workbench = Arc::clone(&frontend_workbench);
+    builder =
+        builder.on_navigation(move |url| navigation_workbench.should_allow_main_navigation(url));
+
+    // The Linux frontend renders window controls and drag regions, so GTK's
+    // header bar would add a second title bar. tao keeps a hidden CSD header on
+    // Wayland so the compositor does not paint server-side decorations instead.
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder.decorations(false);
+    }
+
+    let build_started_at = Instant::now();
+    match builder.build() {
+        Ok(window) => {
+            tauri::async_runtime::spawn(crate::external_control::restore(app_handle.clone()));
+            #[cfg(target_os = "linux")]
+            if let Err(error) = crate::linux_browser_layout::install(&window) {
+                error!("Failed to install browser WebView layout: {error}");
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = crate::macos_window_chrome::install(&window) {
+                error!("Failed to install native fullscreen chrome synchronization: {error}");
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = crate::macos_window_resize::install(&window) {
+                error!("Failed to install native window resize completion: {error}");
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Err(error) = crate::window_webview_geometry::install(&window) {
+                    error!("Failed to install main WebView geometry protection: {error}");
+                }
+                if let Some(spark_protocol) =
+                    app_handle.try_state::<crate::spark_protocol::SparkProtocol>()
+                {
+                    let spark = spark_protocol.inner().clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    if let Err(error) = window.with_webview(move |webview| {
+                        let _ = tx.send(crate::spark_protocol::windows::serve(webview, spark));
+                    }) {
+                        error!("Failed to attach spark:// protocol handler to WebView2: {error}");
+                    } else if let Ok(Err(error)) = rx.try_recv() {
+                        error!("Failed to initialize spark:// protocol handler: {error}");
+                    }
+                }
+            }
+            let reapply_maximized = crate::restore_main_window_state(&window);
+            crate::webview_recovery::install(&window);
+            startup_trace.record_elapsed_step("native_window", "webview_build", build_started_at);
+            debug!(
+                "Main window creation step completed: step=build url_kind={} duration_ms={} total_duration_ms={}",
+                main_url_kind,
+                build_started_at.elapsed().as_millis(),
+                total_started_at.elapsed().as_millis()
+            );
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            {
+                if std::env::var("OPENBITFUN_OPEN_DEVTOOLS")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
+                    window.open_devtools();
+                }
+            }
+
+            // A transparent window shown before the document loads exposes bare
+            // Acrylic: the frontend's startup tint does not exist yet. Keep the
+            // native background transparent and delay only the initial reveal.
+            let startup_trace = startup_trace.clone();
+            tauri::async_runtime::spawn(async move {
+                let ready = matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        startup_page_ready_rx.wait_for(|ready| *ready),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                if !ready {
+                    // Keep a failed navigation observable instead of leaving an
+                    // invisible process; normal startup always waits for the page.
+                    warn!("Startup page did not finish loading before the window reveal watchdog");
+                }
+                let visible_window = window.clone();
+                if let Err(error) = window.run_on_main_thread(move || {
+                    show_main_window_for_startup(
+                        &visible_window,
+                        total_started_at,
+                        &startup_trace,
+                        reapply_maximized,
+                    );
+                }) {
+                    warn!("Failed to schedule main window startup reveal: {}", error);
+                }
+            });
+        }
+        Err(e) => {
+            error!(
+                "Failed to create main window: error={} duration_ms={}",
+                e,
+                total_started_at.elapsed().as_millis()
+            );
+        }
+    }
+}
+
+fn show_main_window_for_startup(
+    window: &tauri::WebviewWindow,
+    total_started_at: Instant,
+    startup_trace: &DesktopStartupTrace,
+    reapply_maximized: bool,
+) {
+    let show_started_at = Instant::now();
+    if let Err(error) = window.show() {
+        warn!("Failed to show main window during startup: {}", error);
+        return;
+    }
+    startup_trace.record_elapsed_step("native_window", "show_window", show_started_at);
+    debug!(
+        "Main window startup show step completed: step=show duration_ms={} since_create_start_ms={}",
+        show_started_at.elapsed().as_millis(),
+        total_started_at.elapsed().as_millis()
+    );
+
+    let focus_started_at = Instant::now();
+    if let Err(error) = window.set_focus() {
+        warn!("Failed to focus main window during startup: {}", error);
+    } else {
+        startup_trace.record_elapsed_step("native_window", "focus_window", focus_started_at);
+        debug!(
+            "Main window startup show step completed: step=focus duration_ms={} since_create_start_ms={}",
+            focus_started_at.elapsed().as_millis(),
+            total_started_at.elapsed().as_millis()
+        );
+    }
+
+    // Maximize only after the window is visible: maximizing a hidden
+    // undecorated window on Windows is dropped on show and leaves a bogus
+    // normal-placement rect behind (see `window_state_support`).
+    if reapply_maximized {
+        match window.is_maximized() {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = window.maximize() {
+                    log::warn!(
+                        "Failed to re-apply persisted maximized state after main window show: {}",
+                        error
+                    );
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    "Failed to query main window maximized state after show: {}",
+                    error
+                )
+            }
+        }
+    }
+}
+
+fn development_frontend_url(
+    dev_url: Option<&tauri::Url>,
+    path: &str,
+) -> Result<tauri::Url, String> {
+    let base = dev_url.ok_or_else(|| "Tauri build.devUrl is not configured".to_string())?;
+    if path.is_empty() {
+        return Ok(base.clone());
+    }
+    base.join(path).map_err(|error| error.to_string())
+}
+
+pub(crate) fn app_url(app: &tauri::AppHandle, path: &str) -> WebviewUrl {
+    if use_development_frontend() {
+        match development_frontend_url(app.config().build.dev_url.as_ref(), path) {
+            Ok(url) => {
+                debug!("Development frontend URL resolved: {}", url);
+                WebviewUrl::External(url)
+            }
+            Err(e) => {
+                error!("Invalid dev URL, fallback to app URL: {}", e);
+                WebviewUrl::App(path.into())
+            }
+        }
+    } else {
+        crate::frontend_workbench::custom_frontend_url(path)
+    }
+}
+
+#[tauri::command]
+pub async fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    let total_started_at = Instant::now();
+    // Embedded browsers add child WebViews, so the main host is no longer a
+    // single-WebView window. Look up the native window independently of its views.
+    if let Some(main_window) = app.get_window("main") {
+        main_window
+            .unminimize()
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = crate::window_state_support::repair_for_activation(&main_window) {
+            warn!(
+                "Failed to repair main window geometry during activation: {}",
+                error
+            );
+        }
+        let step_started_at = Instant::now();
+        main_window.show().map_err(|e| {
+            error!("Failed to show main window: {}", e);
+            format!("Failed to show main window: {}", e)
+        })?;
+        debug!(
+            "Main window show step completed: step=show duration_ms={}",
+            step_started_at.elapsed().as_millis()
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            crate::cancel_main_window_close_request_on_macos(&app);
+            crate::mark_main_window_hidden_on_macos(false);
+        }
+
+        let step_started_at = Instant::now();
+        main_window.set_focus().map_err(|e| {
+            error!("Failed to focus main window: {}", e);
+            format!("Failed to focus main window: {}", e)
+        })?;
+        debug!(
+            "Main window show step completed: step=focus duration_ms={}",
+            step_started_at.elapsed().as_millis()
+        );
+    } else {
+        error!("Main window not found");
+        return Err("Main window not found".to_string());
+    }
+
+    debug!(
+        "Main window shown: total_duration_ms={}",
+        total_started_at.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod development_frontend_tests {
+    use super::development_frontend_url;
+
+    #[test]
+    fn windows_use_the_configured_development_origin() {
+        for origin in [
+            "http://localhost:1422/",
+            "http://localhost:1432/",
+            "http://127.0.0.1:15432/app/",
+        ] {
+            let base = origin.parse().unwrap();
+            assert_eq!(development_frontend_url(Some(&base), "").unwrap(), base);
+            assert_eq!(
+                development_frontend_url(Some(&base), "?openbitfunWindow=main")
+                    .unwrap()
+                    .as_str(),
+                format!("{origin}?openbitfunWindow=main")
+            );
+        }
+    }
+
+    #[test]
+    fn missing_development_url_does_not_choose_another_instance() {
+        assert!(development_frontend_url(None, "")
+            .unwrap_err()
+            .contains("build.devUrl"));
+    }
+}

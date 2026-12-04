@@ -1,0 +1,1349 @@
+//! Unit tests for the local orchestration MCP server core.
+//!
+//! The backend here is in-memory: it proves the protocol, argument validation,
+//! error codes and injection contracts without a database, socket or process.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::{json, Value};
+
+use super::acp_injection::{
+    authenticate_loopback_token, build_external_injections, build_injection,
+    generate_session_token, is_loopback_url, loopback_server_for_workspace, register_loopback_base,
+    AcpHarness, FlintMcpTransport, InjectionError, InjectionRequest,
+};
+use super::cli_bridge::{
+    call_and_render, normalize_command, resolve_tool_name, CliOutputFormat, FlintCliCall,
+};
+use super::primitives::{
+    comment_request_id, timestamp_now, BoardPostRequest, BoardPostResponse,
+    FlintOrchestrationTools, ItemAddRequest, ItemCloseRequest, ItemCommentRequest, ItemDetailView,
+    ItemEventView, ItemKey, ItemListFilter, ItemSetRequest, ItemSummary, ItemView, MemoryBackend,
+    MemoryForgetRequest, MemoryRecord, MemoryRememberRequest, MemorySearchRequest, NewChatRequest,
+    NewChatResponse, OrchestrationBackend, WorkerListFilter, WorkerReadRequest, WorkerReadResponse,
+    WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView, MAX_ADVERSARIAL_ROUNDS,
+};
+use super::protocol::{
+    error_code, McpServer, McpToolError, McpTransport, ToolProvider, LATEST_PROTOCOL_VERSION,
+};
+use crate::orchestration::WorkerStatus;
+
+// ---------------------------------------------------------------------------
+// In-memory fake backend
+// ---------------------------------------------------------------------------
+
+struct FakeItemRecord {
+    view: ItemView,
+    events: Vec<ItemEventView>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    next_id: u64,
+    next_seq: i64,
+    next_number: i64,
+    workers: HashMap<String, WorkerView>,
+    items: HashMap<String, FakeItemRecord>,
+    comments: HashMap<(String, String), ItemEventView>,
+    cargo_holder: Option<String>,
+    posts: Vec<BoardPostResponse>,
+    sessions: Vec<String>,
+}
+
+#[derive(Default)]
+struct FakeBackend {
+    state: Mutex<FakeState>,
+}
+
+impl FakeBackend {
+    fn lock(&self) -> Result<MutexGuard<'_, FakeState>, McpToolError> {
+        self.state
+            .lock()
+            .map_err(|_| McpToolError::internal("fake backend poisoned"))
+    }
+
+    fn next_id(state: &mut FakeState, prefix: &str) -> String {
+        let id = format!("{prefix}{}", state.next_id);
+        state.next_id += 1;
+        id
+    }
+
+    fn find_item_id(state: &FakeState, key: &ItemKey) -> Option<String> {
+        state
+            .items
+            .values()
+            .find(|record| match key {
+                ItemKey::Id(id) => &record.view.id == id,
+                ItemKey::Number(number) => record.view.number == *number,
+            })
+            .map(|record| record.view.id.clone())
+    }
+}
+
+fn not_found(what: &str) -> McpToolError {
+    McpToolError::not_found(format!("{what} not found"))
+}
+
+impl OrchestrationBackend for FakeBackend {
+    fn worker_start(&self, request: WorkerStartRequest) -> Result<WorkerView, McpToolError> {
+        let mut state = self.lock()?;
+        let id = Self::next_id(&mut state, "w");
+        if request.cargo_exclusive {
+            if let Some(holder) = &state.cargo_holder {
+                return Err(McpToolError::cargo_lock_busy(holder));
+            }
+            state.cargo_holder = Some(id.clone());
+        }
+        let workspace_root = request
+            .workspace_root
+            .clone()
+            .unwrap_or_else(|| ".".to_string());
+        let worktree_path = if request.isolate {
+            Some(format!("{workspace_root}/.worktrees/{id}"))
+        } else {
+            request.worktree_path.clone()
+        };
+        let view = WorkerView {
+            id: id.clone(),
+            title: request.title,
+            status: WorkerStatus::Starting,
+            item_id: request.item_id,
+            engine: request.engine.unwrap_or_else(|| "standard".to_string()),
+            model: request.model,
+            worktree_path,
+            branch: request.branch,
+            session_id: None,
+            last_report: None,
+            started_at: timestamp_now(),
+            updated_at: timestamp_now(),
+            cargo_exclusive: request.cargo_exclusive,
+        };
+        state.workers.insert(id, view.clone());
+        Ok(view)
+    }
+
+    fn worker_send(&self, request: WorkerSendRequest) -> Result<WorkerView, McpToolError> {
+        let mut state = self.lock()?;
+        let worker = state
+            .workers
+            .get_mut(&request.worker_id)
+            .ok_or_else(|| not_found("Worker"))?;
+        if worker.status.is_terminal() {
+            return Err(McpToolError::forbidden("Worker is already terminal"));
+        }
+        worker.status = WorkerStatus::Working;
+        worker.last_report = Some(request.content);
+        worker.updated_at = timestamp_now();
+        Ok(worker.clone())
+    }
+
+    fn worker_list(&self, filter: WorkerListFilter) -> Result<Vec<WorkerView>, McpToolError> {
+        let state = self.lock()?;
+        Ok(state
+            .workers
+            .values()
+            .filter(|worker| {
+                if !filter.all && worker.status.is_terminal() {
+                    return false;
+                }
+                if let Some(status) = &filter.status {
+                    if worker.status.as_str() != status {
+                        return false;
+                    }
+                }
+                if let Some(item_id) = &filter.item_id {
+                    if worker.item_id.as_deref() != Some(item_id.as_str()) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn worker_read(&self, request: WorkerReadRequest) -> Result<WorkerReadResponse, McpToolError> {
+        let state = self.lock()?;
+        let worker = state
+            .workers
+            .get(&request.worker_id)
+            .ok_or_else(|| not_found("Worker"))?;
+        Ok(WorkerReadResponse {
+            worker: worker.clone(),
+            transcript: worker.last_report.clone().unwrap_or_default(),
+            transcript_truncated: false,
+        })
+    }
+
+    fn worker_stop(&self, request: WorkerStopRequest) -> Result<WorkerView, McpToolError> {
+        let mut state = self.lock()?;
+        let worker = state
+            .workers
+            .get_mut(&request.worker_id)
+            .ok_or_else(|| not_found("Worker"))?;
+        if !worker.status.is_terminal() {
+            worker.status = WorkerStatus::Stopped;
+        }
+        if let Some(reason) = request.reason {
+            worker.last_report = Some(reason);
+        }
+        worker.updated_at = timestamp_now();
+        let view = worker.clone();
+        if state.cargo_holder.as_deref() == Some(view.id.as_str()) {
+            state.cargo_holder = None;
+        }
+        Ok(view)
+    }
+
+    fn item_add(&self, request: ItemAddRequest) -> Result<ItemView, McpToolError> {
+        let mut state = self.lock()?;
+        state.next_number += 1;
+        let id = Self::next_id(&mut state, "i");
+        state.next_seq += 1;
+        let now = timestamp_now();
+        let view = ItemView {
+            id: id.clone(),
+            number: state.next_number,
+            version: 1,
+            title: request.title,
+            description: request.description,
+            done_means: request.done_means,
+            status: "planned".to_string(),
+            waiting_note: None,
+            workspace_path: request.workspace_path,
+            session_id: request.session_id,
+            last_event_id: None,
+            updated_at: now.clone(),
+        };
+        let created = ItemEventView {
+            id: format!("{id}-e0"),
+            seq: 1,
+            kind: "created".to_string(),
+            author: "agent".to_string(),
+            body: view.title.clone(),
+            metadata: None,
+            created_at: now,
+        };
+        state.items.insert(
+            id,
+            FakeItemRecord {
+                view: view.clone(),
+                events: vec![created],
+            },
+        );
+        Ok(view)
+    }
+
+    fn item_show(&self, key: ItemKey) -> Result<ItemDetailView, McpToolError> {
+        let state = self.lock()?;
+        let id = Self::find_item_id(&state, &key).ok_or_else(|| not_found("Item"))?;
+        let record = state.items.get(&id).ok_or_else(|| not_found("Item"))?;
+        Ok(ItemDetailView {
+            item: record.view.clone(),
+            events: record.events.clone(),
+        })
+    }
+
+    fn item_list(&self, filter: ItemListFilter) -> Result<Vec<ItemSummary>, McpToolError> {
+        let state = self.lock()?;
+        let mut items: Vec<ItemSummary> = state
+            .items
+            .values()
+            .filter(|record| {
+                if !filter.all && matches!(record.view.status.as_str(), "done" | "cancelled") {
+                    return false;
+                }
+                if let Some(status) = &filter.status {
+                    if &record.view.status != status {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(|record| ItemSummary {
+                id: record.view.id.clone(),
+                number: record.view.number,
+                version: record.view.version,
+                title: record.view.title.clone(),
+                status: record.view.status.clone(),
+                updated_at: record.view.updated_at.clone(),
+            })
+            .collect();
+        items.sort_by_key(|item| item.number);
+        if let Some(limit) = filter.limit {
+            items.truncate(limit as usize);
+        }
+        Ok(items)
+    }
+
+    fn item_comment(&self, request: ItemCommentRequest) -> Result<ItemEventView, McpToolError> {
+        let key = request.key.clone().resolve()?;
+        let mut state = self.lock()?;
+        let item_id = Self::find_item_id(&state, &key).ok_or_else(|| not_found("Item"))?;
+        if let Some(request_id) = &request.request_id {
+            if let Some(event) = state.comments.get(&(item_id.clone(), request_id.clone())) {
+                return Ok(event.clone());
+            }
+        }
+        let event_id = Self::next_id(&mut state, "e");
+        state.next_seq += 1;
+        let seq = state.next_seq;
+        let event = ItemEventView {
+            id: event_id.clone(),
+            seq,
+            kind: "comment".to_string(),
+            author: request.author.unwrap_or_else(|| "agent".to_string()),
+            body: request.text,
+            metadata: None,
+            created_at: timestamp_now(),
+        };
+        {
+            let record = state
+                .items
+                .get_mut(&item_id)
+                .ok_or_else(|| not_found("Item"))?;
+            record.view.version += 1;
+            record.view.last_event_id = Some(event_id);
+            record.view.updated_at = timestamp_now();
+            record.events.push(event.clone());
+        }
+        if let Some(request_id) = request.request_id {
+            state.comments.insert((item_id, request_id), event.clone());
+        }
+        Ok(event)
+    }
+
+    fn item_set(&self, request: ItemSetRequest) -> Result<ItemView, McpToolError> {
+        let key = request.key.clone().resolve()?;
+        let mut state = self.lock()?;
+        let item_id = Self::find_item_id(&state, &key).ok_or_else(|| not_found("Item"))?;
+        let record = state
+            .items
+            .get_mut(&item_id)
+            .ok_or_else(|| not_found("Item"))?;
+        if record.view.version != request.expected_version {
+            return Err(McpToolError::version_conflict(
+                request.expected_version,
+                record.view.version,
+            ));
+        }
+        if let Some(title) = request.title {
+            record.view.title = title;
+        }
+        if let Some(description) = request.description {
+            record.view.description = description;
+        }
+        if let Some(done_means) = request.done_means {
+            record.view.done_means = done_means;
+        }
+        if let Some(status) = request.status {
+            record.view.status = status;
+        }
+        if let Some(note) = request.waiting_note {
+            record.view.waiting_note = Some(note);
+        }
+        record.view.version += 1;
+        record.view.updated_at = timestamp_now();
+        Ok(record.view.clone())
+    }
+
+    fn item_done(&self, request: ItemCloseRequest) -> Result<ItemView, McpToolError> {
+        self.close_item(request, "done")
+    }
+
+    fn item_cancel(&self, request: ItemCloseRequest) -> Result<ItemView, McpToolError> {
+        self.close_item(request, "cancelled")
+    }
+
+    fn new_chat(&self, request: NewChatRequest) -> Result<NewChatResponse, McpToolError> {
+        let mut state = self.lock()?;
+        let session_id = Self::next_id(&mut state, "s");
+        state.sessions.push(session_id.clone());
+        Ok(NewChatResponse {
+            session_id: session_id.clone(),
+            handoff_path: request
+                .handoff
+                .map(|_| format!(".flint/handoffs/{session_id}.md")),
+            summary: request.title,
+        })
+    }
+
+    fn board_post(&self, request: BoardPostRequest) -> Result<BoardPostResponse, McpToolError> {
+        let mut state = self.lock()?;
+        let post_id = Self::next_id(&mut state, "p");
+        let response = BoardPostResponse {
+            post_id,
+            board_id: request.board_id,
+            element: request.element,
+            round: request.round,
+            target_element: request.target_element,
+            lock_acquired: request.lock.is_some(),
+        };
+        state.posts.push(response.clone());
+        Ok(response)
+    }
+}
+
+impl FakeBackend {
+    fn close_item(
+        &self,
+        request: ItemCloseRequest,
+        status: &str,
+    ) -> Result<ItemView, McpToolError> {
+        let key = request.key.clone().resolve()?;
+        let mut state = self.lock()?;
+        let item_id = Self::find_item_id(&state, &key).ok_or_else(|| not_found("Item"))?;
+        let record = state
+            .items
+            .get_mut(&item_id)
+            .ok_or_else(|| not_found("Item"))?;
+        if record.view.version != request.expected_version {
+            return Err(McpToolError::version_conflict(
+                request.expected_version,
+                record.view.version,
+            ));
+        }
+        record.view.status = status.to_string();
+        record.view.waiting_note = None;
+        record.view.version += 1;
+        record.view.updated_at = timestamp_now();
+        Ok(record.view.clone())
+    }
+}
+
+#[derive(Default)]
+struct FakeMemory {
+    records: Mutex<Vec<MemoryRecord>>,
+}
+
+impl MemoryBackend for FakeMemory {
+    fn memory_search(
+        &self,
+        request: MemorySearchRequest,
+    ) -> Result<Vec<MemoryRecord>, McpToolError> {
+        let records = self
+            .records
+            .lock()
+            .map_err(|_| McpToolError::internal("memory poisoned"))?;
+        let limit = request.limit.unwrap_or(10) as usize;
+        Ok(records
+            .iter()
+            .filter(|record| record.text.contains(request.query.as_str()))
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn memory_remember(
+        &self,
+        request: MemoryRememberRequest,
+    ) -> Result<MemoryRecord, McpToolError> {
+        let mut records = self
+            .records
+            .lock()
+            .map_err(|_| McpToolError::internal("memory poisoned"))?;
+        let record = MemoryRecord {
+            id: format!("m{}", records.len()),
+            text: request.text,
+            score: 1.0,
+            tags: request.tags,
+        };
+        records.push(record.clone());
+        Ok(record)
+    }
+
+    fn memory_forget(&self, request: MemoryForgetRequest) -> Result<bool, McpToolError> {
+        let mut records = self
+            .records
+            .lock()
+            .map_err(|_| McpToolError::internal("memory poisoned"))?;
+        let before = records.len();
+        records.retain(|record| record.id != request.id);
+        Ok(records.len() != before)
+    }
+}
+
+fn tools() -> FlintOrchestrationTools<FakeBackend> {
+    FlintOrchestrationTools::new(FakeBackend::default())
+        .with_default_workspace_root("C:/work/flint")
+}
+
+fn server_with<P: ToolProvider + 'static>(provider: P) -> McpServer {
+    McpServer::new(Arc::new(provider), "test-token").with_workspace_root("C:/work/flint")
+}
+
+fn call(tools: &FlintOrchestrationTools<FakeBackend>, name: &str, args: Value) -> Value {
+    tools
+        .call_tool(name, &args)
+        .unwrap_or_else(|error| panic!("{name} failed: {error}"))
+        .value
+}
+
+fn call_error(
+    tools: &FlintOrchestrationTools<FakeBackend>,
+    name: &str,
+    args: Value,
+) -> McpToolError {
+    match tools.call_tool(name, &args) {
+        Ok(result) => panic!("{name} unexpectedly succeeded: {result:?}"),
+        Err(error) => error,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Protocol framing and dispatch
+// ---------------------------------------------------------------------------
+
+#[test]
+fn json_rpc_framing_rejects_garbage_without_panicking() {
+    let server = server_with(tools());
+    let malformed = server
+        .handle_payload("not json")
+        .expect("parse error response");
+    let value: Value = serde_json::from_str(malformed.trim()).expect("valid response frame");
+    assert_eq!(value["error"]["code"], json!(error_code::PARSE_ERROR));
+    assert!(value["id"].is_null());
+    assert!(malformed.ends_with('\n'));
+
+    let bad_version = server
+        .handle_payload(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#)
+        .expect("invalid request response");
+    let value: Value = serde_json::from_str(bad_version.trim()).expect("valid response frame");
+    assert_eq!(value["error"]["code"], json!(error_code::INVALID_REQUEST));
+
+    let unknown = server
+        .handle_payload(r#"{"jsonrpc":"2.0","id":2,"method":"nope"}"#)
+        .expect("method not found response");
+    let value: Value = serde_json::from_str(unknown.trim()).expect("valid response frame");
+    assert_eq!(value["error"]["code"], json!(error_code::METHOD_NOT_FOUND));
+
+    assert!(server
+        .handle_payload(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        .is_none());
+    assert!(server.is_initialized());
+}
+
+#[test]
+fn initialize_ping_and_tools_list_round_trip() {
+    let server = server_with(tools());
+
+    assert!(server.authorize(Some("test-token")).is_ok());
+    assert_eq!(
+        server.authorize(None).unwrap_err().code,
+        error_code::FORBIDDEN
+    );
+    assert_eq!(
+        server.authorize(Some("wrong")).unwrap_err().code,
+        error_code::FORBIDDEN
+    );
+
+    let init = server
+        .dispatch("initialize", &json!({ "protocolVersion": "2025-06-18" }))
+        .expect("initialize");
+    assert_eq!(init["protocolVersion"], json!("2025-06-18"));
+    assert_eq!(init["serverInfo"]["name"], json!("flint-orchestration"));
+    assert!(init["capabilities"]["tools"].is_object());
+
+    let future = server
+        .dispatch("initialize", &json!({ "protocolVersion": "1999-01-01" }))
+        .expect("initialize fallback");
+    assert_eq!(future["protocolVersion"], json!(LATEST_PROTOCOL_VERSION));
+
+    assert_eq!(
+        server.dispatch("ping", &json!({})).expect("ping"),
+        json!({})
+    );
+
+    let listed = server
+        .dispatch("tools/list", &json!({}))
+        .expect("tools/list");
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for expected in [
+        "worker_start",
+        "worker_send",
+        "worker_list",
+        "worker_read",
+        "worker_stop",
+        "item_add",
+        "item_show",
+        "item_list",
+        "item_comment",
+        "item_set",
+        "item_done",
+        "item_cancel",
+        "new_chat",
+        "board_post",
+    ] {
+        assert!(names.contains(&expected), "missing tool {expected}");
+    }
+    assert!(!names.contains(&"memory_search"));
+}
+
+#[test]
+fn stdio_transport_serves_frames_until_eof() {
+    struct QueueTransport {
+        incoming: VecDeque<String>,
+        outgoing: Vec<String>,
+    }
+    impl McpTransport for QueueTransport {
+        fn recv(&mut self) -> Result<Option<String>, McpToolError> {
+            Ok(self.incoming.pop_front())
+        }
+        fn send(&mut self, frame: &str) -> Result<(), McpToolError> {
+            self.outgoing.push(frame.to_string());
+            Ok(())
+        }
+    }
+
+    let server = server_with(tools());
+    let mut transport = QueueTransport {
+        incoming: VecDeque::from(vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string(),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string(),
+        ]),
+        outgoing: Vec::new(),
+    };
+    server.serve(&mut transport).expect("serve");
+    assert_eq!(transport.outgoing.len(), 2);
+    assert!(transport.outgoing[0].contains("\"id\":1"));
+    assert!(transport.outgoing[1].contains("worker_start"));
+}
+
+#[test]
+fn tool_call_schema_violations_never_reach_the_backend() {
+    let tools = tools();
+    let missing = call_error(&tools, "worker_start", json!({ "title": "x" }));
+    assert_eq!(missing.code, error_code::INVALID_PARAMS);
+    assert!(missing.message.contains("prompt"));
+
+    let wrong_type = call_error(
+        &tools,
+        "worker_start",
+        json!({ "prompt": "do it", "isolate": "yes" }),
+    );
+    assert_eq!(wrong_type.code, error_code::INVALID_PARAMS);
+
+    let unexpected = call_error(
+        &tools,
+        "worker_list",
+        json!({ "status": "working", "bogus": true }),
+    );
+    assert_eq!(unexpected.code, error_code::INVALID_PARAMS);
+    assert!(unexpected.message.contains("bogus"));
+
+    let bad_mode = call_error(
+        &tools,
+        "worker_send",
+        json!({ "workerId": "w0", "content": "go", "mode": "shout" }),
+    );
+    assert_eq!(bad_mode.code, error_code::INVALID_PARAMS);
+}
+
+// ---------------------------------------------------------------------------
+// Worker primitives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn worker_start_requires_a_scope_and_one_worktree_source() {
+    let tools = tools();
+
+    let conflicting = call_error(
+        &tools,
+        "worker_start",
+        json!({ "prompt": "fix", "isolate": true, "worktreePath": "C:/work/wt" }),
+    );
+    assert_eq!(conflicting.code, error_code::INVALID_PARAMS);
+
+    let unscoped = FlintOrchestrationTools::new(FakeBackend::default());
+    let error = call_error(&unscoped, "worker_start", json!({ "prompt": "fix" }));
+    assert_eq!(error.code, error_code::INVALID_PARAMS);
+    assert!(error.message.contains("workspaceRoot"));
+}
+
+#[test]
+fn worker_lifecycle_and_single_cargo_slot() {
+    let tools = tools();
+    let worker = call(
+        &tools,
+        "worker_start",
+        json!({
+            "prompt": "Implement the parser",
+            "itemId": "item-1",
+            "engine": "codex",
+            "model": "gpt-5",
+            "isolate": true,
+            "cargoExclusive": true
+        }),
+    );
+    let worker_id = worker["id"].as_str().expect("worker id").to_string();
+    assert_eq!(worker["status"], json!("starting"));
+    assert_eq!(worker["engine"], json!("codex"));
+    assert!(worker["worktreePath"]
+        .as_str()
+        .expect("worktree")
+        .contains(".worktrees"));
+    // Title defaults to the first prompt line.
+    assert_eq!(worker["title"], json!("Implement the parser"));
+
+    let second = call_error(
+        &tools,
+        "worker_start",
+        json!({ "prompt": "Compile", "cargoExclusive": true }),
+    );
+    assert_eq!(second.code, error_code::CARGO_LOCK_BUSY);
+    assert_eq!(
+        second
+            .data
+            .as_ref()
+            .and_then(|data| data["holder"].as_str()),
+        Some(worker_id.as_str())
+    );
+
+    let sent = call(
+        &tools,
+        "worker_send",
+        json!({ "workerId": worker_id, "content": "Use winnow", "mode": "steer" }),
+    );
+    assert_eq!(sent["status"], json!("working"));
+
+    let listed = call(&tools, "worker_list", json!({ "status": "working" }));
+    assert_eq!(listed["workers"].as_array().map(Vec::len), Some(1));
+
+    let read = call(
+        &tools,
+        "worker_read",
+        json!({ "workerId": worker_id, "tail": 5 }),
+    );
+    assert_eq!(read["transcript"], json!("Use winnow"));
+
+    let stopped = call(
+        &tools,
+        "worker_stop",
+        json!({ "workerId": worker_id, "reason": "done" }),
+    );
+    assert_eq!(stopped["status"], json!("stopped"));
+
+    let hidden = call(&tools, "worker_list", json!({}));
+    assert_eq!(hidden["workers"].as_array().map(Vec::len), Some(0));
+    let all = call(&tools, "worker_list", json!({ "all": true }));
+    assert_eq!(all["workers"].as_array().map(Vec::len), Some(1));
+
+    // Stopping released the single-cargo slot.
+    let replacement = call(
+        &tools,
+        "worker_start",
+        json!({ "prompt": "Compile", "cargoExclusive": true }),
+    );
+    assert_eq!(replacement["status"], json!("starting"));
+
+    let unknown = call_error(&tools, "worker_stop", json!({ "workerId": "missing" }));
+    assert_eq!(unknown.code, error_code::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Item primitives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn item_ledger_uses_optimistic_versions_and_idempotent_comments() {
+    let tools = tools();
+    let added = call(
+        &tools,
+        "item_add",
+        json!({
+            "title": "Ship M12",
+            "doneMeans": "cargo test passes",
+            "workspacePath": "C:/work/flint"
+        }),
+    );
+    let item_id = added["id"].as_str().expect("item id").to_string();
+    assert_eq!(added["version"], json!(1));
+    assert_eq!(added["number"], json!(1));
+
+    let updated = call(
+        &tools,
+        "item_set",
+        json!({
+            "id": item_id,
+            "expectedVersion": 1,
+            "status": "in_progress",
+            "waitingNote": "building"
+        }),
+    );
+    assert_eq!(updated["version"], json!(2));
+    assert_eq!(updated["status"], json!("in_progress"));
+
+    let stale = call_error(
+        &tools,
+        "item_set",
+        json!({ "id": item_id, "expectedVersion": 1, "title": "stale" }),
+    );
+    assert_eq!(stale.code, error_code::VERSION_CONFLICT);
+    assert_eq!(
+        stale
+            .data
+            .as_ref()
+            .and_then(|data| data["actualVersion"].as_i64()),
+        Some(2)
+    );
+
+    let request_id = comment_request_id();
+    let first = call(
+        &tools,
+        "item_comment",
+        json!({
+            "number": 1,
+            "text": "Build started",
+            "author": "worker",
+            "sessionId": "s1",
+            "requestId": request_id
+        }),
+    );
+    let replay = call(
+        &tools,
+        "item_comment",
+        json!({
+            "number": 1,
+            "text": "Build started",
+            "author": "worker",
+            "requestId": request_id
+        }),
+    );
+    assert_eq!(first["id"], replay["id"]);
+
+    let detail = call(&tools, "item_show", json!({ "number": 1 }));
+    assert_eq!(detail["item"]["version"], json!(3));
+    assert_eq!(detail["events"].as_array().map(Vec::len), Some(2));
+
+    let done = call(
+        &tools,
+        "item_done",
+        json!({ "id": item_id, "expectedVersion": 3, "reason": "shipped" }),
+    );
+    assert_eq!(done["status"], json!("done"));
+    assert_eq!(done["version"], json!(4));
+
+    let active = call(&tools, "item_list", json!({}));
+    assert_eq!(active["items"].as_array().map(Vec::len), Some(0));
+    let all = call(&tools, "item_list", json!({ "all": true }));
+    assert_eq!(all["items"].as_array().map(Vec::len), Some(1));
+
+    let cancel_done = call(
+        &tools,
+        "item_cancel",
+        json!({ "id": item_id, "expectedVersion": 4 }),
+    );
+    assert_eq!(cancel_done["status"], json!("cancelled"));
+
+    let missing_version = call_error(&tools, "item_done", json!({ "id": item_id }));
+    assert_eq!(missing_version.code, error_code::INVALID_PARAMS);
+
+    let missing_key = call_error(&tools, "item_show", json!({}));
+    assert_eq!(missing_key.code, error_code::INVALID_PARAMS);
+
+    let unknown_item = call_error(&tools, "item_show", json!({ "number": 99 }));
+    assert_eq!(unknown_item.code, error_code::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// New chat, board, memory
+// ---------------------------------------------------------------------------
+
+#[test]
+fn new_chat_writes_a_handoff_and_starts_a_fresh_session() {
+    let tools = tools();
+    let response = call(
+        &tools,
+        "new_chat",
+        json!({
+            "fromSessionId": "s-old",
+            "handoff": "M12 core authored; wiring pending",
+            "title": "M12 wiring"
+        }),
+    );
+    let session_id = response["sessionId"].as_str().expect("session id");
+    assert!(session_id.starts_with('s'));
+    assert_eq!(
+        response["handoffPath"],
+        json!(format!(".flint/handoffs/{session_id}.md"))
+    );
+    assert_eq!(response["summary"], json!("M12 wiring"));
+}
+
+#[test]
+fn board_post_caps_adversarial_bounces_at_two() {
+    let tools = tools();
+    let allowed = call(
+        &tools,
+        "board_post",
+        json!({
+            "boardId": "m14-swarm",
+            "element": "architect",
+            "body": "Review the parser plan",
+            "targetElement": "@rust-impl",
+            "round": MAX_ADVERSARIAL_ROUNDS,
+            "budget": { "tokens": 4000, "wallClockSecs": 120 },
+            "lock": { "resource": "file:src/parser.rs", "owner": "architect" }
+        }),
+    );
+    assert_eq!(allowed["round"], json!(2));
+    assert_eq!(allowed["targetElement"], json!("rust-impl"));
+    assert_eq!(allowed["lockAcquired"], json!(true));
+
+    let rejected = call_error(
+        &tools,
+        "board_post",
+        json!({
+            "boardId": "m14-swarm",
+            "element": "architect",
+            "body": "One more bounce",
+            "round": 3
+        }),
+    );
+    assert_eq!(rejected.code, error_code::BUDGET_EXCEEDED);
+    assert_eq!(
+        rejected
+            .data
+            .as_ref()
+            .and_then(|data| data["maxRounds"].as_u64()),
+        Some(2)
+    );
+
+    let self_target = call_error(
+        &tools,
+        "board_post",
+        json!({
+            "boardId": "m14-swarm",
+            "element": "architect",
+            "body": "Echo",
+            "targetElement": "@architect"
+        }),
+    );
+    assert_eq!(self_target.code, error_code::INVALID_PARAMS);
+
+    let oversized = call_error(
+        &tools,
+        "board_post",
+        json!({
+            "boardId": "m14-swarm",
+            "element": "architect",
+            "body": "x".repeat(8_001)
+        }),
+    );
+    assert_eq!(oversized.code, error_code::BUDGET_EXCEEDED);
+}
+
+#[test]
+fn memory_tools_appear_only_when_memory_is_installed() {
+    let without = tools();
+    assert!(!without
+        .list_tools()
+        .iter()
+        .any(|tool| tool.name == "memory_search"));
+    let unavailable = call_error(&without, "memory_search", json!({ "query": "m12" }));
+    assert_eq!(unavailable.code, error_code::UNAVAILABLE);
+
+    let memory = Arc::new(FakeMemory::default());
+    let with = FlintOrchestrationTools::new(FakeBackend::default())
+        .with_default_workspace_root("C:/work/flint")
+        .with_memory(memory);
+    assert!(with
+        .list_tools()
+        .iter()
+        .any(|tool| tool.name == "memory_remember"));
+
+    let remembered = call(
+        &with,
+        "memory_remember",
+        json!({ "text": "cargo is single-slot", "tags": ["m12"] }),
+    );
+    let id = remembered["id"].as_str().expect("memory id").to_string();
+    let found = call(&with, "memory_search", json!({ "query": "single-slot" }));
+    assert_eq!(found["records"].as_array().map(Vec::len), Some(1));
+    let forgotten = call(&with, "memory_forget", json!({ "id": id }));
+    assert_eq!(forgotten["forgotten"], json!(true));
+}
+
+// ---------------------------------------------------------------------------
+// ACP harness injection
+// ---------------------------------------------------------------------------
+
+/// Absolute, platform-neutral workspace root: injection validation runs on
+/// both Windows and Unix CI, so a literal `C:/...` is not portable.
+fn test_workspace() -> String {
+    std::env::temp_dir()
+        .join("flint-mcp-test-workspace")
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn injection_scopes_the_workspace_and_keeps_tokens_out_of_argv() {
+    let token = "flt_session_fixture";
+    let workspace = test_workspace();
+    let injection = build_injection(
+        InjectionRequest::new(AcpHarness::ClaudeCode, workspace.clone())
+            .with_token(token)
+            .with_command("flint-mcp"),
+    )
+    .expect("injection");
+
+    assert_eq!(injection.config_path.as_deref(), Some(".mcp.json"));
+    assert_eq!(
+        injection.env.get("FLINT_MCP_TOKEN").map(String::as_str),
+        Some(token)
+    );
+    assert_eq!(
+        injection.env.get("FLINT_MCP_WORKSPACE").map(String::as_str),
+        Some(workspace.as_str())
+    );
+    assert_eq!(
+        injection.env.get("FLINT_MCP_TRANSPORT").map(String::as_str),
+        Some("stdio")
+    );
+    assert!(!injection.args.iter().any(|arg| arg.contains(token)));
+    assert!(!injection
+        .stdio_command()
+        .iter()
+        .any(|arg| arg.contains(token)));
+
+    let rendered: Value =
+        serde_json::from_str(&injection.render_config()).expect("json config snippet");
+    assert_eq!(
+        rendered["mcpServers"]["flint-orchestration"]["command"],
+        json!("flint-mcp")
+    );
+}
+
+#[test]
+fn injection_rejects_unsafe_roots_and_non_loopback_http() {
+    let workspace = test_workspace();
+    assert!(matches!(
+        build_injection(InjectionRequest::new(
+            AcpHarness::Codex,
+            "relative/workspace"
+        )),
+        Err(InjectionError::WorkspaceNotAbsolute(_))
+    ));
+    #[cfg(windows)]
+    let traversal = "C:/work/../other";
+    #[cfg(not(windows))]
+    let traversal = "/work/../other";
+    assert!(matches!(
+        build_injection(InjectionRequest::new(AcpHarness::Omp, traversal)),
+        Err(InjectionError::WorkspaceTraversal(_))
+    ));
+    assert!(matches!(
+        build_injection(
+            InjectionRequest::new(AcpHarness::Opencode, workspace.clone())
+                .with_transport(FlintMcpTransport::Http)
+        ),
+        Err(InjectionError::MissingHttpUrl)
+    ));
+    assert!(matches!(
+        build_injection(
+            InjectionRequest::new(AcpHarness::Opencode, workspace.clone())
+                .with_transport(FlintMcpTransport::Http)
+                .with_http_url("http://10.0.0.5:7331/mcp")
+        ),
+        Err(InjectionError::NonLoopbackHttpUrl(_))
+    ));
+
+    let loopback = build_injection(
+        InjectionRequest::new(AcpHarness::Flint, workspace)
+            .with_transport(FlintMcpTransport::Http)
+            .with_http_url("http://127.0.0.1:7331/mcp"),
+    )
+    .expect("loopback http");
+    assert_eq!(
+        loopback.env.get("FLINT_MCP_URL").map(String::as_str),
+        Some("http://127.0.0.1:7331/mcp")
+    );
+    assert!(loopback.args.contains(&"http".to_string()));
+
+    assert!(is_loopback_url("http://[::1]:7331/mcp"));
+    assert!(!is_loopback_url("https://example.com/mcp"));
+    assert!(!is_loopback_url("file:///tmp/mcp"));
+}
+
+#[test]
+fn every_external_harness_gets_a_distinct_rendered_entry() {
+    let token = generate_session_token();
+    assert!(token.starts_with("flt_"));
+    let injections = build_external_injections(&test_workspace(), &token).expect("injections");
+    assert_eq!(injections.len(), 5);
+
+    for injection in &injections {
+        assert_eq!(
+            injection.env.get("FLINT_MCP_TOKEN").map(String::as_str),
+            Some(token.as_str())
+        );
+        assert!(!injection.render_config().contains(".."));
+    }
+
+    let codex = injections
+        .iter()
+        .find(|injection| injection.harness == AcpHarness::Codex)
+        .expect("codex injection");
+    let codex_config = codex.render_config();
+    assert!(codex_config.contains("[mcp_servers.flint-orchestration]"));
+    assert!(codex_config.contains("FLINT_MCP_TOKEN"));
+
+    let opencode = injections
+        .iter()
+        .find(|injection| injection.harness == AcpHarness::Opencode)
+        .expect("opencode injection");
+    let opencode_config: Value =
+        serde_json::from_str(&opencode.render_config()).expect("opencode json");
+    assert_eq!(
+        opencode_config["mcp"]["flint-orchestration"]["type"],
+        json!("local")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CLI bridge
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cli_subcommands_resolve_to_the_same_tool_surface() {
+    assert_eq!(normalize_command("Worker_Start"), "worker start");
+    assert_eq!(normalize_command("item-done"), "item done");
+    assert_eq!(
+        resolve_tool_name("worker_start").expect("worker_start"),
+        "worker_start"
+    );
+    assert_eq!(
+        resolve_tool_name("Worker-Start").expect("Worker-Start"),
+        "worker_start"
+    );
+    assert_eq!(
+        resolve_tool_name("item done").expect("item done"),
+        "item_done"
+    );
+    assert_eq!(resolve_tool_name("new chat").expect("new chat"), "new_chat");
+    let unknown = resolve_tool_name("deploy moon").expect_err("unknown subcommand");
+    assert_eq!(unknown.code, error_code::METHOD_NOT_FOUND);
+}
+
+#[test]
+fn cli_bridge_calls_the_backend_and_formats_output() {
+    let tools = tools();
+    let mut create = FlintCliCall::new(
+        "item add",
+        json!({ "title": "CLI fallback", "doneMeans": "formatted" }),
+    );
+    create.format = CliOutputFormat::Json;
+    let (code, output) = call_and_render(&tools, &create);
+    assert_eq!(code, 0);
+    let parsed: Value = serde_json::from_str(&output).expect("json output");
+    assert_eq!(parsed["tool"], json!("item_add"));
+    assert_eq!(parsed["exitCode"], json!(0));
+
+    let mut list = FlintCliCall::new("item list", json!({}));
+    list.format = CliOutputFormat::Human;
+    let (code, output) = call_and_render(&tools, &list);
+    assert_eq!(code, 0);
+    assert!(output.contains("1 item(s)"));
+
+    let broken = FlintCliCall::new("item done", json!({ "number": 1 }));
+    let (code, output) = call_and_render(&tools, &broken);
+    assert_eq!(code, 2);
+    assert!(output.starts_with("flint: error -32602"));
+}
+
+#[test]
+fn loopback_tokens_are_workspace_scoped_and_secret_bound() {
+    let first = tempfile::tempdir().expect("first workspace");
+    let second = tempfile::tempdir().expect("second workspace");
+    let first_key = dunce::canonicalize(first.path()).expect("canonical first");
+    let second_key = dunce::canonicalize(second.path()).expect("canonical second");
+    let first_root = first_key.to_string_lossy().into_owned();
+    let second_root = second_key.to_string_lossy().into_owned();
+
+    register_loopback_base("http://127.0.0.1:3210/mcp", b"host-secret-one");
+
+    let first_endpoint = loopback_server_for_workspace(&first_root).expect("first endpoint");
+    let second_endpoint = loopback_server_for_workspace(&second_root).expect("second endpoint");
+    assert_ne!(first_endpoint.token, second_endpoint.token);
+    assert_eq!(
+        authenticate_loopback_token(&first_endpoint.token),
+        Some(first_root.clone())
+    );
+    assert_eq!(
+        authenticate_loopback_token(&second_endpoint.token),
+        Some(second_root.clone())
+    );
+
+    let mut tampered = first_endpoint.token.clone();
+    tampered.push('0');
+    assert_eq!(authenticate_loopback_token(&tampered), None);
+    assert_eq!(authenticate_loopback_token("flint1.zz.qq"), None);
+    assert_eq!(authenticate_loopback_token("flint0.00.00"), None);
+    assert_eq!(authenticate_loopback_token("not-a-token"), None);
+
+    register_loopback_base("http://127.0.0.1:3210/mcp", b"host-secret-two");
+    assert_eq!(authenticate_loopback_token(&first_endpoint.token), None);
+    let rotated = loopback_server_for_workspace(&first_root).expect("rotated endpoint");
+    assert_ne!(rotated.token, first_endpoint.token);
+    assert_eq!(
+        authenticate_loopback_token(&rotated.token),
+        Some(first_root)
+    );
+}
+
+#[cfg(feature = "flint-memory2")]
+#[test]
+fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory() {
+    use super::SuperAgentMcpBackend;
+    use flint_memory2::engine::InMemorySecretStore;
+    use flint_super_agent::types::{MergeReview, WorkerRunStatus};
+    use flint_super_agent::{
+        ChiefMemoryBridge, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
+        SuperAgentStore,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ReviewMerger;
+
+    #[async_trait::async_trait]
+    impl MergeExecutor for ReviewMerger {
+        async fn capture_review(&self, _req: &MergeRequest) -> anyhow::Result<MergeReview> {
+            Ok(MergeReview {
+                source_oid: "0123456789abcdef0123456789abcdef01234567".into(),
+                target_ref: "refs/heads/main".into(),
+            })
+        }
+
+        async fn execute_merge(&self, _req: &MergeRequest) -> MergeOutcome {
+            panic!("handoff must not execute a merge")
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("super-agent mcp tempdir");
+    let git = openbitfun_services_core::process_manager::create_command("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run git init");
+    assert!(
+        git.status.success(),
+        "{}",
+        String::from_utf8_lossy(&git.stderr)
+    );
+    let store = SuperAgentStore::at(dir.path().join("sa.db"));
+    let memory = ChiefMemoryBridge::new(
+        store.clone(),
+        dir.path().join("chief"),
+        Arc::new(InMemorySecretStore::new()),
+    );
+    let coord = SuperAgentCoordinator::new(store, memory, Arc::new(ReviewMerger));
+    let runtime = coord.clone();
+    let launched = Arc::new(AtomicUsize::new(0));
+    let launched_hook = Arc::clone(&launched);
+    let bridge = Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord).with_worker_launch_hook(Arc::new(
+            move |_ws, worker| {
+                assert_eq!(worker.status, WorkerRunStatus::Starting);
+                assert!(runtime.begin_worker(&worker.id).expect("begin worker"));
+                launched_hook.fetch_add(1, Ordering::SeqCst);
+            },
+        )),
+    );
+
+    let tools = tools().with_super_agent(bridge);
+    let names: Vec<String> = tools.list_tools().into_iter().map(|t| t.name).collect();
+    for expected in [
+        "super_agent_overview",
+        "super_agent_dispatch",
+        "super_agent_reinforce",
+        "super_agent_handoff",
+        "super_agent_chief_search",
+        "super_agent_distill_cooldown",
+        "super_agent_patrol",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "missing MCP tool {expected}"
+        );
+    }
+
+    // 1. An L1 assistant starts its squad of L0 workers.
+    let dispatched = call(
+        &tools,
+        "super_agent_dispatch",
+        json!({
+            "callerTier": "assistant",
+            "leadAssistantId": "hakimi",
+            "title": "Cross-harness Super-Agent test",
+            "kind": "squad",
+            "workspacePath": dir.path().to_string_lossy(),
+            "templateIds": ["coder", "verifier"]
+        }),
+    );
+    let mission_id = dispatched["mission"]["id"].as_str().expect("mission id");
+    let worker_id = dispatched["workers"][0]["id"].as_str().expect("worker id");
+    assert_eq!(launched.load(Ordering::SeqCst), 1);
+
+    // 2. Reinforce dynamically with read-only researcher
+    let extra = call(
+        &tools,
+        "super_agent_reinforce",
+        json!({ "missionId": mission_id, "templateId": "researcher" }),
+    );
+    assert_eq!(extra["templateId"], json!("researcher"));
+    assert_eq!(launched.load(Ordering::SeqCst), 1);
+
+    // 3. Submit L0 handoff -> queues unified approval
+    let approval = call(
+        &tools,
+        "super_agent_handoff",
+        json!({
+            "workerId": worker_id,
+            "summary": "Implemented MCP bridge cleanly",
+            "outcome": "succeeded"
+        }),
+    );
+    assert_eq!(approval["status"], json!("pending"));
+    assert_eq!(launched.load(Ordering::SeqCst), 1);
+
+    // 4. Track 2 cooldown distillation + Chief memory search
+    let distilled = call(
+        &tools,
+        "super_agent_distill_cooldown",
+        json!({
+            "assistantId": "hakimi",
+            "sessionId": "mcp-s1",
+            "watermarkSeq": 5,
+            "signals": [{
+                "category": "decision",
+                "title": "Chief harness policy",
+                "summary": "Chief can run on Antigravity and dispatch any ACP harness through Flint MCP"
+            }]
+        }),
+    );
+    assert_eq!(distilled["skippedNoop"], json!(false));
+
+    let found = call(
+        &tools,
+        "super_agent_chief_search",
+        json!({ "query": "Antigravity", "limit": 5 }),
+    );
+    assert_eq!(found["hits"].as_array().map(Vec::len), Some(1));
+
+    // 5. Overview & Patrol
+    let overview = call(&tools, "super_agent_overview", json!({}));
+    assert_eq!(
+        overview["pendingApprovals"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let patrol = call(&tools, "super_agent_patrol", json!({}));
+    assert!(patrol["surfacedAlerts"].is_array());
+}

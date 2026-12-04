@@ -1,0 +1,401 @@
+name: Nightly Artifact Build
+
+on:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: "Commit SHA or ref to build."
+        required: true
+        type: string
+      version:
+        description: "Prerelease version projected into every artifact producer."
+        required: true
+        type: string
+      artifact_prefix:
+        description: "Prefix isolating artifacts in the caller run."
+        required: true
+        type: string
+      artifact_retention_days:
+        description: "Retention for build artifacts."
+        required: false
+        default: 1
+        type: number
+      build_desktop_packages:
+        description: "Whether to run Desktop/Installer package producers."
+        required: false
+        default: true
+        type: boolean
+      desktop_platforms:
+        description: "JSON array of Desktop/Installer platform names to package."
+        required: false
+        default: '["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"]'
+        type: string
+      build_linux_binaries:
+        description: "Whether to build Linux CLI and Relay archives."
+        required: false
+        default: true
+        type: boolean
+      build_relay_image:
+        description: "Whether to validate the Relay runtime image without publishing it."
+        required: false
+        default: true
+        type: boolean
+      upload_artifacts:
+        description: "Whether to upload package outputs for a publishing caller."
+        required: false
+        default: true
+        type: boolean
+      cache_write:
+        description: "Allow a trusted non-PR caller to refresh build caches."
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      TAURI_UPDATER_PUBKEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ── Patch version for nightly ──────────────────────────────────────
+  package:
+    name: Package (${{ matrix.platform }})
+    if: ${{ inputs.build_desktop_packages }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"macos-15","macos-x64":"macos-15-intel","windows-x64":"windows-latest"}')[matrix.platform] }}
+    # Use the same Linux build environment as Desktop Package.
+    container: ${{ startsWith(matrix.platform, 'linux-') && 'ubuntu:22.04' || '' }}
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      OPENBITFUN_RELEASE_CHANNEL: nightly
+      # Nightly relay archives are signed too (linux-binaries.yml receives the
+      # key), so nightly Desktop needs the same trust root to verify them.
+      OPENBITFUN_RELEASE_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+      PACKAGE_TARGET: ${{ fromJSON('{"linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","macos-arm64":"aarch64-apple-darwin","macos-x64":"x86_64-apple-darwin","windows-x64":"x86_64-pc-windows-msvc"}')[matrix.platform] }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.desktop_platforms) }}
+
+    steps:
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          # linuxdeploy needs the fcitx5 GTK3 module when it builds the AppImage.
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang cmake curl file git jq \
+            libclang-dev pkg-config python3 unzip xz-utils \
+            xdg-utils libglib2.0-dev libgtk-3-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev gstreamer1.0-pipewire \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            fcitx5-frontend-gtk3 libxdo-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf fakeroot rpm \
+            libleptonica-dev libtesseract-dev tesseract-ocr tesseract-ocr-eng
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.checkout_ref }}
+
+      - name: Trust the Linux build checkout
+        if: runner.os == 'Linux'
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Resolve Bun executable cache
+        id: bun-cache-target
+        shell: bash
+        run: |
+          if [[ -f scripts/ci/bun-cache-target.mjs ]]; then
+            node scripts/ci/bun-cache-target.mjs 1.3.14
+          else
+            echo "::notice::Bun caching is unavailable for this older source revision; setup-bun will install it normally."
+          fi
+
+      - name: Restore Bun executable
+        id: bun-executable-cache
+        if: steps.bun-cache-target.outputs.key != ''
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ steps.bun-cache-target.outputs.path }}
+          key: ${{ steps.bun-cache-target.outputs.key }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+          no-cache: true
+
+      - name: Save Bun executable
+        if: >-
+          inputs.cache_write && github.event_name != 'pull_request' &&
+          github.event_name != 'pull_request_target' &&
+          steps.bun-cache-target.outputs.key != '' &&
+          steps.bun-executable-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.bun-cache-target.outputs.path }}
+          key: ${{ steps.bun-cache-target.outputs.key }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.PACKAGE_TARGET }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: "nightly-v3-${{ github.base_ref || github.ref_name }}-${{ matrix.platform }}"
+          key: ${{ startsWith(matrix.platform, 'linux-') && 'ubuntu-22.04' || '' }}
+          cache-bin: false
+          # A PR merge ref can never become a reusable base cache. Even a
+          # trusted caller cannot override this guard.
+          save-if: ${{ inputs.cache_write && github.event_name != 'pull_request' }}
+          cache-on-failure: ${{ inputs.cache_write && github.event_name != 'pull_request' }}
+
+      - name: Verify committed Cargo metadata
+        run: cargo metadata --locked --no-deps
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Installer i18n projection
+        if: runner.os == 'Windows'
+        run: pnpm --dir OpenBitFun-Installer run sync:i18n
+
+      - name: Verify Installer Tauri package alignment
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          info="$(pnpm --dir OpenBitFun-Installer exec tauri info 2>&1)"
+          printf '%s\n' "$info"
+          if grep -Fq 'Error: Found version mismatched Tauri packages.' <<<"$info"; then
+            exit 1
+          fi
+
+      - name: Build plugin Host resources
+        run: |
+          bun install --cwd src/apps/extension-host --frozen-lockfile
+          bun run --cwd src/apps/extension-host build
+
+      - name: Generate web API bindings
+        run: pnpm --dir src/web-ui run gen:types
+
+      - name: Type-check web UI
+        run: pnpm run type-check:web
+
+      - name: Patch nightly version
+        shell: bash
+        env:
+          NIGHTLY_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          echo "Patching version to $NIGHTLY_VERSION"
+          ASSET_VERSION="${NIGHTLY_VERSION%%+*}"
+          node scripts/set-build-version.mjs --version "$ASSET_VERSION"
+
+          echo "package.json version: $(jq -r '.version' package.json)"
+          echo "Cargo.toml version:   $(grep 'x-release-please-version' Cargo.toml)"
+
+      - name: Verify projected Cargo metadata
+        run: cargo metadata --locked --no-deps
+
+      - name: Select Xcode for macOS Icon Composer assets
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test -d /Applications/Xcode_26.2.app/Contents/Developer
+          echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Verify native macOS icon bundling
+        if: runner.os == 'macOS'
+        env:
+          OPENBITFUN_TEST_MACOS_BUNDLE: '1'
+        run: node --test scripts/macos-icon-bundle.test.mjs
+
+      - name: Build desktop app
+        shell: bash
+        run: |
+          case "${{ matrix.platform }}" in
+            linux-x64)
+              pnpm run desktop:build:linux -- --target x86_64-unknown-linux-gnu --bundles deb,rpm,appimage
+              ;;
+            linux-arm64)
+              CARGO_PROFILE_RELEASE_LTO=thin pnpm run desktop:build:linux -- --target aarch64-unknown-linux-gnu --bundles deb,rpm,appimage
+              ;;
+            macos-arm64)
+              pnpm run desktop:build:arm64
+              ;;
+            macos-x64)
+              pnpm run desktop:build:x86_64
+              ;;
+            windows-x64)
+              pnpm run installer:build
+              ;;
+            *)
+              echo "Unsupported package platform: ${{ matrix.platform }}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Package macOS CLI for SSH dispatch
+        if: runner.os == 'macOS'
+        id: macos-cli
+        shell: bash
+        env:
+          NIGHTLY_VERSION: ${{ inputs.version }}
+          TARGET: ${{ env.PACKAGE_TARGET }}
+        run: |
+          set -euo pipefail
+          ASSET_VERSION="${NIGHTLY_VERSION%%+*}"
+          cargo build --release --target "$TARGET" -p openbitfun-cli
+          bash scripts/cli/package-unix.sh "$ASSET_VERSION" "$TARGET"
+
+      - name: Sign macOS CLI archive and checksum
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          OPENBITFUN_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          OPENBITFUN_SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          OPENBITFUN_SIGNING_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          bash scripts/sign-release-assets.sh \
+            "${{ steps.macos-cli.outputs.archive }}" \
+            "${{ steps.macos-cli.outputs.checksum }}"
+
+      - name: Verify Linux desktop package
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          TARGET: ${{ env.PACKAGE_TARGET }}
+        run: |
+          set -euo pipefail
+          # Apply the current packaging checks when rebuilding an older tag.
+          verification_dir="$(mktemp -d)"
+          trap 'rm -rf "$verification_dir"' EXIT
+          if ! git cat-file -e "$WORKFLOW_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+          fi
+          git archive "$WORKFLOW_SHA" scripts/ci/verify-linux-desktop-package.sh \
+            scripts/ci/check-glibc-floor.sh scripts/ci/linux-appimage-tray-libraries.json \
+            | tar -x -C "$verification_dir"
+          bash "$verification_dir/scripts/ci/verify-linux-desktop-package.sh" "$TARGET"
+
+      # Keep output validation independent from artifact upload. PR callers do
+      # not upload packages, but still need evidence that every selected
+      # producer emitted the files its publishing caller will collect.
+      - name: Verify package outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find_bundle_file() {
+            local pattern="$1"
+            local root
+            for root in \
+              "target/${PACKAGE_TARGET}/release/bundle" \
+              "target/release/bundle" \
+              "src/apps/desktop/target/${PACKAGE_TARGET}/release/bundle" \
+              "src/apps/desktop/target/release/bundle"; do
+              if [[ -d "$root" ]] && find "$root" -type f -name "$pattern" -size +0c -print -quit | grep -q .; then
+                return 0
+              fi
+            done
+            echo "Missing non-empty package output matching $pattern for ${{ matrix.platform }}" >&2
+            return 1
+          }
+
+          find_bundle_dir() {
+            local pattern="$1"
+            local root
+            for root in \
+              "target/${PACKAGE_TARGET}/release/bundle" \
+              "target/release/bundle" \
+              "src/apps/desktop/target/${PACKAGE_TARGET}/release/bundle" \
+              "src/apps/desktop/target/release/bundle"; do
+              if [[ -d "$root" ]] && find "$root" -type d -name "$pattern" -print -quit | grep -q .; then
+                return 0
+              fi
+            done
+            echo "Missing package directory matching $pattern for ${{ matrix.platform }}" >&2
+            return 1
+          }
+
+          case "${{ matrix.platform }}" in
+            linux-*)
+              find_bundle_file '*.deb'
+              find_bundle_file '*.rpm'
+              find_bundle_file '*.AppImage'
+              ;;
+            macos-*)
+              find_bundle_dir '*.app'
+              find_bundle_file '*.dmg'
+              shopt -s nullglob
+              cli_archives=(openbitfun-cli-*-"${PACKAGE_TARGET}".tar.gz)
+              [[ ${#cli_archives[@]} -eq 1 ]]
+              test -s "${cli_archives[0]}"
+              test -s "${cli_archives[0]}.sha256"
+              ;;
+            windows-x64)
+              test -s OpenBitFun-Installer/src-tauri/target/release/openbitfun-installer.exe
+              ;;
+            *)
+              echo "Unsupported package platform: ${{ matrix.platform }}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Upload bundles
+        if: ${{ inputs.upload_artifacts }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: openbitfun-${{ inputs.artifact_prefix }}-${{ matrix.platform }}-bundle
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}
+          path: |
+            target/*/release/bundle
+            target/release/bundle
+            src/apps/desktop/target/release/bundle
+            OpenBitFun-Installer/src-tauri/target/release/openbitfun-installer.exe
+            openbitfun-cli-*-apple-darwin.tar.gz
+            openbitfun-cli-*-apple-darwin.tar.gz.sha256
+            openbitfun-cli-*-apple-darwin.tar.gz.sig
+            openbitfun-cli-*-apple-darwin.tar.gz.sha256.sig
+
+  linux-binaries:
+    name: Linux CLI and Relay Server
+    if: ${{ inputs.build_linux_binaries || inputs.build_relay_image }}
+    uses: ./.github/workflows/linux-binaries.yml
+    secrets:
+      release_signing_key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      release_signing_password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      release_pubkey: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+    with:
+      checkout_ref: ${{ inputs.checkout_ref }}
+      version: ${{ inputs.version }}
+      artifact_prefix: ${{ inputs.artifact_prefix }}
+      artifact_retention_days: ${{ inputs.artifact_retention_days }}
+      upload_artifacts: ${{ inputs.upload_artifacts }}
+      cache_write: ${{ inputs.cache_write }}
+      validate_relay_image: ${{ inputs.build_relay_image }}

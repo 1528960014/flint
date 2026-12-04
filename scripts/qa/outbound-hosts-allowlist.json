@@ -1,0 +1,465 @@
+{
+  "design-system/apps/design-lab/src/design-layout.css": [
+    {
+      "line": "/* IBM Plex Mono, latin subset, as served by openbitfun.com. The product site sets both body and",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    }
+  ],
+  "design-system/apps/design-lab/src/i18n/designMessages.ts": [
+    {
+      "line": "\"design.homeFooter.contact\": \"hello@openbitfun.com\",",
+      "count": 3,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    }
+  ],
+  "design-system/apps/design-lab/src/pages/ComponentDetailPage.tsx": [
+    {
+      "line": "return `import { Icon, Field, FieldGroup, FieldRow, FormSection, Input } from \"@openbitfun/ui\";\\n\\n<FormSection\\n  description=\"${t(\"components.preview.fieldDescription\")}\"\\n  headingAs=\"h3\"\\n  leading={<Icon name=\"gear\" />}\\n  title=\"${t(\"components.preview.modalSectionTitle\")}\"\\n>\\n  <FieldGroup appearance=\"subtle\" dividers>\\n    <FieldRow>\\n      <Field controlWidth=\"fill\" label=\"${t(\"components.preview.modalProviderName\")}\" labelWidth=\"md\" orientation=\"horizontal\" required>\\n        <Input defaultValue=\"OpenBitFun\" />\\n      </Field>\\n    </FieldRow>\\n    <FieldRow>\\n      <Field controlWidth=\"fill\" label=\"${t(\"components.preview.modalApiUrl\")}\" labelWidth=\"md\" orientation=\"horizontal\">\\n        <Input defaultValue=\"https://api.openbitfun.com\" />\\n      </Field>\\n    </FieldRow>\\n  </FieldGroup>\\n</FormSection>`;",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "defaultValue=\"https://api.openbitfun.com\"",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "<Input defaultValue=\"https://api.openbitfun.com\" />",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    }
+  ],
+  "design-system/apps/design-lab/src/pages/OverviewPage.tsx": [
+    {
+      "line": "<a className=\"design-home-footer-wordmark\" href=\"https://openbitfun.com/\" rel=\"noreferrer\"",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "<a href=\"mailto:hello@openbitfun.com\" aria-label={t(\"design.homeFooter.contactLabel\")}>",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    }
+  ],
+  "design-system/apps/design-lab/src/preview/FlowChatPreviewRegistry.tsx": [
+    {
+      "line": "{'curl -s -o /dev/null -w \"HTTP %{http_code}\" https://openbitfun.com'}",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "url: kind === \"web\" ? \"https://openbitfun.com/docs/flow-chat\" : undefined,",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "url=\"https://openbitfun.com/docs/flow-chat\"",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    },
+    {
+      "line": "codeSample: (t) => `import { ProminentToolCard, ProminentToolCardSummary } from \"@openbitfun/ui/flow-chat\";\\nimport { SquareTerminal } from \"lucide-react\";\\n\\n<ProminentToolCard\\n  status=\"completed\"\\n  isExpanded={isExpanded}\\n  onToggle={() => setIsExpanded((value) => !value)}\\n  summary={(\\n    <ProminentToolCardSummary\\n      icon={<SquareTerminal />}\\n      action=\"${t(\"components.preview.flowChat.runCommand\")}\"\\n      content={<code>curl https://openbitfun.com</code>}\\n    />\\n  )}\\n  expandedContent={<CommandOutput />}\\n/>`,",
+      "count": 1,
+      "reason": "Design Lab preview fixture or presentation copy, not a runtime service endpoint."
+    }
+  ],
+  "products/schemas/product-definition.schema.json": [
+    {
+      "line": "\"$id\": \"https://openbitfun.com/schemas/product-definition-v1.json\",",
+      "count": 1,
+      "reason": "Stable JSON Schema identifier; schema validation uses the local file."
+    }
+  ],
+  "src/apps/cli/src/account_guidance.rs": [
+    {
+      "line": "let older = \"https://remote.openbitfun.com/v/1.0.1\";",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/apps/desktop/src/api/remote_connect_api.rs": [
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "let official = \"https://remote.openbitfun.com/relay?v=1.0.9\";",
+      "count": 2,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay/\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay?v=1.0.8\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "Some(\"https://remote.openbitfun.com/v/1.0.2\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/apps/relay-server/Dockerfile": [
+    {
+      "line": "org.opencontainers.image.source=\"https://github.com/openBitFun/OpenBitFun\" \\",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    }
+  ],
+  "src/apps/relay-server/Dockerfile.release": [
+    {
+      "line": "org.opencontainers.image.source=\"https://github.com/openBitFun/OpenBitFun\" \\",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    },
+    {
+      "line": "org.opencontainers.image.url=\"https://github.com/openBitFun/OpenBitFun\" \\",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    }
+  ],
+  "src/apps/relay-server/mirror.sh": [
+    {
+      "line": "local git_upstream=\"${OPENBITFUN_REPO_GIT_URL:-https://github.com/openBitFun/OpenBitFun.git}\"",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    },
+    {
+      "line": "local tarball_upstream=\"${OPENBITFUN_REPO_TARBALL_URL:-https://github.com/openBitFun/OpenBitFun/archive/refs/heads/main.tar.gz}\"",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    }
+  ],
+  "src/apps/relay-server/release-download.sh": [
+    {
+      "line": "OPENBITFUN_DEFAULT_RELAY_IMAGE=\"ghcr.io/openbitfun/openbitfun-relay-server\"",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    },
+    {
+      "line": "OPENBITFUN_GITHUB_RELEASE_BASE=\"${OPENBITFUN_GITHUB_RELEASE_BASE:-https://github.com/openBitFun/OpenBitFun/releases}\"",
+      "count": 1,
+      "reason": "Retained Relay server packaging source, not a Flint application endpoint."
+    }
+  ],
+  "src/crates/adapters/ai-adapters/src/client.rs": [
+    {
+      "line": "client.config.base_url = \"https://api.openbitfun.com/v1\".to_string();",
+      "count": 5,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "client.config.request_url = \"https://api.openbitfun.com/v1/chat/completions\".to_string();",
+      "count": 5,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "base_url: \"https://api.openbitfun.com\".to_string(),",
+      "count": 3,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "request_url: \"https://api.openbitfun.com/v1/messages\".to_string(),",
+      "count": 3,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/adapters/ai-adapters/src/models_dev.rs": [
+    {
+      "line": "\"https://api.openbitfun.com\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/adapters/ai-adapters/src/types/config.rs": [
+    {
+      "line": "resolve_request_url(\"https://api.openbitfun.com\", \"gemini\", \"gemini-2.5-pro\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://api.openbitfun.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/assembly/core/src/agentic/tools/implementations/get_file_diff_tool.rs": [
+    {
+      "line": "\"user.email=tests@openbitfun.dev\",",
+      "count": 7,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/assembly/core/src/infrastructure/ai/provider_catalog.rs": [
+    {
+      "line": "\"https://api.openbitfun.com/v1/messages\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://api.openbitfun.com/v1\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://api.openbitfun.com\",",
+      "count": 3,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://api.openbitfun.com/v1/chat/completions\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/assembly/core/src/infrastructure/ai/reasoning_catalog.rs": [
+    {
+      "line": "(\"anthropic\", \"https://api.openbitfun.com\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "(\"openai\", \"https://api.openbitfun.com/v1\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/contracts/config-contracts/src/conversion.rs": [
+    {
+      "line": "resolve_request_url(\"https://api.openbitfun.com\", \"gemini\", \"gemini-2.5-pro\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://api.openbitfun.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/contracts/product-domains/src/account.rs": [
+    {
+      "line": "pub const RETIRED_RELAY_HOSTS: &[&str] = &[\"remote.openbitfun.com\"];",
+      "count": 1,
+      "reason": "Negative-match compatibility guard, prevents credential replay to the retired host."
+    },
+    {
+      "line": "relay_endpoint_base(\"https://remote.openbitfun.com/relay?v=1.0.9\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay\"",
+      "count": 2,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_endpoint_base(\"https://remote.openbitfun.com/relay/?v=1.0.9\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_endpoint_base(\"https://remote.openbitfun.com/v/1.0.2/\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_endpoint_version(\"https://remote.openbitfun.com/relay?v=1.0.9\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_endpoint_version(\"https://remote.openbitfun.com/relay?v=1.0.9#/pair?did=x\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_endpoint_version(\"https://remote.openbitfun.com/v/1.0.2\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay?v=1.0.9\",",
+      "count": 2,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay\",",
+      "count": 4,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay/\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.1\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"http://remote.openbitfun.com/relay\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay/?v=1.0.9#/pair?did=abc\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "relay_page_url(\"https://remote.openbitfun.com/v/1.0.2\", \"#/pair?did=abc\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2/#/pair?did=abc\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/execution/office-documents/src/package.rs": [
+    {
+      "line": "\"http://schemas.openbitfun.com/genoffice/2026/relationships/source\";",
+      "count": 1,
+      "reason": "Stable OPC relationship identifier for existing document packages, not a network URL."
+    }
+  ],
+  "src/crates/execution/tool-execution/src/web_readable.rs": [
+    {
+      "line": "absolutize_root_relative_markdown(markdown, \"https://openbitfun.dev/docs/page\"),",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"[Docs](https://openbitfun.dev/guide/start) [External](https://example.org)\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/services/services-integrations/src/remote_connect/account.rs": [
+    {
+      "line": "/// `remote.openbitfun.com` endpoint is retired whatever path it uses, so the",
+      "count": 1,
+      "reason": "Negative-match compatibility guard, prevents credential replay to the retired host."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/relay\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.0\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.1?other=1\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://user@remote.openbitfun.com/v/1.0.0\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com:444/v/1.0.0\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"http://remote.openbitfun.com/v/1.0.1\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.0#pair\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/services/services-integrations/src/remote_connect/qr_generator.rs": [
+    {
+      "line": "QrGenerator::build_device_url(\"https://remote.openbitfun.com/v/1.0.2\", \"host-1\")",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2/#/pair?did=host-1\"",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    },
+    {
+      "line": "QrGenerator::build_device_url(\"https://remote.openbitfun.com/v/1.0.2\", id).is_err()",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/services/services-integrations/src/remote_connect/relay_failure.rs": [
+    {
+      "line": "\"https://remote.openbitfun.com/relay\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/crates/services/services-integrations/src/remote_persistence.rs": [
+    {
+      "line": "\"https://remote.openbitfun.com/v/1.0.2\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
+  "src/web-ui/src/locales/en-US/components.json": [
+    {
+      "line": "\"sample\": \"# Markdown Component Full Preview\\n\\nWelcome to the Flint Markdown component preview page!\\n\\n## Basic Syntax\\n\\n### Text Styles\\n\\nThis is **bold text**, this is *italic text*, and this is ~~strikethrough~~.\\n\\nYou can also combine styles, like ***bold italic***.\\n\\n### Lists\\n\\n#### Unordered list\\n\\n- Item 1\\n- Item 2\\n  - Subitem 2.1\\n  - Subitem 2.2\\n- Item 3\\n\\n#### Ordered list\\n\\n1. Step one\\n2. Step two\\n3. Step three\\n\\n#### Task list\\n\\n- [x] Completed task\\n- [ ] Pending task\\n- [ ] Another task\\n\\n## Code Examples\\n\\n### Inline code\\n\\nRun `npm install` to install dependencies, then run `npm run dev` to start the dev server.\\n\\n### Code blocks\\n\\n```typescript\\ninterface User {\\n  id: string;\\n  name: string;\\n  email: string;\\n}\\n\\nfunction greetUser(user: User): string {\\n  return `Hello, ${user.name}!`;\\n}\\n\\nconst user: User = {\\n  id: '1',\\n  name: 'Alice',\\n  email: 'alice@example.com'\\n};\\n\\nconsole.log(greetUser(user));\\n```\\n\\n```javascript\\n// JavaScript example\\nconst fetchData = async () => {\\n  try {\\n    const response = await fetch('https://api.example.com/data');\\n    const data = await response.json();\\n    return data;\\n  } catch (error) {\\n    console.error('Error:', error);\\n  }\\n};\\n```\\n\\n```python\\n# Python example\\ndef fibonacci(n):\\n    if n <= 1:\\n        return n\\n    return fibonacci(n-1) + fibonacci(n-2)\\n\\nfor i in range(10):\\n    print(f\\\"F({i}) = {fibonacci(i)}\\\")\\n```\\n\\n## Tables\\n\\n| Feature | Description | Supported |\\n|------|------|---------|\\n| Headings | H1-H6 headings | Yes |\\n| Lists | Ordered/unordered lists | Yes |\\n| Code blocks | Syntax highlighting | Yes |\\n| Tables | Markdown tables | Yes |\\n| Links | Hyperlinks | Yes |\\n| Images | Image rendering | Yes |\\n| Blockquotes | Blockquotes | Yes |\\n\\n## Blockquotes\\n\\n> This is a blockquote.\\n> \\n> It can be used to emphasize important information or quote someone.\\n> \\n> — Flint Team\\n\\n> **Note:** Blockquotes can include other Markdown elements, including **bold**, *italic*, and `code`.\\n\\n## Links\\n\\nVisit the [Flint website](https://openbitfun.dev) for more information.\\n\\nSee the [GitHub repository](https://github.com/openbitfun) for the source code.\\n\\nAuto link: https://example.com\\n\\n## Images\\n\\n![Sample image](https://via.placeholder.com/600x300/667eea/ffffff?text=Flint+Markdown)\\n\\n## Horizontal Rule\\n\\n---\\n\\n## Nested Content\\n\\n### Code inside lists\\n\\n1. First install dependencies:\\n   ```bash\\n   npm install react-markdown\\n   ```\\n\\n2. Then use it in code:\\n   ```jsx\\n   import ReactMarkdown from 'react-markdown';\\n   \\n   <ReactMarkdown>{content}</ReactMarkdown>\\n   ```\\n\\n### List inside blockquote\\n\\n> #### Notes\\n> \\n> - Make sure to properly escape special characters\\n> - Use appropriate syntax highlighting\\n> - Keep the document structure clear\\n\\n## Special Formats\\n\\n<details>\\n<summary>Click to expand details</summary>\\n\\nThis content is collapsed; click the title to expand.\\n\\n- Supports HTML tags\\n- Can include Markdown content\\n\\n</details>\\n\\n## Summary\\n\\nThe Flint Markdown component supports:\\n\\n1. Full Markdown syntax\\n2. GitHub Flavored Markdown (GFM)\\n3. A polished dark theme\\n4. Code syntax highlighting\\n5. Responsive tables\\n6. Custom style variants\\n\\n**Get started now!**\"",
+      "count": 1,
+      "reason": "Illustrative Markdown sample, not an application endpoint."
+    }
+  ],
+  "src/web-ui/src/locales/zh-CN/components.json": [
+    {
+      "line": "\"sample\": \"# Markdown 组件完整预览\\n\\n欢迎来到 Flint 的 Markdown 组件预览页面！\\n\\n## 基础语法\\n\\n### 文本样式\\n\\n这是**粗体文本**，这是*斜体文本*，这是~~删除线~~。\\n\\n你还可以组合使用，比如 ***粗斜体***。\\n\\n### 列表\\n\\n#### 无序列表\\n\\n- 项目 1\\n- 项目 2\\n  - 子项目 2.1\\n  - 子项目 2.2\\n- 项目 3\\n\\n#### 有序列表\\n\\n1. 第一步\\n2. 第二步\\n3. 第三步\\n\\n#### 任务列表\\n\\n- [x] 已完成的任务\\n- [ ] 待完成的任务\\n- [ ] 另一个任务\\n\\n## 代码展示\\n\\n### 内联代码\\n\\n使用 `npm install` 安装依赖，然后运行 `npm run dev` 启动开发服务器。\\n\\n### 代码块\\n\\n```typescript\\ninterface User {\\n  id: string;\\n  name: string;\\n  email: string;\\n}\\n\\nfunction greetUser(user: User): string {\\n  return `Hello, ${user.name}!`;\\n}\\n\\nconst user: User = {\\n  id: '1',\\n  name: 'Alice',\\n  email: 'alice@example.com'\\n};\\n\\nconsole.log(greetUser(user));\\n```\\n\\n```javascript\\n// JavaScript example\\nconst fetchData = async () => {\\n  try {\\n    const response = await fetch('https://api.example.com/data');\\n    const data = await response.json();\\n    return data;\\n  } catch (error) {\\n    console.error('Error:', error);\\n  }\\n};\\n```\\n\\n```python\\n# Python example\\ndef fibonacci(n):\\n    if n <= 1:\\n        return n\\n    return fibonacci(n-1) + fibonacci(n-2)\\n\\nfor i in range(10):\\n    print(f\\\"F({i}) = {fibonacci(i)}\\\")\\n```\\n\\n## 表格\\n\\n| 特性 | 描述 | 支持状态 |\\n|------|------|---------|\\n| 标题 | H1-H6 标题 | 是 |\\n| 列表 | 有序/无序列表 | 是 |\\n| 代码块 | 语法高亮 | 是 |\\n| 表格 | Markdown 表格 | 是 |\\n| 链接 | 超链接 | 是 |\\n| 图片 | 图片展示 | 是 |\\n| 引用 | 引用块 | 是 |\\n\\n## 引用块\\n\\n> 这是一个引用块。\\n> \\n> 可以用来强调重要信息或引用他人的话。\\n> \\n> — Flint Team\\n\\n> **提示：** 引用块可以包含其他 Markdown 元素，包括**粗体**、*斜体*和`代码`。\\n\\n## 链接\\n\\n访问 [Flint 官网](https://openbitfun.dev) 了解更多信息。\\n\\n查看 [GitHub 仓库](https://github.com/openbitfun) 获取源代码。\\n\\n自动链接：https://example.com\\n\\n## 图片\\n\\n![示例图片](https://via.placeholder.com/600x300/667eea/ffffff?text=Flint+Markdown)\\n\\n## 分割线\\n\\n---\\n\\n## 嵌套内容\\n\\n### 列表中的代码\\n\\n1. 首先安装依赖：\\n   ```bash\\n   npm install react-markdown\\n   ```\\n\\n2. 然后在代码中使用：\\n   ```jsx\\n   import ReactMarkdown from 'react-markdown';\\n   \\n   <ReactMarkdown>{content}</ReactMarkdown>\\n   ```\\n\\n### 引用中的列表\\n\\n> #### 注意事项\\n> \\n> - 确保正确转义特殊字符\\n> - 使用合适的语法高亮\\n> - 保持文档结构清晰\\n\\n## 特殊格式\\n\\n<details>\\n<summary>点击展开详细内容</summary>\\n\\n这是折叠的内容，点击标题可以展开。\\n\\n- 支持 HTML 标签\\n- 可以包含 Markdown 内容\\n\\n</details>\\n\\n## 总结\\n\\nFlint 的 Markdown 组件支持：\\n\\n1. 支持完整的 Markdown 语法\\n2. 支持 GitHub Flavored Markdown (GFM)\\n3. 支持漂亮的暗色主题\\n4. 支持代码语法高亮\\n5. 支持响应式表格\\n6. 支持自定义样式变体\\n\\n**开始使用吧！**\"",
+      "count": 1,
+      "reason": "Illustrative Markdown sample, not an application endpoint."
+    }
+  ],
+  "src/web-ui/src/locales/zh-TW/components.json": [
+    {
+      "line": "\"sample\": \"# Markdown 組件完整預覽\\n\\n歡迎來到 Flint 的 Markdown 組件預覽頁面！\\n\\n## 基礎語法\\n\\n### 文字樣式\\n\\n這是**粗體文字**，這是*斜體文字*，這是~~刪除線~~。\\n\\n你還可以組合使用，比如 ***粗斜體***。\\n\\n### 列表\\n\\n#### 無序列表\\n\\n- 項目 1\\n- 項目 2\\n  - 子項目 2.1\\n  - 子項目 2.2\\n- 項目 3\\n\\n#### 有序列表\\n\\n1. 第一步\\n2. 第二步\\n3. 第三步\\n\\n#### 任務列表\\n\\n- [x] 已完成的任務\\n- [ ] 待完成的任務\\n- [ ] 另一個任務\\n\\n## 代碼展示\\n\\n### 內聯代碼\\n\\n使用 `npm install` 安裝依賴，然後運行 `npm run dev` 啟動開發伺服器。\\n\\n### 代碼塊\\n\\n```typescript\\ninterface User {\\n  id: string;\\n  name: string;\\n  email: string;\\n}\\n\\nfunction greetUser(user: User): string {\\n  return `Hello, ${user.name}!`;\\n}\\n\\nconst user: User = {\\n  id: '1',\\n  name: 'Alice',\\n  email: 'alice@example.com'\\n};\\n\\nconsole.log(greetUser(user));\\n```\\n\\n```javascript\\n// JavaScript example\\nconst fetchData = async () => {\\n  try {\\n    const response = await fetch('https://api.example.com/data');\\n    const data = await response.json();\\n    return data;\\n  } catch (error) {\\n    console.error('Error:', error);\\n  }\\n};\\n```\\n\\n```python\\n# Python example\\ndef fibonacci(n):\\n    if n <= 1:\\n        return n\\n    return fibonacci(n-1) + fibonacci(n-2)\\n\\nfor i in range(10):\\n    print(f\\\"F({i}) = {fibonacci(i)}\\\")\\n```\\n\\n## 表格\\n\\n| 特性 | 描述 | 支持狀態 |\\n|------|------|---------|\\n| 標題 | H1-H6 標題 | 是 |\\n| 列表 | 有序/無序列表 | 是 |\\n| 代碼塊 | 語法高亮 | 是 |\\n| 表格 | Markdown 表格 | 是 |\\n| 鏈接 | 超鏈接 | 是 |\\n| 圖片 | 圖片展示 | 是 |\\n| 引用 | 引用塊 | 是 |\\n\\n## 引用塊\\n\\n> 這是一個引用塊。\\n> \\n> 可以用來強調重要資訊或引用他人的話。\\n> \\n> — Flint Team\\n\\n> **提示：** 引用塊可以包含其他 Markdown 元素，包括**粗體**、*斜體*和`代碼`。\\n\\n## 鏈接\\n\\n訪問 [Flint 官網](https://openbitfun.dev) 瞭解更多資訊。\\n\\n查看 [GitHub 倉庫](https://github.com/openbitfun) 獲取源代碼。\\n\\n自動鏈接：https://example.com\\n\\n## 圖片\\n\\n![示例圖片](https://via.placeholder.com/600x300/667eea/ffffff?text=Flint+Markdown)\\n\\n## 分割線\\n\\n---\\n\\n## 嵌套內容\\n\\n### 列表中的代碼\\n\\n1. 首先安裝依賴：\\n   ```bash\\n   npm install react-markdown\\n   ```\\n\\n2. 然後在代碼中使用：\\n   ```jsx\\n   import ReactMarkdown from 'react-markdown';\\n   \\n   <ReactMarkdown>{content}</ReactMarkdown>\\n   ```\\n\\n### 引用中的列表\\n\\n> #### 注意事項\\n> \\n> - 確保正確轉義特殊字符\\n> - 使用合適的語法高亮\\n> - 保持文檔結構清晰\\n\\n## 特殊格式\\n\\n<details>\\n<summary>點擊展開詳細內容</summary>\\n\\n這是摺疊的內容，點擊標題可以展開。\\n\\n- 支持 HTML 標籤\\n- 可以包含 Markdown 內容\\n\\n</details>\\n\\n## 總結\\n\\nFlint 的 Markdown 組件支持：\\n\\n1. 支持完整的 Markdown 語法\\n2. 支持 GitHub Flavored Markdown (GFM)\\n3. 支持漂亮的暗色主題\\n4. 支持代碼語法高亮\\n5. 支持響應式表格\\n6. 支持自定義樣式變體\\n\\n**開始使用吧！**\"",
+      "count": 1,
+      "reason": "Illustrative Markdown sample, not an application endpoint."
+    }
+  ]
+}

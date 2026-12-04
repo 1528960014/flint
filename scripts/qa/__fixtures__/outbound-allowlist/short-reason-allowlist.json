@@ -1,0 +1,9 @@
+{
+  "allow": [
+    {
+      "id": "no-reason",
+      "host": "auth.openbitfun.com",
+      "reason": "short"
+    }
+  ]
+}

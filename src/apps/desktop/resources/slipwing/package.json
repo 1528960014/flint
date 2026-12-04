@@ -1,0 +1,34 @@
+{
+  "name": "slipwing",
+  "version": "0.4.0",
+  "mcpName": "io.github.narmi924/slipwing",
+  "description": "Let any AI agent work in your Windows apps and browser in the background. A Windows build of agent-desktop and agent-browser.",
+  "license": "Apache-2.0",
+  "repository": "github:narmi924/slipwing",
+  "homepage": "https://github.com/narmi924/slipwing#readme",
+  "keywords": [
+    "windows",
+    "ai-agent",
+    "computer-use",
+    "desktop-automation",
+    "browser-automation",
+    "ui-automation",
+    "mcp",
+    "agent-skills"
+  ],
+  "bin": {
+    "slipwing": "bin/workflow.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "scripts": {
+    "postinstall": "node bin/workflow.js skill --install"
+  }
+}

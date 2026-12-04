@@ -1,0 +1,53 @@
+{
+  "formatVersion": 1,
+  "packs": [
+    {
+      "id": "tufts",
+      "displayName": "Tufts",
+      "description": "Playful tufted vector companions with 25 distinct characters.",
+      "characterCount": 25,
+      "states": [
+        "asleep",
+        "dizzy",
+        "done",
+        "edit",
+        "help",
+        "idle",
+        "read",
+        "run",
+        "think"
+      ],
+      "hasTextures": false,
+      "previewIndices": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "heroes",
+      "displayName": "Heroes",
+      "description": "Bold ink-outlined hero companions with 25 distinct characters.",
+      "characterCount": 25,
+      "states": [
+        "asleep",
+        "dizzy",
+        "done",
+        "edit",
+        "help",
+        "idle",
+        "read",
+        "run",
+        "think"
+      ],
+      "hasTextures": false,
+      "previewIndices": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  ]
+}

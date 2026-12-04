@@ -1,0 +1,274 @@
+{
+  "title": "记忆",
+  "subtitle": "控制智能体如何从会话中生成和使用记忆",
+  "sections": {
+    "basic": {
+      "title": "记忆",
+      "description": "关闭记忆会保留已有数据；如需清空，请在“记忆操作”中单独执行"
+    },
+    "models": {
+      "title": "记忆模型",
+      "description": "未单独指定时，抽取跟随主模型，整理跟随抽取模型"
+    },
+    "advanced": {
+      "title": "记忆处理",
+      "description": "限制记忆处理的会话范围和工作量；通常无需修改"
+    },
+    "extraction": {
+      "title": "抽取",
+      "description": "控制哪些已完成会话会进入记忆抽取"
+    },
+    "consolidation": {
+      "title": "整理",
+      "description": "控制抽取结果进入长期记忆前的整理范围"
+    },
+    "embedding": {
+      "title": "语义召回（可选云端）",
+      "description": "默认离线全文检索（FTS5），开启后按需用云端嵌入增强召回，断网自动无损回退"
+    },
+    "workbench": {
+      "title": "记忆工作台",
+      "description": "浏览、搜索、编辑与回滚长期记忆"
+    }
+  },
+  "embedding": {
+    "toggleLabel": "云端语义召回",
+    "toggleHint": "默认离线全文检索（FTS5），开启后按需用云端嵌入增强召回，断网自动无损回退",
+    "unavailable": "待 M12 后端接入",
+    "saved": "云端嵌入配置已保存并生效。",
+    "savedOff": "云端嵌入已关闭，检索无损回退到本地 FTS5。",
+    "status": {
+      "loading": "读取配置…"
+    },
+    "errors": {
+      "loadFailed": "无法读取云端嵌入配置：{{error}}",
+      "unavailable": "M12 后端尚未接入云端嵌入接口。",
+      "saveFailed": "保存失败：{{error}}"
+    },
+    "actions": {
+      "retry": "重试",
+      "save": "保存配置",
+      "saveAndEnable": "保存并启用",
+      "test": "测试连接"
+    },
+    "fields": {
+      "endpoint": {
+        "label": "Endpoint URL",
+        "hint": "OpenAI 兼容的 embeddings 端点，例如 https://api.openai.com/v1/embeddings"
+      },
+      "apiKey": {
+        "label": "API Key",
+        "hint": "仅写入本机密钥库，不写入日志或记忆文件",
+        "show": "显示密钥",
+        "hide": "隐藏密钥",
+        "stored": "已保存密钥",
+        "placeholder": "输入云端嵌入服务密钥"
+      },
+      "model": {
+        "label": "模型 ID",
+        "hint": "例如 text-embedding-3-small；维度会写入索引元数据"
+      }
+    },
+    "test": {
+      "success": "连通 · {{latency}} ms · {{model}}",
+      "failed": "测试失败：{{error}}",
+      "timeout": "{{seconds}} 秒内未返回，已无损回退到 FTS5",
+      "rejected": "服务拒绝了测试请求"
+    },
+    "notes": {
+      "offline": "关闭时完全离线：Rust + SQLite FTS5（BM25），零费用、零网络请求。",
+      "incremental": "开启后按 SHA-256 内容块哈希增量计算，只对新增或修改的行调用嵌入 API。",
+      "fusion": "语义召回与 FTS5 结果通过 RRF 倒数排名融合，并用 MMR 去重。",
+      "fallback": "关闭开关、断网或 API 失败时无损回退到 FTS5，记忆数据永不丢失。"
+    }
+  },
+  "workbench": {
+    "title": "燧石记忆",
+    "description": "Markdown 是唯一真源，SQLite 只是可随时重建的派生索引。",
+    "silentBadge": "热写入静默",
+    "silentNote": "记忆热写入完全静默，绝不在对话流弹气泡打扰；所有条目都在这里可查、可改、可回滚。",
+    "refresh": "刷新",
+    "add": "添加",
+    "consolidate": {
+      "label": "整理",
+      "changed": "记忆已整理。",
+      "unchanged": "没有需要整理的记忆。"
+    },
+    "search": { "keyword": "关键词", "semantic": "语义", "hybrid": "混合" },
+    "scopeLabel": "记忆范围",
+    "resultCount": "{{count}} 条记忆",
+    "loading": "正在读取记忆…",
+    "empty": "当前筛选下没有记忆。",
+    "listLabel": "记忆条目",
+    "retry": "重试",
+    "unavailable": "记忆工作台后端尚未接入；界面已就绪，接入后自动加载。",
+    "errors": {
+      "loadFailed": "无法读取记忆：{{error}}",
+      "unavailable": "M12 后端尚未接入该记忆操作。",
+      "actionFailed": "操作失败：{{error}}"
+    },
+    "scopes": {
+      "global": {
+        "label": "全局",
+        "path": "~/.flint/memory/（L0）",
+        "description": "语言、审美与编码偏好，以及本机环境铁律"
+      },
+      "project": {
+        "label": "项目",
+        "path": "项目记忆（L1）",
+        "description": "仓库规范与排障踩坑，双向兼容 AGENTS.md，私有记忆不污染团队 Git"
+      },
+      "assistant": {
+        "label": "助理专属",
+        "path": "助理目录（L2）",
+        "description": "主助理的人格与协作默契，随助理目录物理隔离"
+      }
+    },
+    "filters": {
+      "searchPlaceholder": "搜索标题、正文或标签",
+      "clearSearch": "清除搜索",
+      "all": "全部",
+      "durabilityLabel": "按耐久度筛选",
+      "includeSuperseded": "已取代历史"
+    },
+    "durability": {
+      "evergreen": "常青",
+      "episodic": "日志"
+    },
+    "status": {
+      "pinned": "已置顶",
+      "superseded": "已被 {{id}} 取代"
+    },
+    "actions": {
+      "save": "保存",
+      "cancel": "取消",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "markEvergreen": "升为常青铁律",
+      "markEpisodic": "转为阶段日志",
+      "forget": "一键遗忘",
+      "title": "记忆标题",
+      "text": "记忆正文"
+    },
+    "diff": {
+      "title": "最近整理 Diff 与一键回滚",
+      "empty": "暂无后台整理记录。",
+      "unavailable": "M12 后端接入后显示逐文件 Diff。",
+      "loading": "正在读取整理 Diff…",
+      "commit": "整理版本 {{id}}",
+      "files": "{{count}} 个文件",
+      "rollback": "回滚到此次整理前",
+      "rolledBack": "已回滚 {{count}} 个文件。",
+      "status": {
+        "added": "新增",
+        "modified": "修改",
+        "removed": "删除"
+      }
+    }
+  },
+  "fields": {
+    "memoryEnabled": {
+      "label": "记忆",
+      "description": "从已完成会话中自动生成记忆，供后续会话参考"
+    },
+    "memoryActions": {
+      "label": "记忆操作",
+      "description": "管理当前执行主机的记忆；清空操作会永久删除记忆数据"
+    },
+    "generateMemories": {
+      "label": "自动生成记忆",
+      "description": "后台从已结束的本地会话中抽取并整理可复用记忆"
+    },
+    "useMemories": {
+      "label": "在会话中使用记忆",
+      "description": "新会话会读取已整理的记忆摘要作为上下文"
+    },
+    "generateForBtwSessions": {
+      "label": "从 BTW 会话生成记忆",
+      "description": "将侧问会话（BTW）也纳入记忆生成范围"
+    },
+    "externalContextPolicy": {
+      "label": "外部上下文处理",
+      "description": "决定抽取记忆时如何处理网页搜索、网页读取等外部工具结果"
+    },
+    "minRolloutIdleHours": {
+      "label": "最小空闲时间",
+      "description": "会话结束后等待多久才允许抽取"
+    },
+    "maxRolloutAgeDays": {
+      "label": "会话回溯天数",
+      "description": "仅抽取最近这些天内的会话；不能超过候选保留天数"
+    },
+    "maxRolloutsPerStartup": {
+      "label": "单次抽取上限",
+      "description": "每次记忆任务最多抽取的会话数"
+    },
+    "maxRolloutsScanLimit": {
+      "label": "单次扫描上限",
+      "description": "每次寻找候选时最多检查的已完成会话数"
+    },
+    "phase1MaxConcurrency": {
+      "label": "抽取并发数",
+      "description": "最多同时抽取记忆的会话数"
+    },
+    "extractModel": {
+      "label": "抽取模型",
+      "description": "用于从会话中提炼候选记忆的模型"
+    },
+    "maxRawMemories": {
+      "label": "整理候选上限",
+      "description": "每次整理长期记忆时最多合并的抽取结果数"
+    },
+    "maxUnusedDays": {
+      "label": "候选保留天数",
+      "description": "未使用的抽取结果超过此天数后不再参与整理；不能小于会话回溯天数"
+    },
+    "consolidationModel": {
+      "label": "整理模型",
+      "description": "用于合并候选记忆并更新长期记忆文件的模型"
+    }
+  },
+  "models": {
+    "primary": "主模型",
+    "fast": "快速模型",
+    "followPrimary": "跟随主模型",
+    "followExtraction": "跟随抽取模型",
+    "unavailable": "{{id}}（已停用或不存在）"
+  },
+  "externalContextPolicy": {
+    "clearToolResults": "清空外部工具结果",
+    "allow": "允许外部工具结果",
+    "skipSession": "跳过整个会话"
+  },
+  "actions": {
+    "manage": "管理",
+    "expandAdvanced": "展开高级设置",
+    "collapseAdvanced": "收起高级设置",
+    "resetSettings": "重置记忆设置",
+    "resetSettingsConfirmTitle": "重置记忆设置？",
+    "resetSettingsConfirm": "将把当前执行主机上的记忆开关、模型与高级参数恢复为默认值。已有记忆数据不会被删除。",
+    "resetSettingsConfirmAction": "恢复默认设置",
+    "openDirectory": "打开记忆目录",
+    "resetMemory": "永久清空记忆",
+    "resetMemoryConfirm": "将永久删除当前执行主机上的所有记忆数据和记忆工作区文件。此操作不可撤销。",
+    "resetMemoryConfirmAction": "永久清空"
+  },
+  "units": {
+    "hours": "小时",
+    "days": "天"
+  },
+  "messages": {
+    "loading": "加载记忆配置…",
+    "loadFailed": "加载记忆配置失败",
+    "loadFailedLocked": "无法读取记忆设置。为避免覆盖当前执行主机上的配置，页面已锁定。",
+    "retry": "重新加载",
+    "saved": "记忆配置已保存",
+    "saveFailed": "保存记忆配置失败",
+    "rolloutAgeExceedsRetention": "会话回溯天数不能超过候选保留天数",
+    "settingsReset": "记忆设置已重置",
+    "settingsResetFailed": "重置记忆设置失败",
+    "openDirectoryFailed": "打开记忆目录失败",
+    "memoryReset": "记忆已永久清空",
+    "memoryResetFailed": "永久清空记忆失败"
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "allow": [
+    {
+      "id": "genoffice-relationship-namespace",
+      "host": "schemas.openbitfun.com",
+      "files": [
+        "crates/execution/office-documents/src/package.rs"
+      ],
+      "reason": "XML relationship namespace identifier embedded in generated documents; it is never fetched as a network endpoint."
+    },
+    {
+      "id": "legacy-provider-base-url-detection-anthropic",
+      "host": "openbitfun.com",
+      "files": [
+        "crates/adapters/ai-adapters/src/providers/anthropic/request.rs"
+      ],
+      "reason": "Conditional compatibility header for a user-configured provider URL; this file does not construct or contact the endpoint."
+    },
+    {
+      "id": "legacy-provider-base-url-detection-gemini",
+      "host": "openbitfun.com",
+      "files": [
+        "crates/adapters/ai-adapters/src/providers/gemini/request.rs"
+      ],
+      "reason": "Conditional compatibility header for a user-configured provider URL; this file does not construct or contact the endpoint."
+    },
+    {
+      "id": "legacy-provider-base-url-detection-openai",
+      "host": "openbitfun.com",
+      "files": [
+        "crates/adapters/ai-adapters/src/providers/openai/common.rs"
+      ],
+      "reason": "Conditional compatibility header for a user-configured provider URL; this file does not construct or contact the endpoint."
+    },
+    {
+      "id": "retired-relay-host-denylist",
+      "host": "remote.openbitfun.com",
+      "files": [
+        "crates/contracts/product-domains/src/account.rs"
+      ],
+      "reason": "Denylist of retired relay hosts whose stored credentials must not be replayed; the constant is never dialed."
+    }
+  ]
+}

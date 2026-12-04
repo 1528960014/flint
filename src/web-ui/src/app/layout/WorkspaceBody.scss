@@ -1,0 +1,260 @@
+/**
+ * WorkspaceBody is the desktop workbench: quiet chrome on the left, the
+ * elevated scene surface on the right. Drag writes bypass toggle transitions.
+ */
+@use '../styles/workspace-shell-surfaces' as shell-surfaces;
+
+$_nav-collapsed-width: 76px;
+$_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
+
+.openbitfun-workspace-body {
+  --nav-visible-width: clamp(var(--nav-min-width), var(--nav-width), calc(100% - var(--nav-min-scene-width)));
+
+  @include shell-surfaces.sidebar-background;
+
+  :root[data-openbitfun-native-material='sidebar'] &,
+  .openbitfun-app-layout[data-openbitfun-background-media='video'] & {
+    background: transparent;
+  }
+
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  color: var(--openbitfun-color-content-primary);
+  padding: 0;
+  gap: 0;
+}
+
+.openbitfun-workspace-body__material {
+  @include shell-surfaces.sidebar-glass;
+
+  // A single background continues through the scene's exposed rounded corners.
+  // Keeping its filter off the layout containers preserves fixed menu geometry.
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+
+  :root[data-openbitfun-skin-id] & { display: none; }
+}
+
+// Keep the original glass sheet for unskinned/native-material windows. A skin
+// uses a separate curve-only plane anchored to the actual scene-area instead.
+.openbitfun-workspace-body__corner-underlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--openbitfun-color-surface-chrome);
+
+  :root[data-openbitfun-skin-id] & {
+    display: block;
+    --openbitfun-skin-surface-underlay-radius: var(--openbitfun-layout-split-view-content-panel-radius);
+    // Navigation paints its own fill. Only extend it behind the exposed curve,
+    // so translucent profiles are not composited twice over shell artwork.
+    // This paint belongs to scene-area, whose actual edge follows live resize
+    // and collapse. Do not estimate its origin from a sibling's width variable.
+    left: 0;
+    right: auto;
+    width: var(--openbitfun-skin-surface-underlay-radius);
+    // Paint only outside the scene's top/bottom curve. A transparent scene must
+    // not expose a solid strip of navigation material along its whole edge.
+    mask-image:
+      radial-gradient(circle at 100% 100%, transparent calc(var(--openbitfun-skin-surface-underlay-radius) - 0.5px), currentColor var(--openbitfun-skin-surface-underlay-radius)),
+      radial-gradient(circle at 100% 0%, transparent calc(var(--openbitfun-skin-surface-underlay-radius) - 0.5px), currentColor var(--openbitfun-skin-surface-underlay-radius));
+    mask-size: 100% var(--openbitfun-skin-surface-underlay-radius);
+    mask-position: left top, left bottom;
+    mask-repeat: no-repeat;
+
+  }
+}
+
+.openbitfun-workspace-body__nav-area {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: var(--nav-visible-width);
+  min-width: 0;
+  height: 100%;
+  overflow: visible;
+
+  // The width is consumed here, not by the navigation contents. Keep each
+  // pointer update from invalidating the inherited style of every nav item.
+  > * { --nav-width: initial; --nav-visible-width: initial; }
+
+  // The shared material stays visible through every navigation mode.
+  > .openbitfun-nav-bar,
+  > .openbitfun-nav-panel,
+  .openbitfun-nav-panel__brand-header,
+  .openbitfun-nav-panel__sticky-section-header,
+  .openbitfun-nav-panel__layer--scene,
+  .openbitfun-nav-panel [data-openbitfun-component='navigation-panel'] {
+    background: transparent;
+  }
+
+  // Settings and other scene navigation share the same material as MainNav.
+  [data-openbitfun-component='search-field'] > [data-openbitfun-component='input'] {
+    @include shell-surfaces.sidebar-overlay(var(--openbitfun-color-field-background));
+
+    &:hover,
+    &:focus-within {
+      @include shell-surfaces.sidebar-overlay(var(--openbitfun-color-field-background-hover), 28%);
+    }
+  }
+
+  // Keep the gear on the shared material, including IconButton's ::before
+  // surface. Icon color and the keyboard focus ring provide interaction feedback.
+  .openbitfun-nav-panel__footer-btn--icon {
+    &,
+    &:is(:hover, :active, .is-active, .is-hover-open) {
+      background: transparent;
+    }
+
+    &::before,
+    &:is(:hover, :active, .is-active, .is-hover-open)::before {
+      background: transparent;
+    }
+  }
+
+  &.is-collapsed {
+    width: 0;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+}
+
+.openbitfun-workspace-body__nav-area {
+  transition:
+    width var(--flint-dur-panel) var(--flint-ease-spring),
+    opacity var(--flint-dur-mid) var(--flint-ease-spring),
+    transform var(--flint-dur-panel) var(--flint-ease-spring);
+}
+
+.openbitfun-workspace-body__collapsed-nav {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--openbitfun-layer-dropdown);
+  width: $_nav-collapsed-width;
+  height: $_nav-bar-height;
+}
+
+.openbitfun-workspace-body__nav-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: var(--nav-visible-width);
+  // Bias the hit target into the sidebar so the thinking disclosure in the
+  // scene never competes with the resize cursor; 2px still covers the edge.
+  translate: calc(-100% + 2px) 0;
+  z-index: 10;
+  width: 8px;
+  transition: inset-inline-start var(--flint-dur-panel) var(--flint-ease-spring);
+}
+
+.openbitfun-workspace-body__scene-area {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow: visible;
+  background: transparent;
+}
+.openbitfun-workspace-body__scene-area {
+  --nav-width: initial;
+  --nav-visible-width: initial;
+}
+
+.openbitfun-workspace-body__scene-surface {
+  --_scene-surface-radius: var(--openbitfun-layout-split-view-content-panel-radius);
+
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  // The shell is edge-to-edge; individual content views own their gutters.
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--_scene-surface-radius) 0 0 var(--_scene-surface-radius);
+  background: var(--openbitfun-color-surface-scene);
+  box-shadow: var(--flint-shadow-scene-edge), var(--flint-specular-subtle);
+}
+
+
+// The compact toolbar remains reachable when the navigation panel is hidden.
+.openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
+  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
+    padding-inline-start: calc(#{$_nav-collapsed-width} + var(--openbitfun-space-1));
+  }
+}
+
+// Move during AppKit's transition, before the traffic lights return. Only
+// the moving toolbar accepts pointer events; no clipping hides the controls.
+.openbitfun-app-layout--macos .openbitfun-workspace-body__collapsed-nav {
+  width: calc(#{$_nav-collapsed-width} + 72px);
+  pointer-events: none;
+
+  > .openbitfun-nav-bar {
+    box-sizing: border-box;
+    width: $_nav-collapsed-width;
+    pointer-events: auto;
+    transform: translateX(72px);
+    transition: transform var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
+  }
+}
+
+.openbitfun-app-layout--macos.openbitfun-app-layout--fullscreen-chrome .openbitfun-workspace-body__collapsed-nav {
+  > .openbitfun-nav-bar {
+    transform: translateX(0);
+  }
+}
+
+.openbitfun-app-layout--macos .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
+  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
+    transition: padding-inline-start var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
+  }
+}
+
+// Reserve traffic-light space only while the native window is not fullscreen.
+.openbitfun-app-layout--macos:not(.openbitfun-app-layout--fullscreen-chrome) .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
+  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
+    padding-inline-start: calc(#{$_nav-collapsed-width} + var(--openbitfun-space-1) + 72px);
+  }
+}
+
+.openbitfun-workspace-body__nav-area.is-collapsed .openbitfun-nav-bar--macos .openbitfun-nav-bar__logo-menu {
+  display: none;
+}
+
+.openbitfun-workspace-body__nav-panel {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-workspace-body__nav-area,
+  .openbitfun-workspace-body__nav-divider,
+  .openbitfun-app-layout--macos .openbitfun-workspace-body__collapsed-nav > .openbitfun-nav-bar,
+  .openbitfun-app-layout--macos .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
+    transition: none;
+    transform: none;
+  }
+}

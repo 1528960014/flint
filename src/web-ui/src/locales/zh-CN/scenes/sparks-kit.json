@@ -1,0 +1,31 @@
+{
+  "card": {
+    "label": "Spark",
+    "status": {
+      "ready": "Spark就绪",
+      "running": "Spark运行中",
+      "error": "Spark错误",
+      "stopped": "Spark已停止"
+    },
+    "actions": {
+      "label": "Spark操作",
+      "pin": "钉入Spark库",
+      "unpin": "取消钉入Spark库",
+      "dock": "右侧固定",
+      "undock": "取消右侧固定",
+      "popOut": "独立悬浮窗",
+      "unavailable": "此处不可用"
+    },
+    "permissions": {
+      "summary": "权限",
+      "fs": "文件访问",
+      "shell": "终端访问",
+      "net": "网络访问"
+    },
+    "frame": {
+      "label": "Spark预览"
+    },
+    "renderError": "无法渲染此Spark。",
+    "bridgeUnavailable": "Spark宿主桥接不可用。"
+  }
+}

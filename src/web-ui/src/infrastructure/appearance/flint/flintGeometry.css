@@ -1,0 +1,45 @@
+:root[data-openbitfun-appearance^='flint-'] {
+  /* Concentric macOS radii: outerRadius = innerRadius + gap */
+  --openbitfun-radius-xs: 4px;
+  --openbitfun-radius-sm: 6px;
+  --openbitfun-radius-base: 8px;
+  --openbitfun-radius-lg: 12px;
+  --openbitfun-radius-xl: 14px;
+
+  /* Conductor-grade 3-pane workbench geometry: slim 40px bar + flat hairline seams */
+  --openbitfun-layout-toolbar-md-height: 40px;
+  --openbitfun-layout-split-view-content-panel-radius: 0px;
+  --openbitfun-control-composer-surface-radius: 14px;
+  --openbitfun-overlay-menu-surface-radius: 12px;
+  --openbitfun-overlay-menu-item-radius: 8px;
+}
+
+/* Classic Flint themes use full-height underline tabs; Prism optical themes use attached document tabs. */
+:root[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) {
+  --openbitfun-control-tab-group-item-radius: 0px;
+  --openbitfun-control-tab-group-item-height-sm: 40px;
+  --openbitfun-control-tab-group-gap: 2px;
+}
+
+/* Conductor user message bubble: soft neutral surface, no harsh border */
+[data-openbitfun-appearance^='flint-'] .user-message-item__surface {
+  background: var(--openbitfun-component-conversation-user-surface);
+  border-radius: var(--openbitfun-radius-lg);
+  box-shadow: none;
+}
+
+/* Crisp 1px hairline code blocks without noisy shadows */
+[data-openbitfun-appearance^='flint-'] .markdown-renderer :is(pre:not(:has(.code-block-wrapper, .mermaid-block)), .code-block-wrapper) {
+  background: var(--openbitfun-component-markdown-code-background);
+  border-radius: var(--openbitfun-radius-base);
+  box-shadow: inset 0 0 0 1px var(--openbitfun-component-markdown-code-border);
+}
+
+[data-openbitfun-appearance^='flint-'] .markdown-renderer .code-block-wrapper pre {
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-openbitfun-appearance^='flint-'] .markdown-renderer .code-block-toolbar {
+  box-shadow: inset 0 -1px var(--openbitfun-component-markdown-code-border);
+}

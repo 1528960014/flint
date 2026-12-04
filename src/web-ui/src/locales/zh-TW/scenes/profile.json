@@ -1,0 +1,666 @@
+{
+  "defaultDesc": "專注於編程的 AI 夥伴，擅長代碼分析與項目管理",
+  "modelSlots": {
+    "primary": {
+      "label": "主力",
+      "desc": "通用對話與推理"
+    },
+    "fast": {
+      "label": "快速",
+      "desc": "輕量快速響應"
+    },
+    "compression": {
+      "label": "壓縮",
+      "desc": "上下文長度壓縮"
+    },
+    "image": {
+      "label": "圖像",
+      "desc": "圖像生成與理解"
+    },
+    "voice": {
+      "label": "語音",
+      "desc": "語音合成與識別"
+    },
+    "retrieval": {
+      "label": "檢索",
+      "desc": "向量檢索與嵌入"
+    }
+  },
+  "slotDefault": {
+    "primary": "主力模型",
+    "fast": "快速模型",
+    "unconfigured": "未設定"
+  },
+  "modelGroups": {
+    "presets": "系統預設",
+    "models": "可用模型"
+  },
+  "hero": {
+    "editNameTitle": "點擊編輯名稱",
+    "editDescTitle": "點擊編輯描述",
+    "descPlaceholder": "新增描述...",
+    "radarTitle": "點擊圖形放大 · 點擊維度文字可跳轉"
+  },
+  "identity": {
+    "emoji": "表情標識",
+    "emojiPlaceholder": "設置表情標識",
+    "avatarChange": "修改助理頭像",
+    "avatarPickerTitle": "選擇頭像",
+    "avatarPickerHint": "選擇一個標識，或輸入自訂符號",
+    "avatarPickerClose": "關閉頭像選擇",
+    "avatarPresets": "頭像選項",
+    "avatarOfficialPresets": "IP 頭像",
+    "avatarEmojiPresets": "表情符號",
+    "avatarUseOfficialPreset": "使用{{name}}頭像",
+    "avatarFamilies": {
+      "joystick": "黑色搖桿夥伴"
+    },
+    "avatarUsePreset": "使用 {{emoji}} 作為頭像",
+    "avatarCustom": "自訂頭像符號",
+    "avatarCustomPlaceholder": "輸入一個符號",
+    "avatarApply": "套用",
+    "avatarAutosave": "變更將自動儲存",
+    "avatarSaving": "正在儲存…",
+    "avatarSaved": "已儲存",
+    "avatarSaveFailed": "儲存失敗",
+    "creature": "角色類型",
+    "creaturePlaceholderShort": "設置角色類型",
+    "vibe": "氣質風格",
+    "vibePlaceholderShort": "設置氣質風格",
+    "resetTooltip": "重設助手人設",
+    "resetConfirmTitle": "重設助手人設",
+    "resetConfirmMessage": "這會將 BOOTSTRAP.md、SOUL.md、USER.md 和 IDENTITY.md 恢復為默認模板，並覆蓋目前內容。確定繼續嗎？",
+    "resetConfirmAction": "確認重設",
+    "resetCancel": "取消",
+    "resetSuccess": "已重設助手人設",
+    "resetFailed": "重設助手人設失敗"
+  },
+  "home": {
+    "descHint": "點擊編輯 IDENTITY.md 正文。"
+  },
+  "sections": {
+    "brain": "大腦",
+    "capabilities": "能力",
+    "interaction": "交互"
+  },
+  "cards": {
+    "model": "模型",
+    "rules": "行為守則",
+    "memory": "記憶",
+    "toolsMcp": "工具與MCP",
+    "skills": "技能",
+    "preferences": "偏好"
+  },
+  "actions": {
+    "globalManage": "全局管理",
+    "manage": "管理",
+    "selectAll": "全選",
+    "clearAll": "清空",
+    "reset": "重設",
+    "collapse": "收起"
+  },
+  "kpi": {
+    "rules": "用戶 {{user}} · 項目 {{project}} · {{enabled}} 啟用",
+    "memory": "{{count}} 條啟用",
+    "skills": "{{count}} 個啟用",
+    "toolStats": "{{enabled}}/{{total}} 內置",
+    "toolStatsMcp": "{{enabled}}/{{total}} 內置 · MCP {{mcpHealthy}}/{{mcpTotal}}"
+  },
+  "empty": {
+    "rules": "暫無守則",
+    "memory": "暫無記憶",
+    "tools": "暫無工具資訊",
+    "toolsUnsupported": "所連接的 Peer 主機未提供工具目錄。",
+    "toolsFailed": "無法載入工具目錄，請嘗試重新整理。",
+    "skills": "暫無技能"
+  },
+  "notifications": {
+    "modelUpdated": "模型已更新",
+    "updateFailed": "更新失敗",
+    "toggleFailed": "切換失敗",
+    "resetSuccess": "已重設",
+    "resetFailed": "重設失敗",
+    "resetConfirm": "確定要重設工具設定嗎？"
+  },
+  "radar": {
+    "title": "性格雷達",
+    "subtitle": "點擊維度標籤可跳轉至對應設定",
+    "dims": {
+      "creativity": "創造力",
+      "rigor": "嚴謹度",
+      "autonomy": "自主性",
+      "memory": "記憶力",
+      "expression": "表達力",
+      "adaptability": "適應性"
+    }
+  },
+  "prefs": {
+    "visualMode": "可視化模式",
+    "visualModeDesc": "執行時顯示可視化反饋",
+    "sessionTitle": "會話自動命名",
+    "sessionTitleDesc": "新會話自動生成標題"
+  },
+  "nursery": {
+    "backToGallery": "$t(shared:agents.Claw)首頁",
+    "gallery": {
+      "title": "$t(shared:agents.Claw)",
+      "subtitle": "你的個人 AI 夥伴，結合你的偏好與脈絡，長期協助工作與日常事務。",
+      "newAssistant": "建立助理",
+      "createConfirmMessage": "確定建立一個新助理嗎？建立後可設定它的身分、工具和個性。",
+      "creating": "正在建立...",
+      "createFailed": "無法建立助理，請稍後重試",
+      "loadFailed": "無法載入助理",
+      "emptyTitle": "還沒有助理",
+      "emptySubtitle": "建立一個助理，為它設定身份、工具和個性",
+      "assistantsTitle": "你的助理"
+    },
+    "tabs": {
+      "identity": "身份",
+      "personality": "性格",
+      "ability": "能力",
+      "memory": "記憶"
+    },
+    "card": {
+      "unnamed": "未命名助理",
+      "noVibe": "一個等待定義的助理",
+      "configure": "設定助理",
+      "open": "開啟助理",
+      "openFailed": "開啟助理失敗",
+      "close": "關閉助理",
+      "closeFailed": "關閉助理失敗",
+      "tokenTitle": "上下文佔用估算",
+      "primaryBadge": "主助理",
+      "setPrimary": "設為主助理",
+      "setPrimarySuccess": "主助理已更新",
+      "setPrimaryFailed": "無法設定主助理",
+      "delete": "刪除助理",
+      "deleteFailed": "無法刪除助理，請稍後重試",
+      "deleteConfirmTitle": "刪除助理",
+      "deleteConfirmMessage": "確定要刪除助理「{{name}}」嗎？此操作不可撤銷。",
+      "deleteConfirm": "確認刪除",
+      "deleteCancel": "取消",
+      "leadingBadge": "總控中 · {{count}} 子代理"
+    },
+    "assistant": {
+      "inheritGroup": "繼承模板",
+      "inheritPrimary": "繼承模板（主力）",
+      "inheritFast": "繼承模板（快速）",
+      "personaDocsTitle": "關鍵文檔",
+      "newSessionTitle": "發起會話",
+      "sessionsSectionTitle": "會話",
+      "scheduledSessionsTitle": "定時會話",
+      "scheduledSessionsNoWorkspace": "請先選擇助理工作區後再管理定時會話。",
+      "personaDocs": {
+        "IDENTITY": "身份",
+        "SOUL": "核心人設",
+        "USER": "用戶畫像"
+      },
+      "personaDocSaveFailed": "儲存文檔失敗",
+      "personaDocLoadFailed": "讀取文檔失敗",
+      "closeDetail": "關閉詳情"
+    }
+  },
+  "settings": {
+    "backToList": "返回",
+    "avatarDialogTitle": "自訂助理形象",
+    "avatarDialogDescription": "選擇吉祥物、配色與服飾，或上傳自訂圖片。",
+    "groups": {
+      "agent": "智能體",
+      "scheduleAndMemory": "排程與記憶維護",
+      "soulAndMemory": "靈魂與記憶",
+      "toolsAndSkills": "工具與技能",
+      "sessions": "近期會話",
+      "manage": "管理操作"
+    },
+    "rows": {
+      "engine": {
+        "label": "智能體引擎",
+        "description": "切換該助理使用的執行期後端，新建會話將立即生效"
+      },
+      "model": {
+        "label": "預設模型",
+        "description": "該助理的預設對話與推理模型",
+        "followGlobal": "跟隨全域預設",
+        "loading": "正在載入可用模型…"
+      },
+      "reasoning": {
+        "label": "思考強度",
+        "description": "控制推理深度與回應延遲的平衡",
+        "default": "預設",
+        "low": "輕度",
+        "medium": "適中",
+        "high": "深度"
+      },
+      "permission": {
+        "label": "權限模式",
+        "description": "工具呼叫與檔案改動的預設審批策略",
+        "inherit": "與聊天相同",
+        "ask": "每次詢問",
+        "auto_approve": "自動審批",
+        "full_access": "完全存取",
+        "readonly": "唯讀模式"
+      },
+      "workspace": {
+        "label": "工作目錄",
+        "localHost": "本機",
+        "openFolder": "開啟目錄",
+        "openFolderFailed": "無法開啟工作目錄"
+      },
+      "enabled": {
+        "label": "已啟用",
+        "description": "允許該助理接收對話、定時任務與背景執行"
+      },
+      "memoryMaintenance": {
+        "label": "記憶維護",
+        "description": "自動從對話中提煉並整理長期記憶"
+      },
+      "automations": {
+        "label": "自動化任務",
+        "description": "按排程自動執行該助理的定期工作流"
+      },
+      "soul": {
+        "label": "靈魂",
+        "description": "編輯 SOUL.md 人設定位與系統提示詞",
+        "action": "編輯 SOUL.md",
+        "quickFiles": "全部人設檔案"
+      },
+      "memory": {
+        "label": "記憶",
+        "description": "管理該助理專屬的 MEMORY.md 長期記憶",
+        "count": "{{count}} 條記憶",
+        "openWorkbench": "開啟記憶工作台"
+      },
+      "tools": {
+        "label": "工具與子智能體",
+        "description": "檢視或調整可用工具目錄與子智能體設定"
+      },
+      "mcp": {
+        "label": "MCP 伺服器",
+        "description": "管理外部 Model Context Protocol 服務連線",
+        "count": "{{enabled}}/{{total}} 已啟用",
+        "empty": "未設定"
+      },
+      "skills": {
+        "label": "技能",
+        "description": "管理為助理載入的可複用工作流技能"
+      }
+    },
+    "harnesses": {
+      "builtin": "Flint 內建",
+      "freehand": "Flint Freehand",
+      "antigravity": "Antigravity",
+      "claude-code": "Claude Code",
+      "codex": "Codex",
+      "omp": "Oh My Pi",
+      "opencode": "OpenCode",
+      "cursor": "Cursor",
+      "dsh": "DeepSeek Harness",
+      "installed": "已安裝",
+      "uninstalled": "未偵測到"
+    },
+    "actions": {
+      "hide": "隱藏助理",
+      "hideHint": "僅從側邊欄收起，保留所有對話與記憶檔案",
+      "hiddenSuccess": "已隱藏助理",
+      "hideFailed": "隱藏助理失敗",
+      "delete": "刪除個人助理",
+      "reset": "重設預設助理",
+      "resetConfirmTitle": "重設預設助理",
+      "resetConfirmMessage": "將「{{name}}」恢復為初始模板並保留工作區。確定繼續嗎？",
+      "resetConfirm": "確認重設",
+      "resetSuccess": "已重設預設助理",
+      "resetFailed": "重設預設助理失敗",
+      "engineSaved": "智能體引擎已更新",
+      "modelSaved": "預設模型已更新",
+      "saveFailed": "儲存設定失敗"
+    },
+    "superAgent": {
+      "l1TierBadge": "L1 常駐助理",
+      "standbyBadge": "1v1 待命",
+      "crossHarnessMcpNote": "{{engine}} 會自動注入 Flint 本地 MCP 服務，可透過 ACP 協定跨引擎排程其他子代理（Codex / Claude Code / Antigravity / Oh My Pi）。",
+      "groupTitle": "Super-Agent 能力畫像與排程偏好",
+      "profileTitle": "大助理能力畫像卡（活表 #2）",
+      "profileDescription": "由 L2 大助理唯讀彙整並用於跨領域派單，支援隨時手動微調",
+      "specialtiesLabel": "擅長領域標籤（逗號分隔）",
+      "specialtiesPlaceholder": "例如：Rust 後端, React 互動, 自動化測試",
+      "preferredEnginesLabel": "偏好抽調的 L0 無狀態子代理引擎",
+      "notesLabel": "給大助理的排程備註",
+      "notesPlaceholder": "例如：涉及資料庫遷移時優先序列驗證，避免並行改動同一張表",
+      "recentPitfalls": "近期踩坑紀錄：{{items}}",
+      "profileMirrorHint": "儲存後會同步更新 SQLite 與 chief/profiles Markdown 鏡像",
+      "saveProfile": "儲存能力畫像",
+      "profileSaved": "能力畫像卡已同步至大助理",
+      "threeTierMemoryNote": "三層隔離記憶：L0 工人交接自動壓縮寫入本助理私有記憶；L2 大助理透過事件直報（軌道 1）+ 1v1 冷靜期蒸餾（軌道 2）單向唯讀吸收，絕不竄改私有檔案。",
+      "chiefMemoryRowLabel": "L2 大助理全域記憶與向量模型開關",
+      "chiefMemoryRowDesc": "檢視三張活表、熱插拔大助理引擎或開關 Cloud/Ollama 向量檢索"
+    }
+  },
+  "chief": {
+    "zoneTitle": "L2 專屬置頂大助理",
+    "title": "Chief 大助理",
+    "tierBadge": "L2 全域排程",
+    "subtitle": "跨助理全域記憶與統一過審中樞，熱插拔引擎並透過本地 MCP + ACP 排程全池子代理。",
+    "spotlightSubtitle": "吸收全員唯讀記憶摘要，維護全域時間線、助理能力畫像與跨助理衝突線索，統一序列合併過審。",
+    "groups": {
+      "engineAndGuardrails": "大助理引擎與排程護欄",
+      "memoryAndVector": "全域記憶與可插拔向量模型開關",
+      "livingTables": "大助理三張活表"
+    },
+    "metrics": {
+      "writeSlots": "並發寫 Worktree",
+      "pendingApprovals": "統一待過審",
+      "activeAlerts": "主動巡檢提醒",
+      "vectorSearch": "語意向量檢索",
+      "vectorOn": "已開啟 (混合 RRF)",
+      "vectorFtsOnly": "關閉 (純 FTS5)"
+    },
+    "rows": {
+      "engine": {
+        "label": "大助理執行引擎（可熱插拔）",
+        "description": "支援隨時切換為 Antigravity / Claude Code / Codex / Oh My Pi / Flint 內建引擎",
+        "crossHarnessHint": "無論大助理使用 Antigravity 還是其他 ACP 引擎，Flint 都會注入本地 MCP 工具，使大助理可跨引擎派單並編排其他 Harness。"
+      },
+      "displayName": {
+        "label": "大助理名稱"
+      },
+      "model": {
+        "label": "預設模型 ID（留空跟隨引擎預設）"
+      },
+      "maxWriteWorkers": {
+        "label": "全域最大並發寫 Worktree 數",
+        "hint": "唯讀研究子代理不受此並發上限限制"
+      },
+      "maxRetryRounds": {
+        "label": "單任務自動重試熔斷輪次",
+        "hint": "超過輪次後自動升級為待你裁決的審批項"
+      },
+      "proactive": {
+        "label": "主動巡檢與異常提醒",
+        "description": "無副作用巡檢自動執行；涉及合併、終止或開團的建議一律以草案待你確認"
+      }
+    },
+    "guardrailsHint": "嚴格遵循 L2 → L1 → L0 拓撲：禁止 L1 直派 L1，禁止 L0 遞迴派生。",
+    "actions": {
+      "openDashboard": "開啟指揮台",
+      "configureChief": "設定大助理",
+      "runPatrol": "立即巡檢",
+      "saved": "大助理設定已儲存",
+      "patrolDone": "巡檢完成，發現 {{count}} 條活躍提醒",
+      "patrolFailed": "巡檢執行失敗"
+    },
+    "vector": {
+      "toggleLabel": "啟用向量模型語意檢索",
+      "toggleDescription": "自由開關；開啟後與 SQLite FTS5 進行 RRF 混合檢索，關閉即零依賴瞬時回退",
+      "ftsSourceOfTruthNote": "Markdown + SQLite FTS5 始終是唯一真相源。切換向量模型或離線故障時自動優雅降級，永不遺失記憶。",
+      "providerLabel": "向量模型提供商",
+      "providers": {
+        "cloudOpenAi": "雲端 OpenAI 相容 API",
+        "localOllama": "本地 Ollama（免 API Key）",
+        "localOpenAiCompat": "本地 OpenAI 相容服務（免 API Key）"
+      },
+      "endpointLabel": "介面位址 (Endpoint)",
+      "modelLabel": "嵌入模型名 (Embedding Model)",
+      "dimensionsLabel": "向量維度（可選）",
+      "apiKeyLabel": "API Key",
+      "apiKeyPlaceholder": "輸入 API Key（留空保持現有金鑰）",
+      "apiKeyOptionalLocal": "本地回環位址無需 API Key",
+      "localLoopbackHint": "localhost / 127.0.0.1 / ::1 回環位址免金鑰直連",
+      "cloudHint": "API Key 僅加密儲存在本機應用資料目錄中",
+      "saveButton": "儲存向量設定",
+      "saved": "向量模型設定已儲存",
+      "disabledNotice": "已關閉向量檢索，目前使用純 SQLite FTS5 關鍵字召回"
+    },
+    "tables": {
+      "timelineTab": "全域時間線 ({{count}})",
+      "profilesTab": "助理能力畫像 ({{count}})",
+      "threadsTab": "跨助理線索 ({{count}})",
+      "searchPlaceholder": "搜尋跨助理全域時間線、偏好與決策…",
+      "includeSuperseded": "含已替代舊記憶",
+      "searchButton": "檢索記憶",
+      "searchFailed": "全域記憶檢索失敗",
+      "searchModeHybrid": "目前檢索模式：FTS5 + 向量混合召回 ({{model}})",
+      "searchModeDegraded": "向量服務暫不可用（{{reason}}），已自動降級為 FTS5 關鍵字召回",
+      "searchModeFts": "目前檢索模式：SQLite FTS5 關鍵字召回（零外部依賴）",
+      "emptyTimeline": "暫無全域記憶事件，完成任務交接或 1v1 冷靜期蒸餾後會自動沉澱於此。",
+      "emptyProfiles": "暫無助理能力畫像，完成派單或在助理設定中儲存後顯示。",
+      "emptyThreads": "目前沒有跨助理活躍線索或衝突。",
+      "profileMetrics": "完成 {{completed}} · 失敗 {{failed}} · 打回 {{rejected}}"
+    }
+  },
+  "superAgent": {
+    "leadSwitcherLabel": "切換指揮視角",
+    "canvasLabel": "任務編排與子代理拓撲",
+    "railLabel": "大助理統一過審與記憶側欄",
+    "pool": {
+      "writeSlots": "寫槽位 {{active}}/{{max}}",
+      "readonlyCount": "唯讀 {{count}}"
+    },
+    "actions": {
+      "dispatchWorker": "抽調子代理"
+    },
+    "empty": {
+      "chiefTitle": "全域 1v1 待命中",
+      "assistantTitle": "{{name}} 目前處於 1v1 待命",
+      "description": "日常對話保持安靜零打擾；遇到複雜多步驟任務時，可一鍵抽調臨時無狀態子代理升級為總控模式。"
+    },
+    "mission": {
+      "delegatedByChief": "大助理委派",
+      "retryBadge": "重試 {{count}}/{{max}}",
+      "openLeadSettings": "助理設定",
+      "layerLabel": "階段 Layer {{layer}}"
+    },
+    "worker": {
+      "worktreeBadge": "隔離 Worktree",
+      "readonlyBadge": "零 Worktree 唯讀"
+    },
+    "reinforce": {
+      "button": "抽調增援",
+      "pickTemplate": "從子代理池選擇增援角色：",
+      "successToast": "已向目前小隊抽調增援子代理",
+      "failedToast": "抽調增援失敗"
+    },
+    "recovery": {
+      "bannerTitle": "偵測到 {{count}} 個中斷子代理（已保留現場，未盲目重啟）",
+      "keepEngine": "保持原引擎恢復",
+      "overrideEngineLabel": "選擇恢復引擎",
+      "resumeButton": "恢復執行",
+      "resumedToast": "已恢復中斷的子代理",
+      "failedToast": "恢復子代理失敗"
+    },
+    "rail": {
+      "approvalsTab": "待過審 ({{count}})",
+      "alertsTab": "巡檢提醒 ({{count}})",
+      "memoryTab": "全域記憶"
+    },
+    "approvals": {
+      "approveSelected": "批次過審已選 ({{count}})",
+      "approveAll": "一鍵全部過審 ({{count}})",
+      "approve": "核准",
+      "reject": "打回",
+      "applying": "正在執行審批",
+      "needsReview": "需要人工檢查",
+      "sourceCommit": "已審查的來源提交",
+      "targetRef": "已審查的目標參照",
+      "worktreePath": "工作樹路徑",
+      "gitResult": "Git 操作結果",
+      "claimCleanup": "工作樹占用清理",
+      "empty": "目前沒有待過審項。",
+      "batchSummary": "本批過審結果：通過 {{approved}} · 衝突退回 {{conflicts}} · 打回 {{rejected}}",
+      "conflictFilesNote": "衝突檔案：{{files}}（已自動派生重整子代理 {{worker}}）",
+      "batchApprovedToast": "已核准 {{approved}} 項",
+      "batchConflictToast": "已通過 {{approved}} 項，{{conflicts}} 項因合併衝突自動退回重整",
+      "singleConflictToast": "偵測到 Git 合併衝突，已中止合併並自動派生重整子代理",
+      "approvedToast": "已核准並完成合併",
+      "rejectedToast": "已打回該審批項",
+      "actionFailed": "審批處理失敗"
+    },
+    "alerts": {
+      "empty": "目前沒有主動巡檢提醒。",
+      "snooze": "暫緩 15m",
+      "dismiss": "忽略"
+    },
+    "memory": {
+      "configureVector": "向量模型開關"
+    },
+    "dispatch": {
+      "title": "抽調無狀態子代理",
+      "description": "從全域子代理池抽調一個或多個無狀態工人，在隔離 Worktree 中執行任務並在交接後自動銷毀。",
+      "delegateTitle": "委派給助理",
+      "delegateDescription": "在所選助理的工作區建立對話，並將任務作為首輪訊息送出。",
+      "delegateScope": "任務範圍",
+      "submitDelegation": "委派任務",
+      "leadLabel": "負責總控的 L1 助理",
+      "defaultLead": "預設助理",
+      "missionTitleLabel": "任務目標",
+      "missionTitlePlaceholder": "例如：重構登入鑑權中介層並補充整合測試",
+      "doneMeansLabel": "驗收標準（Done Means）",
+      "doneMeansPlaceholder": "例如：所有單測與型別檢查通過，無破壞性變更",
+      "summaryLabel": "補充說明（可選）",
+      "summaryPlaceholder": "說明邊界約束或注意事項…",
+      "templatesLabel": "選擇子代理角色（多選自動組建小隊 DAG）",
+      "submitSolo": "派發單兵任務",
+      "submitSquad": "組建 {{count}} 人小隊",
+      "dispatchedToast": "已派發任務：{{title}}",
+      "failedToast": "派發任務失敗"
+    },
+    "templates": {
+      "coder": {
+        "label": "編碼實作",
+        "desc": "獨立 Worktree 編碼、修 Bug 與單測"
+      },
+      "ui": {
+        "label": "介面互動",
+        "desc": "元件、樣式與互動細節打磨"
+      },
+      "verifier": {
+        "label": "獨立驗收",
+        "desc": "程式碼評審、回歸測試與品質校驗"
+      },
+      "researcher": {
+        "label": "唯讀調研",
+        "desc": "無 Worktree 唯讀排查、架構分析與方案輸出"
+      }
+    },
+    "enums": {
+      "missionKind": {
+        "solo": "單兵",
+        "squad": "專班"
+      },
+      "missionStatus": {
+        "running": "推進中",
+        "needs_approval": "待拍板",
+        "interrupted": "已中斷",
+        "completed": "已完成",
+        "failed": "已失敗",
+        "stopped": "已停止"
+      },
+      "workerStatus": {
+        "queued": "等待前置",
+        "starting": "啟動中",
+        "running": "執行中",
+        "waiting": "等待中",
+        "ready_for_approval": "可合併",
+        "interrupted": "已中斷",
+        "merged": "已合併",
+        "completed": "已完成",
+        "failed": "已失敗",
+        "stopped": "已停止"
+      },
+      "approvalKind": {
+        "merge_worktree": "分支合併",
+        "accept_readonly": "唯讀驗收",
+        "decision": "方案拍板",
+        "chief_proposal": "大助理提案"
+      },
+      "alertKind": {
+        "cross_assistant_conflict": "跨助理衝突",
+        "stalled_worker": "停滯任務",
+        "batch_ready_for_approval": "待批次過審",
+        "interrupted_recovery": "中斷恢復"
+      },
+      "memoryTrack": {
+        "structured_event": "強結構事件",
+        "session_cooldown": "對話冷靜期提煉"
+      },
+      "memoryStatus": {
+        "active": "生效中",
+        "superseded": "已替代"
+      },
+      "threadStatus": {
+        "active": "活躍中",
+        "conflict": "口徑衝突",
+        "blocked": "已阻塞",
+        "resolved": "已解決"
+      }
+    },
+    "mc": {
+      "backToOverview": "← 全部任務",
+      "tempWorkersCount": "{{count}} 名臨時子代理",
+      "leadModeActive": "總控中",
+      "leadModeStandby": "1v1 助理",
+      "leadSubActive": "{{missions}} 條任務 · {{pending}} 項待拍板",
+      "leadSubStandby": "{{engine}} · 1v1 待命，隨時可變總控",
+      "poolTitle": "{{name}}名下任務",
+      "poolGlobalHint": "全域共享池 · {{active}}/{{max}} 寫槽位 · {{readonly}} 唯讀",
+      "enterTopology": "進入拓撲 →",
+      "inspectLive": "現場",
+      "mergeNow": "合併",
+      "acceptNow": "驗收",
+      "promoteToSquad": "擴編為協同專班 ↗",
+      "addReinforcement": "抽調增援",
+      "addReinforcementSub": "按需拉入子代理",
+      "reinforceTitle": "從全域子代理池抽調增援加入「{{title}}」",
+      "dagSectionTitle": "專班依賴流轉",
+      "dagSectionHint": "懸停卡片點亮依賴鏈路 · 點卡看即時與 Diff",
+      "dagLegendWait": "依賴未滿足",
+      "dagLegendOk": "依賴已滿足（流向下游）",
+      "readonlyNoWorktree": "唯讀 · 無工作樹",
+      "noWorktree": "無工作樹",
+      "quickBug": "抽調單兵修 Bug",
+      "quickSquad": "拉起 2 人協同專班",
+      "quickResearch": "派 1 名唯讀調研",
+      "chatWithLead": "與{{name}}對話",
+      "internalFeed": "內部動態",
+      "memoryShort": "記憶",
+      "backToChat": "← 回到{{name}}對話",
+      "liveTab": "即時視窗",
+      "diffTab": "改動 Diff",
+      "discussWithLead": "找{{name}}商量",
+      "discussItem": "討論此項",
+      "negotiateFirst": "先商量下",
+      "quotingPrefix": "正在商量：{{label}}",
+      "chatPlaceholder": "和{{name}}討論…",
+      "chatDispatchHint": "訊息僅保留在此討論中。若要啟動任務，請使用派發入口。",
+      "writeRepoRequired": "請開啟並選擇一個 Git 專案工作區以派發寫入工位，或只選擇唯讀工位。",
+      "discard": "捨棄",
+      "unsupportedApprovalHint": "停用的操作無法在此執行。",
+      "homogeneousApprovalHint": "請選擇同一類型的審批項目進行批次核准。",
+      "chatQuotePlaceholder": "直接告訴{{name}}你的想法或補充條件…",
+      "steerPlaceholder": "直接給 {{worker}} 補充指令…",
+      "steerSent": "已直通發送指令給 {{worker}}",
+      "steerFailed": "發送直通指令失敗",
+      "steerNotDelivered": "工作者未接收指令，草稿已保留。",
+      "openChatFailed": "無法開啟委派接收對話",
+      "openLiveChat": "直連對話 ↗",
+      "approveDraft": "批准草案",
+      "batchFailedToast": "已核准 {{approved}} 項，{{failed}} 項失敗，{{conflicts}} 項衝突",
+      "internalEmpty": "{{name}}目前還沒有子代理內部匯報，抽調子代理後這裡會即時同步進展。",
+      "seeLiveArrow": "看現場 →",
+      "noDiffYet": "該任務暫無程式碼改動（或為唯讀子代理）。",
+      "noLiveYet": "目前等待子代理匯報執行進展。",
+      "dispatchModeLabel": "派發形態",
+      "dispatchModeSolo": "單兵獨立（1 名子代理）",
+      "dispatchModeSquad": "協同專班（多子代理 DAG）",
+      "targetRepoLabel": "目標專案倉庫（Worktree 隔離目錄）",
+      "targetRepoNone": "目前無已開啟 Git 專案（僅限唯讀任務）",
+      "loadErrorBanner": "載入指揮台狀態失敗：{{error}}",
+      "retryLoad": "重試",
+      "alertActionFailed": "操作提醒失敗",
+      "alertNotUpdated": "提醒未更新",
+      "filesChangedLabel": "改動檔案",
+      "pitfallsLabel": "注意事項",
+      "mandateLabel": "任務目標",
+      "doneMeansLabel": "驗收標準"
+    }
+  }
+}

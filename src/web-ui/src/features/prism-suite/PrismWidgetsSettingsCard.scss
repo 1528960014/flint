@@ -1,0 +1,192 @@
+.prism-widgets-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 84%, transparent);
+  transition: opacity 160ms ease;
+
+  &.is-inactive {
+    opacity: 0.72;
+  }
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__note {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  &__copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  &__label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__desc {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-raised);
+    flex-shrink: 0;
+  }
+
+  &__seg-btn {
+    appearance: none;
+    height: 22px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+
+    &.is-selected {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
+      color: var(--openbitfun-color-content-primary);
+      font-weight: 600;
+    }
+  }
+
+  &__wallpaper {
+    padding-top: 8px;
+    border-top: 1px solid var(--openbitfun-color-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  &__wallpaper-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__file-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-raised);
+    color: var(--openbitfun-color-content-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--openbitfun-color-accent-default);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__file-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 220px;
+    font-size: 11px;
+    color: var(--openbitfun-color-content-secondary);
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--openbitfun-color-action-neutral-surface);
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &__clear-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--openbitfun-color-status-danger-content, #ef4444);
+      border-color: var(--openbitfun-color-status-danger-content, #ef4444);
+    }
+  }
+
+  &__error {
+    font-size: 11px;
+    color: var(--openbitfun-color-status-danger-content, #ef4444);
+  }
+
+  &__sliders {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+
+    @media (max-width: 640px) {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  &__slider {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+
+    input[type='range'] {
+      width: 100%;
+      accent-color: var(--openbitfun-color-accent-default);
+    }
+  }
+}

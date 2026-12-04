@@ -1,0 +1,677 @@
+/**
+ * Flint Prism Optical Surface & Micro-Motion Layer.
+ *
+ * Scoped exclusively to `:root[data-openbitfun-appearance^='flint-prism-']` so
+ * existing Flint Paper / Flint Obsidian and third-party themes remain untouched.
+ *
+ * Provides smoked-glass materiality, 1px top specular hairlines, multi-layer
+ * ambient occlusion shadows, subtle prism focus rims, and GPU-composited
+ * damped-spring micro-motion.
+ */
+
+:root[data-openbitfun-appearance^='flint-prism-'] {
+  --prism-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --prism-ease-spring: cubic-bezier(0.22, 1.08, 0.36, 1);
+  --prism-dur-fast: 140ms;
+  --prism-dur-mid: 220ms;
+
+  /* Four-stop optical prism spectrum (tuned per preset below) */
+  --prism-stop-1: #4c8df6;
+  --prism-stop-2: #9b72cb;
+  --prism-stop-3: #e06c75;
+  --prism-stop-4: #f2b84b;
+  --prism-rim-opacity: 0.52;
+
+  /* Dark optical defaults (Prism Obsidian) */
+  --prism-specular-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --prism-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --prism-surface-sheen: linear-gradient(172deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 42%);
+  --prism-glass-composer: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+  --prism-glass-popover: color-mix(in srgb, var(--openbitfun-color-surface-raised) 90%, transparent);
+  --prism-glass-sidebar-active: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent) 0%,
+    color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent) 100%
+  );
+  --prism-border-etched: rgba(255, 255, 255, 0.095);
+  --prism-border-elevated: rgba(255, 255, 255, 0.145);
+  --prism-topbar-well: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 62%, var(--openbitfun-color-surface-scene));
+
+  --flint-backdrop-chrome: blur(18px) saturate(155%);
+  --flint-backdrop-floating: blur(22px) saturate(168%);
+  --flint-specular-top: var(--prism-specular-hairline);
+  --flint-specular-subtle: var(--prism-specular-soft);
+  --flint-hairline: var(--prism-border-etched);
+  --flint-hairline-elevated: var(--prism-border-elevated);
+  --flint-glass-floating: var(--prism-glass-popover);
+
+  --flint-shadow-card:
+    var(--prism-specular-soft),
+    0 1px 2px rgba(0, 0, 0, 0.42),
+    0 8px 22px -10px rgba(0, 0, 0, 0.52);
+  --flint-shadow-composer:
+    var(--prism-specular-hairline),
+    0 0 0 0.5px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.42),
+    0 14px 34px -12px rgba(0, 0, 0, 0.62);
+  --flint-shadow-composer-focus:
+    var(--prism-specular-hairline),
+    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.46),
+    0 18px 42px -12px rgba(0, 0, 0, 0.68);
+  --flint-shadow-floating:
+    var(--prism-specular-hairline),
+    0 0 0 0.5px rgba(0, 0, 0, 0.5),
+    0 4px 12px rgba(0, 0, 0, 0.46),
+    0 20px 48px -12px rgba(0, 0, 0, 0.72);
+}
+
+/* Warm Basalt calibration: low-blue-light amber/bronze optical sheen */
+:root[data-openbitfun-appearance='flint-prism-warm'] {
+  --prism-stop-1: #e2a25b;
+  --prism-stop-2: #d97757;
+  --prism-stop-3: #c98a5b;
+  --prism-stop-4: #f2c063;
+  --prism-rim-opacity: 0.44;
+  --prism-specular-hairline: inset 0 1px 0 rgba(255, 244, 228, 0.095);
+  --prism-specular-soft: inset 0 1px 0 rgba(255, 244, 228, 0.065);
+  --prism-surface-sheen: linear-gradient(172deg, rgba(255, 244, 228, 0.036) 0%, rgba(255, 244, 228, 0) 42%);
+  --prism-border-etched: rgba(255, 244, 228, 0.085);
+  --prism-border-elevated: rgba(255, 244, 228, 0.135);
+}
+
+/* Daylight Crystal calibration: bright crisp glass & cool cobalt edge */
+:root[data-openbitfun-appearance='flint-prism-crystal'] {
+  --prism-stop-1: #2563eb;
+  --prism-stop-2: #6366f1;
+  --prism-stop-3: #0ea5e9;
+  --prism-stop-4: #3b82f6;
+  --prism-rim-opacity: 0.42;
+  --prism-specular-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --prism-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --prism-surface-sheen: linear-gradient(176deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 48%);
+  --prism-glass-composer: color-mix(in srgb, #ffffff 88%, transparent);
+  --prism-glass-popover: color-mix(in srgb, #ffffff 92%, transparent);
+  --prism-glass-sidebar-active: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(255, 255, 255, 0.64) 100%
+  );
+  --prism-border-etched: rgba(15, 23, 42, 0.085);
+  --prism-border-elevated: rgba(15, 23, 42, 0.13);
+
+  --flint-shadow-card:
+    var(--prism-specular-soft),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(15, 23, 42, 0.1);
+  --flint-shadow-composer:
+    var(--prism-specular-hairline),
+    0 1px 3px rgba(15, 23, 42, 0.06),
+    0 12px 28px -12px rgba(15, 23, 42, 0.12);
+  --flint-shadow-composer-focus:
+    var(--prism-specular-hairline),
+    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent),
+    0 2px 8px rgba(15, 23, 42, 0.08),
+    0 14px 32px -12px rgba(37, 99, 235, 0.16);
+  --flint-shadow-floating:
+    var(--prism-specular-hairline),
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 14px 36px -10px rgba(15, 23, 42, 0.16);
+}
+
+/* Warm Alabaster calibration: soft editorial gallery paper sheen */
+:root[data-openbitfun-appearance='flint-prism-alabaster'] {
+  --prism-stop-1: #b46028;
+  --prism-stop-2: #c97d42;
+  --prism-stop-3: #8c6d4f;
+  --prism-stop-4: #d49653;
+  --prism-rim-opacity: 0.36;
+  --prism-specular-hairline: inset 0 1px 0 rgba(255, 253, 248, 0.92);
+  --prism-specular-soft: inset 0 1px 0 rgba(255, 253, 248, 0.78);
+  --prism-surface-sheen: linear-gradient(176deg, rgba(255, 253, 248, 0.72) 0%, rgba(255, 253, 248, 0) 48%);
+  --prism-glass-composer: color-mix(in srgb, #fcfbf7 90%, transparent);
+  --prism-glass-popover: color-mix(in srgb, #fcfbf7 94%, transparent);
+  --prism-glass-sidebar-active: linear-gradient(
+    180deg,
+    rgba(255, 253, 248, 0.88) 0%,
+    rgba(255, 253, 248, 0.62) 100%
+  );
+  --prism-border-etched: rgba(29, 27, 24, 0.085);
+  --prism-border-elevated: rgba(29, 27, 24, 0.13);
+
+  --flint-shadow-card:
+    var(--prism-specular-soft),
+    0 1px 2px rgba(29, 27, 24, 0.045),
+    0 8px 20px -10px rgba(29, 27, 24, 0.085);
+  --flint-shadow-composer:
+    var(--prism-specular-hairline),
+    0 1px 3px rgba(29, 27, 24, 0.055),
+    0 12px 26px -12px rgba(29, 27, 24, 0.1);
+  --flint-shadow-composer-focus:
+    var(--prism-specular-hairline),
+    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent),
+    0 2px 8px rgba(29, 27, 24, 0.075),
+    0 14px 30px -12px rgba(158, 84, 34, 0.14);
+  --flint-shadow-floating:
+    var(--prism-specular-hairline),
+    0 0 0 1px rgba(29, 27, 24, 0.06),
+    0 14px 34px -10px rgba(29, 27, 24, 0.14);
+}
+
+/* ==================== Sidebar Glass Active Pill & Optical Hairlines ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card {
+  transition:
+    background-color var(--prism-dur-fast) var(--prism-ease-out),
+    border-color var(--prism-dur-fast) var(--prism-ease-out),
+    color var(--prism-dur-fast) var(--prism-ease-out),
+    box-shadow var(--prism-dur-mid) var(--prism-ease-spring);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item.is-active,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn.is-active {
+  background: var(--prism-glass-sidebar-active);
+  box-shadow:
+    var(--prism-specular-soft),
+    inset 0 0 0 1px var(--prism-border-etched),
+    0 2px 8px -4px rgba(0, 0, 0, 0.24);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item.is-active:not(.is-child)::before {
+  width: 2.5px;
+  background: linear-gradient(180deg, var(--prism-stop-1), var(--prism-stop-2));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--prism-stop-1) 52%, transparent);
+}
+
+/* ==================== Attached Document Scene Tabs ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-top-bar {
+  background: var(--prism-topbar-well);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .openbitfun-scene-top-bar {
+  background: color-mix(in srgb, var(--prism-topbar-well) 74%, transparent);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar {
+  --openbitfun-control-tab-group-item-height-sm: 34px;
+  --openbitfun-control-tab-group-item-radius: 9px 9px 0 0;
+  --openbitfun-control-tab-group-item-padding-inline-sm: 13px;
+  --openbitfun-control-tab-group-gap: 0px;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__tabs {
+  align-items: flex-end;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__device-group {
+  align-self: flex-end;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__scroll-button {
+  --_scene-bar-scroll-button-surface: color-mix(in srgb, var(--prism-topbar-well) 84%, transparent);
+  align-self: flex-end;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__new-tab {
+  align-self: flex-end;
+  margin-bottom: 5px;
+  margin-inline-start: 6px;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__drop-hint {
+  border-radius: var(--openbitfun-radius-base);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] {
+  color: var(--openbitfun-color-content-muted);
+  transition: color var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  transition:
+    background-color var(--prism-dur-fast) var(--prism-ease-out),
+    border-color var(--prism-dur-fast) var(--prism-ease-out),
+    box-shadow var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='false'],
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover {
+  color: var(--openbitfun-color-content-primary);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='false']::before,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover::before {
+  background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 52%, transparent);
+  border-color: transparent;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true'] {
+  color: var(--openbitfun-color-content-primary);
+  font-weight: var(--openbitfun-type-label-selected-font-weight);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true']::before,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='true']::before {
+  background: var(--openbitfun-color-surface-scene);
+  border-color: var(--flint-hairline);
+  border-bottom: 0;
+  box-shadow: var(--prism-specular-soft);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true']::before,
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='true']::before {
+  background: color-mix(
+    in srgb,
+    var(--openbitfun-color-surface-scene) calc((0.48 + var(--prism-wallpaper-scrim, 0.46) * 0.52) * 100%),
+    transparent
+  );
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:not(:last-child):not([data-canvas-drop-position]):not(:hover):not(:has([aria-selected='true'])):not(:has(+ .openbitfun-scene-bar__item:hover)):not(:has(+ .openbitfun-scene-bar__item [aria-selected='true']))::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: 50%;
+  width: 1px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: var(--prism-border-elevated);
+  pointer-events: none;
+}
+
+/* ==================== Smoked-Glass Composer & Prism Focus Rim ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+  background-color: var(--prism-glass-composer);
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-elevated);
+  box-shadow: var(--flint-shadow-composer);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    96deg,
+    var(--prism-stop-1) 0%,
+    var(--prism-stop-2) 34%,
+    var(--prism-stop-3) 68%,
+    var(--prism-stop-4) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  opacity: 0.28;
+  pointer-events: none;
+  transition: opacity var(--prism-dur-mid) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:focus-within::after {
+  opacity: var(--prism-rim-opacity);
+}
+
+/* Composer top chromatic prism reflection beam (1:1 companions.webp optical rim) */
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']::before {
+  content: '';
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: -1px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--prism-stop-1) 18%,
+    var(--prism-stop-2) 48%,
+    var(--prism-stop-3) 76%,
+    var(--prism-stop-4) 90%,
+    transparent 100%
+  );
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--prism-stop-2) 60%, transparent));
+  opacity: 0.68;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Widen & unclip ModelSelector dropdown ONLY when Prism Periodic Table (2D or 3D) is active */
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-model-selector__dropdown[data-prism-periodic='2d'] {
+  --openbitfun-overlay-menu-inline-size: min(820px, calc(100vw - 24px));
+  --openbitfun-overlay-menu-max-block-size: min(620px, calc(100vh - 24px));
+  inline-size: min(820px, calc(100vw - 24px)) !important;
+  width: min(820px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px) !important;
+  max-block-size: min(620px, calc(100vh - 24px)) !important;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-model-selector__dropdown[data-prism-periodic='3d'] {
+  --openbitfun-overlay-menu-inline-size: min(920px, calc(100vw - 24px));
+  --openbitfun-overlay-menu-max-block-size: min(640px, calc(100vh - 24px));
+  inline-size: min(920px, calc(100vw - 24px)) !important;
+  width: min(920px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px) !important;
+  max-block-size: min(640px, calc(100vh - 24px)) !important;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-model-selector__dropdown[data-prism-periodic] .openbitfun-model-selector__picker {
+  width: 100%;
+  max-width: none;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:focus-within {
+  box-shadow: var(--flint-shadow-composer-focus);
+}
+
+/* ==================== Optical Cards, Popovers & User Message Bubbles ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='select'][data-openbitfun-part='content'],
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-chat-input__slash-command-picker {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-elevated);
+  box-shadow: var(--flint-shadow-floating);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent'],
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='ask-user'][data-openbitfun-part='root'] {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-etched);
+  box-shadow: var(--flint-shadow-card);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-user-message__bubble,
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='user-message'] [data-openbitfun-part='bubble'] {
+  background-image: var(--prism-surface-sheen);
+  box-shadow:
+    var(--prism-specular-soft),
+    inset 0 0 0 1px var(--prism-border-etched);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-chat-input__send-button:not(:disabled) {
+  box-shadow:
+    var(--prism-specular-soft),
+    0 2px 10px -2px color-mix(in srgb, var(--openbitfun-color-accent-default) 46%, transparent);
+}
+
+/* ==================== Prism Home / Overview Optical Glass Cards ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview [data-openbitfun-component='card'],
+:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview__metrics {
+  background-color: var(--openbitfun-color-surface-raised);
+  background-image: var(--prism-surface-sheen);
+  border: 1px solid var(--prism-border-etched);
+  box-shadow: var(--flint-shadow-card);
+  transition:
+    border-color var(--prism-dur-fast) var(--prism-ease-out),
+    box-shadow var(--prism-dur-mid) var(--prism-ease-out),
+    background-color var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview [data-openbitfun-component='card']:hover {
+  border-color: var(--prism-border-elevated);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview__section-title {
+  letter-spacing: -0.015em;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .overview-split-card__pane--action:hover {
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 7%, transparent);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .overview-split-card__pane + .overview-split-card__pane::before {
+  border-inline-start-color: var(--prism-border-etched);
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+    -webkit-backdrop-filter: blur(16px) saturate(145%);
+    backdrop-filter: blur(16px) saturate(145%);
+  }
+}
+
+/* ==================== Reduced Transparency & Motion Safeguards ==================== */
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+    background-color: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-workspace-body__scene-surface::after {
+    display: none;
+  }
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+  background-color: var(--openbitfun-color-surface-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] .openbitfun-workspace-body__scene-surface::after {
+  display: none;
+}
+
+/* ==================== Accent Tone Overrides (Follow / Cobalt / Iris / Amber / Mono) ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='cobalt'] {
+  --prism-stop-1: #5b89d6;
+  --prism-stop-2: #5cc6fc;
+  --prism-stop-3: #3b82f6;
+  --prism-stop-4: #8ab4f8;
+  --openbitfun-color-accent-default: #5b89d6;
+  --openbitfun-color-accent-hover: #729ee6;
+  --openbitfun-color-focus-ring: #5b89d6;
+  --openbitfun-color-field-border-focus: #5b89d6;
+  --openbitfun-color-field-border-active: #5b89d6;
+  --openbitfun-color-action-primary-background: #4e7fd1;
+  --openbitfun-color-action-primary-hover: #6291e0;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #4e7fd1;
+  --openbitfun-component-button-text-content: #7aa7f8;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='cobalt'] {
+  --prism-stop-1: #2563eb;
+  --prism-stop-2: #0ea5e9;
+  --prism-stop-3: #3b82f6;
+  --prism-stop-4: #60a5fa;
+  --openbitfun-color-accent-default: #2563eb;
+  --openbitfun-color-accent-hover: #1d4ed8;
+  --openbitfun-color-focus-ring: #2563eb;
+  --openbitfun-color-field-border-focus: #2563eb;
+  --openbitfun-color-field-border-active: #2563eb;
+  --openbitfun-color-action-primary-background: #2563eb;
+  --openbitfun-color-action-primary-hover: #1d4ed8;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #2563eb;
+  --openbitfun-component-button-text-content: #2563eb;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='iris'] {
+  --prism-stop-1: #9b72cb;
+  --prism-stop-2: #7c6df0;
+  --prism-stop-3: #c084fc;
+  --prism-stop-4: #60a5fa;
+  --openbitfun-color-accent-default: #9b72cb;
+  --openbitfun-color-accent-hover: #ae88dc;
+  --openbitfun-color-focus-ring: #9b72cb;
+  --openbitfun-color-field-border-focus: #9b72cb;
+  --openbitfun-color-field-border-active: #9b72cb;
+  --openbitfun-color-action-primary-background: #8a60be;
+  --openbitfun-color-action-primary-hover: #9d75cf;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #8a60be;
+  --openbitfun-component-button-text-content: #b794e6;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='iris'] {
+  --prism-stop-1: #7c3aed;
+  --prism-stop-2: #6366f1;
+  --prism-stop-3: #9333ea;
+  --prism-stop-4: #a855f7;
+  --openbitfun-color-accent-default: #7c3aed;
+  --openbitfun-color-accent-hover: #6d28d9;
+  --openbitfun-color-focus-ring: #7c3aed;
+  --openbitfun-color-field-border-focus: #7c3aed;
+  --openbitfun-color-field-border-active: #7c3aed;
+  --openbitfun-color-action-primary-background: #7c3aed;
+  --openbitfun-color-action-primary-hover: #6d28d9;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #7c3aed;
+  --openbitfun-component-button-text-content: #7c3aed;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='amber'] {
+  --prism-stop-1: #e5a44d;
+  --prism-stop-2: #d97757;
+  --prism-stop-3: #f2c063;
+  --prism-stop-4: #c98a5b;
+  --openbitfun-color-accent-default: #df9a49;
+  --openbitfun-color-accent-hover: #ecad63;
+  --openbitfun-color-focus-ring: #df9a49;
+  --openbitfun-color-field-border-focus: #df9a49;
+  --openbitfun-color-field-border-active: #df9a49;
+  --openbitfun-color-action-primary-background: #d99242;
+  --openbitfun-color-action-primary-hover: #e7a458;
+  --openbitfun-color-action-primary-content: #1a1208;
+  --openbitfun-component-button-primary-background: #d99242;
+  --openbitfun-component-button-text-content: #ebb066;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='amber'] {
+  --prism-stop-1: #b45309;
+  --prism-stop-2: #d97706;
+  --prism-stop-3: #9a3412;
+  --prism-stop-4: #c2410c;
+  --openbitfun-color-accent-default: #b45309;
+  --openbitfun-color-accent-hover: #92400e;
+  --openbitfun-color-focus-ring: #b45309;
+  --openbitfun-color-field-border-focus: #b45309;
+  --openbitfun-color-field-border-active: #b45309;
+  --openbitfun-color-action-primary-background: #b45309;
+  --openbitfun-color-action-primary-hover: #92400e;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #b45309;
+  --openbitfun-component-button-text-content: #b45309;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='mono'] {
+  --prism-stop-1: #d4d4dc;
+  --prism-stop-2: #94a3b8;
+  --prism-stop-3: #f1f5f9;
+  --prism-stop-4: #64748b;
+  --prism-rim-opacity: 0.34;
+  --openbitfun-color-accent-default: #d4d4dc;
+  --openbitfun-color-accent-hover: #ededf2;
+  --openbitfun-color-focus-ring: #a1a1aa;
+  --openbitfun-color-field-border-focus: #a1a1aa;
+  --openbitfun-color-field-border-active: #a1a1aa;
+  --openbitfun-color-action-primary-background: #e4e4ea;
+  --openbitfun-color-action-primary-hover: #ffffff;
+  --openbitfun-color-action-primary-content: #0e0e11;
+  --openbitfun-component-button-primary-background: #e4e4ea;
+  --openbitfun-component-button-text-content: #d4d4dc;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='mono'] {
+  --prism-stop-1: #334155;
+  --prism-stop-2: #64748b;
+  --prism-stop-3: #1e293b;
+  --prism-stop-4: #94a3b8;
+  --prism-rim-opacity: 0.28;
+  --openbitfun-color-accent-default: #1e293b;
+  --openbitfun-color-accent-hover: #0f172a;
+  --openbitfun-color-focus-ring: #475569;
+  --openbitfun-color-field-border-focus: #475569;
+  --openbitfun-color-field-border-active: #475569;
+  --openbitfun-color-action-primary-background: #1e293b;
+  --openbitfun-color-action-primary-hover: #0f172a;
+  --openbitfun-color-action-primary-content: #ffffff;
+  --openbitfun-component-button-primary-background: #1e293b;
+  --openbitfun-component-button-text-content: #1e293b;
+}
+
+/* ==================== Ambient Prism Aura (Optional, Zero-rAF GPU Layer) ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 1;
+  background:
+    radial-gradient(
+      52% 24% at 24% 0%,
+      color-mix(in srgb, var(--prism-stop-1) 10%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      44% 22% at 78% 0%,
+      color-mix(in srgb, var(--prism-stop-2) 8%, transparent) 0%,
+      transparent 74%
+    ),
+    radial-gradient(
+      58% 26% at 50% 100%,
+      color-mix(in srgb, var(--prism-stop-1) 8%, transparent) 0%,
+      color-mix(in srgb, var(--prism-stop-2) 4%, transparent) 44%,
+      transparent 76%
+    );
+  transition: opacity var(--prism-dur-mid) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after {
+  background:
+    radial-gradient(
+      52% 22% at 22% 0%,
+      color-mix(in srgb, var(--prism-stop-1) 8%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      46% 20% at 80% 0%,
+      color-mix(in srgb, var(--prism-stop-2) 7%, transparent) 0%,
+      transparent 74%
+    ),
+    radial-gradient(
+      58% 24% at 50% 100%,
+      color-mix(in srgb, var(--prism-stop-1) 6.5%, transparent) 0%,
+      color-mix(in srgb, var(--prism-stop-2) 3.5%, transparent) 45%,
+      transparent 76%
+    );
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-aura='off'] .openbitfun-workspace-body__scene-surface::after {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']::after,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-workspace-body__scene-surface::after,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'],
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card {
+    transition: none;
+  }
+}

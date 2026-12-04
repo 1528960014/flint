@@ -1,0 +1,74 @@
+.memory-embedding {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-body-sm-font-size);
+
+  &__toggle-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-shrink: 0;
+  }
+
+  &__notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-5);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-component-config-page-divider);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+
+    &--error {
+      background: var(--openbitfun-color-status-danger-surface);
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+
+  &__form {
+    display: flex;
+    min-inline-size: 0;
+    flex-direction: column;
+    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-component-config-page-divider);
+  }
+
+  &__secret-row {
+    display: flex;
+    inline-size: 100%;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+
+    > :first-child {
+      min-inline-size: 0;
+      flex: 1;
+    }
+  }
+
+  &__form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-5);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-component-config-page-divider);
+  }
+
+  &__test-status {
+    display: flex;
+    min-inline-size: 0;
+    align-items: center;
+  }
+
+  &__action-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    margin-inline-start: auto;
+  }
+}

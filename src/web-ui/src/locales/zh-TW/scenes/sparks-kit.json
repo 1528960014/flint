@@ -1,0 +1,31 @@
+{
+  "card": {
+    "label": "Spark",
+    "status": {
+      "ready": "Spark就緒",
+      "running": "Spark執行中",
+      "error": "Spark發生錯誤",
+      "stopped": "Spark已停止"
+    },
+    "actions": {
+      "label": "Spark操作",
+      "pin": "釘入Spark庫",
+      "unpin": "取消釘入Spark庫",
+      "dock": "右側固定",
+      "undock": "取消右側固定",
+      "popOut": "獨立懸浮視窗",
+      "unavailable": "此處無法使用"
+    },
+    "permissions": {
+      "summary": "權限",
+      "fs": "檔案存取",
+      "shell": "終端存取",
+      "net": "網路存取"
+    },
+    "frame": {
+      "label": "Spark預覽"
+    },
+    "renderError": "無法呈現此Spark。",
+    "bridgeUnavailable": "Spark宿主橋接無法使用。"
+  }
+}

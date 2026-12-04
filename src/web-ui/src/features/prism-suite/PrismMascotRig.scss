@@ -1,0 +1,102 @@
+/* Ensure ChatInput box anchors the 1:1 dual-mascot-rig stage cleanly ONLY on Prism themes */
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-chat-input__box {
+  position: relative;
+  overflow: visible;
+}
+
+.ag-cs-crab.ag-cs-dual-stage.prism-mascot-host {
+  position: absolute;
+  inset-inline: 0;
+  width: auto;
+  bottom: calc(100% - 9px);
+  height: 84px;
+  z-index: 22;
+  visibility: visible;
+  pointer-events: none;
+  user-select: none;
+  overflow: visible;
+
+  .ag-v2-mascot-actor {
+    position: absolute;
+    inset: auto auto 0 0;
+    width: 96px;
+    height: 84px;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    outline: 0;
+
+    &:is(:focus, :focus-visible) {
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      bottom: 5px;
+      width: 44px;
+      height: 8px;
+      transform: translateX(-50%);
+      border-radius: 999px;
+      background: radial-gradient(50% 50% at 50% 50%, #0000006b, #00000029 58%, #0000);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    &:is(:active, [data-direct='1']) {
+      transition: none !important;
+      will-change: transform;
+    }
+
+    &:is(:active, [data-dragging='1']) {
+      cursor: grabbing !important;
+    }
+  }
+
+  .ag-v2-mascot-canvas {
+    position: relative;
+    z-index: 1;
+    width: 96px;
+    height: 84px;
+    display: block;
+    image-rendering: pixelated;
+    pointer-events: none;
+  }
+
+  .ag-v2-mini-pile {
+    position: absolute;
+    left: 12px;
+    bottom: 1px;
+    height: 32px;
+    display: none;
+    align-items: flex-end;
+    pointer-events: none;
+    z-index: 20;
+  }
+
+  .ag-v2-mini-crab-canvas {
+    position: absolute;
+    inset: auto auto 0 0;
+    width: 40px;
+    height: 32px;
+    image-rendering: pixelated;
+    pointer-events: none;
+    transition: transform 0.1s linear;
+
+    &:is(:active, [data-direct='1']) {
+      transition: none !important;
+      will-change: transform;
+    }
+
+    &:is(:active, [data-dragging='1']) {
+      cursor: grabbing !important;
+    }
+  }
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'] .ag-cs-dual-stage.prism-mascot-host .ag-v2-mascot-actor::after {
+  background: radial-gradient(50% 50% at 50% 50%, #0f172a33, #0f172a12 58%, #0000);
+}

@@ -1,0 +1,88 @@
+[package]
+name = "openbitfun-acp"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "OpenBitFun Agent Client Protocol surface"
+
+[features]
+default = ["client", "server"]
+client = [
+    "openbitfun-agent-tools/acp-bridge",
+    "dep:agent-client-protocol-schema",
+    "dep:base64",
+    "dep:hex",
+    "dep:futures",
+    "dep:serde",
+    "dep:dirs",
+    "dep:semver",
+    "dep:tar",
+    "dep:openbitfun-core",
+    "dep:openbitfun-core-types",
+    "openbitfun-core/agent-runtime",
+    "openbitfun-core/ssh-remote",
+    "dep:openbitfun-services-core",
+    "dep:flint-freehand",
+    "dep:url",
+]
+server = [
+    "dep:openbitfun-agent-tools",
+    "dep:openbitfun-agent-runtime",
+    "openbitfun-agent-runtime/agent-runtime",
+    "dep:openbitfun-core-types",
+    "dep:openbitfun-core",
+    "dep:sha2",
+    "openbitfun-core/agent-runtime",
+    "openbitfun-core/document-read",
+    "openbitfun-core/subscription-auth",
+    "openbitfun-core/external-sources",
+    "openbitfun-core/tools-basic",
+    "openbitfun-core/tools-git",
+    "openbitfun-core/tools-mcp",
+    "openbitfun-core/tools-browser-web",
+    "openbitfun-core/tools-computer-use",
+    "openbitfun-core/tools-image-analysis",
+    "openbitfun-core/tools-image-generation",
+    "openbitfun-core/tools-office-documents",
+    "openbitfun-core/tools-agent-control",
+]
+
+[lib]
+name = "openbitfun_acp"
+
+[dependencies]
+openbitfun-core = { path = "../../assembly/core", optional = true }
+openbitfun-agent-runtime = { path = "../../execution/agent-runtime", optional = true }
+openbitfun-agent-tools = { path = "../../execution/tool-contracts", optional = true }
+openbitfun-events = { path = "../../contracts/events" }
+openbitfun-core-types = { path = "../../contracts/core-types", optional = true }
+openbitfun-services-core = { path = "../../services/services-core", optional = true, features = ["credential-vault", "json-io", "native-credentials", "process-runtime", "runtime-ownership"] }
+flint-freehand = { path = "../../flint/freehand", optional = true }
+
+agent-client-protocol = { workspace = true }
+agent-client-protocol-schema = { workspace = true, optional = true, features = ["unstable_elicitation"] }
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
+futures = { workspace = true, optional = true }
+async-trait = { workspace = true }
+serde = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+dashmap = { workspace = true }
+log = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+openbitfun-core = { path = "../../assembly/core", features = ["test-support"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

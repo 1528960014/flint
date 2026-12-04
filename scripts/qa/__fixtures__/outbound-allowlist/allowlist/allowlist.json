@@ -1,0 +1,10 @@
+{
+  "allow": [
+    {
+      "id": "fixture-auth-client",
+      "host": "auth.openbitfun.com",
+      "files": ["src/auth.ts"],
+      "reason": "Fixture only: proves an exact host plus file allowlist entry passes the scanner."
+    }
+  ]
+}

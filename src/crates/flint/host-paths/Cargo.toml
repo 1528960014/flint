@@ -1,0 +1,13 @@
+[package]
+name = "flint-host-paths"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Host path provider abstraction for standalone Flint runtime crates"
+
+[lib]
+name = "flint_host_paths"
+crate-type = ["rlib"]
+
+[lints]
+workspace = true

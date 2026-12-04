@@ -1,0 +1,81 @@
+/*
+ * Center the identity mark and caption as one row above ChatInput.
+ */
+
+.welcome-panel {
+  /* Match WelcomeScene's logo dimensions, including its compact breakpoints. */
+  --_welcome-mode-size: 64px;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: var(--openbitfun-space-8) var(--openbitfun-space-6);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: wp-fadeIn 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.welcome-panel--prism-studio {
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.welcome-panel--prism-studio .prism-home-studio {
+  padding: 24px 28px calc(32px + var(--_prism-studio-bottom-inset, 0px));
+}
+
+.welcome-panel__content {
+  container-type: inline-size;
+  display: grid;
+  /* Equal tracks keep the heading centered regardless of the details' height. */
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  max-width: 640px;
+  margin-inline: auto;
+}
+
+/* ── Greeting ── */
+
+.welcome-panel__greeting {
+  container-type: inline-size;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--_welcome-mode-size);
+  column-gap: var(--openbitfun-space-4);
+}
+
+.welcome-panel__caption {
+  --_welcome-caption-width: auto;
+  flex: none;
+  inline-size: var(--_welcome-caption-width);
+  overflow: hidden;
+  opacity: 1;
+  transform: none;
+}
+
+.welcome-panel__caption-content {
+  inline-size: max-content;
+  max-inline-size: max(0px, calc(100cqi - var(--_welcome-mode-size) - var(--openbitfun-space-4)));
+  overflow-wrap: anywhere;
+}
+
+.welcome-panel__mode-mark {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.welcome-panel .welcome-panel__assistant-avatar[data-size] {
+  --assistant-avatar-size: var(--_welcome-mode-size);
+}
+
+.welcome-panel__mode-mark > [data-openbitfun-component='icon'] {
+  inline-size: var(--_welcome-mode-size);
+  block-size: var(--_welcome-mode-size);
+}
+

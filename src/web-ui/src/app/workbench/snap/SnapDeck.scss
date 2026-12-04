@@ -1,0 +1,474 @@
+/* Tiled Snap Layouts deck, pane headers, 60fps dividers, Snap Assist, and global-page header */
+
+[data-snap-tone='session'] { --_snap-tone: var(--openbitfun-color-accent-default, #c45d27); }
+[data-snap-tone='browser'] { --_snap-tone: #2b6cb0; }
+[data-snap-tone='terminal'] { --_snap-tone: #2f7d4a; }
+[data-snap-tone='git'] { --_snap-tone: #b96b1f; }
+[data-snap-tone='code'] { --_snap-tone: #1f8a65; }
+[data-snap-tone='miniapp'] { --_snap-tone: #7c5cbf; }
+[data-snap-tone='canvas'] { --_snap-tone: #5a67d8; }
+[data-snap-tone='default'] { --_snap-tone: var(--openbitfun-color-content-secondary); }
+
+/* ── Global-page full-viewport topbar replacement (zero capsule clutter) ── */
+.openbitfun-global-page-header {
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-2, 8px);
+  min-width: 0;
+  height: 100%;
+
+  &__back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--openbitfun-radius-md, 7px);
+    border: var(--openbitfun-border-width-default, 1px) solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+    color: var(--openbitfun-color-content-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+
+    &:hover {
+      border-color: var(--openbitfun-color-accent-default);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__meta {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__sep {
+    width: 1px;
+    height: 14px;
+    background: var(--openbitfun-color-border-default);
+  }
+
+  &__title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* ── Compact active-pane strip in TopBar when Snap multi-pane is active ── */
+.openbitfun-snap-top-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+
+  &__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    max-width: 180px;
+    padding: 0 5px 0 9px;
+    border-radius: var(--openbitfun-radius-md, 7px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+
+    &:hover {
+      background: var(--openbitfun-color-action-neutral-surface-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-focused {
+      background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+      color: var(--openbitfun-color-content-primary);
+      border-color: color-mix(in srgb, var(--_snap-tone) 42%, var(--openbitfun-color-border-default));
+    }
+  }
+
+  &__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--openbitfun-color-action-neutral-surface-pressed);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+}
+
+/* ── Active Snap Deck overrides on WorkbenchLayout / SplitView (zero remount!) ── */
+.openbitfun-workbench-layout__body[data-snap-active='true'] {
+  position: relative;
+
+  [data-openbitfun-component='split-view'][data-openbitfun-part='root'] {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-areas: 'header' 'primary' !important;
+  }
+
+  [data-openbitfun-component='split-view'][data-openbitfun-part='divider'] {
+    display: none !important;
+  }
+
+  /* Position the snap stage directly below the topbar */
+  .openbitfun-snap-stage-host {
+    position: relative;
+    grid-area: primary;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    padding: 6px;
+    background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, var(--openbitfun-color-content-primary));
+  }
+
+  [data-snap-surface='true'] {
+    position: absolute !important;
+    grid-area: auto !important;
+    z-index: 2;
+    display: flex !important;
+    flex-direction: column !important;
+    margin: 0;
+    border-radius: var(--openbitfun-radius-md, 9px);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-scene);
+    overflow: hidden;
+    transform-origin: top left;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+
+    &.is-snap-focused {
+      z-index: 3;
+      border-color: color-mix(in srgb, var(--_snap-tone) 52%, var(--openbitfun-color-border-default));
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--_snap-tone) 18%, transparent);
+    }
+
+    &.is-snap-dragging {
+      opacity: 0.45;
+    }
+
+    &[data-snap-hidden='true'] {
+      visibility: hidden !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      content-visibility: hidden;
+      z-index: -1;
+    }
+
+    > .openbitfun-snap-pane-header {
+      flex: 0 0 32px !important;
+      width: 100%;
+      height: 32px !important;
+      min-height: 32px !important;
+      max-height: 32px !important;
+    }
+
+    > .openbitfun-snap-pane-body {
+      position: relative;
+      display: flex;
+      flex: 1 1 0 !important;
+      min-width: 0;
+      min-height: 0;
+      width: 100%;
+      height: auto !important;
+      overflow: hidden;
+
+      > * {
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        width: 100%;
+        height: 100%;
+      }
+    }
+  }
+}
+
+/* Prevent embedded iframes/webviews from swallowing pointer moves during divider drag */
+body.openbitfun-snap-resizing .openbitfun-snap-pane-body::after,
+body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+
+/* ── Compact per-pane header bar inside Snap Deck ── */
+.openbitfun-snap-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 0 6px 0 10px;
+  background: color-mix(in srgb, var(--_snap-tone) 6%, var(--openbitfun-color-surface-scene));
+  border-bottom: 1px solid color-mix(in srgb, var(--_snap-tone) 12%, var(--openbitfun-color-border-default));
+  cursor: grab;
+  user-select: none;
+
+  &:active {
+    cursor: grabbing;
+  }
+
+  &__title-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  &__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 7px;
+    background: var(--_snap-tone, var(--openbitfun-color-accent-default));
+  }
+
+  &__title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+
+    &:hover {
+      background: var(--openbitfun-color-action-neutral-surface-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+}
+
+/* ── Overlay Layers inside the Snap Stage ── */
+.openbitfun-snap-assist-layer,
+.openbitfun-snap-divider-layer,
+.openbitfun-snap-drop-layer {
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+}
+
+.openbitfun-snap-assist-layer { z-index: 6; }
+.openbitfun-snap-divider-layer { z-index: 12; }
+.openbitfun-snap-drop-layer { z-index: 25; }
+
+/* ── 60fps Resize Dividers ── */
+.openbitfun-snap-divider {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  &--column { cursor: col-resize; }
+  &--row { cursor: row-resize; }
+
+  &::after {
+    content: '';
+    border-radius: 999px;
+    background: transparent;
+    transition: background-color 130ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &--column::after { width: 3px; height: 32px; }
+  &--row::after { height: 3px; width: 32px; }
+
+  &:hover::after,
+  &.is-active::after {
+    background: var(--openbitfun-color-accent-default);
+  }
+  &--column:hover::after,
+  &--column.is-active::after { transform: scaleY(1.8); }
+  &--row:hover::after,
+  &--row.is-active::after { transform: scaleX(1.8); }
+}
+
+/* ── Snap Assist Empty Slot Picker ── */
+.openbitfun-snap-assist-card {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  border-radius: var(--openbitfun-radius-md, 9px);
+  border: 1.5px dashed var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+  background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 84%, transparent);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+
+  &__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  &__title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__sub {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+    margin-top: 2px;
+  }
+
+  &__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+    gap: 8px;
+    overflow-y: auto;
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--openbitfun-radius-md, 8px);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+    color: var(--openbitfun-color-content-primary);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 120ms ease, transform 120ms ease;
+
+    &:hover {
+      border-color: var(--openbitfun-color-accent-default);
+      transform: translateY(-1px);
+    }
+  }
+
+  &__item-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+
+    strong {
+      font-size: 12px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    small {
+      font-size: 11px;
+      color: var(--openbitfun-color-content-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}
+
+/* ── Magnetic Drop Preview Ghost ── */
+.openbitfun-snap-drop-ghost {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--openbitfun-radius-md, 9px);
+  border: 2px solid var(--openbitfun-color-accent-default);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+  backdrop-filter: blur(4px);
+  transition:
+    left 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 150ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &__label {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent);
+    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+    color: var(--openbitfun-color-accent-default);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--openbitfun-shadow-overlay, 0 8px 24px rgba(0, 0, 0, 0.14));
+  }
+}
+
+/* ── Floating Drag Badge ── */
+.openbitfun-snap-drag-badge {
+  position: fixed;
+  z-index: var(--openbitfun-layer-popover, 1070);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+  box-shadow: var(--openbitfun-shadow-overlay, 0 12px 30px rgba(0, 0, 0, 0.2));
+  transform: translate(12px, 12px);
+
+  &__title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__hint {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+}

@@ -1,0 +1,502 @@
+/**
+ * Domain contracts and DTOs for Flint's 3-tier Super-Agent architecture:
+ * - L2 Chief-of-Staff (pinned global assistant, hot-swappable engine, proactive patrol, unified approval inbox)
+ * - L1 Peer Persistent Assistants (isolated private memory, smooth 1v1 <-> Lead escalation)
+ * - L0 Stateless Subagent Workers (heterogeneous engine pool, isolated worktrees, ephemeral handoff)
+ *
+ * Mirrors `src/crates/assembly/core/src/flint_super_agent/types.rs`.
+ */
+
+export const DEFAULT_CHIEF_ID = 'flint-chief';
+export const DEFAULT_CHIEF_NAME = 'Chief';
+export const DEFAULT_CHIEF_ENGINE = 'Standard';
+
+export const SUPER_AGENT_EVENTS = {
+  updated: 'flint://super-agent-updated',
+  chiefAlert: 'flint://chief-alert',
+} as const;
+
+export type AgentTier = 'chief' | 'assistant' | 'worker';
+
+export type MissionKind = 'solo' | 'squad';
+
+export type MissionStatus =
+  | 'planned'
+  | 'running'
+  | 'needs_approval'
+  | 'interrupted'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type WorkerRunStatus =
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'waiting'
+  | 'ready_for_approval'
+  | 'interrupted'
+  | 'merged'
+  | 'completed'
+  | 'failed'
+  | 'stopped';
+
+export type HandoffOutcome = 'succeeded' | 'failed' | 'rejected';
+
+export type ApprovalKind =
+  | 'merge_worktree'
+  | 'accept_readonly'
+  | 'decision'
+  | 'escalation'
+  | 'recovery'
+  | 'chief_proposal';
+
+export type ApprovalStatus =
+  | 'pending'
+  | 'applying'
+  | 'needs_review'
+  | 'approved'
+  | 'rejected'
+  | 'conflict_returned'
+  | 'superseded';
+
+export type ApprovalDecision = 'approve' | 'reject';
+
+export type ProactiveAlertKind =
+  | 'cross_assistant_conflict'
+  | 'stalled_worker'
+  | 'batch_ready_for_approval'
+  | 'interrupted_recovery'
+  | 'cross_domain_suggestion';
+
+export type ProactiveAlertStatus = 'active' | 'snoozed' | 'dismissed' | 'applied';
+
+export type DigestTrack = 'structured_event' | 'session_cooldown';
+
+export type DigestCategory =
+  | 'mission_outcome'
+  | 'user_preference'
+  | 'decision'
+  | 'cross_lead_clue'
+  | 'conflict';
+
+export type TimelineEntryStatus = 'active' | 'superseded' | 'archived';
+
+export type ActiveThreadStatus = 'active' | 'conflict' | 'blocked' | 'resolved';
+
+export type VectorProviderKind = 'cloud_open_ai' | 'local_ollama' | 'local_open_ai_compat';
+
+export interface ChiefConfig {
+  chiefId: string;
+  displayName: string;
+  /** Hot-swappable runtime engine (e.g. `Standard`, `acp:antigravity`, `acp:claude-code`, `acp:codex`, `acp:omp`). */
+  engine: string;
+  modelId?: string | null;
+  proactiveEnabled: boolean;
+  patrolCooldownSecs: number;
+  stallThresholdSecs: number;
+  maxConcurrentWriteWorkers: number;
+  maxRetryRounds: number;
+  updatedAt: string;
+}
+
+export interface ChiefConfigPatch {
+  displayName?: string;
+  engine?: string;
+  modelId?: string;
+  proactiveEnabled?: boolean;
+  patrolCooldownSecs?: number;
+  stallThresholdSecs?: number;
+  maxConcurrentWriteWorkers?: number;
+  maxRetryRounds?: number;
+}
+
+export interface SubagentTemplate {
+  id: string;
+  label: string;
+  rolePrefix: string;
+  engine: string;
+  usesWorktree: boolean;
+  readonly: boolean;
+  description: string;
+}
+
+export interface WorkerMandate {
+  goal: string;
+  allowedPaths: string[];
+  forbiddenPaths: string[];
+  doneMeans: string;
+  isolateWorktree: boolean;
+  readonly: boolean;
+}
+
+export interface MissionRecord {
+  id: string;
+  leadAssistantId: string;
+  delegatedByChief: boolean;
+  itemId?: string | null;
+  workspacePath?: string | null;
+  title: string;
+  summary: string;
+  kind: MissionKind;
+  status: MissionStatus;
+  retryCount: number;
+  maxRetries: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DelegationRecord {
+  delegationId: string;
+  missionId: string;
+  targetAssistantId: string;
+  targetWorkspaceId?: string | null;
+  projectWorkspaceId?: string | null;
+  sessionId?: string | null;
+  turnId?: string | null;
+  engine?: string | null;
+  status: 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+  title: string;
+  summary: string;
+  lastReport?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkerHandoff {
+  workerId: string;
+  missionId: string;
+  leadAssistantId: string;
+  engine: string;
+  outcome?: HandoffOutcome;
+  summary: string;
+  filesChanged: string[];
+  diffStats?: string | null;
+  pitfalls: string[];
+  suggestCrossAssistant?: string | null;
+}
+
+export interface WorkerRunRecord {
+  id: string;
+  missionId: string;
+  leadAssistantId: string;
+  itemId?: string | null;
+  templateId: string;
+  roleName: string;
+  title: string;
+  engine: string;
+  layer: number;
+  status: WorkerRunStatus;
+  usesWorktree: boolean;
+  worktreeId?: string | null;
+  worktreePath?: string | null;
+  branch?: string | null;
+  claimKey?: string | null;
+  dependsOn: string[];
+  retryRound: number;
+  mandate: WorkerMandate;
+  handoff?: WorkerHandoff | null;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+  supersededBy?: string | null;
+}
+
+export interface MergeReview {
+  sourceOid: string;
+  targetRef: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  itemId?: string | null;
+  missionId: string;
+  workerId?: string | null;
+  leadAssistantId: string;
+  kind: ApprovalKind;
+  title: string;
+  summary: string;
+  diffStats?: string | null;
+  branch?: string | null;
+  worktreePath?: string | null;
+  options: string[];
+  status: ApprovalStatus;
+  mergeReview?: MergeReview | null;
+  gitResult?: string | null;
+  claimCleanup?: string | null;
+  decisionNote?: string | null;
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface ApprovalResolutionItem {
+  approvalId: string;
+  status: ApprovalStatus;
+  message: string;
+  conflictingFiles: string[];
+  rebaseWorkerId?: string | null;
+}
+
+export interface BatchApprovalResult {
+  results: ApprovalResolutionItem[];
+  approvedCount: number;
+  rejectedCount: number;
+  conflictCount: number;
+  failedCount: number;
+}
+
+export interface ProactiveAlert {
+  id: string;
+  kind: ProactiveAlertKind;
+  dedupKey: string;
+  severity: string;
+  title: string;
+  summary: string;
+  relatedAssistantIds: string[];
+  relatedItemIds: string[];
+  requiresUserApproval: boolean;
+  draftAction?: Record<string, unknown> | null;
+  status: ProactiveAlertStatus;
+  createdAt: string;
+  cooldownUntil: string;
+}
+
+export interface GlobalTimelineEntry {
+  id: string;
+  assistantId: string;
+  track: DigestTrack;
+  category: DigestCategory;
+  title: string;
+  summary: string;
+  tags: string[];
+  itemId?: string | null;
+  status: TimelineEntryStatus;
+  supersededBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssistantProfileCard {
+  assistantId: string;
+  displayName: string;
+  engine: string;
+  specialties: string[];
+  preferredWorkerEngines: string[];
+  totalCompleted: number;
+  totalFailed: number;
+  totalRejected: number;
+  recentPitfalls: string[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface ActiveThreadEntry {
+  id: string;
+  title: string;
+  assistantIds: string[];
+  itemIds: string[];
+  status: ActiveThreadStatus;
+  conflictNote?: string | null;
+  updatedAt: string;
+}
+
+export interface VectorModelConfig {
+  enabled: boolean;
+  providerKind: VectorProviderKind;
+  endpoint: string;
+  model: string;
+  dimensions?: number | null;
+  hasApiKey: boolean;
+  apiKeyMasked?: string | null;
+}
+
+export interface VectorModelConfigWrite {
+  enabled: boolean;
+  providerKind: VectorProviderKind;
+  endpoint: string;
+  model: string;
+  dimensions?: number | null;
+  apiKey?: string | null;
+}
+
+export interface ChiefMemoryHit {
+  entry: GlobalTimelineEntry;
+  score: number;
+  matchedBy: string;
+}
+
+export interface ChiefMemorySearchResponse {
+  query: string;
+  hits: ChiefMemoryHit[];
+  vectorEnabled: boolean;
+  embeddingModel?: string | null;
+  degraded?: string | null;
+}
+
+export interface DispatchMissionRequest {
+  callerTier?: AgentTier;
+  leadAssistantId: string;
+  title: string;
+  summary?: string;
+  kind?: MissionKind;
+  itemId?: string;
+  workspacePath?: string;
+  projectWorkspaceId?: string;
+  templateIds: string[];
+  allowedPaths?: string[];
+  forbiddenPaths?: string[];
+  doneMeans?: string;
+}
+
+export interface DispatchMissionResult {
+  mission: MissionRecord;
+  workers: WorkerRunRecord[];
+  delegation?: DelegationRecord;
+}
+
+export interface ReinforceSquadRequest {
+  missionId: string;
+  templateId: string;
+  title?: string;
+  doneMeans?: string;
+}
+
+export interface ResolveApprovalsRequest {
+  approvalIds: string[];
+  decision: ApprovalDecision;
+  note?: string;
+}
+
+export interface ResumeWorkerRequest {
+  workerId: string;
+  overrideEngine?: string;
+}
+
+export interface CooldownSignal {
+  category: DigestCategory;
+  title: string;
+  summary: string;
+  tags?: string[];
+  supersedesEntryId?: string;
+}
+
+export interface DistillCooldownRequest {
+  assistantId: string;
+  sessionId: string;
+  watermarkSeq: number;
+  signals: CooldownSignal[];
+}
+
+export interface DistillCooldownResult {
+  skippedNoop: boolean;
+  writtenEntries: GlobalTimelineEntry[];
+  supersededCount: number;
+}
+
+export interface UpdateAssistantProfileRequest {
+  assistantId: string;
+  displayName?: string;
+  engine?: string;
+  specialties?: string[];
+  preferredWorkerEngines?: string[];
+  notes?: string;
+}
+
+export interface ChiefMemorySearchRequest {
+  query: string;
+  includeSuperseded?: boolean;
+  limit?: number;
+}
+
+export interface DismissAlertRequest {
+  alertId: string;
+  snoozeSecs?: number;
+}
+
+export interface GlobalPoolStats {
+  activeWriteWorkers: number;
+  maxConcurrentWriteWorkers: number;
+  activeReadonlyWorkers: number;
+  activeLeadAssistants: number;
+  interruptedWorkers: number;
+  pendingApprovals: number;
+  activeAlerts: number;
+}
+
+export interface SuperAgentOverview {
+  chiefConfig: ChiefConfig;
+  templates: SubagentTemplate[];
+  poolStats: GlobalPoolStats;
+  profiles: AssistantProfileCard[];
+  missions: MissionRecord[];
+  delegations?: DelegationRecord[];
+  workers: WorkerRunRecord[];
+  pendingApprovals: ApprovalItem[];
+  activeAlerts: ProactiveAlert[];
+  activeThreads: ActiveThreadEntry[];
+  recentTimeline: GlobalTimelineEntry[];
+  vectorConfig: VectorModelConfig;
+}
+
+export const BUILTIN_SUBAGENT_TEMPLATES: SubagentTemplate[] = [
+  {
+    id: 'coder',
+    label: 'Code Implementation',
+    rolePrefix: 'coder',
+    engine: 'acp:antigravity',
+    usesWorktree: true,
+    readonly: false,
+    description: 'Isolated worktree coding and bug fixes',
+  },
+  {
+    id: 'frontend',
+    label: 'UI & Interaction',
+    rolePrefix: 'ui-dev',
+    engine: 'acp:codex',
+    usesWorktree: true,
+    readonly: false,
+    description: 'Isolated worktree frontend and interaction work',
+  },
+  {
+    id: 'verifier',
+    label: 'Independent Verification',
+    rolePrefix: 'qa-verifier',
+    engine: 'acp:claude-code',
+    usesWorktree: true,
+    readonly: false,
+    description: 'Independent tests, regressions, and verification',
+  },
+  {
+    id: 'researcher',
+    label: 'Read-only Research',
+    rolePrefix: 'researcher',
+    engine: 'readonly',
+    usesWorktree: false,
+    readonly: true,
+    description: 'Zero-worktree research, code audit, and notes',
+  },
+];
+
+export const ENGINE_OPTIONS = [
+  'Standard',
+  'acp:freehand',
+  'acp:antigravity',
+  'acp:claude-code',
+  'acp:codex',
+  'acp:omp',
+  'acp:opencode',
+] as const;
+
+export function normalizeHarnessToSuperAgentEngine(harnessType: string | null | undefined): string {
+  const raw = (harnessType ?? '').trim();
+  if (!raw || raw === 'builtin' || raw === 'Standard') return 'Standard';
+  if (raw.startsWith('acp:')) return raw;
+  return `acp:${raw}`;
+}
+
+export function superAgentEngineToHarnessId(engine: string | null | undefined): string {
+  const raw = (engine ?? '').trim();
+  if (!raw || raw === 'Standard' || raw === 'builtin') return 'builtin';
+  if (raw.startsWith('acp:')) return raw.slice(4);
+  return raw;
+}

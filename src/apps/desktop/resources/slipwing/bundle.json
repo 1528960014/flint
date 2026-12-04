@@ -1,0 +1,19 @@
+{
+  "name": "Slipwing",
+  "version": "0.4.0",
+  "platform": "windows",
+  "upstream": {
+    "agent-desktop": {
+      "repository": "https://github.com/vercel-labs/agent-desktop",
+      "tag": "v1.4.0",
+      "commits_after_tag": 0,
+      "commit": "43d839c169979447d3f2773193fc99e41ee7fcde"
+    },
+    "agent-browser": {
+      "repository": "https://github.com/vercel-labs/agent-browser",
+      "tag": "v0.45.0",
+      "commits_after_tag": 9,
+      "commit": "f70fe8d918b364ad735d5535c853893d15d32cdb"
+    }
+  }
+}

@@ -1,0 +1,103 @@
+.openbitfun-snap-picker {
+  position: fixed;
+  z-index: var(--openbitfun-layer-popover, 1060);
+  padding: 12px;
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene)) 94%, transparent);
+  backdrop-filter: blur(18px);
+  border: var(--openbitfun-border-width-default, 1px) solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+  box-shadow: var(--openbitfun-shadow-overlay, 0 12px 32px rgba(0, 0, 0, 0.16));
+  user-select: none;
+  animation: openbitfun-snap-picker-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  &__title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__target {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+    max-width: 155px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px 8px;
+  }
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+
+  &__cells {
+    position: relative;
+    width: 96px;
+    height: 60px;
+  }
+
+  &__cell {
+    position: absolute;
+    padding: 0;
+    border-radius: 5px;
+    background: var(--openbitfun-color-action-neutral-surface, rgba(127, 127, 127, 0.1));
+    border: 1px solid var(--openbitfun-color-border-strong, rgba(127, 127, 127, 0.28));
+    cursor: pointer;
+    transition:
+      background-color 110ms ease,
+      border-color 110ms ease,
+      transform 110ms ease;
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, transparent);
+      border-color: var(--openbitfun-color-accent-default);
+      z-index: 2;
+    }
+
+    &.is-current {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 26%, transparent);
+      border-color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__name {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-secondary);
+    line-height: 1.2;
+  }
+}
+
+@keyframes openbitfun-snap-picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-snap-picker {
+    animation: none;
+  }
+}

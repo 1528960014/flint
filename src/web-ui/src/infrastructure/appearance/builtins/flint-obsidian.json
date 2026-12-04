@@ -1,0 +1,29 @@
+{
+  "schema": "flint.skin",
+  "version": 1,
+  "name": "Flint Obsidian",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#1e1d1b",
+    "sidebar": "#171614",
+    "surface": "#23221f",
+    "surfaceElevated": "#282724",
+    "text": "#eceae6",
+    "textMuted": "#aba69e",
+    "border": "#32302c",
+    "borderStrong": "#635e57",
+    "accent": "#e89b52",
+    "accentForeground": "#1e140a",
+    "messageSurface": "#1e1d1b",
+    "userMessageSurface": "#2f2c29",
+    "codeBackground": "#171614",
+    "codeBorder": "#32302c",
+    "terminalBackground": "#171614",
+    "terminalForeground": "#eceae6",
+    "selection": "#3b3228",
+    "success": "#73dc99",
+    "warning": "#ebb96a",
+    "danger": "#f28c86",
+    "info": "#8eb8fa"
+  }
+}

@@ -1,0 +1,793 @@
+import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { RefreshCw, Search, X } from 'lucide-react';
+import { Button, Select, type SelectOption } from '@openbitfun/ui';
+import {
+  ENGINE_OPTIONS,
+  localizeAlertKind,
+  localizeApprovalKind,
+  localizeEngineLabel,
+  localizeMemoryStatus,
+  localizeMemoryTrack,
+  localizeMissionStatus,
+  type ApprovalItem,
+  type ChiefMemorySearchResponse,
+  type DelegationRecord,
+  type MissionRecord,
+  type ProactiveAlert,
+  type SuperAgentOverview,
+  type WorkerRunRecord,
+} from '@/core/super-agent';
+import {
+  deriveMissionEffectiveStatus,
+  formatRelativeTime,
+  humanizeMissionSummary,
+  matchesAssistantId,
+  shortEngineBadge,
+  type AssistantViewItem,
+  type LiveTarget,
+  type MissionFilter,
+  type RightOpsTab,
+} from './superAgentViewModel';
+
+export interface SuperAgentOpsPanelProps {
+  overview: SuperAgentOverview | null;
+  assistants: AssistantViewItem[];
+  rightTab: RightOpsTab;
+  onRightTabChange: (tab: RightOpsTab) => void;
+  busyAction: string | null;
+  searching: boolean;
+  searchResult: ChiefMemorySearchResponse | null;
+  onOpenLiveTarget: (target: LiveTarget) => void;
+  onQuoteToChief: (label: string, text?: string) => void;
+  onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
+  onApproveAll: (items: ApprovalItem[]) => void;
+  onResumeWorker: (workerId: string, overrideEngine?: string) => void;
+  onRunPatrol: () => void;
+  onDismissAlert: (alertId: string, snoozeSecs?: number) => void;
+  onSearchMemory: (query: string, includeSuperseded: boolean) => void;
+  onClearMemorySearch: () => void;
+}
+
+function canApprove(item: ApprovalItem): boolean {
+  return item.status === 'pending' && (item.kind === 'merge_worktree' || item.kind === 'accept_readonly');
+}
+
+function canDiscard(item: ApprovalItem): boolean {
+  return canApprove(item) || (item.status === 'pending' && item.kind === 'escalation');
+}
+
+function statusPillClass(status: MissionRecord['status']): string {
+  switch (status) {
+    case 'running':
+      return 'sa2-pill sa2-pill--accent';
+    case 'needs_approval':
+    case 'interrupted':
+      return 'sa2-pill sa2-pill--warn';
+    case 'completed':
+      return 'sa2-pill sa2-pill--ok';
+    case 'failed':
+      return 'sa2-pill sa2-pill--danger';
+    default:
+      return 'sa2-pill sa2-pill--muted';
+  }
+}
+
+function normalizeSelect(value: string | number | (string | number)[]): string {
+  if (Array.isArray(value)) return value[0] !== undefined ? String(value[0]) : '';
+  return String(value ?? '');
+}
+
+const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
+  overview,
+  assistants,
+  rightTab,
+  onRightTabChange,
+  busyAction,
+  searching,
+  searchResult,
+  onOpenLiveTarget,
+  onQuoteToChief,
+  onApproveSingle,
+  onApproveAll,
+  onResumeWorker,
+  onRunPatrol,
+  onDismissAlert,
+  onSearchMemory,
+  onClearMemorySearch,
+}) => {
+  const { t } = useTranslation('scenes/profile');
+  const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
+  const [expandedApprovalIds, setExpandedApprovalIds] = useState<Record<string, boolean>>({});
+  const [memoryQuery, setMemoryQuery] = useState('');
+  const [includeSuperseded, setIncludeSuperseded] = useState(false);
+  const [overrideEngineByWorker, setOverrideEngineByWorker] = useState<Record<string, string>>({});
+
+  const allWorkers = overview?.workers ?? [];
+  const allMissions = overview?.missions ?? [];
+  const allApprovals = overview?.pendingApprovals ?? [];
+  const allAlerts = overview?.activeAlerts ?? [];
+  const recentTimeline = overview?.recentTimeline ?? [];
+
+  const delegationsByMission = useMemo(
+    () => new Map<string, DelegationRecord>((overview?.delegations ?? []).map((d) => [d.missionId, d])),
+    [overview?.delegations],
+  );
+
+  const findAssistant = (candidateId: string): AssistantViewItem | undefined =>
+    assistants.find((a) => matchesAssistantId(candidateId, a));
+
+  const pendingApprovals = useMemo(
+    () => allApprovals.filter((a) => a.status === 'pending' || a.status === 'applying' || a.status === 'needs_review'),
+    [allApprovals],
+  );
+
+  const approvableBatch = useMemo(() => {
+    const approvable = pendingApprovals.filter(canApprove);
+    if (approvable.length <= 1) return [];
+    const homogeneous = approvable.every((item) => item.kind === approvable[0].kind);
+    return homogeneous ? approvable : [];
+  }, [pendingApprovals]);
+
+  const interruptedWorkers = useMemo(
+    () => allWorkers.filter((w) => w.status === 'interrupted' && !w.supersededBy),
+    [allWorkers],
+  );
+
+  const missionCards = useMemo(() => {
+    return allMissions
+      .map((mission) => {
+        const delegation = delegationsByMission.get(mission.id);
+        const effectiveStatus = deriveMissionEffectiveStatus(mission, allWorkers, delegation, allApprovals);
+        const owner = findAssistant(mission.leadAssistantId);
+        const summary = humanizeMissionSummary(mission, allWorkers, delegation);
+        const latestWorker = allWorkers.find((w) => w.missionId === mission.id && !w.supersededBy);
+        return {
+          mission,
+          delegation,
+          effectiveStatus,
+          owner,
+          summary,
+          latestWorker,
+        };
+      })
+      .sort((a, b) => Date.parse(b.mission.updatedAt) - Date.parse(a.mission.updatedAt));
+  }, [allApprovals, allMissions, allWorkers, assistants, delegationsByMission]);
+
+  const filteredMissions = useMemo(() => {
+    return missionCards.filter((item) => {
+      if (missionFilter === 'running') return item.effectiveStatus === 'running';
+      if (missionFilter === 'approval') return item.effectiveStatus === 'needs_approval';
+      if (missionFilter === 'done') return item.effectiveStatus === 'completed';
+      return true;
+    });
+  }, [missionCards, missionFilter]);
+
+  const runningCount = useMemo(
+    () => missionCards.filter((m) => m.effectiveStatus === 'running').length,
+    [missionCards],
+  );
+
+  const alertBadgeCount = allAlerts.length + interruptedWorkers.length;
+
+  const engineOverrideOptions = useMemo<SelectOption[]>(() => [
+    { value: '', label: t('superAgent.recovery.keepEngine') },
+    ...ENGINE_OPTIONS.map((engine) => ({
+      value: engine,
+      label: localizeEngineLabel(engine, t),
+    })),
+  ], [t]);
+
+  const toggleApprovalDetails = (id: string) => {
+    setExpandedApprovalIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleMemorySubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const q = memoryQuery.trim();
+    if (!q) {
+      onClearMemorySearch();
+      return;
+    }
+    onSearchMemory(q, includeSuperseded);
+  };
+
+  return (
+    <div className="sa2-ops" data-testid="sa-ops-panel">
+      <div className="sa2-ops-tabs">
+        <div className="sa2-tab-list" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'board'}
+            className={`sa2-tab-btn ${rightTab === 'board' ? 'is-active' : ''}`}
+            data-testid="sa-tab-board"
+            onClick={() => onRightTabChange('board')}
+          >
+            <span>工作台</span>
+            {pendingApprovals.length > 0 && (
+              <span className="sa2-badge sa2-badge--warn">{pendingApprovals.length}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'alerts'}
+            className={`sa2-tab-btn ${rightTab === 'alerts' ? 'is-active' : ''}`}
+            data-testid="sa-tab-alerts"
+            onClick={() => onRightTabChange('alerts')}
+          >
+            <span>动态</span>
+            {alertBadgeCount > 0 && <span className="sa2-badge">{alertBadgeCount}</span>}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'memory'}
+            className={`sa2-tab-btn ${rightTab === 'memory' ? 'is-active' : ''}`}
+            data-testid="sa-tab-memory"
+            onClick={() => onRightTabChange('memory')}
+          >
+            <span>全局记忆</span>
+          </button>
+        </div>
+
+        <span className="sa2-ops-summary">
+          {runningCount > 0 ? `${runningCount} 项进行中` : '全部就绪'}
+        </span>
+      </div>
+
+      <div className="sa2-ops-body">
+        {rightTab === 'board' && (
+          <>
+            {/* 1. Pending Approvals (only rendered when items exist) */}
+            {pendingApprovals.length > 0 && (
+              <section className="sa2-section" data-testid="sa-approvals-section">
+                <div className="sa2-section-head">
+                  <span className="sa2-section-title">
+                    待你拍板 <span className="sa2-badge sa2-badge--warn">{pendingApprovals.length}</span>
+                  </span>
+                  {approvableBatch.length > 1 && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      disabled={busyAction === 'resolveApprovals'}
+                      data-testid="sa-approve-all-btn"
+                      onClick={() => onApproveAll(approvableBatch)}
+                    >
+                      全部同意 ({approvableBatch.length})
+                    </Button>
+                  )}
+                </div>
+
+                <div className="sa2-card-stack">
+                  {pendingApprovals.map((item) => {
+                    const owner = findAssistant(item.leadAssistantId);
+                    const hasDetail = Boolean(
+                      item.diffStats || item.branch || item.mergeReview || item.worktreePath || item.decisionNote || item.gitResult,
+                    );
+                    const expanded = Boolean(expandedApprovalIds[item.id]);
+                    return (
+                      <article
+                        key={item.id}
+                        className="sa2-card sa2-card--approval"
+                        data-testid={`sa-approval-card-${item.id}`}
+                      >
+                        <div className="sa2-card-top">
+                          <div className="sa2-card-meta">
+                            <span className="sa2-owner-tag">
+                              <span
+                                className="sa2-mini-dot"
+                                style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
+                              />
+                              {owner?.displayLabel ?? item.leadAssistantId}
+                            </span>
+                            <span>· {localizeApprovalKind(item.kind, t)}</span>
+                            {item.createdAt && <span>· {formatRelativeTime(item.createdAt)}</span>}
+                          </div>
+                          <span className="sa2-pill sa2-pill--warn">
+                            {item.status === 'applying'
+                              ? '处理中'
+                              : item.status === 'needs_review'
+                                ? '需人工核对'
+                                : '待确认'}
+                          </span>
+                        </div>
+
+                        <h4 className="sa2-card-title">{item.title}</h4>
+                        {item.summary && <p className="sa2-card-summary">{item.summary}</p>}
+
+                        {hasDetail && expanded && (
+                          <div className="sa2-diff-box">
+                            {item.diffStats && <div>变更统计：{item.diffStats}</div>}
+                            {item.branch && <div>分支：{item.branch}</div>}
+                            {item.mergeReview && (
+                              <div>
+                                提交：{item.mergeReview.sourceOid} → {item.mergeReview.targetRef}
+                              </div>
+                            )}
+                            {item.worktreePath && <div>目录：{item.worktreePath}</div>}
+                            {item.decisionNote && <div>备注：{item.decisionNote}</div>}
+                            {item.gitResult && <div>Git 结果：{item.gitResult}</div>}
+                          </div>
+                        )}
+
+                        <div className="sa2-card-foot">
+                          <div className="sa2-card-foot-left">
+                            {hasDetail && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => toggleApprovalDetails(item.id)}
+                              >
+                                {expanded ? '收起细节' : '查看细节'}
+                              </button>
+                            )}
+                            {item.missionId && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => onOpenLiveTarget({ type: 'mission', missionId: item.missionId })}
+                              >
+                                看现场
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="sa2-ghost-btn"
+                              onClick={() => onQuoteToChief(`待拍板：${item.title}`, `${item.title}\n${item.summary}`)}
+                            >
+                              先商量
+                            </button>
+                          </div>
+
+                          <div className="sa2-card-foot-actions">
+                            {item.status === 'pending' && canDiscard(item) && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={busyAction === 'resolveApprovals'}
+                                onClick={() => onApproveSingle(item, 'reject')}
+                              >
+                                {t('superAgent.mc.discard')}
+                              </Button>
+                            )}
+                            {item.status === 'pending' && canApprove(item) && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="xs"
+                                disabled={busyAction === 'resolveApprovals'}
+                                onClick={() => onApproveSingle(item, 'approve')}
+                              >
+                                {item.kind === 'merge_worktree'
+                                  ? t('superAgent.mc.mergeNow')
+                                  : t('superAgent.mc.acceptNow')}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* 2. Missions Stream */}
+            <section className="sa2-section" data-testid="sa-missions-section">
+              <div className="sa2-section-head">
+                <span className="sa2-section-title">
+                  任务流 <span className={`sa2-badge ${runningCount > 0 ? 'sa2-badge--accent' : ''}`}>{missionCards.length}</span>
+                </span>
+                <div className="sa2-filter-row">
+                  {([
+                    ['all', '全部'],
+                    ['running', '进行中'],
+                    ['approval', '待拍板'],
+                    ['done', '已完成'],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`sa2-filter-chip ${missionFilter === key ? 'is-active' : ''}`}
+                      onClick={() => setMissionFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sa2-card-stack">
+                {filteredMissions.length === 0 ? (
+                  <div className="sa2-empty-mini">
+                    {missionCards.length === 0
+                      ? '还没有派发记录。直接在左侧对话里给 Super Agent 下指令，或点右上角「派发」。'
+                      : '当前筛选条件下暂无任务。'}
+                  </div>
+                ) : (
+                  filteredMissions.map(({ mission, effectiveStatus, owner, summary, latestWorker }) => (
+                    <article
+                      key={mission.id}
+                      className="sa2-card"
+                      data-testid={`sa-mission-card-${mission.id}`}
+                    >
+                      <div className="sa2-card-top">
+                        <div className="sa2-card-meta">
+                          <span className="sa2-owner-tag">
+                            <span
+                              className="sa2-mini-dot"
+                              style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
+                            />
+                            {owner?.displayLabel ?? mission.leadAssistantId}
+                          </span>
+                          <span>· {formatRelativeTime(mission.updatedAt)}</span>
+                        </div>
+                        <span className={statusPillClass(effectiveStatus)}>
+                          {localizeMissionStatus(effectiveStatus, t)}
+                        </span>
+                      </div>
+
+                      <h4 className="sa2-card-title">{mission.title}</h4>
+                      <p className="sa2-card-summary">{summary}</p>
+
+                      <div className="sa2-card-foot">
+                        <span className="sa2-card-foot-left">
+                          {owner?.engineLabel ?? (latestWorker ? shortEngineBadge(latestWorker.engine) : '')}
+                        </span>
+                        <div className="sa2-card-foot-actions">
+                          <button
+                            type="button"
+                            className="sa2-ghost-btn"
+                            onClick={() => onQuoteToChief(`任务：${mission.title}`, `${mission.title}\n${summary}`)}
+                          >
+                            引用
+                          </button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-testid={`sa-mission-live-${mission.id}`}
+                            onClick={() => onOpenLiveTarget({ type: 'mission', missionId: mission.id })}
+                          >
+                            看现场
+                          </Button>
+                        </div>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+            </section>
+
+            {/* 3. Team Compact List */}
+            <section className="sa2-section" data-testid="sa-team-section">
+              <div className="sa2-section-head">
+                <span className="sa2-section-title">助理团队（点一下在右侧直连现场）</span>
+              </div>
+              <div className="sa2-card-stack">
+                {assistants.length === 0 ? (
+                  <div className="sa2-empty-mini">暂无已启用的个人助理。</div>
+                ) : (
+                  assistants.map((assistant) => (
+                    <button
+                      key={assistant.id}
+                      type="button"
+                      className="sa2-team-row"
+                      data-testid={`sa-team-row-${assistant.id}`}
+                      onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: assistant.id })}
+                    >
+                      <div className="sa2-team-row__left">
+                        <span className="sa2-avatar" style={{ background: assistant.color }}>
+                          {assistant.name.slice(0, 1)}
+                        </span>
+                        <div className="sa2-team-row__info">
+                          <div className="sa2-team-row__name">
+                            <span>{assistant.displayLabel}</span>
+                            <span className={`sa2-dot sa2-dot--${assistant.status}`} />
+                            <span className="sa2-team-row__engine">{assistant.engineLabel}</span>
+                          </div>
+                          <div className="sa2-team-row__sub">
+                            {assistant.status === 'running'
+                              ? assistant.currentTask
+                              : assistant.specialty || '随时待命，点击直连 1v1 现场'}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`sa2-pill ${
+                          assistant.status === 'running'
+                            ? 'sa2-pill--accent'
+                            : assistant.status === 'warn'
+                              ? 'sa2-pill--warn'
+                              : 'sa2-pill--muted'
+                        }`}
+                      >
+                        {assistant.status === 'running'
+                          ? '执行中'
+                          : assistant.status === 'warn'
+                            ? `${assistant.pendingApprovalCount} 待拍板`
+                            : '空闲'}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </section>
+          </>
+        )}
+
+        {rightTab === 'alerts' && (
+          <>
+            {interruptedWorkers.length > 0 && (
+              <section className="sa2-section">
+                <div className="sa2-section-head">
+                  <span className="sa2-section-title">
+                    中断待恢复 <span className="sa2-badge sa2-badge--warn">{interruptedWorkers.length}</span>
+                  </span>
+                </div>
+                <div className="sa2-card-stack">
+                  {interruptedWorkers.map((worker: WorkerRunRecord) => {
+                    const owner = findAssistant(worker.leadAssistantId);
+                    return (
+                      <article key={worker.id} className="sa2-card sa2-card--alert">
+                        <div className="sa2-card-top">
+                          <div className="sa2-card-meta">
+                            <span className="sa2-owner-tag">
+                              <span className="sa2-mini-dot" style={{ background: owner?.color ?? '#d97706' }} />
+                              {owner?.displayLabel ?? worker.leadAssistantId}
+                            </span>
+                            <span>· {shortEngineBadge(worker.engine)}</span>
+                          </div>
+                          <span className="sa2-pill sa2-pill--warn">已中断</span>
+                        </div>
+                        <h4 className="sa2-card-title">{worker.title}</h4>
+                        <div className="sa2-recovery-row">
+                          <Select
+                            size="sm"
+                            options={engineOverrideOptions}
+                            value={overrideEngineByWorker[worker.id] ?? ''}
+                            onValueChange={(val) =>
+                              setOverrideEngineByWorker((prev) => ({
+                                ...prev,
+                                [worker.id]: normalizeSelect(val),
+                              }))
+                            }
+                          />
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            disabled={busyAction === `resume:${worker.id}`}
+                            onClick={() => onResumeWorker(worker.id, overrideEngineByWorker[worker.id])}
+                          >
+                            继续执行
+                          </Button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="sa2-section">
+              <div className="sa2-section-head">
+                <span className="sa2-section-title">主动巡检与提醒</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busyAction === 'patrol'}
+                  onClick={onRunPatrol}
+                >
+                  <RefreshCw size={12} />
+                  立即巡检
+                </Button>
+              </div>
+              <div className="sa2-card-stack">
+                {allAlerts.length === 0 ? (
+                  <div className="sa2-empty-mini">当前风平浪静，暂无异常提醒。</div>
+                ) : (
+                  allAlerts.map((alert: ProactiveAlert) => (
+                    <article key={alert.id} className="sa2-card sa2-card--alert">
+                      <div className="sa2-card-top">
+                        <span className="sa2-card-meta">
+                          {localizeAlertKind(alert.kind, t)} · {formatRelativeTime(alert.createdAt)}
+                        </span>
+                        <span className="sa2-pill sa2-pill--warn">
+                          {alert.requiresUserApproval ? '需确认' : '提醒'}
+                        </span>
+                      </div>
+                      <h4 className="sa2-card-title">{alert.title}</h4>
+                      <p className="sa2-card-summary">{alert.summary}</p>
+                      <div className="sa2-card-foot">
+                        <span />
+                        <div className="sa2-card-foot-actions">
+                          <button
+                            type="button"
+                            className="sa2-ghost-btn"
+                            disabled={busyAction === `alert:${alert.id}`}
+                            onClick={() => onDismissAlert(alert.id, 3600)}
+                          >
+                            稍后
+                          </button>
+                          <button
+                            type="button"
+                            className="sa2-ghost-btn"
+                            disabled={busyAction === `alert:${alert.id}`}
+                            onClick={() => onDismissAlert(alert.id)}
+                          >
+                            忽略
+                          </button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onQuoteToChief(`提醒：${alert.title}`, `${alert.title}\n${alert.summary}`)}
+                          >
+                            转给总管
+                          </Button>
+                        </div>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+            </section>
+          </>
+        )}
+
+        {rightTab === 'memory' && (
+          <section className="sa2-section">
+            <form className="sa2-search-form" onSubmit={handleMemorySubmit}>
+              <div className="sa2-search-box">
+                <Search size={13} className="sa2-search-box__icon" />
+                <input
+                  type="text"
+                  value={memoryQuery}
+                  onChange={(e) => setMemoryQuery(e.target.value)}
+                  placeholder="搜索跨助理沉淀的决策、偏好与脉络…"
+                  data-testid="sa-memory-search-input"
+                />
+                {memoryQuery && (
+                  <button
+                    type="button"
+                    className="sa2-icon-btn"
+                    onClick={() => {
+                      setMemoryQuery('');
+                      onClearMemorySearch();
+                    }}
+                    aria-label="清空搜索"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              <Button type="submit" variant="outline" size="xs" disabled={searching}>
+                {searching ? '检索中…' : '检索'}
+              </Button>
+            </form>
+
+            <div className="sa2-memory-meta-bar">
+              <label className="sa2-check-label">
+                <input
+                  type="checkbox"
+                  checked={includeSuperseded}
+                  onChange={(e) => setIncludeSuperseded(e.target.checked)}
+                />
+                <span>包含已替代条目</span>
+              </label>
+              <span className="sa2-ops-summary">
+                {overview?.vectorConfig.enabled ? '混合检索已开启' : 'FTS5 全文检索'}
+              </span>
+            </div>
+
+            {searchResult ? (
+              <div className="sa2-card-stack">
+                {searchResult.hits.length === 0 ? (
+                  <div className="sa2-empty-mini">没有匹配「{searchResult.query}」的全局记忆。</div>
+                ) : (
+                  searchResult.hits.map(({ entry, matchedBy }) => {
+                    const owner = findAssistant(entry.assistantId);
+                    return (
+                      <article key={entry.id} className="sa2-card">
+                        <div className="sa2-card-top">
+                          <div className="sa2-card-meta">
+                            <span className="sa2-owner-tag">
+                              <span className="sa2-mini-dot" style={{ background: owner?.color ?? '#64748b' }} />
+                              来自 {owner?.displayLabel ?? entry.assistantId}
+                            </span>
+                            <span>· {formatRelativeTime(entry.updatedAt)}</span>
+                          </div>
+                          <span className="sa2-pill sa2-pill--muted">{matchedBy}</span>
+                        </div>
+                        <h4 className="sa2-card-title">{entry.title}</h4>
+                        <p className="sa2-card-summary">{entry.summary}</p>
+                        {entry.tags.length > 0 && (
+                          <div className="sa2-tag-row">
+                            {entry.tags.slice(0, 5).map((tag) => (
+                              <span key={tag} className="sa2-tag">#{tag}</span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="sa2-card-foot">
+                          <span className="sa2-card-foot-left">
+                            {localizeMemoryStatus(entry.status, t)}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onQuoteToChief(`记忆：${entry.title}`, `${entry.title}\n${entry.summary}`)}
+                          >
+                            引用到左对话
+                          </Button>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="sa2-card-stack">
+                {recentTimeline.length === 0 ? (
+                  <div className="sa2-empty-mini">
+                    尚未沉淀跨助理全局记忆。各助理完成任务或对话冷却后会自动汇总到这里。
+                  </div>
+                ) : (
+                  recentTimeline.slice(0, 20).map((entry) => {
+                    const owner = findAssistant(entry.assistantId);
+                    return (
+                      <article key={entry.id} className="sa2-card">
+                        <div className="sa2-card-top">
+                          <div className="sa2-card-meta">
+                            <span className="sa2-owner-tag">
+                              <span className="sa2-mini-dot" style={{ background: owner?.color ?? '#64748b' }} />
+                              来自 {owner?.displayLabel ?? entry.assistantId}
+                            </span>
+                            <span>· {formatRelativeTime(entry.updatedAt)}</span>
+                          </div>
+                          <span className="sa2-pill sa2-pill--muted">
+                            {localizeMemoryTrack(entry.track, t)}
+                          </span>
+                        </div>
+                        <h4 className="sa2-card-title">{entry.title}</h4>
+                        <p className="sa2-card-summary">{entry.summary}</p>
+                        {entry.tags.length > 0 && (
+                          <div className="sa2-tag-row">
+                            {entry.tags.slice(0, 5).map((tag) => (
+                              <span key={tag} className="sa2-tag">#{tag}</span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="sa2-card-foot">
+                          <span className="sa2-card-foot-left">{localizeMemoryStatus(entry.status, t)}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onQuoteToChief(`记忆：${entry.title}`, `${entry.title}\n${entry.summary}`)}
+                          >
+                            引用到左对话
+                          </Button>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default SuperAgentOpsPanel;

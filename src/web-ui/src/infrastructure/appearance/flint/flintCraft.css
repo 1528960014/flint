@@ -1,0 +1,465 @@
+/**
+ * Flint macOS Native Craft & Interaction Physics Layer.
+ *
+ * Centralizes motion physics tokens, concentric geometry, vibrancy fallbacks,
+ * mode-calibrated dual-layer shadows, and optical specular hairlines.
+ * All colors derive strictly from canonical --openbitfun-* semantic tokens via
+ * color-mix() so Obsidian dark, Paper light, and imported JSON skins flow cleanly.
+ */
+
+:root {
+  /* Motion physics vocabulary (spring-approximated macOS curves) */
+  --flint-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --flint-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --flint-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --flint-dur-fast: 140ms;
+  --flint-dur-mid: 220ms;
+  --flint-dur-panel: 280ms;
+  --flint-press-scale: 0.97;
+
+  /* Concentric macOS radii (outerRadius = innerRadius + gap) */
+  --flint-radius-xs: 4px;
+  --flint-radius-sm: 6px;
+  --flint-radius-md: 10px;
+  --flint-radius-lg: 14px;
+  --flint-radius-pill: 9999px;
+
+  /* Hardware-accelerated vibrancy recipes */
+  --flint-backdrop-chrome: blur(20px) saturate(175%);
+  --flint-backdrop-floating: blur(22px) saturate(180%);
+
+  /* Default (dark-calibrated) materiality tokens */
+  --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
+  --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 5%, transparent);
+  --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent);
+  --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, var(--openbitfun-color-border-subtle));
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 84%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 84%, transparent);
+  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 86%, transparent);
+
+  /* Dual-layer shadows: calm Conductor elevation + subtle hairlines */
+  --flint-shadow-card:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent),
+    var(--flint-specular-subtle);
+  --flint-shadow-composer:
+    0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
+    0 6px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
+  --flint-shadow-composer-focus:
+    0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent),
+    0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-on-light) 24%, transparent),
+    0 8px 24px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 36%, transparent);
+  --flint-shadow-floating:
+    0 4px 10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent),
+    0 16px 36px -10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 48%, transparent),
+    var(--flint-specular-top);
+  --flint-shadow-tab: none;
+  --flint-shadow-switch-thumb:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+    0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent);
+  --flint-shadow-scene-edge: -1px 0 0 var(--flint-hairline);
+}
+
+/* Flint Paper / Light calibration: crisp archival paper & clean hairlines */
+:root[data-openbitfun-appearance-mode='light'] {
+  --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 74%, transparent);
+  --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 90%, transparent);
+  --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 88%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
+  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+
+  --flint-shadow-card:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
+  --flint-shadow-composer:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent),
+    0 6px 18px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+  --flint-shadow-composer-focus:
+    0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 14%, transparent),
+    0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent),
+    0 8px 22px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+  --flint-shadow-floating:
+    0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent),
+    0 14px 34px -10px color-mix(in srgb, var(--openbitfun-color-content-primary) 13%, transparent),
+    var(--flint-specular-top);
+  --flint-shadow-tab: none;
+  --flint-shadow-switch-thumb:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent),
+    0 2px 4px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+  --flint-shadow-scene-edge: -1px 0 0 var(--flint-hairline);
+}
+
+/* ==================== Keyframes (GPU-composited only) ==================== */
+
+@keyframes flint-plan-ember-breathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.82;
+    transform: scale(1.003);
+  }
+}
+
+@keyframes flint-pane-reveal {
+  from {
+    opacity: 0.72;
+    transform: translate3d(8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes flint-popover-spring {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ==================== Floating Popovers, Menus & Declarative Drawers ==================== */
+
+[data-openbitfun-component='menu'][data-openbitfun-part='root'],
+[data-openbitfun-component='popover'][data-openbitfun-part='surface'],
+[data-openbitfun-component='select'][data-openbitfun-part='content'],
+.openbitfun-chat-input__slash-command-picker {
+  border-color: var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-floating);
+}
+
+.openbitfun-chat-input__slash-command-picker {
+  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-spring) both;
+}
+
+.openbitfun-chat-input__slash-command-item--selected {
+  box-shadow: var(--flint-specular-subtle);
+}
+
+.openbitfun-chat-input__plan-toggle[data-openbitfun-state='armed'] {
+  box-shadow:
+    var(--flint-specular-subtle),
+    0 1px 4px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+  [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
+  [data-openbitfun-component='select'][data-openbitfun-part='content'],
+  [data-openbitfun-component='sheet'][data-openbitfun-part='surface'],
+  .openbitfun-chat-input__slash-command-picker {
+    background: var(--flint-glass-floating);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+  }
+}
+
+[data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
+  border-inline-start: 1px solid var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-floating);
+}
+
+/* ==================== Conductor Underline Tabs, Source-List Sidebar & Split ==================== */
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-bar:not(.openbitfun-nav-bar--collapsed) {
+  box-shadow: inset 0 -1px 0 var(--flint-hairline);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] {
+  position: relative;
+  height: var(--openbitfun-layout-toolbar-md-height);
+  color: var(--openbitfun-color-content-muted);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:hover {
+  color: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::after {
+  content: '';
+  position: absolute;
+  inset-inline: 10px;
+  inset-block-end: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+  pointer-events: none;
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true'] {
+  color: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true']::after {
+  background: var(--openbitfun-color-content-primary);
+}
+
+/* Conductor Source-List Sidebar: zero chunky grey boxes, crisp 2px active left hairline */
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__brand-header {
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-2) var(--openbitfun-space-1);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__brand-search {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger {
+  height: 28px;
+  border: 0;
+  box-shadow: none;
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:hover {
+  background: var(--openbitfun-color-action-quiet-hover);
+  color: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__workspace-item-card {
+  background: transparent;
+  min-height: 26px;
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__workspace-item-card:hover {
+  background: var(--openbitfun-color-action-quiet-hover);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__inline-item {
+  height: 28px;
+  border-radius: var(--openbitfun-radius-sm);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__inline-item.is-active {
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+  color: var(--openbitfun-color-content-primary);
+  font-weight: var(--openbitfun-type-label-selected-font-weight);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__inline-item.is-active:not(.is-child)::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--openbitfun-color-accent-default);
+}
+
+/* Reveal only on pane entry, not when a resize ends. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-openbitfun-component='split-view'][data-mode='split'] [data-split-surface='secondary'][data-split-active='true'] {
+    animation: flint-pane-reveal var(--flint-dur-panel) var(--flint-ease-spring) both;
+  }
+}
+
+/* ==================== Editorial Conversation Stream & Collapsed Tools ==================== */
+
+[data-openbitfun-appearance^='flint-'] .markdown-renderer {
+  line-height: var(--openbitfun-type-flow-body-line-height);
+}
+
+[data-openbitfun-appearance^='flint-'] .markdown-renderer :not(pre) > code {
+  padding: 0.08em 0.38em;
+  border-radius: var(--openbitfun-radius-xs);
+  border: 1px solid var(--flint-hairline);
+  background: color-mix(in srgb, var(--openbitfun-component-markdown-code-background) 82%, transparent);
+  vertical-align: baseline;
+}
+
+/* Collapsed tool groups: Conductor ultra-clean borderless single-line disclosure */
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='explore-group'][data-openbitfun-part='root'],
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='flow-group'][data-openbitfun-part='root'] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ==================== Single-Entry Adaptive Composer & Calm Plan Accent ==================== */
+
+[data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+  position: relative;
+  border-color: var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-composer);
+  transition:
+    border-color var(--flint-dur-mid) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+    background-color var(--flint-dur-mid) var(--flint-ease-snappy);
+}
+
+/* Conductor spacious composer card & solid square-rounded send action */
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+  background: var(--openbitfun-color-surface-raised);
+  min-block-size: 92px;
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button {
+  border-radius: 7px;
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add {
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add:hover:not(:disabled) {
+  background: var(--openbitfun-color-action-quiet-hover);
+  color: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:focus-within {
+  border-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 28%, var(--flint-hairline-elevated));
+  box-shadow: var(--flint-shadow-composer-focus);
+}
+
+/* Calm Flint accent highlight when Plan toggle is armed (subtle chip & border, no neon ring) */
+[data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:has([data-openbitfun-part='planToggle'][data-openbitfun-state='armed']) {
+  border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 46%, var(--flint-hairline-elevated));
+}
+
+[data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:has([data-openbitfun-part='planToggle'][data-openbitfun-state='armed'])::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: calc(var(--openbitfun-control-composer-surface-radius) + 1px);
+  pointer-events: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
+  animation: flint-plan-ember-breathe 3.6s var(--flint-ease-spring) infinite;
+}
+
+/* ==================== Conversation Tool Cards & AskUser Question Cards ==================== */
+
+[data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent'],
+[data-openbitfun-component='ask-user'][data-openbitfun-part='root'] {
+  border-color: var(--flint-hairline);
+  box-shadow: var(--flint-shadow-card);
+  transition:
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent']:is(:hover, :focus-within),
+[data-openbitfun-component='ask-user'][data-openbitfun-part='root']:is(:hover, :focus-within) {
+  border-color: var(--flint-hairline-elevated);
+}
+
+[data-openbitfun-component='ask-user'] [data-openbitfun-part='option'],
+[data-openbitfun-component='ask-user'] [data-openbitfun-part='custom-option'] {
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-component='ask-user'] [data-openbitfun-part='option']:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+/* ==================== macOS Switch & Tactile Control Micro-Feedback ==================== */
+
+[data-openbitfun-component='switch'] [data-openbitfun-part='track'] {
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent);
+  transition: background-color var(--flint-dur-mid) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-component='switch'] [data-openbitfun-part='thumb'] {
+  box-shadow: var(--flint-shadow-switch-thumb);
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring);
+}
+
+[data-openbitfun-component='button']:not(:disabled):not([aria-disabled='true']),
+[data-openbitfun-component='icon-button']:not(:disabled):not([aria-disabled='true']) {
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-component='button']:active:not(:disabled):not([aria-disabled='true']),
+[data-openbitfun-component='icon-button']:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(var(--flint-press-scale));
+}
+
+[data-openbitfun-component='button'][data-openbitfun-variant='primary']:not(:disabled) {
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
+    var(--flint-specular-subtle);
+}
+
+[data-openbitfun-component='button'][data-openbitfun-variant='outline']:not(:disabled) {
+  box-shadow: var(--flint-specular-subtle);
+}
+
+/* ==================== Accessibility: Reduced Transparency, High Contrast, Reduced Motion ==================== */
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+  [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
+  [data-openbitfun-component='select'][data-openbitfun-part='content'],
+  [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
+    background: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+:root[data-contrast='high'] [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+:root[data-contrast='high'] [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
+:root[data-contrast='high'] [data-openbitfun-component='select'][data-openbitfun-part='content'],
+:root[data-contrast='high'] [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
+  background: var(--openbitfun-color-surface-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --flint-dur-fast: 0.01ms;
+    --flint-dur-mid: 0.01ms;
+    --flint-dur-panel: 0.01ms;
+    --flint-press-scale: 1;
+  }
+
+  [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:has([data-openbitfun-part='planToggle'][data-openbitfun-state='armed'])::before {
+    animation: none;
+    opacity: 0.65;
+    transform: none;
+  }
+
+  [data-openbitfun-component='tab-group'] [role='tab'],
+  [data-openbitfun-component='tab-group'] [role='tab']::before,
+  [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'],
+  [data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent'],
+  [data-openbitfun-component='ask-user'][data-openbitfun-part='root'],
+  [data-openbitfun-component='ask-user'] [data-openbitfun-part='option'],
+  [data-openbitfun-component='ask-user'] [data-openbitfun-part='custom-option'],
+  [data-openbitfun-component='switch'] [data-openbitfun-part='track'],
+  [data-openbitfun-component='switch'] [data-openbitfun-part='thumb'],
+  [data-openbitfun-component='button'],
+  [data-openbitfun-component='icon-button'] {
+    transition: none;
+    transform: none;
+  }
+}

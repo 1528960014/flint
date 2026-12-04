@@ -1,0 +1,1002 @@
+use std::{
+    collections::{hash_map::Entry, HashMap, HashSet},
+    sync::Arc,
+};
+
+use openbitfun_core::{
+    flint_items::{AddItemLink, ItemKey, LinkKind},
+    flint_orchestration::{FlintBackgroundWorker, WorkerStatus},
+    flint_super_agent::{
+        item_claim_key, DelegationBinding, DelegationRecord, DelegationStatus, SuperAgentStore,
+        WorkerMandate, WorkerRunRecord, WorkerRunStatus, SUPER_AGENT_UPDATED_EVENT,
+    },
+    service::workspace::WorkspaceInfo,
+    service::worktree::{WorktreeCreateRequest, WorktreeService},
+};
+use openbitfun_core_types::{
+    SessionExecutionTarget, SessionExecutionTargetKind, WorkspaceKind, WorktreeSummary,
+};
+use openbitfun_runtime_ports::{
+    AgentSessionCreateRequest, AgentTurnCancellationRequest, SessionTranscriptRequest,
+    TranscriptContent,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager};
+use tokio::sync::Mutex;
+
+use crate::api::flint_super_agent_api::{
+    product_coordinator, settle_super_agent_completion, settle_super_agent_exit,
+};
+use crate::api::{
+    acp_client_api::{
+        cancel_acp_dialog_turn, create_acp_flow_session_for_host, CancelAcpDialogTurnRequest,
+        CreateAcpFlowSessionRequest,
+    },
+    AppState,
+};
+
+use super::{db, emit, runtime, turns};
+
+const UPDATED: &str = "flint://worker-updated";
+
+#[derive(Default)]
+pub(crate) struct BackgroundWorkerManager(Mutex<HashMap<String, Arc<Mutex<Worker>>>>);
+
+struct Worker {
+    view: FlintBackgroundWorker,
+    turn_id: Option<String>,
+    stop_requested: bool,
+    approvals: HashSet<String>,
+    worktree_claim: Option<(String, String, String)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dispatch {
+    #[serde(default)]
+    worker_id: Option<String>,
+    title: String,
+    item_id: Option<String>,
+    worktree_path: Option<String>,
+    branch: Option<String>,
+    engine: Option<String>,
+    #[serde(default)]
+    isolate: bool,
+    #[serde(skip)]
+    super_agent: bool,
+    #[serde(skip)]
+    reused_worktree: Option<WorktreeSummary>,
+    #[serde(skip)]
+    claim_key: Option<String>,
+    #[serde(skip)]
+    mandate: Option<WorkerMandate>,
+}
+
+impl Dispatch {
+    pub(crate) fn super_agent(
+        record: &WorkerRunRecord,
+        path: String,
+        engine: String,
+        reused_worktree: Option<WorktreeSummary>,
+    ) -> Self {
+        Self {
+            worker_id: Some(record.id.clone()),
+            title: record.title.clone(),
+            item_id: record.item_id.clone(),
+            worktree_path: Some(path),
+            branch: None,
+            engine: Some(engine),
+            isolate: record.uses_worktree && reused_worktree.is_none(),
+            super_agent: true,
+            reused_worktree,
+            claim_key: record.claim_key.clone(),
+            mandate: Some(record.mandate.clone()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Steer {
+    worker_id: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    worker_id: String,
+}
+
+#[tauri::command]
+pub async fn flint_worker_list(app: AppHandle) -> Vec<FlintBackgroundWorker> {
+    let workers = workers(&app).await;
+    let mut views = Vec::with_capacity(workers.len());
+    for worker in workers {
+        views.push(worker.lock().await.view.clone());
+    }
+    views.sort_unstable_by(|a, b| {
+        a.started_at
+            .cmp(&b.started_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    views
+}
+
+#[tauri::command]
+pub async fn flint_worker_dispatch(
+    app: AppHandle,
+    request: Dispatch,
+) -> Result<FlintBackgroundWorker, String> {
+    if request.title.trim().is_empty() {
+        return Err("Worker title is required".into());
+    }
+    if !request.super_agent
+        && request.worker_id.as_deref().is_some_and(|id| {
+            let id = id.trim();
+            id.starts_with("wrk_") || id.starts_with("dlg_")
+        })
+    {
+        return Err("Super-Agent workers must be launched through the Super-Agent ledger".into());
+    }
+    let item = match request.item_id.as_ref() {
+        Some(id) => Some(
+            super::item_read(id.clone())
+                .await?
+                .ok_or_else(|| format!("Item not found: {id}"))?,
+        ),
+        None => None,
+    };
+    let app_state = app.state::<AppState>();
+    let workspace = if let Some(path) = request.worktree_path.as_deref().or_else(|| {
+        item.as_ref()
+            .and_then(|item| item.workspace_path.as_deref())
+    }) {
+        app_state
+            .workspace_service
+            .resolve_legacy_workspace_reference(None, path, None, None)
+            .await
+            .map_err(|e| e.to_string())?
+    } else if let Some(session) = item.as_ref().and_then(|item| item.session_id.as_deref()) {
+        let (_, binding) = turns::session_route(&app, session).await?;
+        match binding.workspace_id {
+            Some(id) => Some(
+                app_state
+                    .workspace_service
+                    .require_workspace(&id)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            ),
+            None => return Err("The owning session has no registered workspace".into()),
+        }
+    } else {
+        app_state.workspace_service.get_current_workspace().await
+    }
+    .ok_or("A registered workspace is required for worker dispatch")?;
+    if workspace.workspace_kind == WorkspaceKind::Remote {
+        return Err("Flint workers are unsupported for remote workspaces".into());
+    }
+    let engine = request
+        .engine
+        .filter(|engine| !engine.trim().is_empty())
+        .unwrap_or_else(|| {
+            workspace
+                .external_acp_harness_id()
+                .map_or_else(|| "Standard".into(), |client| format!("acp:{client}"))
+        });
+    let now = chrono::Utc::now().to_rfc3339();
+    let worker_id = request
+        .worker_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let view = FlintBackgroundWorker {
+        id: worker_id,
+        item_id: request.item_id,
+        title: request.title,
+        status: WorkerStatus::Starting,
+        session_id: None,
+        workspace_id: Some(workspace.id.clone()),
+        worktree_path: (!request.isolate)
+            .then(|| workspace.root_path.to_string_lossy().into_owned()),
+        branch: request.branch,
+        engine,
+        last_report: None,
+        started_at: now.clone(),
+        updated_at: now,
+    };
+    if let Some(item_id) = view.item_id.clone() {
+        let target = view.id.clone();
+        let label = view.title.clone();
+        db(move |store| {
+            store.link(
+                &ItemKey::Id(item_id),
+                "worker",
+                AddItemLink {
+                    kind: LinkKind::Worker,
+                    target,
+                    label: Some(label),
+                    status: Some("starting".into()),
+                },
+            )
+        })
+        .await?;
+    }
+    let mut prompt = request
+        .mandate
+        .as_ref()
+        .map_or_else(|| view.title.clone(), WorkerMandate::execution_prompt);
+    if let Some(item) = item {
+        use std::fmt::Write;
+        write!(
+            prompt,
+            "\n\nFlint Item #{}: {}\n{}\nItem done means: {}",
+            item.number, item.title, item.description, item.done_means
+        )
+        .expect("write to String");
+    }
+    let worker = Arc::new(Mutex::new(Worker {
+        view: view.clone(),
+        turn_id: None,
+        stop_requested: false,
+        approvals: HashSet::new(),
+        worktree_claim: None,
+    }));
+    register_worker(&app, &view.id, Arc::clone(&worker)).await?;
+    emit(&app, UPDATED, &view).await;
+    let root = workspace.root_path.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn(async move {
+        let mut worker = worker.lock().await;
+        if worker.view.status.is_terminal() {
+            return;
+        }
+        if request.super_agent {
+            let begin = product_coordinator(&app).and_then(|coord| {
+                coord
+                    .begin_worker(&worker.view.id)
+                    .map_err(|error| error.to_string())
+            });
+            match begin {
+                Ok(true) => {}
+                Ok(false) => {
+                    worker.view.transition(
+                        WorkerStatus::Stopped,
+                        Some("Worker no longer owns a runnable claim".into()),
+                    );
+                    emit(&app, UPDATED, &worker.view).await;
+                    return;
+                }
+                Err(error) => {
+                    finish(&app, &mut worker, WorkerStatus::Failed, error).await;
+                    return;
+                }
+            }
+        }
+        if let Err(error) = launch(
+            &app,
+            &mut worker,
+            workspace.id,
+            root,
+            request.isolate,
+            request.reused_worktree,
+            request.claim_key,
+            prompt,
+        )
+        .await
+        {
+            finish(&app, &mut worker, WorkerStatus::Failed, error).await;
+        }
+    });
+    Ok(view)
+}
+
+async fn register_worker(
+    app: &AppHandle,
+    id: &str,
+    worker: Arc<Mutex<Worker>>,
+) -> Result<(), String> {
+    let manager = app.state::<BackgroundWorkerManager>();
+    let mut registered = manager.0.lock().await;
+    match registered.entry(id.to_owned()) {
+        Entry::Vacant(slot) => {
+            slot.insert(worker);
+            Ok(())
+        }
+        Entry::Occupied(_) => Err(format!("Worker attempt is already registered: {id}")),
+    }
+}
+
+pub(crate) async fn launch_delegation(
+    app: &AppHandle,
+    delegation: &DelegationRecord,
+    workspace: WorkspaceInfo,
+    project: Option<WorkspaceInfo>,
+    mandate: WorkerMandate,
+) -> Result<(), String> {
+    let store = SuperAgentStore::product().map_err(|error| error.to_string())?;
+    let engine = workspace
+        .external_acp_harness_id()
+        .map_or_else(|| "Standard".to_owned(), |client| format!("acp:{client}"));
+    let workspace_id = workspace.id;
+    let root = workspace.root_path.to_string_lossy().into_owned();
+    let worker = Arc::new(Mutex::new(Worker {
+        view: FlintBackgroundWorker {
+            id: delegation.delegation_id.clone(),
+            item_id: None,
+            title: delegation.title.clone(),
+            status: WorkerStatus::Starting,
+            session_id: None,
+            worktree_path: None,
+            branch: None,
+            engine: engine.clone(),
+            last_report: None,
+            started_at: delegation.created_at.clone(),
+            workspace_id: Some(workspace_id.clone()),
+            updated_at: delegation.updated_at.clone(),
+        },
+        turn_id: None,
+        stop_requested: false,
+        approvals: HashSet::new(),
+        worktree_claim: None,
+    }));
+    // Hold the same lock the terminal/permission event handler uses until the
+    // binding and admission are written, including for immediately ending turns.
+    let mut live = worker.lock().await;
+    register_worker(app, &delegation.delegation_id, Arc::clone(&worker)).await?;
+    let result = async {
+        if !store.get_delegation(&delegation.delegation_id).map_err(|error| error.to_string())?
+            .is_some_and(|row| row.status.is_active()) {
+            return Err("Delegation was cancelled before launch".to_owned());
+        }
+        let session_id = if let Some(client) = engine.strip_prefix("acp:") {
+            let sid = create_acp_flow_session_for_host(
+                app.state::<AppState>().inner(), app.clone(), CreateAcpFlowSessionRequest {
+                    client_id: client.into(), session_name: Some(delegation.title.clone()),
+                    workspace_id: Some(workspace_id.clone()), workspace_path: root.clone(),
+                    remote_connection_id: None, remote_ssh_host: None,
+                }, None, None, None,
+            ).await?.session_id;
+            if let Some(model_id) = mandate.model_id.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                if let Some(acp) = app.state::<AppState>().acp_client_service.as_ref() {
+                    let _ = acp.set_session_model(
+                        openbitfun_acp::client::SetAcpSessionModelRequest {
+                            client_id: client.to_owned(),
+                            session_id: sid.clone(),
+                            workspace_id: Some(workspace_id.clone()),
+                            workspace_path: Some(root.clone()),
+                            remote_connection_id: None,
+                            remote_ssh_host: None,
+                            model_id: model_id.to_owned(),
+                        },
+                        None,
+                    ).await;
+                }
+            }
+            sid
+        } else {
+            runtime(app).create_session(AgentSessionCreateRequest {
+                session_name: delegation.title.clone(), agent_type: engine.clone(), agent_route_key: None,
+                workspace_path: Some(root), workspace_id: Some(workspace_id.clone()),
+                project_workspace_path: None, execution_target: None, remote_connection_id: None,
+                remote_ssh_host: None, model_id: mandate.model_id.clone(), metadata: Default::default(),
+            }).await.map_err(|error| error.into_message())?.session_id
+        };
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        let bound = store.bind_delegation(&delegation.delegation_id, DelegationBinding {
+            target_workspace_id: &workspace_id, project_workspace_id: project.as_ref().map(|row| row.id.as_str()),
+            session_id: &session_id, turn_id: &turn_id, engine: &engine,
+        }).map_err(|error| error.to_string())?;
+        if !bound { return Err("Delegation was cancelled while creating its session".to_owned()); }
+        live.view.session_id = Some(session_id.clone());
+        live.turn_id = Some(turn_id.clone());
+        let mut content = format!("Receive this Flint Chief delegation as the lead assistant. Mission ID: {}.\n\n{}",
+            delegation.mission_id, mandate.execution_prompt());
+        if let Some(project) = project.as_ref() {
+            use std::fmt::Write;
+            write!(content, "\n\nAssigned project: {}. This receiving chat is owned by your assistant workspace.", project.root_path.display()).expect("write to String");
+            if !mandate.readonly {
+                content.push_str(" Perform project writes only through an assigned Flint worktree worker for this mission; do not modify the project checkout directly.");
+            }
+        }
+        let prompt = turns::submit_with_id(app, turn_id, session_id, content, turns::Mode::Queue,
+            Vec::new(), Some("flint-chief-delegation"), None).await?;
+        if prompt.was_dispatched() {
+            store.transition_delegation(&delegation.delegation_id, DelegationStatus::Running, None)
+                .map_err(|error| error.to_string())?;
+            live.view.transition(WorkerStatus::Working, None);
+        }
+        emit(app, SUPER_AGENT_UPDATED_EVENT, &live.view).await;
+        emit(app, UPDATED, &live.view).await;
+        Ok::<(), String>(())
+    }.await;
+    if let Err(error) = result {
+        finish(app, &mut live, WorkerStatus::Failed, error).await;
+    }
+    Ok(())
+}
+
+async fn launch(
+    app: &AppHandle,
+    worker: &mut Worker,
+    mut workspace_id: String,
+    mut root: String,
+    isolate: bool,
+    reused_worktree: Option<WorktreeSummary>,
+    claim_key: Option<String>,
+    prompt: String,
+) -> Result<(), String> {
+    let mut project_root = None;
+    let mut target: Option<SessionExecutionTarget> = None;
+    if let Some(worktree) = reused_worktree {
+        workspace_id = worktree
+            .workspace_id
+            .ok_or("Managed worktree has no registered workspace")?;
+        root = worktree.path;
+        worker.view.worktree_path = Some(root.clone());
+        worker.view.branch = worktree.branch;
+        target = Some(SessionExecutionTarget {
+            kind: SessionExecutionTargetKind::ManagedWorktree,
+            worktree_id: Some(worktree.worktree_id.clone()),
+            root_path: root.clone(),
+            base_ref: None,
+            base_commit: None,
+            branch: worker.view.branch.clone(),
+            lifecycle: Some(worktree.lifecycle),
+        });
+        if let Some(claim) = claim_key {
+            worker.worktree_claim = Some((
+                worktree.project_workspace_path.clone(),
+                worktree.worktree_id,
+                claim,
+            ));
+        }
+        project_root = Some(worktree.project_workspace_path);
+    } else if isolate || worker.view.branch.is_some() {
+        let project = WorktreeService::resolve_project_workspace_path(&root)
+            .await
+            .map_err(|e| e.to_string())?;
+        let claim_key = claim_key
+            .unwrap_or_else(|| item_claim_key(worker.view.item_id.as_deref(), &worker.view.id));
+        let created = WorktreeService::create(WorktreeCreateRequest {
+            request_id: worker.view.id.clone(),
+            project_workspace_id: None,
+            project_workspace_path: project.clone(),
+            source_workspace_path: Some(root),
+            base_ref: worker.view.branch.take(),
+            copy_local_changes: false,
+            claimed_by: Some(claim_key.clone()),
+            task_slug: Some(worker.view.title.clone()),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let created_worktree_id = created.worktree.worktree_id.clone();
+        worker.worktree_claim = Some((project.clone(), created.worktree.worktree_id, claim_key));
+        let registered_workspace_id = created.worktree.workspace_id;
+        root = created.execution_target.root_path.clone();
+        worker.view.worktree_path = Some(root.clone());
+        worker.view.branch = created.execution_target.branch.clone();
+        target = Some(created.execution_target);
+        project_root = Some(project);
+        if worker.view.id.starts_with("wrk_") {
+            let wid = worker.view.id.clone();
+            let wt_path = root.clone();
+            let wt_branch = worker.view.branch.clone();
+            tokio::task::spawn_blocking(move || {
+                SuperAgentStore::product()?.attach_worker_worktree(
+                    &wid,
+                    &created_worktree_id,
+                    &wt_path,
+                    wt_branch.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            emit(app, SUPER_AGENT_UPDATED_EVENT, &worker.view).await;
+        }
+        workspace_id =
+            registered_workspace_id.ok_or("Managed worktree has no registered workspace")?;
+    }
+    let project_workspace_id = if target.is_some() {
+        let state = app.state::<AppState>();
+        let owner = state
+            .workspace_service
+            .require_workspace(&workspace_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Some(owner.project_workspace_id()?.to_owned())
+    } else {
+        None
+    };
+    let session_id = if let Some(client) = worker.view.engine.strip_prefix("acp:") {
+        create_acp_flow_session_for_host(
+            app.state::<AppState>().inner(),
+            app.clone(),
+            CreateAcpFlowSessionRequest {
+                client_id: client.into(),
+                session_name: Some(worker.view.title.clone()),
+                workspace_id: Some(workspace_id.clone()),
+                workspace_path: root,
+                remote_connection_id: None,
+                remote_ssh_host: None,
+            },
+            project_workspace_id.clone(),
+            project_root,
+            target,
+        )
+        .await?
+        .session_id
+    } else {
+        runtime(app)
+            .create_session(AgentSessionCreateRequest {
+                session_name: worker.view.title.clone(),
+                agent_type: worker.view.engine.clone(),
+                agent_route_key: None,
+                workspace_path: Some(root),
+                project_workspace_path: project_root,
+                execution_target: target,
+                workspace_id: Some(workspace_id.clone()),
+                remote_connection_id: None,
+                remote_ssh_host: None,
+                model_id: None,
+                metadata: Default::default(),
+            })
+            .await
+            .map_err(|e| e.into_message())?
+            .session_id
+    };
+    worker.view.workspace_id = Some(project_workspace_id.unwrap_or(workspace_id));
+    worker.view.session_id = Some(session_id.clone());
+    if worker.view.id.starts_with("wrk_")
+        && !SuperAgentStore::product()
+            .and_then(|store| store.get_worker(&worker.view.id))
+            .map_err(|error| error.to_string())?
+            .is_some_and(|record| record.status.is_active_execution())
+    {
+        return Err("Worker was cancelled while starting".into());
+    }
+    let prompt = turns::submit(
+        app,
+        session_id,
+        prompt,
+        turns::Mode::Queue,
+        Vec::new(),
+        None,
+        None,
+    )
+    .await?;
+    worker.turn_id = Some(prompt.id);
+    worker.view.transition(WorkerStatus::Working, None);
+    emit(app, UPDATED, &worker.view).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn flint_worker_steer(app: AppHandle, request: Steer) -> Result<bool, String> {
+    let Some(worker) = lookup(&app, &request.worker_id).await else {
+        return Ok(false);
+    };
+    if request.worker_id.starts_with("dlg_") {
+        return Ok(false);
+    }
+    let mut worker = worker.lock().await;
+    if worker.view.status.is_terminal() || worker.stop_requested {
+        return Ok(false);
+    }
+    let session = worker
+        .view
+        .session_id
+        .as_ref()
+        .ok_or("Worker session is still starting")?;
+    let prompt = turns::submit(
+        &app,
+        session.clone(),
+        request.content,
+        turns::Mode::Steer,
+        Vec::new(),
+        None,
+        None,
+    )
+    .await?;
+    if prompt.was_dispatched() {
+        worker.turn_id = Some(prompt.id);
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn flint_worker_stop(app: AppHandle, request: Target) -> Result<bool, String> {
+    let mut cancelled = false;
+    if request.worker_id.starts_with("wrk_") {
+        if app.state::<AppState>().is_remote_workspace().await {
+            return Err(
+                "Flint Super-Agent cancellation is unsupported for remote workspaces".into(),
+            );
+        }
+        let coord = product_coordinator(&app)?;
+        cancelled = !coord
+            .cancel_worker(&request.worker_id)
+            .map_err(|error| error.to_string())?
+            .is_empty();
+        if cancelled {
+            emit(
+                &app,
+                SUPER_AGENT_UPDATED_EVENT,
+                &json!({"workerId": request.worker_id}),
+            )
+            .await;
+        }
+    }
+    stop_worker_runtime(&app, &request.worker_id)
+        .await
+        .map(|stopped| stopped || cancelled)
+}
+
+pub(crate) async fn stop_worker_runtime(app: &AppHandle, worker_id: &str) -> Result<bool, String> {
+    let Some(worker) = lookup(app, worker_id).await else {
+        return Ok(false);
+    };
+    let mut worker = worker.lock().await;
+    if worker.view.status.is_terminal() || worker.stop_requested {
+        return Ok(false);
+    }
+    let (Some(session), Some(turn_id)) = (worker.view.session_id.clone(), worker.turn_id.clone())
+    else {
+        finish(
+            app,
+            &mut worker,
+            WorkerStatus::Stopped,
+            "Stopped before launch".into(),
+        )
+        .await;
+        return Ok(true);
+    };
+    if turns::flint_turn_queue_cancel(
+        app.clone(),
+        turns::Target {
+            message_id: turn_id.clone(),
+        },
+    )
+    .await?
+    {
+        if worker.view.engine.starts_with("acp:") {
+            turns::cancel_acp_followups(app, &session).await;
+        }
+        finish(
+            app,
+            &mut worker,
+            WorkerStatus::Stopped,
+            "Stopped before execution".into(),
+        )
+        .await;
+        return Ok(true);
+    }
+    if let Some(client) = worker.view.engine.strip_prefix("acp:") {
+        let (_, binding) = turns::session_route(app, &session).await?;
+        cancel_acp_dialog_turn(
+            app.state::<AppState>(),
+            CancelAcpDialogTurnRequest {
+                session_id: session.clone(),
+                turn_id: Some(turn_id),
+                client_id: client.into(),
+                workspace_id: binding.workspace_id,
+                workspace_path: Some(binding.workspace_path),
+                remote_connection_id: None,
+                remote_ssh_host: None,
+            },
+        )
+        .await?;
+        turns::cancel_acp_followups(app, &session).await;
+    } else if !runtime(app)
+        .cancel_turn(AgentTurnCancellationRequest {
+            session_id: session,
+            turn_id: Some(turn_id),
+            reason: Some("Flint worker stop".into()),
+            source: None,
+            requester_session_id: None,
+            wait_timeout_ms: None,
+            cancel_descendants: true,
+        })
+        .await
+        .map_err(|e| e.into_message())?
+        .requested
+    {
+        return Ok(false);
+    }
+    worker.stop_requested = true;
+    Ok(true)
+}
+
+async fn lookup(app: &AppHandle, id: &str) -> Option<Arc<Mutex<Worker>>> {
+    app.state::<BackgroundWorkerManager>()
+        .inner()
+        .0
+        .lock()
+        .await
+        .get(id)
+        .cloned()
+}
+
+async fn workers(app: &AppHandle) -> Vec<Arc<Mutex<Worker>>> {
+    app.state::<BackgroundWorkerManager>()
+        .inner()
+        .0
+        .lock()
+        .await
+        .values()
+        .cloned()
+        .collect()
+}
+
+pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
+    for worker in workers(app).await {
+        let mut worker = worker.lock().await;
+        if worker.view.status.is_terminal() {
+            continue;
+        }
+        let session = worker.view.session_id.as_deref();
+        let delegation = worker.view.id.starts_with("dlg_");
+        if name == "agentic://dialog-turn-started" {
+            if delegation
+                && session.is_some()
+                && session == event["sessionId"].as_str()
+                && worker
+                    .turn_id
+                    .as_deref()
+                    .is_some_and(|turn| Some(turn) == event["turnId"].as_str())
+                && worker.view.status == WorkerStatus::Starting
+            {
+                worker.view.transition(WorkerStatus::Working, None);
+                update_delegation(app, &worker.view, DelegationStatus::Running, None).await;
+                emit(app, UPDATED, &worker.view).await;
+            }
+            continue;
+        }
+        if name == "permission://event" {
+            let changed = match event["event"].as_str() {
+                Some("asked")
+                    if session.is_some() && session == event["request"]["sessionId"].as_str() =>
+                {
+                    event["request"]["requestId"]
+                        .as_str()
+                        .is_some_and(|id| worker.approvals.insert(id.into()))
+                }
+                Some("replied" | "cancelled") => event["requestId"]
+                    .as_str()
+                    .is_some_and(|id| worker.approvals.remove(id)),
+                _ => false,
+            };
+            if changed {
+                let status = if worker.approvals.is_empty() {
+                    WorkerStatus::Working
+                } else {
+                    WorkerStatus::Waiting
+                };
+                if worker.view.transition(status, None) {
+                    if delegation {
+                        update_delegation(
+                            app,
+                            &worker.view,
+                            if status == WorkerStatus::Waiting {
+                                DelegationStatus::Waiting
+                            } else {
+                                DelegationStatus::Running
+                            },
+                            None,
+                        )
+                        .await;
+                    }
+                    if worker.view.id.starts_with("wrk_") {
+                        if let Err(error) = SuperAgentStore::product().and_then(|store| {
+                            store.set_permission_wait(
+                                &worker.view.id,
+                                status == WorkerStatus::Waiting,
+                            )
+                        }) {
+                            log::error!(
+                                "Could not persist permission wait for worker {}: {error}",
+                                worker.view.id
+                            );
+                        }
+                        emit(app, SUPER_AGENT_UPDATED_EVENT, &worker.view).await;
+                    }
+                    emit(app, UPDATED, &worker.view).await;
+                }
+            }
+            continue;
+        }
+        let Some(session) = session.filter(|session| Some(*session) == event["sessionId"].as_str())
+        else {
+            continue;
+        };
+        let Some(turn) = worker
+            .turn_id
+            .as_deref()
+            .filter(|turn| Some(*turn) == event["turnId"].as_str())
+        else {
+            continue;
+        };
+        // ACP agents without in-flight input steer through a follow-up turn.
+        if name == "agentic://dialog-turn-interrupted" && worker.view.engine.starts_with("acp:") {
+            turns::cancel_acp_followups(app, session).await;
+        } else if !delegation && !worker.stop_requested && worker.view.engine.starts_with("acp:") {
+            if let Some(next) = turns::advance_acp(app, session).await {
+                worker.turn_id = Some(next.id);
+                return;
+            }
+        }
+        let (status, report) = match name {
+            _ if worker.stop_requested => (WorkerStatus::Stopped, "Worker stopped".into()),
+            "agentic://dialog-turn-completed" if event["success"].as_bool() != Some(false) => {
+                let report = final_report(app, session, turn).await;
+                (
+                    WorkerStatus::Completed,
+                    report.unwrap_or_else(|| "Worker turn completed".into()),
+                )
+            }
+            "agentic://dialog-turn-cancelled" => {
+                (WorkerStatus::Stopped, "Worker turn cancelled".into())
+            }
+            "agentic://dialog-turn-interrupted" => (
+                WorkerStatus::Interrupted,
+                event["error"]
+                    .as_str()
+                    .unwrap_or("Worker turn interrupted")
+                    .into(),
+            ),
+            _ => (
+                WorkerStatus::Failed,
+                event["error"]
+                    .as_str()
+                    .unwrap_or("Worker turn ended without a successful result")
+                    .into(),
+            ),
+        };
+        finish(app, &mut worker, status, report).await;
+        return;
+    }
+}
+
+async fn final_report(app: &AppHandle, session: &str, turn: &str) -> Option<String> {
+    let transcript = runtime(app)
+        .read_session_transcript(SessionTranscriptRequest {
+            session_id: session.into(),
+            turn_id: Some(turn.into()),
+        })
+        .await
+        .ok()?;
+    transcript
+        .messages
+        .into_iter()
+        .rev()
+        .filter(|message| message.role == "assistant")
+        .find_map(|message| match message.content {
+            TranscriptContent::Text(text)
+            | TranscriptContent::Mixed { text, .. }
+            | TranscriptContent::Multimodal { text, .. }
+                if !text.trim().is_empty() =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+}
+
+async fn finish(app: &AppHandle, worker: &mut Worker, status: WorkerStatus, report: String) {
+    if !worker.view.transition(status, Some(report.clone())) {
+        return;
+    }
+    if worker.view.id.starts_with("dlg_") {
+        let status = match status {
+            WorkerStatus::Completed => DelegationStatus::Completed,
+            WorkerStatus::Interrupted => DelegationStatus::Interrupted,
+            WorkerStatus::Stopped => DelegationStatus::Cancelled,
+            WorkerStatus::Failed => DelegationStatus::Failed,
+            _ => unreachable!("finish requires a terminal status"),
+        };
+        update_delegation(app, &worker.view, status, Some(&report)).await;
+        emit(app, UPDATED, &worker.view).await;
+        return;
+    }
+    let is_super_agent_worker = worker.view.id.starts_with("wrk_");
+    let mut keep_claim = false;
+    if is_super_agent_worker {
+        let id = &worker.view.id;
+        match status {
+            WorkerStatus::Completed => {
+                match settle_super_agent_completion(app, id, report.clone()).await {
+                    Ok(()) => keep_claim = true,
+                    Err(error) => {
+                        settle_super_agent_exit(app, id, WorkerRunStatus::Failed, error).await
+                    }
+                }
+            }
+            WorkerStatus::Interrupted => {
+                settle_super_agent_exit(app, id, WorkerRunStatus::Interrupted, report.clone())
+                    .await;
+                keep_claim = true;
+            }
+            WorkerStatus::Failed | WorkerStatus::Stopped => {
+                let state = if status == WorkerStatus::Failed {
+                    WorkerRunStatus::Failed
+                } else {
+                    WorkerRunStatus::Stopped
+                };
+                settle_super_agent_exit(app, id, state, report.clone()).await;
+            }
+            _ => unreachable!("finish requires a settled worker status"),
+        }
+        if is_super_agent_worker && status != WorkerStatus::Interrupted {
+            keep_claim = SuperAgentStore::product()
+                .and_then(|store| store.get_worker(&worker.view.id))
+                .map_or(true, |record| {
+                    record.is_some_and(|row| row.status == WorkerRunStatus::ReadyForApproval)
+                });
+        }
+    }
+    if let Some(item_id) = worker.view.item_id.clone() {
+        let worker_id = worker.view.id.clone();
+        let worker_session = worker.view.session_id.clone();
+        if let Err(error) = db(move |store| {
+            let key = ItemKey::Id(item_id);
+            store.record_worker(
+                &key,
+                &worker_id,
+                status.as_str(),
+                &report,
+                &json!({"workerId": worker_id, "actorSessionId": worker_session, "status": status}),
+            )
+        })
+        .await
+        {
+            log::error!(
+                "Could not persist Flint worker {} result: {error}",
+                worker.view.id
+            );
+        }
+    }
+    if !keep_claim {
+        if let Some((project, worktree, claim_key)) = worker.worktree_claim.take() {
+            if let Err(error) =
+                WorktreeService::release_claim_for_worktree(&project, &worktree, &claim_key).await
+            {
+                log::warn!(
+                    "Could not release Flint worker {} worktree claim {claim_key}: {error}",
+                    worker.view.id
+                );
+            }
+        }
+    }
+    if is_super_agent_worker {
+        if let Err(error) = product_coordinator(app).and_then(|coord| {
+            coord
+                .runtime_finished(&worker.view.id)
+                .map_err(|error| error.to_string())
+        }) {
+            log::error!(
+                "Could not release Super-Agent worker slot {}: {error}",
+                worker.view.id
+            );
+        }
+        emit(app, SUPER_AGENT_UPDATED_EVENT, &worker.view).await;
+    }
+    emit(app, UPDATED, &worker.view).await;
+}
+
+async fn update_delegation(
+    app: &AppHandle,
+    worker: &FlintBackgroundWorker,
+    status: DelegationStatus,
+    report: Option<&str>,
+) {
+    match SuperAgentStore::product()
+        .and_then(|store| store.transition_delegation(&worker.id, status, report))
+    {
+        Ok(true) => emit(app, SUPER_AGENT_UPDATED_EVENT, worker).await,
+        Ok(false) => {}
+        Err(error) => log::error!("Could not persist delegation {}: {error}", worker.id),
+    }
+}

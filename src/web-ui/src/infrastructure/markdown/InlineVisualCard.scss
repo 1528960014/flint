@@ -1,0 +1,262 @@
+/* Inline visual card: sandboxed HTML/SVG rendered as first-class transcript
+   content. Chrome is hover/focus-only so the visual itself is what reads. */
+
+.flint-visual-card {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: var(--openbitfun-color-surface-raised);
+  // The action strip sits above the card frame; keep it out of the clip.
+  overflow: visible;
+}
+
+/* Chrome floats over the visual: hover or keyboard focus reveals it, and a
+   title is rendered only when the fence supplied one, so no header bar takes
+   space from the content. The header is a full-card hit-test overlay, while
+   the action strip hangs above the top edge so it never covers the visual. */
+.flint-visual-card__header {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  min-block-size: 0;
+  pointer-events: none;
+}
+
+.flint-visual-card__title {
+  min-inline-size: 0;
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-visual-card__header > .flint-visual-card__title {
+  position: absolute;
+  inset-block-start: var(--openbitfun-space-2);
+  inset-inline-start: var(--openbitfun-space-2);
+  max-inline-size: 70%;
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-pill);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  pointer-events: auto;
+}
+
+.flint-visual-card__actions {
+  position: absolute;
+  inset-block-end: calc(100% + var(--openbitfun-space-1));
+  inset-inline-end: var(--openbitfun-space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+  padding: calc(var(--openbitfun-space-1) / 2);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-pill);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-enter);
+
+  // Bridge the gap between the card edge and the floating strip so moving the
+  // pointer upward does not drop the hover state.
+  &::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: calc(var(--openbitfun-space-1) + 2px);
+  }
+}
+
+.flint-visual-card:hover .flint-visual-card__actions,
+.flint-visual-card:focus-within .flint-visual-card__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* While a split pane is being dragged, hover chrome must not fade at all. */
+[data-resizing] .flint-visual-card__actions {
+  transition: none;
+}
+
+.flint-visual-card__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(var(--openbitfun-space-5) + var(--openbitfun-space-1));
+  block-size: calc(var(--openbitfun-space-5) + var(--openbitfun-space-1));
+  padding: 0;
+  border: 0;
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--openbitfun-color-content-primary);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+
+  &:focus-visible {
+    outline: var(--openbitfun-border-width-strong) solid var(--openbitfun-color-accent-default);
+    outline-offset: 1px;
+  }
+}
+
+/* The visual owns its height up to the frame's 2400px safety cap; the card
+   never contributes a second scroll container. */
+.flint-visual-card__body {
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.flint-visual-card__frame {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 4rem;
+  border: 0;
+  background: transparent;
+}
+
+.flint-visual-card__source {
+  margin: 0;
+  padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+  max-block-size: 24rem;
+  overflow: auto;
+  background: var(--openbitfun-color-surface-subtle);
+  color: var(--openbitfun-color-content-primary);
+  font-family: var(--openbitfun-type-flow-code-font-family);
+  font-size: var(--openbitfun-type-flow-code-font-size);
+  line-height: var(--openbitfun-type-flow-code-line-height);
+  white-space: pre;
+}
+
+.flint-visual-card__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-2);
+  padding: var(--openbitfun-space-4);
+  min-block-size: 6rem;
+}
+
+.flint-visual-card__skeleton-line {
+  display: block;
+  block-size: var(--openbitfun-space-2);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-subtle);
+  animation: flint-visual-pulse 1.4s var(--openbitfun-motion-easing-enter) infinite;
+
+  &:nth-child(2) {
+    inline-size: 72%;
+  }
+
+  &:nth-child(3) {
+    inline-size: 48%;
+  }
+}
+
+@keyframes flint-visual-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+/* Expanded overlay renders into the app overlay host. */
+.flint-visual-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--openbitfun-layer-fullscreen);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--openbitfun-space-6);
+  background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 70%, transparent);
+}
+
+.flint-visual-overlay__panel {
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, 72rem);
+  max-block-size: 100%;
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: var(--openbitfun-color-surface-raised);
+  overflow: hidden;
+}
+
+.flint-visual-overlay__header {
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  padding-inline: var(--openbitfun-space-3);
+  min-block-size: calc(var(--openbitfun-space-6) + var(--openbitfun-space-2));
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+}
+
+.flint-visual-overlay__header .flint-visual-card__action {
+  margin-inline-start: auto;
+}
+
+.flint-visual-overlay__body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+/* Code block with a one-click preview toggle. */
+.flint-visual-code {
+  display: grid;
+  justify-items: start;
+  gap: var(--openbitfun-space-1);
+}
+
+.flint-visual-code__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-raised);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-enter);
+
+  &:hover {
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &:focus-visible {
+    opacity: 1;
+    outline: var(--openbitfun-border-width-strong) solid var(--openbitfun-color-accent-default);
+    outline-offset: 1px;
+  }
+}
+
+.flint-visual-code:hover .flint-visual-code__toggle,
+.flint-visual-code:focus-within .flint-visual-code__toggle {
+  opacity: 1;
+}
+
+.flint-visual-code[data-preview] .flint-visual-code__toggle {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-visual-card__actions,
+  .flint-visual-code__toggle {
+    transition: none;
+  }
+
+  .flint-visual-card__skeleton-line {
+    animation: none;
+  }
+}

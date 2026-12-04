@@ -1,0 +1,173 @@
+.assistant-picture-picker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: var(--openbitfun-color-surface-canvas);
+  transition:
+    border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+    background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+  &.is-centered {
+    justify-items: center;
+  }
+
+  &.is-dragging {
+    border-color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, var(--openbitfun-color-surface-canvas));
+  }
+
+  &__heading,
+  &__packs,
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  &__heading {
+    justify-content: space-between;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-font-size-xs);
+    font-weight: var(--openbitfun-font-weight-semibold);
+
+    > :last-child {
+      color: var(--openbitfun-color-content-muted);
+      font-weight: var(--openbitfun-type-label-sm-font-weight);
+    }
+  }
+
+  &__packs {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  &__pack-tab,
+  &__pack-import {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-font-size-xs);
+    font-weight: var(--openbitfun-font-weight-medium);
+    cursor: pointer;
+    transition:
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:hover:not(:disabled) {
+      border-color: var(--openbitfun-color-border-default);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-active {
+      border-color: var(--openbitfun-color-accent-default);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, var(--openbitfun-color-surface-canvas));
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+  }
+
+  &__pack-import {
+    border-style: dashed;
+    background: transparent;
+  }
+
+  &__pack-count {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-font-size-2xs);
+  }
+
+  &__mascots {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    max-height: 220px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  &__mascot {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-subtle);
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--openbitfun-color-border-default);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &[aria-checked='true'] {
+      border-color: var(--openbitfun-color-accent-default);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, var(--openbitfun-color-surface-canvas));
+    }
+  }
+
+  &__character-tile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+  }
+
+  &__actions {
+    flex-wrap: wrap;
+  }
+
+  &__file {
+    display: none;
+  }
+
+  &__drop-hint {
+    width: 100%;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-font-size-2xs);
+  }
+
+  &__error {
+    margin: 0;
+    width: 100%;
+    color: var(--openbitfun-color-status-danger-content);
+    font-size: var(--openbitfun-font-size-xs);
+  }
+}
+
+@media (max-width: 640px) {
+  .assistant-picture-picker {
+    padding: 12px;
+
+    &__mascots {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    &__heading > :last-child {
+      display: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-picture-picker {
+    transition: none;
+  }
+}

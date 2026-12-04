@@ -1,0 +1,669 @@
+{
+  "defaultDesc": "专注于编程的 AI 伙伴，擅长代码分析与项目管理",
+  "modelSlots": {
+    "primary": {
+      "label": "主力",
+      "desc": "通用对话与推理"
+    },
+    "fast": {
+      "label": "快速",
+      "desc": "轻量快速响应"
+    },
+    "compression": {
+      "label": "压缩",
+      "desc": "上下文长度压缩"
+    },
+    "image": {
+      "label": "图像",
+      "desc": "图像生成与理解"
+    },
+    "voice": {
+      "label": "语音",
+      "desc": "语音合成与识别"
+    },
+    "retrieval": {
+      "label": "检索",
+      "desc": "向量检索与嵌入"
+    }
+  },
+  "slotDefault": {
+    "primary": "主力模型",
+    "fast": "快速模型",
+    "unconfigured": "未配置"
+  },
+  "modelGroups": {
+    "presets": "系统预设",
+    "models": "可用模型"
+  },
+  "hero": {
+    "editNameTitle": "点击编辑名称",
+    "editDescTitle": "点击编辑描述",
+    "descPlaceholder": "添加描述...",
+    "radarTitle": "点击图形放大 · 点击维度文字可跳转"
+  },
+  "identity": {
+    "emoji": "表情标识",
+    "emojiPlaceholder": "设置表情标识",
+    "avatarChange": "修改助理头像",
+    "avatarPickerTitle": "选择头像",
+    "avatarPickerHint": "选择一个标识，或输入自定义符号",
+    "avatarPickerClose": "关闭头像选择",
+    "avatarPresets": "头像选项",
+    "avatarOfficialPresets": "IP 头像",
+    "avatarEmojiPresets": "表情符号",
+    "avatarUseOfficialPreset": "使用{{name}}头像",
+    "avatarFamilies": {
+      "joystick": "黑色摇杆伙伴"
+    },
+    "avatarUsePreset": "使用 {{emoji}} 作为头像",
+    "avatarCustom": "自定义头像符号",
+    "avatarCustomPlaceholder": "输入一个符号",
+    "avatarApply": "应用",
+    "avatarAutosave": "更改将自动保存",
+    "avatarSaving": "正在保存…",
+    "avatarSaved": "已保存",
+    "avatarSaveFailed": "保存失败",
+    "creature": "角色类型",
+    "creaturePlaceholderShort": "设置角色类型",
+    "vibe": "气质风格",
+    "vibePlaceholderShort": "设置气质风格",
+    "resetTooltip": "重置助手人设",
+    "resetConfirmTitle": "重置助手人设",
+    "resetConfirmMessage": "这会将 BOOTSTRAP.md、SOUL.md、USER.md 和 IDENTITY.md 恢复为默认模板，并覆盖当前内容。确定继续吗？",
+    "resetConfirmAction": "确认重置",
+    "resetCancel": "取消",
+    "resetSuccess": "已重置助手人设",
+    "resetFailed": "重置助手人设失败"
+  },
+  "home": {
+    "descHint": "点击编辑 IDENTITY.md 正文。"
+  },
+  "sections": {
+    "brain": "大脑",
+    "capabilities": "能力",
+    "interaction": "交互"
+  },
+  "cards": {
+    "model": "模型",
+    "rules": "行为守则",
+    "memory": "记忆",
+    "toolsMcp": "工具与MCP",
+    "skills": "技能",
+    "preferences": "偏好"
+  },
+  "actions": {
+    "globalManage": "全局管理",
+    "manage": "管理",
+    "selectAll": "全选",
+    "clearAll": "清空",
+    "reset": "重置",
+    "collapse": "收起"
+  },
+  "kpi": {
+    "rules": "用户 {{user}} · 项目 {{project}} · {{enabled}} 启用",
+    "memory": "{{count}} 条启用",
+    "skills": "{{count}} 个启用",
+    "toolStats": "{{enabled}}/{{total}} 内置",
+    "toolStatsMcp": "{{enabled}}/{{total}} 内置 · MCP {{mcpHealthy}}/{{mcpTotal}}"
+  },
+  "empty": {
+    "rules": "暂无守则",
+    "memory": "暂无记忆",
+    "tools": "暂无工具信息",
+    "toolsUnsupported": "所连接的 Peer 主机未提供工具目录。",
+    "toolsFailed": "无法加载工具目录，请尝试刷新。",
+    "skills": "暂无技能"
+  },
+  "notifications": {
+    "modelUpdated": "模型已更新",
+    "updateFailed": "更新失败",
+    "toggleFailed": "切换失败",
+    "resetSuccess": "已重置",
+    "resetFailed": "重置失败",
+    "resetConfirm": "确定要重置工具配置吗？"
+  },
+  "radar": {
+    "title": "性格雷达",
+    "subtitle": "点击维度标签可跳转至对应配置",
+    "dims": {
+      "creativity": "创造力",
+      "rigor": "严谨度",
+      "autonomy": "自主性",
+      "memory": "记忆力",
+      "expression": "表达力",
+      "adaptability": "适应性"
+    }
+  },
+  "prefs": {
+    "visualMode": "可视化模式",
+    "visualModeDesc": "执行时显示可视化反馈",
+    "sessionTitle": "会话自动命名",
+    "sessionTitleDesc": "新会话自动生成标题"
+  },
+  "nursery": {
+    "backToGallery": "$t(shared:agents.Claw)首页",
+    "gallery": {
+      "title": "$t(shared:agents.Claw)",
+      "subtitle": "你的个人 AI 伙伴，结合你的偏好与上下文，长期协助工作与日常事务。",
+      "newAssistant": "创建助理",
+      "createConfirmMessage": "确定创建一个新助理吗？创建后可设置它的身份、工具和个性。",
+      "creating": "正在创建...",
+      "createFailed": "无法创建助理，请稍后重试",
+      "loadFailed": "无法加载助理",
+      "emptyTitle": "还没有助理",
+      "emptySubtitle": "创建一个助理，为它设置身份、工具和个性",
+      "assistantsTitle": "你的助理"
+    },
+    "tabs": {
+      "identity": "身份",
+      "personality": "性格",
+      "ability": "能力",
+      "memory": "记忆"
+    },
+    "card": {
+      "unnamed": "未命名助理",
+      "noVibe": "一个等待定义的助理",
+      "configure": "配置助理",
+      "open": "打开助理",
+      "openFailed": "打开助理失败",
+      "close": "关闭助理",
+      "closeFailed": "关闭助理失败",
+      "tokenTitle": "上下文占用估算",
+      "primaryBadge": "主助理",
+      "setPrimary": "设为主助理",
+      "setPrimarySuccess": "主助理已更新",
+      "setPrimaryFailed": "无法设置主助理",
+      "delete": "删除助理",
+      "deleteFailed": "无法删除助理，请稍后重试",
+      "deleteConfirmTitle": "删除助理",
+      "deleteConfirmMessage": "确定要删除助理「{{name}}」吗？此操作不可撤销。",
+      "deleteConfirm": "确认删除",
+      "deleteCancel": "取消",
+      "leadingBadge": "总控中 · {{count}} 子代理"
+    },
+    "assistant": {
+      "inheritGroup": "继承模板",
+      "inheritPrimary": "继承模板（主力）",
+      "inheritFast": "继承模板（快速）",
+      "personaDocsTitle": "关键文档",
+      "newSessionTitle": "发起会话",
+      "sessionsSectionTitle": "会话",
+      "scheduledSessionsTitle": "定时会话",
+      "scheduledSessionsNoWorkspace": "请先选择助理工作区后再管理定时会话。",
+      "personaDocs": {
+        "IDENTITY": "身份",
+        "SOUL": "核心人设",
+        "USER": "用户画像"
+      },
+      "personaDocSaveFailed": "保存文档失败",
+      "personaDocLoadFailed": "读取文档失败",
+      "closeDetail": "关闭详情"
+    }
+  },
+  "settings": {
+    "backToList": "返回",
+    "avatarDialogTitle": "自定义助理形象",
+    "avatarDialogDescription": "选择吉祥物、配色与服饰，或上传自定义图片。",
+    "groups": {
+      "agent": "智能体",
+      "scheduleAndMemory": "计划与记忆维护",
+      "soulAndMemory": "灵魂与记忆",
+      "toolsAndSkills": "工具与技能",
+      "sessions": "近期会话",
+      "manage": "管理操作"
+    },
+    "rows": {
+      "engine": {
+        "label": "智能体引擎",
+        "description": "切换该助理使用的运行时后端，新建会话将立即生效"
+      },
+      "model": {
+        "label": "默认模型",
+        "description": "该助理的默认对话与推理模型",
+        "followGlobal": "跟随全局默认",
+        "loading": "正在加载可用模型…"
+      },
+      "reasoning": {
+        "label": "思考强度",
+        "description": "控制推理深度与响应延迟的平衡",
+        "default": "默认",
+        "low": "轻度",
+        "medium": "适中",
+        "high": "深度"
+      },
+      "permission": {
+        "label": "权限模式",
+        "description": "工具调用与文件改动的默认审批策略",
+        "inherit": "与聊天相同",
+        "ask": "每次询问",
+        "auto_approve": "自动审批",
+        "full_access": "完全访问",
+        "readonly": "只读模式"
+      },
+      "workspace": {
+        "label": "工作目录",
+        "localHost": "本机",
+        "openFolder": "打开目录",
+        "openFolderFailed": "无法打开工作目录"
+      },
+      "enabled": {
+        "label": "已启用",
+        "description": "允许该助理接收对话、定时任务与后台运行"
+      },
+      "memoryMaintenance": {
+        "label": "记忆维护",
+        "description": "自动从对话中提炼并整理长期记忆"
+      },
+      "automations": {
+        "label": "自动化任务",
+        "description": "按计划自动运行该助理的定期工作流"
+      },
+      "soul": {
+        "label": "灵魂",
+        "description": "编辑 SOUL.md 人设定位与系统提示词",
+        "action": "编辑 SOUL.md",
+        "quickFiles": "全部人设文档"
+      },
+      "memory": {
+        "label": "记忆",
+        "description": "管理该助理专属的 MEMORY.md 长期记忆",
+        "count": "{{count}} 条记忆",
+        "openWorkbench": "打开记忆工作台"
+      },
+      "tools": {
+        "label": "工具与子智能体",
+        "description": "查看或调整可用工具目录与子智能体配置"
+      },
+      "mcp": {
+        "label": "MCP 服务器",
+        "description": "管理外部 Model Context Protocol 服务连接",
+        "count": "{{enabled}}/{{total}} 已启用",
+        "empty": "未配置"
+      },
+      "skills": {
+        "label": "技能",
+        "description": "管理为助理加载的可复用工作流技能"
+      }
+    },
+    "harnesses": {
+      "builtin": "Flint 内置",
+      "freehand": "Flint Freehand",
+      "antigravity": "Antigravity",
+      "claude-code": "Claude Code",
+      "codex": "Codex",
+      "omp": "Oh My Pi",
+      "opencode": "OpenCode",
+      "cursor": "Cursor",
+      "dsh": "DeepSeek Harness",
+      "installed": "已安装",
+      "uninstalled": "未检测到"
+    },
+    "actions": {
+      "hide": "隐藏助理",
+      "hideHint": "仅从侧边栏收起，保留所有对话与记忆文件",
+      "hiddenSuccess": "已隐藏助理",
+      "hideFailed": "隐藏助理失败",
+      "delete": "删除个人助理",
+      "reset": "重置默认助理",
+      "resetConfirmTitle": "重置默认助理",
+      "resetConfirmMessage": "将「{{name}}」恢复为初始模板并保留工作区。确定继续吗？",
+      "resetConfirm": "确认重置",
+      "resetSuccess": "已重置默认助理",
+      "resetFailed": "重置默认助理失败",
+      "engineSaved": "智能体引擎已更新",
+      "modelSaved": "默认模型已更新",
+      "saveFailed": "保存设置失败"
+    },
+    "superAgent": {
+      "l1TierBadge": "L1 常驻助理",
+      "standbyBadge": "1v1 待命",
+      "crossHarnessMcpNote": "{{engine}} 会自动注入 Flint 本地 MCP 服务，可通过 ACP 协议跨引擎调度其它子代理（Codex / Claude Code / Antigravity / Oh My Pi）。",
+      "groupTitle": "Super-Agent 能力画像与调度偏好",
+      "profileTitle": "大助理能力画像卡（活表 #2）",
+      "profileDescription": "由 L2 大助理只读汇总并用于跨领域派单，支持随时手动微调",
+      "specialtiesLabel": "擅长领域标签（逗号分隔）",
+      "specialtiesPlaceholder": "例如：Rust 后端, React 交互, 自动化测试",
+      "preferredEnginesLabel": "偏好抽调的 L0 无状态子代理引擎",
+      "notesLabel": "给大助理的调度备注",
+      "notesPlaceholder": "例如：涉及数据库迁移时优先串行验证，避免并行改动同一张表",
+      "recentPitfalls": "近期踩坑记录：{{items}}",
+      "profileMirrorHint": "保存后会同步更新 SQLite 与 chief/profiles Markdown 镜像",
+      "saveProfile": "保存能力画像",
+      "profileSaved": "能力画像卡已同步至大助理",
+      "threeTierMemoryNote": "三层隔离记忆：L0 工人交接自动压缩写入本助理私有记忆；L2 大助理通过事件直报（轨道 1）+ 1v1 冷静期蒸馏（轨道 2）单向只读吸收，绝不篡改私有文件。",
+      "chiefMemoryRowLabel": "L2 大助理全局记忆与向量模型开关",
+      "chiefMemoryRowDesc": "查看三张活表、热插拔大助理引擎或开关 Cloud/Ollama 向量检索"
+    }
+  },
+  "chief": {
+    "zoneTitle": "L2 Super Agent",
+    "title": "Super Agent",
+    "tierBadge": "L2 · 全局统筹",
+    "subtitle": "跨助理全局记忆与统一过审中枢，热插拔引擎并通过本地 MCP + ACP 调度全池子代理。",
+    "spotlightSubtitle": "吸收全员只读记忆摘要，维护全局时间线、助理能力画像与跨助理冲突线索，统一串行合并过审。",
+    "groups": {
+      "engineAndGuardrails": "大助理引擎与调度护栏",
+      "memoryAndVector": "全局记忆与可插拔向量模型开关",
+      "livingTables": "大助理三张活表"
+    },
+    "metrics": {
+      "writeSlots": "并发写 Worktree",
+      "pendingApprovals": "统一待过审",
+      "activeAlerts": "主动巡检提醒",
+      "vectorSearch": "语义向量检索",
+      "vectorOn": "已开启 (混合 RRF)",
+      "vectorFtsOnly": "关闭 (纯 FTS5)"
+    },
+    "rows": {
+      "engine": {
+        "label": "大助理运行引擎（可热插拔）",
+        "description": "支持随时切换为 Antigravity / Claude Code / Codex / Oh My Pi / Flint 内置引擎",
+        "crossHarnessHint": "无论大助理使用 Antigravity 还是其它 ACP 引擎，Flint 都会注入本地 MCP 工具，使大助理可跨引擎派单并编排其它 Harness。"
+      },
+      "displayName": {
+        "label": "大助理名称"
+      },
+      "model": {
+        "label": "默认模型 ID（留空跟随引擎默认）"
+      },
+      "maxWriteWorkers": {
+        "label": "全局最大并发写 Worktree 数",
+        "hint": "只读研究子代理不受此并发上限限制"
+      },
+      "maxRetryRounds": {
+        "label": "单任务自动重试熔断轮次",
+        "hint": "超过轮次后自动升级为待你裁决的审批项"
+      },
+      "proactive": {
+        "label": "主动巡检与异常提醒",
+        "description": "无副作用巡检自动运行；涉及合并、终止或开团的建议一律以草案待你确认"
+      }
+    },
+    "guardrailsHint": "严格遵循 L2 → L1 → L0 拓扑：禁止 L1 直派 L1，禁止 L0 递归派生。",
+    "actions": {
+      "openDashboard": "打开 Super Agent",
+      "configureChief": "配置",
+      "runPatrol": "巡检",
+      "saved": "Super Agent 配置已保存",
+      "patrolDone": "巡检完成，发现 {{count}} 条活跃提醒",
+      "patrolFailed": "巡检执行失败"
+    },
+    "vector": {
+      "toggleLabel": "启用向量模型语义检索",
+      "toggleDescription": "自由开关；开启后与 SQLite FTS5 进行 RRF 混合检索，关闭即零依赖瞬时回退",
+      "ftsSourceOfTruthNote": "Markdown + SQLite FTS5 始终是唯一真相源。切换向量模型或离线故障时自动优雅降级，永不丢记忆。",
+      "providerLabel": "向量模型提供商",
+      "providers": {
+        "cloudOpenAi": "云端 OpenAI 兼容 API",
+        "localOllama": "本地 Ollama（免 API Key）",
+        "localOpenAiCompat": "本地 OpenAI 兼容服务（免 API Key）"
+      },
+      "endpointLabel": "接口地址 (Endpoint)",
+      "modelLabel": "嵌入模型名 (Embedding Model)",
+      "dimensionsLabel": "向量维度（可选）",
+      "apiKeyLabel": "API Key",
+      "apiKeyPlaceholder": "输入 API Key（留空保持现有密钥）",
+      "apiKeyOptionalLocal": "本地回环地址无需 API Key",
+      "localLoopbackHint": "localhost / 127.0.0.1 / ::1 回环地址免密钥直连",
+      "cloudHint": "API Key 仅加密保存在本机应用数据目录中",
+      "saveButton": "保存向量配置",
+      "saved": "向量模型配置已保存",
+      "disabledNotice": "已关闭向量检索，当前使用纯 SQLite FTS5 关键词召回"
+    },
+    "tables": {
+      "timelineTab": "全局时间线 ({{count}})",
+      "profilesTab": "助理能力画像 ({{count}})",
+      "threadsTab": "跨助理线索 ({{count}})",
+      "searchPlaceholder": "搜索跨助理全局时间线、偏好与决策…",
+      "includeSuperseded": "含已替代旧记忆",
+      "searchButton": "检索记忆",
+      "searchFailed": "全局记忆检索失败",
+      "searchModeHybrid": "当前检索模式：FTS5 + 向量混合召回 ({{model}})",
+      "searchModeDegraded": "向量服务暂不可用（{{reason}}），已自动降级为 FTS5 关键词召回",
+      "searchModeFts": "当前检索模式：SQLite FTS5 关键词召回（零外部依赖）",
+      "emptyTimeline": "暂无全局记忆事件，完成任务交接或 1v1 冷静期蒸馏后会自动沉淀于此。",
+      "emptyProfiles": "暂无助理能力画像，完成派单或在助理设置中保存后显示。",
+      "emptyThreads": "当前没有跨助理活跃线索或冲突。",
+      "profileMetrics": "完成 {{completed}} · 失败 {{failed}} · 打回 {{rejected}}"
+    }
+  },
+  "superAgent": {
+    "leadSwitcherLabel": "切换指挥视角",
+    "canvasLabel": "任务编排与子代理拓扑",
+    "railLabel": "大助理统一过审与记忆侧栏",
+    "pool": {
+      "writeSlots": "写槽位 {{active}}/{{max}}",
+      "readonlyCount": "只读 {{count}}"
+    },
+    "actions": {
+      "dispatchWorker": "抽调子代理"
+    },
+    "empty": {
+      "chiefTitle": "全局 1v1 待命中",
+      "assistantTitle": "{{name}} 当前处于 1v1 待命",
+      "description": "日常对话保持安静零打扰；遇到复杂多步骤任务时，可一键抽调临时无状态子代理升级为总控模式。"
+    },
+    "mission": {
+      "delegatedByChief": "大助理委派",
+      "retryBadge": "重试 {{count}}/{{max}}",
+      "openLeadSettings": "助理设置",
+      "layerLabel": "阶段 Layer {{layer}}"
+    },
+    "worker": {
+      "worktreeBadge": "隔离 Worktree",
+      "readonlyBadge": "零 Worktree 只读"
+    },
+    "reinforce": {
+      "button": "抽调增援",
+      "pickTemplate": "从子代理池选择增援角色：",
+      "successToast": "已向当前小队抽调增援子代理",
+      "failedToast": "抽调增援失败"
+    },
+    "recovery": {
+      "bannerTitle": "检测到 {{count}} 个中断子代理（已保留现场，未盲目重启）",
+      "keepEngine": "保持原引擎恢复",
+      "overrideEngineLabel": "选择恢复引擎",
+      "resumeButton": "恢复执行",
+      "resumedToast": "已恢复中断的子代理",
+      "failedToast": "恢复子代理失败"
+    },
+    "rail": {
+      "approvalsTab": "待过审 ({{count}})",
+      "alertsTab": "巡检提醒 ({{count}})",
+      "memoryTab": "全局记忆"
+    },
+    "approvals": {
+      "approveSelected": "批量过审已选 ({{count}})",
+      "approveAll": "一键全部过审 ({{count}})",
+      "approve": "批准",
+      "reject": "打回",
+      "applying": "正在执行审批",
+      "needsReview": "需要人工检查",
+      "sourceCommit": "已审查的源提交",
+      "targetRef": "已审查的目标引用",
+      "worktreePath": "工作树路径",
+      "gitResult": "Git 操作结果",
+      "claimCleanup": "工作树占用清理",
+      "empty": "当前没有待过审项。",
+      "batchSummary": "本批过审结果：通过 {{approved}} · 冲突回退 {{conflicts}} · 打回 {{rejected}}",
+      "conflictFilesNote": "冲突文件：{{files}}（已自动派生重整子代理 {{worker}}）",
+      "batchApprovedToast": "已批准 {{approved}} 项",
+      "batchConflictToast": "已通过 {{approved}} 项，{{conflicts}} 项因合并冲突自动退回重整",
+      "singleConflictToast": "检测到 Git 合并冲突，已中止合并并自动派生重整子代理",
+      "approvedToast": "已批准并完成合并",
+      "rejectedToast": "已打回该审批项",
+      "actionFailed": "审批处理失败"
+    },
+    "alerts": {
+      "empty": "当前没有主动巡检提醒。",
+      "snooze": "暂缓 15m",
+      "dismiss": "忽略"
+    },
+    "memory": {
+      "configureVector": "向量模型开关"
+    },
+    "dispatch": {
+      "title": "抽调无状态子代理",
+      "description": "从全局子代理池抽调一个或多个无状态工人，在隔离 Worktree 中执行任务并在交接后自动销毁。",
+      "delegateTitle": "委派给助理",
+      "delegateDescription": "在所选助理的工作区创建会话，并将任务作为首轮消息发送。",
+      "delegateScope": "任务范围",
+      "submitDelegation": "委派任务",
+      "leadLabel": "负责总控的 L1 助理",
+      "defaultLead": "默认助理",
+      "missionTitleLabel": "任务目标",
+      "missionTitlePlaceholder": "例如：重构登录鉴权中间件并补充集成测试",
+      "doneMeansLabel": "验收标准（Done Means）",
+      "doneMeansPlaceholder": "例如：所有单测与类型检查通过，无破坏性变更",
+      "summaryLabel": "补充说明（可选）",
+      "summaryPlaceholder": "说明边界约束或注意事项…",
+      "templatesLabel": "选择子代理角色（多选自动组建小队 DAG）",
+      "submitSolo": "派发单兵任务",
+      "submitSquad": "组建 {{count}} 人小队",
+      "dispatchedToast": "已派发任务：{{title}}",
+      "failedToast": "派发任务失败"
+    },
+    "templates": {
+      "coder": {
+        "label": "编码实现",
+        "desc": "独立 Worktree 编码、修 Bug 与单测"
+      },
+      "ui": {
+        "label": "界面交互",
+        "desc": "组件、样式与交互细节打磨"
+      },
+      "verifier": {
+        "label": "独立验收",
+        "desc": "代码评审、回归测试与质量校验"
+      },
+      "researcher": {
+        "label": "只读调研",
+        "desc": "无 Worktree 只读排查、架构分析与方案输出"
+      }
+    },
+    "enums": {
+      "missionKind": {
+        "solo": "单兵",
+        "squad": "专班"
+      },
+      "missionStatus": {
+        "running": "推进中",
+        "needs_approval": "待拍板",
+        "interrupted": "已中断",
+        "completed": "已完成",
+        "failed": "已失败",
+        "stopped": "已停止"
+      },
+      "workerStatus": {
+        "queued": "等待前置",
+        "starting": "启动中",
+        "running": "执行中",
+        "waiting": "等待中",
+        "ready_for_approval": "可合并",
+        "interrupted": "已中断",
+        "merged": "已合并",
+        "completed": "已完成",
+        "failed": "已失败",
+        "stopped": "已停止"
+      },
+      "approvalKind": {
+        "merge_worktree": "分支合并",
+        "accept_readonly": "只读验收",
+        "decision": "方案拍板",
+        "chief_proposal": "大助理提案"
+      },
+      "alertKind": {
+        "cross_assistant_conflict": "跨助理冲突",
+        "stalled_worker": "停滞任务",
+        "batch_ready_for_approval": "待批量过审",
+        "interrupted_recovery": "中断恢复"
+      },
+      "memoryTrack": {
+        "structured_event": "强结构事件",
+        "session_cooldown": "对话冷静期提炼"
+      },
+      "memoryStatus": {
+        "active": "生效中",
+        "superseded": "已替代"
+      },
+      "threadStatus": {
+        "active": "活跃中",
+        "conflict": "口径冲突",
+        "blocked": "已阻塞",
+        "resolved": "已解决"
+      }
+    },
+    "mc": {
+      "backToOverview": "← 全部任务",
+      "tempWorkersCount": "{{count}} 名临时子代理",
+      "leadModeActive": "总控中",
+      "leadModeStandby": "1v1 助理",
+      "leadSubActive": "{{missions}} 条任务 · {{pending}} 项待拍板",
+      "leadSubStandby": "{{engine}} · 1v1 待命，随时可变总控",
+      "poolTitle": "{{name}}名下任务",
+      "poolGlobalHint": "全局共享池 · {{active}}/{{max}} 写槽位 · {{readonly}} 只读",
+      "enterTopology": "进入拓扑 →",
+      "inspectLive": "现场",
+      "mergeNow": "合并",
+      "acceptNow": "验收",
+      "promoteToSquad": "扩编为协同专班 ↗",
+      "addReinforcement": "抽调增援",
+      "addReinforcementSub": "按需拉入子代理",
+      "reinforceTitle": "从全局子代理池抽调增援加入「{{title}}」",
+      "dagSectionTitle": "专班依赖流转",
+      "dagSectionHint": "悬停卡片点亮依赖链路 · 点卡看实时与 Diff",
+      "dagLegendWait": "依赖未满足",
+      "dagLegendOk": "依赖已满足（流向下游）",
+      "readonlyNoWorktree": "只读 · 无工作树",
+      "noWorktree": "无工作树",
+      "quickBug": "抽调单兵修 Bug",
+      "quickSquad": "拉起 2 人协同专班",
+      "quickResearch": "派 1 名只读调研",
+      "chatWithLead": "与{{name}}对话",
+      "internalFeed": "内部动态",
+      "globalFeed": "全局动态",
+      "unifiedApprovalsTitle": "统一待过审",
+      "capabilityProfilesTitle": "助理能力画像卡（只读聚合）",
+      "memoryShort": "记忆",
+      "backToChat": "← 回到{{name}}对话",
+      "liveTab": "实时窗口",
+      "diffTab": "改动 Diff",
+      "discussWithLead": "找{{name}}商量",
+      "discussItem": "讨论此项",
+      "negotiateFirst": "先商量下",
+      "quotingPrefix": "正在商量：{{label}}",
+      "chatPlaceholder": "和{{name}}讨论…",
+      "chatDispatchHint": "直接与当前助理实时对话；如需拉起子代理或隔离开发，请使用上方派发入口。",
+      "writeRepoRequired": "请打开并选择一个 Git 项目工作区以派发写入工位，或仅选择只读工位。",
+      "discard": "丢弃",
+      "unsupportedApprovalHint": "灰显的操作无法在此执行。",
+      "homogeneousApprovalHint": "请选择同一类型的审批项进行批量批准。",
+      "chatQuotePlaceholder": "直接告诉{{name}}你的想法或补充条件…",
+      "steerPlaceholder": "直接给 {{worker}} 补充指令…",
+      "steerSent": "已直通发送指令给 {{worker}}",
+      "steerFailed": "发送直通指令失败",
+      "steerNotDelivered": "工作者未接收指令，草稿已保留。",
+      "openChatFailed": "无法打开委派接收会话",
+      "openLiveChat": "直连对话 ↗",
+      "approveDraft": "批准草案",
+      "batchFailedToast": "已批准 {{approved}} 项，{{failed}} 项失败，{{conflicts}} 项冲突",
+      "internalEmpty": "{{name}}当前还没有子代理内部汇报，抽调子代理后这里会实时同步进展。",
+      "seeLiveArrow": "看现场 →",
+      "noDiffYet": "该任务暂无代码改动（或为只读子代理）。",
+      "noLiveYet": "当前等待子代理汇报执行进展。",
+      "dispatchModeLabel": "派发形态",
+      "dispatchModeSolo": "单兵独立（1 名子代理）",
+      "dispatchModeSquad": "协同专班（多子代理 DAG）",
+      "targetRepoLabel": "目标项目仓库（Worktree 隔离目录）",
+      "targetRepoNone": "当前无已打开 Git 项目（仅限只读任务）",
+      "loadErrorBanner": "加载 Super Agent 状态失败：{{error}}",
+      "retryLoad": "重试",
+      "alertActionFailed": "操作提醒失败",
+      "alertNotUpdated": "提醒未更新",
+      "filesChangedLabel": "改动文件",
+      "pitfallsLabel": "注意事项",
+      "mandateLabel": "任务目标",
+      "doneMeansLabel": "验收标准"
+    }
+  }
+}

@@ -1,0 +1,167 @@
+{
+  "labels": {
+    "detached": "游離 {{commit}}"
+  },
+  "strip": {
+    "toggleLabel": "worktree",
+    "newWorktree": "新增工作樹",
+    "toggleOffDescription": "讓這個工作階段在獨立的 Git worktree 中執行，多個智能體並行執行任務時互不干擾。",
+    "toggleOnDescription": "正在隔離的 worktree 中執行：{{path}}。關閉後會回到專案目錄。",
+    "togglePendingOnDescription": "已開啟 worktree 隔離；傳送第一則訊息後才會建立 worktree。",
+    "togglePendingOffDescription": "已關閉 worktree 隔離；傳送第一則訊息後會回到專案目錄。",
+    "toggleLocked": "只能在工作階段送出第一則訊息之前切換 worktree 隔離。",
+    "dispatchBaseline": "遠端任務會在隔離副本中執行，選定目標後無法變更。",
+    "retained": "該 worktree 仍有本機工作，已保留在 {{path}}。"
+  },
+  "settings": {
+    "title": "Worktrees",
+    "description": "設定會話隔離的預設行為，管理執行主機上的 Worktree",
+    "loading": "正在載入 Worktree 設定…",
+    "loadFailed": "無法載入 Worktree 設定。",
+    "retry": "重試",
+    "saveFailed": "無法儲存 Worktree 設定。",
+    "saved": "Worktree 設定已儲存。",
+    "unsaved": "有尚未儲存的 Worktree 設定。",
+    "required": "Worktree 根目錄和分支前綴不能為空。",
+    "save": "儲存",
+    "reset": "還原預設值",
+    "isolation": {
+      "title": "工作階段隔離",
+      "description": "工作階段預設在專案目錄中執行；分支旁的 worktree 開關可以把工作階段移到獨立的工作目錄。"
+    },
+    "rootPath": {
+      "label": "Worktree 根目錄",
+      "description": "路徑屬於目前執行主機；修改僅影響之後新建的 Worktree"
+    },
+    "branchPrefix": {
+      "label": "分支前綴",
+      "description": "為游離 worktree 建立分支時使用的建議前綴。"
+    },
+    "copyChanges": {
+      "label": "預設複製本機變更",
+      "description": "將專案中未提交的變更複製到新 Worktree，並保留暫存狀態"
+    },
+    "autoDelete": {
+      "label": "自動刪除舊 Worktree",
+      "description": "新建 Worktree 後，若超過保留數量，自動清理最舊且可安全刪除的託管 Worktree"
+    },
+    "autoDeleteLimit": {
+      "label": "每個工作區保留數量",
+      "description": "關聯會話、存在本機變更、未發佈提交或 Git 鎖定的 Worktree 不會自動刪除，實際數量可能超過此值",
+      "invalid": "請輸入 {{min}} 到 {{max}} 之間的數字。"
+    }
+  },
+  "management": {
+    "title": "工作區 Worktrees",
+    "description": "依工作區分組，僅列出目前執行主機上 Flint Worktree 根目錄內的 Worktree",
+    "loading": "正在掃描 Flint Worktree…",
+    "loadFailed": "無法載入 Flint Worktree 清單。",
+    "refresh": "重新整理 Worktree",
+    "retry": "重試",
+    "worktreeCount": "{{count}} 個 Worktree",
+    "deleted": "已刪除 {{path}}。",
+    "empty": {
+      "title": "目前沒有 Flint Worktree",
+      "description": "為隔離工作階段建立的 worktree 會顯示在這裡。"
+    },
+    "lifecycle": {
+      "managed": "託管",
+      "permanent": "永久保留",
+      "external": "外部"
+    },
+    "state": {
+      "dirty": "有本機變更",
+      "unpublishedCommits": "有未發布提交",
+      "locked": "Git 已鎖定",
+      "missing": "目錄遺失",
+      "activeSessions": "未封存工作階段：{{count}}"
+    },
+    "sessions": {
+      "title": "工作階段",
+      "summary": "{{count}} 個工作階段",
+      "openLabel": "開啟工作階段 {{name}}",
+      "openFailed": "無法開啟此工作階段，請重新整理清單後再試。",
+      "restoreTitle": "恢復並開啟此工作階段？",
+      "restoreMessage": "{{name}} 已封存，是否先恢復再開啟？",
+      "empty": "沒有關聯的工作階段。",
+      "status": {
+        "active": "進行中",
+        "archived": "已封存"
+      }
+    },
+    "protection": {
+      "locked": "請先在 Git 中解鎖此 worktree，再執行刪除。",
+      "missing": "Worktree 目錄已遺失，請手動清理過期的 Git 記錄。"
+    },
+    "delete": {
+      "action": "刪除",
+      "actionLabel": "刪除 Worktree {{path}}",
+      "title": "刪除此 Worktree？",
+      "message": "目前的簽出目錄將被刪除，此操作無法復原。",
+      "messageWithSessions": "目前的簽出目錄將被刪除。關聯工作階段會保留在歷史記錄中，但無法再使用此簽出目錄。",
+      "forceTitle": "刪除並捨棄本機工作？",
+      "forceMessage": "此 worktree 包含本機變更或游離提交。刪除後，這些本機工作將永久遺失。",
+      "forceMessageWithSessions": "本機變更或游離提交將永久遺失。關聯工作階段會保留在歷史記錄中，但不再擁有對應的簽出目錄。",
+      "forceAction": "刪除並捨棄",
+      "cancel": "取消"
+    },
+    "errors": {
+      "locked": "此 worktree 已被 Git 鎖定，無法刪除。",
+      "dirty": "此 worktree 仍包含本機變更。",
+      "unpublishedCommits": "此 worktree 仍包含未發布的游離提交。",
+      "notFound": "此 worktree 已不存在，請重新整理清單後重試。",
+      "remoteUnsupported": "目前不支援遠端 SSH Worktree。",
+      "deleteFailed": "無法刪除 Worktree。"
+    }
+  },
+  "switcher": {
+    "label": "Git 工作樹",
+    "openMenu": "顯示目前工作區的工作樹",
+    "mainBranch": "主檢出",
+    "isolatedBranch": "隔離工作樹",
+    "notGit": "目前工作區不是 Git 儲存庫",
+    "notGitHint": "工作樹隔離需要 Git 儲存庫",
+    "remoteUnsupported": "遠端 SSH 工作區尚不支援工作樹隔離",
+    "detached": "分離指標於 {{commit}}",
+    "dirty": "有本機變更",
+    "unpublishedCommits": "有未推送的提交",
+    "sessions": "{{count}} 個會話",
+    "create": {
+      "action": "新增隔離工作樹",
+      "title": "新增隔離工作樹",
+      "description": "建立獨立的檢出與分支，讓平行任務互不覆寫檔案。",
+      "taskName": "任務名稱",
+      "taskNamePlaceholder": "例如：fix-login-bug",
+      "baseBranch": "基準分支（選填）",
+      "baseBranchPlaceholder": "預設為目前分支",
+      "taskNameRequired": "請輸入由字母、數字或連字號組成的任務名稱。",
+      "submit": "建立工作樹",
+      "cancel": "取消",
+      "creating": "正在建立工作樹…",
+      "createFailed": "無法建立工作樹。"
+    },
+    "delete": {
+      "action": "刪除",
+      "title": "刪除此工作樹？",
+      "message": "將移除檢出目錄 {{path}}。此操作無法復原。",
+      "dirtyTitle": "刪除並捨棄本機變更？",
+      "dirtyMessage": "此工作樹包含本機變更或未推送的提交，刪除將永久捨棄這些變更。",
+      "confirm": "刪除",
+      "confirmDiscard": "刪除並捨棄",
+      "cancel": "取消",
+      "deleteFailed": "無法刪除工作樹。"
+    },
+    "switch": {
+      "action": "切換到此工作樹",
+      "switchFailed": "無法切換到該工作樹。"
+    },
+    "errors": {
+      "notFound": "此工作樹已不存在，請重新整理後再試。",
+      "branchExists": "同名分支已存在。",
+      "invalidBaseRef": "基準分支在此儲存庫中不存在。",
+      "dirtyWorktree": "該工作樹仍有本機變更。",
+      "worktreeLocked": "此工作樹已被 Git 鎖定。",
+      "loadFailed": "無法載入工作樹狀態。"
+    }
+  }
+}

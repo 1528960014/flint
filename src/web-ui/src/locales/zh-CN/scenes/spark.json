@@ -1,0 +1,304 @@
+{
+  "account": {
+    "menuLabel": "账号 {{login}}",
+    "githubAccount": "Flint 账号",
+    "dialogTitle": "登录账号",
+    "dialogHeading": "登录账号",
+    "dialogDescription": "在浏览器中登录账号即可继续。",
+    "waiting": "请在浏览器中完成登录。",
+    "cancel": "取消",
+    "continue": "登录账号",
+    "reopen": "重新打开登录页",
+    "authorizing": "等待登录…",
+    "signIn": "登录账号",
+    "signOut": "注销登录",
+    "messages": {
+      "signedIn": "账号登录成功。",
+      "signedOut": "已注销登录。",
+      "authExpired": "登录授权已过期，请重试。",
+      "authFailed": "登录失败：{{error}}",
+      "actionFailed": "操作失败：{{error}}"
+    }
+  },
+  "navigation": {
+    "add": "钉入Spark",
+    "remove": "取消钉入",
+    "removeApp": "取消钉入 {{name}}",
+    "pinned": "已钉入的Spark"
+  },
+  "presentation": {
+    "titlebar": "应用窗口控制",
+    "minimize": "$t(shared:window.minimize)",
+    "maximize": "$t(shared:window.maximize)",
+    "restore": "$t(shared:window.restore)",
+    "close": "$t(shared:window.close)",
+    "moreActions": "更多应用操作",
+
+    "updateInstallation": "更新系统应用",
+    "uninstall": "从系统卸载",
+    "uninstallHint": "移除系统图标和启动程序，保留应用数据及运行中的任务。",
+    "uninstalling": "正在从系统移除「{{name}}」…",
+    "uninstalled": "已从系统移除「{{name}}」，应用数据和运行中的任务已保留。",
+    "uninstallFailed": "从系统移除「{{name}}」失败：{{error}}",
+    "retryInstallation": "无法读取系统应用状态，重试",
+    "openWindow": "在独立窗口打开",
+    "openTab": "应用内打开",
+    "install": "添加为系统应用",
+    "installing": "正在将「{{name}}」添加到系统…",
+    "installed": "已将「{{name}}」添加到系统：{{path}}",
+    "installFailed": "将「{{name}}」添加到系统失败：{{error}}",
+    "updating": "正在更新「{{name}}」的系统应用…",
+    "updated": "已更新「{{name}}」的系统应用：{{path}}",
+    "updateFailed": "更新「{{name}}」的系统应用失败：{{error}}",
+    "unsupported": "独立窗口和系统图标需要本机 Desktop 工作区。",
+    "transferTitle": "重新打开Spark？",
+    "transferConfirm": "重新打开",
+    "transferWarning": "此操作会在目标位置重新打开应用，保留已保存的数据和已接受的后台任务。请先保存页面中尚未保存的内容；目标就绪后才会关闭原视图。",
+    "transferring": "正在打开目标视图，就绪后将关闭当前视图。",
+    "runningWindows": "独立运行的应用",
+    "focus": "显示窗口",
+    "retry": "重试",
+    "send": "发送",
+    "prompt": "向此应用发送消息",
+    "eventGap": "部分实时事件未能送达。应用数据和后台任务仍保留在宿主中，可重新加载或使用应用的结果恢复功能。",
+    "openFailed": "无法打开Spark：{{error}}",
+    "permissionTitle": "需要 Flint 授权",
+    "allowOnce": "仅允许一次",
+    "reject": "拒绝",
+    "transferFailed": "目标未能打开，原视图仍然保留。准备好后可以重试。"
+  },
+  "title": "Spark",
+  "subtitle": "打开并管理此设备上安装的所有Spark",
+  "searchPlaceholder": "搜索Spark...",
+  "importFromFolder": "从文件夹导入",
+  "importAction": "导入Spark",
+  "importMenuLabel": "选择导入方式",
+  "creationMode": {
+    "action": "使用创造模式创建",
+    "started": "创造模式已就绪，可以描述你想创建的Spark。",
+    "startFailed": "无法启动创造模式。",
+    "noWorkspace": "请先打开一个本地工作区再启动创造模式。",
+    "remoteUnsupported": "Spark创建仅支持本地环境，远程工作区暂不可用。"
+  },
+  "running": "已启动",
+  "allApps": "全部Spark",
+  "noRunningApps": "暂无运行中的Spark",
+  "stopFailed": "无法停止“{{name}}”，其后台进程可能仍在运行：{{error}}",
+  "all": "全部",
+  "count": "{{count}} 个",
+  "empty": {
+    "generate": "边聊边生成，马上可用。和 AI 对话生成第一个Spark吧。",
+    "noMatch": "没有匹配的Spark。"
+  },
+  "selectFolderTitle": "选择Spark目录（需包含 meta.json 与 source/）",
+  "card": {
+    "start": "启动",
+    "stop": "停止",
+    "delete": "删除"
+  },
+  "bundleImport": {
+    "menuLabel": "导入 .spark 应用包",
+    "selectTitle": "选择 .spark 应用包",
+    "fileFilter": "Spark应用包",
+    "title": "导入 .spark 应用包",
+    "body": "应用包已在导入前完成检查。请核对应用身份及其申请的全部权限。导入后的代码将以你在此确认的权限运行。",
+    "name": "应用",
+    "id": "ID",
+    "version": "版本",
+    "size": "大小",
+    "fileSummary": "{{files}} 个文件 · {{size}}",
+    "digest": "SHA-256",
+    "permissions": "申请的权限",
+    "noPermissions": "此应用包未申请权限。",
+    "warnings": "警告",
+    "cancel": "取消",
+    "confirm": "导入并授予权限",
+    "importing": "正在导入…",
+    "imported": "已导入“{{name}}”：{{path}}",
+    "inspectFailed": "无法检查应用包：{{error}}",
+    "importFailed": "导入失败：{{error}}"
+  },
+  "runtime": {
+    "title": "版本快照",
+    "description": "保存当前源码快照、回滚到较早版本，或将此Spark导出为 .spark 应用包。",
+    "loading": "正在加载快照…",
+    "empty": "还没有快照。修改此Spark前建议先保存一个快照。",
+    "capture": "保存快照",
+    "captureSucceeded": "已保存快照 v{{revision}}。",
+    "captureFailed": "保存快照失败：{{error}}",
+    "export": "导出 .spark",
+    "exportTitle": "导出Spark应用包",
+    "bundleFilter": "Spark应用包",
+    "exportSucceeded": "已将 {{count}} 个文件导出到 {{path}}",
+    "exportWarnings": "导出完成，但有 {{count}} 条警告。",
+    "exportFailed": "导出应用包失败：{{error}}",
+    "rollback": "回滚",
+    "rollbackTitle": "回滚此Spark？",
+    "rollbackMessage": "恢复到快照 v{{revision}}？恢复前会先为当前源码保存安全快照。",
+    "rollbackConfirm": "回滚",
+    "rollbackCancel": "取消",
+    "rollbackSucceeded": "已回滚到 v{{revision}}：恢复 {{restored}} 个文件，移除 {{removed}} 个文件。",
+    "rollbackFailed": "回滚失败：{{error}}",
+    "revision": "快照 v{{revision}}",
+    "snapshotMeta": "{{files}} 个文件 · {{size}}",
+    "loadFailed": "无法加载快照：{{error}}"
+  },
+  "detail": {
+    "back": "返回Spark",
+    "navigation": "Spark导航",
+    "preview": "应用预览",
+    "information": "信息",
+    "versionLabel": "版本",
+    "sourceLabel": "来源",
+    "statusLabel": "状态",
+    "authorLabel": "作者",
+    "categoryLabel": "分类",
+    "management": "应用管理",
+    "source": {
+      "builtin": "内置应用",
+      "installed": "已安装应用"
+    },
+    "highlights": "功能亮点",
+    "activity": {
+      "running": "应用正在运行"
+    },
+    "status": {
+      "installed": "应用已安装，打开即可使用",
+      "running": "应用正在运行，可直接返回继续使用",
+      "customizing": "正在定制；当前版本仍可正常使用"
+    },
+    "capabilities": {
+      "ai": {
+        "title": "AI 协作",
+        "description": "可按需调用 AI 或智能体完成任务"
+      },
+      "workspace": {
+        "title": "工作区协同",
+        "description": "可在授权范围内读取或修改工作区"
+      },
+      "export": {
+        "title": "文稿渲染",
+        "description": "支持由桌面端渲染演示内容"
+      },
+      "shell": {
+        "title": "命令能力",
+        "description": "可运行已授权命令：{{commands}}"
+      },
+      "network": {
+        "title": "受控联网",
+        "description": "可访问 {{count}} 个已授权域名"
+      },
+      "worker": {
+        "title": "后台任务",
+        "description": "可运行应用自己的后台逻辑"
+      },
+      "storage": {
+        "title": "本地保存",
+        "description": "数据保存在应用专属空间"
+      },
+      "desktop": {
+        "title": "桌面协作",
+        "description": "可使用 {{count}} 项已授权桌面能力"
+      },
+      "surface": {
+        "title": "专属界面",
+        "description": "在独立界面中完成这项工作"
+      },
+      "controlled": {
+        "title": "权限受控",
+        "description": "仅使用清单中声明的宿主能力"
+      },
+      "instant": {
+        "title": "打开即用",
+        "description": "无需额外配置即可启动"
+      }
+    },
+    "start": "启动",
+    "stop": "停止",
+    "uninstall": "卸载",
+    "delete": "删除",
+    "open": "打开"
+  },
+  "confirmDelete": {
+    "title": "删除 \"{{name}}\"？",
+    "message": "此操作不可撤销，应用及其所有数据将被永久删除。",
+    "confirm": "删除",
+    "cancel": "取消"
+  },
+  "scene": {
+    "conversation": "对话",
+    "loading": "加载中…",
+    "loadFailed": "加载失败：{{error}}",
+    "retry": "重试",
+    "reload": "重新加载"
+  },
+  "library": {
+    "catalog": "应用目录",
+    "createShort": "新建 Spark",
+    "customizing": "定制中",
+    "deleteFailed": "删除Spark失败：{{error}}",
+    "empty": "暂时没有可用的Spark",
+    "importFailed": "导入失败：{{error}}",
+    "importShort": "导入",
+    "moreApps": "更多 Spark",
+    "pinnedHint": "一键启动，固定在工作台最上方",
+    "remoteUnsupported": "此应用需要本地工作区。",
+    "runningCount": "{{count}} 个运行中",
+    "showcaseAlt": "{{name}} 展示图",
+    "switchToApp": "切换",
+    "viewDetails": "查看“{{name}}”详情"
+  },
+  "categories": {
+    "all": "全部",
+    "developer": "开发工具",
+    "productivity": "效率",
+    "data": "数据",
+    "creative": "创作",
+    "education": "教育",
+    "utilities": "实用工具",
+    "entertainment": "娱乐",
+    "other": "其他"
+  },
+  "customize": {
+    "trigger": "定制Spark",
+    "title": "定制Spark",
+    "close": "关闭定制",
+    "riskTitle": "变更会先预览，确认后才替换Spark",
+    "riskBody": "点击应用前，当前Spark不会变化。替换前会保存当前版本；新增权限需要单独确认。",
+    "requestLabel": "想修改什么？",
+    "requestPlaceholder": "例如：把界面颜色调浅一点，或优化操作反馈和布局细节",
+    "start": "开始修改",
+    "retryEditor": "重新发送",
+    "refreshPreview": "刷新预览",
+    "openPreview": "打开预览",
+    "hidePreview": "关闭预览",
+    "previewTitle": "预览",
+    "previewHint": "编辑完成后刷新查看",
+    "editorOpened": "Spark编辑会话正在此处运行",
+    "sessionName": "定制Spark：{{name}}",
+    "workspaceRequired": "需要先打开一个工作区，才能启动Spark编辑会话。",
+    "builtinUpdateTitle": "检测到内置版本 v{{version}} 可更新",
+    "builtinUpdateBody": "这个Spark已有本地修改。更新到内置版本可能覆盖这些修改，建议在明确确认前继续保留本地版本。",
+    "dismissBuiltinUpdate": "不再提醒此版本",
+    "launchFailed": "预览副本已准备好，但编辑会话启动失败：{{error}}",
+    "refreshFailed": "预览刷新失败：{{error}}",
+    "dismissBuiltinUpdateFailed": "忽略此更新失败：{{error}}",
+    "permissionCheckFailed": "权限检查失败：{{error}}",
+    "applyFailed": "应用变更失败：{{error}}",
+    "discardFailed": "取消变更失败：{{error}}",
+    "discard": "取消变更",
+    "apply": "应用变更",
+    "applying": "正在应用变更...",
+    "applySaved": "已应用。旧版本已保存，可通过Spark版本回滚。",
+    "permissionDialog": {
+      "title": "新权限需要确认",
+      "body": "这次变更新增或扩大了权限。应用到当前Spark前，请先确认这些变更。",
+      "added": "新增",
+      "expanded": "扩大",
+      "removed": "移除",
+      "cancel": "返回预览",
+      "confirm": "应用并授予权限"
+    },
+    "chatLoading": "正在打开编辑会话..."
+  }
+}

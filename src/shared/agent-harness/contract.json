@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "harnesses": [
+    { "id": "Standard", "legacyIds": ["standard", "balanced", "agentic", "Agentic", "Minimal", "minimal", "Ultimate", "ultimate", "Ultra", "ultra", "Creative", "creative", "Claw", "claw", "Cowork", "cowork", "ComputerUse", "computeruse"], "legacyConfigIds": ["coding_shared"], "legacyWireId": "agentic" }
+  ]
+}

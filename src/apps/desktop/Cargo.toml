@@ -1,0 +1,218 @@
+[package]
+name = "openbitfun-desktop"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "OpenBitFun Desktop Application (Tauri)"
+
+[lib]
+name = "openbitfun_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "openbitfun-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { workspace = true }
+serde_json = { workspace = true }
+
+[dependencies]
+openbitfun-computer-use = { path = "../../crates/services/computer-use" }
+openbitfun-miniapp-ipc = { path = "../../crates/adapters/miniapp-ipc" }
+openbitfun-services-core = { path = "../../crates/services/services-core", features = ["local-storage", "installed-apps", "character-packs"] }
+# Internal crates
+# Explicit desktop capability list instead of the `product-full` umbrella so
+# individual subsystems can be pruned cleanly without dragging unused crates.
+openbitfun-core = { path = "../../crates/assembly/core", features = [
+    "agent-runtime",
+    "decision-model-credentials",
+    "product-search",
+    "document-read",
+    "diagnostics",
+    "diff",
+    "subscription-auth",
+    "i18n-runtime",
+    "model-catalog",
+    "mcp-runtime",
+    "remote-connect",
+    "workspace-search",
+    "browser-control",
+    "web-tools",
+    "deep-research",
+    "scheduled-jobs",
+    "tools-basic",
+    "tools-git",
+    "tools-mcp",
+    "tools-browser-web",
+    "tools-computer-use",
+    "tools-image-analysis",
+    "tools-image-generation",
+    "tools-office-documents",
+    "tools-miniapp",
+    "tools-creation",
+    "tools-agent-control",
+    "function-agents",
+    "external-sources",
+    "plugin-runtime",
+    "file-watch",
+    "workspace-watch",
+    "workspace-icons",
+    "ssh-remote",
+    "dispatch-store",
+    "ptc-runtime",
+    "filesystem",
+    "git",
+    "local-storage",
+    "process-runtime",
+    "remote-workspace",
+    "review-platform",
+    "terminal",
+    "workspace-runtime",
+    "product-capabilities",
+    "runtime-services",
+    "tool-packs",
+    "flint-memory2",
+    "flint-channel-sync",
+    "flint-checkpoint",
+    "flint-spark-runtime",
+] }
+openbitfun-relay-service = { path = "../../crates/services/relay-service", optional = true }
+openbitfun-agent-runtime = { path = "../../crates/execution/agent-runtime", features = ["agent-runtime"] }
+openbitfun-runtime-ports = { path = "../../crates/contracts/runtime-ports", features = ["agent-api", "permission", "workspace-ports"] }
+openbitfun-product-domains = { path = "../../crates/contracts/product-domains" }
+openbitfun-services-integrations = { path = "../../crates/services/services-integrations", features = ["skillhub", "remote-ssh-concrete"] }
+openbitfun-core-types = { path = "../../crates/contracts/core-types" }
+openbitfun-agent-tools = { path = "../../crates/execution/tool-contracts", features = ["element-token", "computer-use-contract"] }
+openbitfun-transport = { path = "../../crates/adapters/transport", features = ["tauri-adapter"] }
+openbitfun-events = { path = "../../crates/contracts/events" }
+openbitfun-webdriver = { path = "../../crates/adapters/webdriver" }
+openbitfun-acp = { path = "../../crates/interfaces/acp", default-features = false, features = ["client"] }
+
+# Tauri
+tauri = { workspace = true, features = ["unstable", "macos-private-api", "tray-icon"] }
+tauri-plugin-opener = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+tauri-plugin-fs = { workspace = true }
+tauri-plugin-log = { workspace = true }
+tauri-plugin-autostart = { workspace = true }
+tauri-plugin-notification = { workspace = true }
+tauri-plugin-single-instance = { workspace = true }
+tauri-plugin-clipboard-manager = { workspace = true }
+keepawake = { workspace = true }
+# Keep Tauri's transitive time resolution on the known-good release.
+time = { workspace = true }
+brotli-decompressor = { workspace = true }
+alloc-no-stdlib = { workspace = true }
+alloc-stdlib = { workspace = true }
+
+# Inherited from workspace
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+dunce = { workspace = true }
+base64 = { workspace = true }
+log = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+regex = { workspace = true }
+dirs = { workspace = true }
+dark-light = { workspace = true }
+similar = { workspace = true }
+ignore = { workspace = true }
+mime_guess = { workspace = true }
+urlencoding = { workspace = true }
+reqwest = { workspace = true, features = ["http2", "json", "query", "rustls-no-provider", "stream"] }
+zip = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+bzip2 = { workspace = true }
+xz2 = { workspace = true }
+zstd = { workspace = true }
+thiserror = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+tower-http = { workspace = true, features = ["fs"], optional = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+# Controller-local drag thumbnails decode these formats; other files use UI icons.
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+resvg = { workspace = true }
+tempfile = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Observe the native navigation delegate retained by the existing Tauri runtime.
+wry = { workspace = true }
+bitflags = { workspace = true }
+core-foundation = { workspace = true }
+core-graphics = { workspace = true }
+dispatch = { workspace = true }
+libc = { workspace = true }
+objc2 = { workspace = true, features = ["exception"] }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2"] }
+objc2-app-kit = { workspace = true, features = ["std", "libc", "objc2-core-foundation", "NSAnimationContext", "NSBezierPath", "NSColor", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSWorkspace", "NSRunningApplication"] }
+
+[target.'cfg(windows)'.dependencies]
+notify-rust = { workspace = true }
+win32job = { workspace = true }
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = { workspace = true }
+windows-version = { workspace = true }
+webview2-com = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Real Shell IDataObject fixtures for native drag-image lifecycle regressions.
+windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }
+
+[features]
+default = []
+# Optional embedded LAN relay server (disabled by default in Flint desktop builds
+# to avoid compiling openbitfun-relay-service, sqlx/sqlite, and argon2).
+embedded-relay = ["dep:openbitfun-relay-service", "dep:tower-http"]
+# Optional extra third-party CLI/IDE adapters and OpenCode plugin host (disabled by
+# default in Flint desktop builds; only Claude Code, Codex, Antigravity, and OMP
+# are compiled by default).
+external-sources-extra-adapters = ["openbitfun-core/external-sources-extra-adapters"]
+opencode-plugin-host = ["openbitfun-core/opencode-plugin-host"]
+# Enable webview devtools and element inspector for development builds.
+# Only active in debug builds or when explicitly requested via --features devtools.
+# Never enabled in release profile intended for end users.
+devtools = ["openbitfun-computer-use/test-support", "tauri/devtools", "openbitfun-webdriver/embedded"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Keep Linux desktop packages independent of the build distribution's bzip2 SONAME.
+bzip2 = { workspace = true, features = ["static"] }
+libc = { workspace = true }
+gtk = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "computer_use_native_roundtrip"
+path = "tests/computer_use_native_roundtrip.rs"
+harness = false
+required-features = ["devtools"]

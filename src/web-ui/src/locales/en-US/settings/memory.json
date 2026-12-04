@@ -1,0 +1,274 @@
+{
+  "title": "Memory",
+  "subtitle": "Control how agents create and use memories from sessions",
+  "sections": {
+    "basic": {
+      "title": "Memory",
+      "description": "Turning memory off keeps existing data; use Memory actions to clear it separately"
+    },
+    "models": {
+      "title": "Memory models",
+      "description": "Unless set separately, extraction uses the primary model and consolidation uses the extraction model"
+    },
+    "advanced": {
+      "title": "Memory processing",
+      "description": "Limit which sessions are processed and how much memory work runs; defaults usually suffice"
+    },
+    "extraction": {
+      "title": "Extraction",
+      "description": "Control which completed sessions are eligible for memory extraction."
+    },
+    "consolidation": {
+      "title": "Consolidation",
+      "description": "Control how extracted results are prepared before becoming long-term memory."
+    },
+    "embedding": {
+      "title": "Semantic recall (optional cloud)",
+      "description": "Uses offline FTS5 full-text search by default; enable to enhance recall with on-demand cloud embeddings and lossless offline fallback"
+    },
+    "workbench": {
+      "title": "Memory workbench",
+      "description": "Browse, search, edit, and roll back long-term memories"
+    }
+  },
+  "embedding": {
+    "toggleLabel": "Cloud semantic recall",
+    "toggleHint": "Uses offline FTS5 full-text search by default; enable to enhance recall with on-demand cloud embeddings and lossless offline fallback",
+    "unavailable": "Waiting for the M12 backend",
+    "saved": "Cloud embedding settings saved and active.",
+    "savedOff": "Cloud embeddings are off; recall falls back to local FTS5 without loss.",
+    "status": {
+      "loading": "Loading settings…"
+    },
+    "errors": {
+      "loadFailed": "Could not load cloud embedding settings: {{error}}",
+      "unavailable": "The M12 backend does not expose cloud embedding commands yet.",
+      "saveFailed": "Could not save: {{error}}"
+    },
+    "actions": {
+      "retry": "Retry",
+      "save": "Save settings",
+      "saveAndEnable": "Save and enable",
+      "test": "Test connection"
+    },
+    "fields": {
+      "endpoint": {
+        "label": "Endpoint URL",
+        "hint": "An OpenAI-compatible embeddings endpoint, such as https://api.openai.com/v1/embeddings"
+      },
+      "apiKey": {
+        "label": "API key",
+        "hint": "Stored only in the local keychain, never in logs or memory files",
+        "show": "Show key",
+        "hide": "Hide key",
+        "stored": "Saved key",
+        "placeholder": "Enter the cloud embedding key"
+      },
+      "model": {
+        "label": "Model ID",
+        "hint": "For example text-embedding-3-small; the dimension is recorded in index metadata"
+      }
+    },
+    "test": {
+      "success": "Connected · {{latency}} ms · {{model}}",
+      "failed": "Test failed: {{error}}",
+      "timeout": "No response within {{seconds}} s; fell back to FTS5 without loss",
+      "rejected": "The service rejected the test request"
+    },
+    "notes": {
+      "offline": "Off is fully offline: Rust + SQLite FTS5 (BM25), with no cost and no network requests.",
+      "incremental": "When enabled, SHA-256 chunk hashes make embedding incremental: only new or edited rows call the API.",
+      "fusion": "Semantic and FTS5 results are fused with reciprocal rank fusion (RRF) and deduplicated with MMR.",
+      "fallback": "Turning it off, going offline, or an API failure falls back to FTS5 without losing memory data."
+    }
+  },
+  "workbench": {
+    "title": "Flint memory",
+    "description": "Markdown is the single source of truth; SQLite is a derived index that can be rebuilt at any time.",
+    "silentBadge": "Silent hot writes",
+    "silentNote": "Hot memory writes never interrupt the conversation with bubbles. Every entry stays visible, editable, and reversible here.",
+    "refresh": "Refresh",
+    "add": "Add",
+    "consolidate": {
+      "label": "Consolidate",
+      "changed": "Memories consolidated.",
+      "unchanged": "No memories needed consolidation."
+    },
+    "search": { "keyword": "Keyword", "semantic": "Semantic", "hybrid": "Hybrid" },
+    "scopeLabel": "Memory scope",
+    "resultCount": "{{count}} memories",
+    "loading": "Loading memories…",
+    "empty": "No memories match the current filters.",
+    "listLabel": "Memory entries",
+    "retry": "Retry",
+    "unavailable": "The memory workbench backend is not connected yet. The UI is ready and loads automatically once it is.",
+    "errors": {
+      "loadFailed": "Could not load memories: {{error}}",
+      "unavailable": "The M12 backend does not expose this memory action yet.",
+      "actionFailed": "Action failed: {{error}}"
+    },
+    "scopes": {
+      "global": {
+        "label": "Global",
+        "path": "~/.flint/memory/ (L0)",
+        "description": "Language, taste, and coding preferences plus machine-level rules"
+      },
+      "project": {
+        "label": "Project",
+        "path": "Project memory (L1)",
+        "description": "Repository conventions and debugging scars; AGENTS.md compatible in both directions, with private memories kept out of team Git"
+      },
+      "assistant": {
+        "label": "Assistant only",
+        "path": "Assistant folder (L2)",
+        "description": "The primary assistant's persona and collaboration habits, isolated with its assistant folder"
+      }
+    },
+    "filters": {
+      "searchPlaceholder": "Search titles, text, or tags",
+      "clearSearch": "Clear search",
+      "all": "All",
+      "durabilityLabel": "Filter by durability",
+      "includeSuperseded": "Superseded"
+    },
+    "durability": {
+      "evergreen": "Evergreen",
+      "episodic": "Log"
+    },
+    "status": {
+      "pinned": "Pinned",
+      "superseded": "Superseded by {{id}}"
+    },
+    "actions": {
+      "save": "Save",
+      "cancel": "Cancel",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "markEvergreen": "Promote to evergreen",
+      "markEpisodic": "Mark as episodic",
+      "forget": "Forget",
+      "title": "Memory title",
+      "text": "Memory text"
+    },
+    "diff": {
+      "title": "Latest consolidation diff and rollback",
+      "empty": "No background consolidation has run yet.",
+      "unavailable": "Per-file diffs appear once the M12 backend is connected.",
+      "loading": "Loading consolidation diff…",
+      "commit": "Consolidation {{id}}",
+      "files": "{{count}} files",
+      "rollback": "Roll back before this consolidation",
+      "rolledBack": "Rolled back {{count}} files.",
+      "status": {
+        "added": "Added",
+        "modified": "Modified",
+        "removed": "Removed"
+      }
+    }
+  },
+  "fields": {
+    "memoryEnabled": {
+      "label": "Memory",
+      "description": "Generate memories from completed sessions for use in later sessions"
+    },
+    "memoryActions": {
+      "label": "Memory actions",
+      "description": "Manage memory on the current execution host; clearing it permanently deletes memory data"
+    },
+    "generateMemories": {
+      "label": "Generate memories automatically",
+      "description": "Extract and consolidate reusable memory from completed local sessions in the background."
+    },
+    "useMemories": {
+      "label": "Use memories in sessions",
+      "description": "New sessions can read the consolidated memory summary as context."
+    },
+    "generateForBtwSessions": {
+      "label": "Generate memories from BTW sessions",
+      "description": "Include side conversations (BTW) when generating memories"
+    },
+    "externalContextPolicy": {
+      "label": "External context handling",
+      "description": "Choose how memory extraction handles external tool results, such as web searches and web pages"
+    },
+    "minRolloutIdleHours": {
+      "label": "Minimum idle time",
+      "description": "How long a completed session must sit idle before extraction."
+    },
+    "maxRolloutAgeDays": {
+      "label": "Session lookback days",
+      "description": "Only extract from sessions within this many days; cannot exceed candidate retention"
+    },
+    "maxRolloutsPerStartup": {
+      "label": "Extraction limit per run",
+      "description": "Maximum sessions extracted in each memory run"
+    },
+    "maxRolloutsScanLimit": {
+      "label": "Scan limit per run",
+      "description": "Maximum completed sessions checked when looking for candidates"
+    },
+    "phase1MaxConcurrency": {
+      "label": "Extraction concurrency",
+      "description": "Maximum sessions undergoing memory extraction at the same time"
+    },
+    "extractModel": {
+      "label": "Extraction model",
+      "description": "Model used to distill candidate memories from session transcripts."
+    },
+    "maxRawMemories": {
+      "label": "Consolidation candidate limit",
+      "description": "Maximum extracted results combined in each long-term memory consolidation"
+    },
+    "maxUnusedDays": {
+      "label": "Candidate retention",
+      "description": "Unused extracted results expire from consolidation after this many days; cannot be shorter than session lookback"
+    },
+    "consolidationModel": {
+      "label": "Consolidation model",
+      "description": "Model used to merge candidates and update long-term memory files."
+    }
+  },
+  "models": {
+    "primary": "Primary model",
+    "fast": "Fast model",
+    "followPrimary": "Follow primary model",
+    "followExtraction": "Follow extraction model",
+    "unavailable": "{{id}} (disabled or missing)"
+  },
+  "externalContextPolicy": {
+    "clearToolResults": "Clear external tool results",
+    "allow": "Allow external tool results",
+    "skipSession": "Skip the session"
+  },
+  "actions": {
+    "manage": "Manage",
+    "expandAdvanced": "Expand advanced settings",
+    "collapseAdvanced": "Collapse advanced settings",
+    "resetSettings": "Reset Memory Settings",
+    "resetSettingsConfirmTitle": "Reset memory settings?",
+    "resetSettingsConfirm": "This restores the memory switches, models, and advanced parameters on the current execution host to their defaults. Existing memory data is not deleted.",
+    "resetSettingsConfirmAction": "Restore defaults",
+    "openDirectory": "Open Memory Folder",
+    "resetMemory": "Permanently clear memory",
+    "resetMemoryConfirm": "This permanently deletes all memory data and memory workspace files on the current execution host. This cannot be undone.",
+    "resetMemoryConfirmAction": "Permanently clear"
+  },
+  "units": {
+    "hours": "h",
+    "days": "d"
+  },
+  "messages": {
+    "loading": "Loading memory settings…",
+    "loadFailed": "Failed to load memory settings",
+    "loadFailedLocked": "Memory settings could not be read. This page is locked to avoid overwriting the configuration on the current execution host.",
+    "retry": "Reload",
+    "saved": "Memory settings saved",
+    "saveFailed": "Failed to save memory settings",
+    "rolloutAgeExceedsRetention": "Session lookback cannot exceed candidate retention",
+    "settingsReset": "Memory settings reset",
+    "settingsResetFailed": "Failed to reset memory settings",
+    "openDirectoryFailed": "Failed to open memory folder",
+    "memoryReset": "Memory permanently cleared",
+    "memoryResetFailed": "Failed to permanently clear memory"
+  }
+}

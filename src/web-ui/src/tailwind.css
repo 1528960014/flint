@@ -1,0 +1,27 @@
+@layer openbitfun.tokens.system, openbitfun.tokens.theme, openbitfun.reset, openbitfun.base, openbitfun.components, openbitfun.overrides, utilities;
+@import "tailwindcss/theme.css" layer(openbitfun.tokens.system);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./";
+
+/* No Preflight: the design system owns the application's reset. */
+@theme inline {
+  --color-*: initial;
+  --color-canvas: var(--openbitfun-color-surface-canvas);
+  --color-sidebar: var(--openbitfun-color-surface-chrome);
+  --color-surface: var(--openbitfun-color-surface-panel);
+  --color-elevated: var(--openbitfun-color-surface-raised);
+  --color-fg: var(--openbitfun-color-content-primary);
+  --color-muted: var(--openbitfun-color-content-muted);
+  --color-subtle: var(--openbitfun-color-border-subtle);
+  --color-strong: var(--openbitfun-color-border-strong);
+  --color-accent: var(--openbitfun-color-accent-default);
+  --color-accent-hover: var(--openbitfun-color-accent-hover);
+  --color-on-accent: var(--openbitfun-color-action-primary-content);
+  --color-selection: var(--openbitfun-color-selection-surface);
+  --color-success: var(--openbitfun-color-status-success-content);
+  --color-warning: var(--openbitfun-color-status-warning-content);
+  --color-danger: var(--openbitfun-color-status-danger-content);
+  --color-info: var(--openbitfun-color-status-info-content);
+  --font-sans: var(--openbitfun-type-body-md-font-family);
+  --font-mono: var(--openbitfun-type-code-md-font-family);
+}

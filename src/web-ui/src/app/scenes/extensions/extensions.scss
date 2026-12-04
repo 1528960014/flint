@@ -1,0 +1,453 @@
+/**
+ * Extensions / Module Registry & Declarative Plugin Panels.
+ *
+ * Crafted as native macOS System Settings-style grouped inset rows paired with
+ * an elevated declarative inspector panel. All colors and typography flow
+ * through canonical --openbitfun-* and --flint-* tokens.
+ */
+
+.flint-extensions {
+  overflow: auto;
+  container-type: inline-size;
+  color: var(--openbitfun-color-content-primary);
+  background: var(--openbitfun-color-surface-scene);
+
+  &__body {
+    display: grid;
+    gap: var(--openbitfun-space-5);
+    max-inline-size: 70rem;
+    margin-inline: auto;
+    padding: clamp(1.25rem, 4cqi, 2.5rem);
+  }
+
+  h1, h2, h3, p, ul {
+    margin: 0;
+  }
+
+  h1 {
+    font-family: var(--openbitfun-type-heading-compact-page-font-family);
+    font-size: var(--openbitfun-type-heading-compact-page-font-size);
+    font-weight: var(--openbitfun-type-heading-compact-page-font-weight);
+    line-height: var(--openbitfun-type-heading-compact-page-line-height);
+    letter-spacing: var(--openbitfun-type-heading-compact-page-letter-spacing);
+  }
+
+  h2, h3 {
+    font-family: var(--openbitfun-type-heading-card-font-family);
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-heading-card-line-height);
+  }
+
+  p, &__module-label > span {
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__intro, &__catalog, &__preview, &__storage {
+    display: grid;
+    align-content: start;
+    gap: var(--openbitfun-space-3);
+  }
+
+  &__intro {
+    gap: var(--openbitfun-space-2);
+    padding-block-end: var(--openbitfun-space-3);
+    border-block-end: 1px solid var(--flint-hairline);
+  }
+
+  &__skins {
+    display: grid;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__skins-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-3);
+    flex-wrap: wrap;
+
+    > span {
+      color: var(--openbitfun-color-content-muted);
+      font-size: var(--openbitfun-type-body-sm-font-size);
+    }
+  }
+
+  &__skin-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__skin-card {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    padding: 10px 12px;
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-panel);
+    color: var(--openbitfun-color-content-primary);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      border-color: var(--flint-hairline-elevated);
+    }
+
+    &.is-selected {
+      border-color: var(--openbitfun-color-accent-default);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 8%, var(--openbitfun-color-surface-panel));
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--openbitfun-color-focus-ring);
+      outline-offset: 1px;
+    }
+  }
+
+  &__skin-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--openbitfun-radius-sm);
+    border: 1px solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
+    color: var(--openbitfun-color-content-secondary);
+    flex-shrink: 0;
+  }
+
+  &__skin-meta {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    flex: 1 1 auto;
+
+    > strong {
+      font-size: var(--openbitfun-type-label-md-font-size);
+      font-weight: var(--openbitfun-type-label-selected-font-weight);
+      line-height: var(--openbitfun-type-label-md-line-height);
+    }
+
+    > small {
+      color: var(--openbitfun-color-content-muted);
+      font-size: var(--openbitfun-type-meta-font-size);
+      line-height: var(--openbitfun-type-meta-line-height);
+    }
+  }
+
+  &__skin-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--openbitfun-color-accent-default);
+    flex-shrink: 0;
+  }
+
+  &__eyebrow {
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-meta-font-family);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    letter-spacing: var(--openbitfun-type-modifier-tracking-wider-letter-spacing);
+    text-transform: uppercase;
+  }
+
+  &__grid {
+    display: grid;
+    gap: var(--openbitfun-space-5);
+    align-items: start;
+  }
+
+  /* Conductor crisp flat 1px inset list */
+  &__catalog > ul {
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-panel);
+    box-shadow: none;
+    overflow: hidden;
+  }
+
+  &__catalog > ul > li {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    padding: 10px 14px;
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:not(:last-child)::after {
+      content: '';
+      position: absolute;
+      inset-inline: var(--openbitfun-space-4);
+      inset-block-end: 0;
+      height: 1px;
+      background: var(--flint-hairline);
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:has([aria-pressed='true']) {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 8%, var(--openbitfun-color-surface-panel));
+      box-shadow: inset 2.5px 0 0 var(--openbitfun-color-accent-default);
+    }
+
+    > [data-openbitfun-component='icon'] {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      inline-size: 30px;
+      block-size: 30px;
+      border-radius: var(--openbitfun-radius-base);
+      border: 1px solid var(--flint-hairline);
+      background: var(--openbitfun-color-surface-raised);
+      box-shadow: var(--flint-specular-subtle);
+      color: var(--openbitfun-color-content-secondary);
+    }
+
+    &:has([aria-pressed='true']) > [data-openbitfun-component='icon'] {
+      color: var(--openbitfun-color-accent-default);
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, var(--flint-hairline));
+    }
+  }
+
+  &__module-label {
+    display: grid;
+    justify-items: start;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  &__module-label > button {
+    max-inline-size: 100%;
+    padding-inline: var(--openbitfun-space-1);
+    margin-inline-start: calc(-1 * var(--openbitfun-space-1));
+  }
+
+  &__module-label > span {
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+  }
+
+  &__preview {
+    min-inline-size: 0;
+    padding: var(--openbitfun-space-4);
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-panel);
+    box-shadow: none;
+  }
+
+  &__preview-bar, &__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__preview-bar {
+    justify-content: space-between;
+    padding-block-end: var(--openbitfun-space-3);
+    border-block-end: 1px solid var(--flint-hairline);
+  }
+
+  &__storage {
+    padding-block-start: var(--openbitfun-space-4);
+    border-block-start: 1px solid var(--flint-hairline);
+  }
+
+  &__import {
+    margin-block-start: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-lg);
+    background: var(--openbitfun-color-surface-panel);
+    box-shadow: var(--flint-shadow-card);
+  }
+
+  &__import summary {
+    cursor: pointer;
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__import form, &__confirm {
+    display: grid;
+    justify-items: start;
+    gap: var(--openbitfun-space-2);
+    margin-block-start: var(--openbitfun-space-3);
+  }
+
+  &__import textarea {
+    inline-size: 100%;
+  }
+
+  & &__error {
+    color: var(--openbitfun-color-status-danger-content);
+  }
+}
+
+@container (min-width: 47rem) {
+  .flint-extensions__grid {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+}
+
+.flint-plugin-host {
+  display: grid;
+  gap: var(--openbitfun-space-3);
+  min-inline-size: 0;
+}
+
+.flint-panel, .flint-panel__blocks {
+  display: grid;
+  justify-items: start;
+  gap: var(--openbitfun-space-3);
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.flint-panel > header {
+  display: grid;
+  gap: var(--openbitfun-space-1);
+}
+
+.flint-panel :where(h2, p, dl, dd, ul, pre) {
+  margin-block: 0;
+}
+
+.flint-panel :where(h2, p, li, dt, dd, th, td) {
+  overflow-wrap: anywhere;
+}
+
+.flint-panel__badge {
+  inline-size: fit-content;
+  padding: 2px var(--openbitfun-space-2);
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-specular-subtle);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-weight: var(--openbitfun-type-label-sm-font-weight);
+  line-height: var(--openbitfun-type-meta-line-height);
+
+  &[data-tone='success'] {
+    color: var(--openbitfun-color-status-success-content);
+    background: var(--openbitfun-color-status-success-surface);
+    border-color: var(--openbitfun-color-status-success-border);
+  }
+
+  &[data-tone='warning'] {
+    color: var(--openbitfun-color-status-warning-content);
+    background: var(--openbitfun-color-status-warning-surface);
+    border-color: var(--openbitfun-color-status-warning-border);
+  }
+
+  &[data-tone='danger'] {
+    color: var(--openbitfun-color-status-danger-content);
+    background: var(--openbitfun-color-status-danger-surface);
+    border-color: var(--openbitfun-color-status-danger-border);
+  }
+}
+
+.flint-panel__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--openbitfun-space-2);
+  inline-size: 100%;
+
+  > div {
+    display: grid;
+    gap: 2px;
+    min-inline-size: 7.5rem;
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: 1px solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-specular-subtle);
+  }
+}
+
+.flint-panel__metrics dt {
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-meta-font-size);
+}
+
+.flint-panel__metrics dd {
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-heading-card-font-size);
+  font-weight: var(--openbitfun-type-heading-card-font-weight);
+  font-variant-numeric: tabular-nums;
+}
+
+.flint-panel__field {
+  display: grid;
+  gap: var(--openbitfun-space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.flint-panel__field--toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-base);
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-specular-subtle);
+}
+
+.flint-panel__table {
+  max-inline-size: 100%;
+  inline-size: 100%;
+  overflow: auto;
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-base);
+}
+
+.flint-panel table {
+  border-collapse: collapse;
+}
+
+.flint-panel :where(th, td) {
+  border-block-end: 1px solid var(--flint-hairline);
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  text-align: start;
+}
+
+.flint-panel pre, .flint-extensions__storage pre {
+  max-inline-size: 100%;
+  inline-size: 100%;
+  margin: 0;
+  padding: var(--openbitfun-space-3);
+  border: 1px solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-base);
+  background: var(--openbitfun-color-surface-canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.flint-extensions__storage pre {
+  max-block-size: 16rem;
+  overflow: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-extensions__catalog > ul > li {
+    transition: none;
+  }
+}

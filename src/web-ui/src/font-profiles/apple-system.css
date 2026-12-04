@@ -1,0 +1,17 @@
+@layer openbitfun.tokens.system {
+  [data-openbitfun-design-system-root] {
+    --openbitfun-font-family-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --openbitfun-font-family-control: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --openbitfun-font-family-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, "PingFang SC", "Hiragino Sans GB", monospace;
+  }
+
+  :where([data-openbitfun-design-system-root]):lang(zh-CN) {
+    --openbitfun-font-family-sans: "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+    --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
+  }
+
+  :where([data-openbitfun-design-system-root]):lang(zh-TW) {
+    --openbitfun-font-family-sans: "HarmonyOS Sans TC", "Noto Sans TC", "PingFang TC", system-ui, sans-serif;
+    --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
+  }
+}

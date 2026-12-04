@@ -1,0 +1,70 @@
+.openbitfun-automation-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-3);
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.openbitfun-automation-trigger__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-1);
+  min-width: 0;
+}
+
+.openbitfun-automation-trigger__label {
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: var(--openbitfun-font-weight-medium);
+  line-height: var(--openbitfun-type-label-sm-line-height);
+}
+
+.openbitfun-automation-trigger__hint {
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
+}
+
+.openbitfun-automation-trigger__error {
+  color: var(--openbitfun-color-status-danger-content);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
+}
+
+.openbitfun-automation-trigger__event {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-3);
+  padding: var(--openbitfun-space-3);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-md);
+  background: var(--openbitfun-color-surface-subtle);
+}
+
+.openbitfun-automation-trigger__wake {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--openbitfun-space-2);
+  padding-top: var(--openbitfun-space-2);
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  cursor: pointer;
+}
+
+.openbitfun-automation-trigger__wakeCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  strong {
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  span {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    line-height: var(--openbitfun-type-body-xs-line-height);
+  }
+}

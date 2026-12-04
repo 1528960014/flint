@@ -1,0 +1,128 @@
+/* WorktreeSwitcher — self-contained module styles (BEM, no shared overrides). */
+/* Typography: label-sm role (12px control text); label-xs/meta for badges and helper copy. */
+
+.openbitfun-worktree-switcher {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+
+  &__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 220px;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    line-height: var(--openbitfun-type-label-sm-line-height);
+
+    &:hover,
+    &.is-active {
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+  }
+
+  &__branch {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 160px;
+  }
+
+  &__isolated-badge {
+    flex-shrink: 0;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--openbitfun-color-accent-surface);
+    color: var(--openbitfun-color-content-on-dark);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    line-height: var(--openbitfun-type-label-xs-line-height);
+  }
+
+  &__dirty {
+    margin-left: 6px;
+    color: var(--openbitfun-color-status-warning-emphasis);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+  }
+
+  &__menu {
+    position: fixed;
+    z-index: 1000;
+    min-width: 260px;
+  }
+
+  &__branch-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &__branch-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__dirty-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  &__form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    min-width: 220px;
+  }
+
+  &__form-description {
+    margin: 0;
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--openbitfun-type-meta-font-size);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__form-input {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-primary);
+    font: inherit;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+
+    &:focus {
+      outline: 1px solid var(--openbitfun-color-accent-default);
+      outline-offset: -1px;
+    }
+  }
+
+  &__form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  &__create-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+}

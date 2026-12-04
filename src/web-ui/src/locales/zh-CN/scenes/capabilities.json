@@ -1,0 +1,667 @@
+{
+  "skills": "Skill",
+  "subagents": "智能体",
+  "mcp": "MCP",
+  "refresh": "刷新能力状态",
+  "reconnect": "重连",
+  "mcpWarning": "{{count}} 个 MCP 服务状态异常",
+  "loadFailed": "能力状态加载失败",
+  "toggleFailed": "能力开关更新失败",
+  "mcpReconnectSuccess": "{{name}} 重连成功",
+  "mcpReconnectFailed": "{{name}} 重连失败",
+  "emptySkills": "暂无 Skill，可在设置中添加",
+  "emptySubagents": "暂无智能体",
+  "emptyAgents": "暂无智能体",
+  "emptyMcp": "暂无 MCP 服务",
+  "path": "路径",
+  "toolCount": "工具数",
+  "serverType": "类型",
+  "clickToCopy": "点击复制路径",
+  "pathCopied": "路径已复制",
+  "pathCopyFailed": "复制路径失败",
+  "search": {
+    "categories": {
+      "assistant": "AI 与协作",
+      "workspace": "项目与开发",
+      "automation": "扩展与自动化",
+      "connect": "连接与发布",
+      "application": "应用设置",
+      "data": "数据与诊断"
+    },
+    "kinds": {
+      "feature": "功能",
+      "setting": "$t(shared:features.settings)"
+    },
+    "capabilities": {
+      "feature": {
+        "home-search": {
+          "title": "首页、全局搜索与分栏工作台",
+          "summary": "从首页总览快速进入常用资产与设备，按 ⌘K / Ctrl+K 一键搜索消息、文件、命令与设置，并用双栏工作台或悬浮窗自由组织屏幕空间。",
+          "items": {
+            "home-overview": "在「首页」总览活跃度热力图、已关联设备，并快捷启动智能体、助理、Spark与技能",
+            "global-search": "用全局搜索（⌘K / Ctrl+K 或 Alt+F）跨项目检索消息、文件、功能与设置，或输入 > 运行命令",
+            "split-workbench": "在双栏工作台中并排查看会话与代码/终端，拖拽移动标签页或使用分屏快捷键",
+            "sidebar-pins": "自定义左侧边栏固定入口与顺序，并固定常用的Spark快捷图标",
+            "floating-window": "一键切换到轻量「悬浮窗模式」，在其他应用上方随时发起对话或恢复主窗口"
+          }
+        },
+        "ai-assistant": {
+          "title": "AI 会话与多模式协作",
+          "summary": "围绕项目开展持久对话：按任务挑选「标准 / 极致 / 办公协作 / 深度研究 / 论文写作 / 电脑操作 / 创造」等模式，用 @ 挂载文件与历史会话、用 /goal 持续推进目标，还能直接生成图片与 Office 文档。",
+          "items": {
+            "create-session": "打开会话场景并快速新建一个 AI 会话",
+            "session-lifecycle": "筛选、重命名、复制、从任意轮次分叉（Fork）、归档恢复与导出会话记录",
+            "model-mode-permissions": "按会话自由切换模型、思考强度、内置工作模式、记忆开关与审批模式",
+            "composer-context-slash": "在输入框用 @ 挂载文件、目录、历史会话与技能，并用 / 或 $ 触发斜杠指令",
+            "mcp-mentions": "在对话中通过 @ 选择当前模式可用的 MCP 服务",
+            "selection-annotations-sideask": "划选对话文字添加多条编号「批注」合并提交，或发起不打乱主线的「侧边提问」",
+            "turn-control": "在智能体运行中随时插话引导（Steer）、管理待发送队列、按 Esc 中断或恢复异常轮次",
+            "permission-mailbox": "审阅工具与命令权限请求：支持允许一次、记住项目范围、批量放行或附理由拒绝",
+            "goals": "用 /goal 创建跨轮次持久会话目标，让智能体自主推进直到真正达成",
+            "goal-maintenance": "在会话顶部目标条随时修改目标描述或清除当前目标",
+            "working-plan": "让智能体拆解待办进度、编写 .openbitfun/plans 实施计划，并在关键分岔点向你提问确认",
+            "btw-editor-ai": "用 /btw（或 Ctrl+Alt+B）随手发起临时「侧问」，以及在代码编辑器中使用内联 AI",
+            "creative-frontend-authoring": "切换到「创造（Creative）」模式，安全定制正在运行的 Flint 界面与交互能力",
+            "image-generation": "通过已配置的默认图像模型在对话中直接生成配图与素材",
+            "office-document-generation": "用 GenOfficeFile 免安装 Office 创建并编辑 Word、Excel 与 PowerPoint 文档",
+            "tool-activity": "展开工具胶囊查看调用详情，并查看、输入或终止正在后台运行的命令",
+            "usage": "点击上下文与用量徽章，透视系统提示词、规则、技能、MCP 与对话的 Token 构成及缓存命中率",
+            "context-memory": "用 /compact 压缩长对话、用 /init 生成项目 AGENTS.md 规范、热重载上下文或管理长期记忆",
+            "history-search": "按页回溯超长历史会话，或让智能体跨会话检索过往讨论与决策记录",
+            "agent-session-coordination": "让智能体跨工作区列出、新建会话，或把子任务发给另一个持久会话接力完成",
+            "flint-items": "在 Flint 事项中跟踪工作、查看动态并发送评论或图片",
+            "flint-memory": "在记忆工作台查看并整理持久的项目与代理记忆",
+            "flint-workers": "跟踪后台工作者并查看他们在 Flint 事项中的进度",
+            "session-storage-directory": "从项目或会话右键菜单一键打开本机会话存储目录，方便手动备份或排查"
+          }
+        },
+        "agents": {
+          "title": "智能体管理与并行子智能体",
+          "summary": "查看和定制不同专长的智能体角色，按需裁剪每个角色的工具与 Skills 边界，并让主智能体在复杂任务中自动派生多个子智能体并行调研、编码与审查。",
+          "items": {
+            "browse-agents": "按内置、个人、项目与外部来源分类浏览当前环境可用的全部智能体",
+            "custom-agent-create": "创建自定义主对话智能体，设定专属名称、职责说明与系统提示词",
+            "custom-agent-manage": "查看详情、随时微调提示词、热重载配置或删除不再需要的自定义智能体",
+            "subagent-manage": "创建与维护可被主智能体自动委派的个人级或项目级子智能体",
+            "capability-summary": "悬停或点开智能体卡片，透视它的可用工具清单、Skills 与只读安全限制",
+            "tools-skills": "按智能体精细开关工具组、单个工具与 Skills，并随时一键恢复默认配置",
+            "delegation": "由主智能体自动派生并行子智能体协同调研、编码与审查，并统一汇总结果"
+          }
+        },
+        "personal-assistants": {
+          "title": "个人助理（长期人设与专属空间）",
+          "summary": "拥有独立工作区、长期记忆与鲜明性格的随身 AI 伙伴：不局限于单个代码仓库，可随时陪你梳理日常事务、撰写文档、跟进长期计划并运行专属定时任务。",
+          "items": {
+            "assistant-gallery": "在助理空间一览全部个人助理、查看人设与能力摘要，并一键创建新助理",
+            "assistant-open-close": "把暂时不用的助理从侧边栏收起（完整保留人设与历史），需要时随时重新打开",
+            "primary-delete-reset": "将最常用的伙伴设为「主助理」、删除不再需要的副助理，或一键重置为初始状态",
+            "identity-avatar": "定制助理昵称、角色设定与说话气质，并挑选官方插画头像、Emoji 或自定义字符",
+            "persona-documents": "直接编辑自动保存的 IDENTITY.md、SOUL.md 与 USER.md，用透明 Markdown 掌控人设细节",
+            "assistant-sessions": "从助理主页直接选模型发消息开聊，并集中回顾与该助理的所有历史会话",
+            "assistant-schedules": "为当前个人助理单独创建和管理定时会话与周期性自动任务"
+          }
+        },
+        "projects": {
+          "title": "项目、工作区与项目资源",
+          "summary": "打开本地文件夹或远程环境建立工作区，并在专属「项目资源」页集中管理单项目的默认模型、关联目录、权限规则、定时任务与项目级智能体/技能。",
+          "items": {
+            "open-create": "打开现有项目目录，或通过向导创建本地与远程新项目",
+            "project-defaults-permissions": "在「项目资源」页配置单项目的默认模型与模式，并集中管理项目权限、定时任务、子智能体与技能",
+            "close-switch-reorder": "在多个已打开项目间自由切换、拖拽排序或关闭闲置工作区",
+            "recent-workspaces": "查看最近打开过的项目列表，一键重开或清理失效记录",
+            "workspace-metadata": "添加或移除「关联目录」，维护项目名称描述与工作区人设文件",
+            "workspace-icon": "定制项目专属图标图案、配色或分别上传浅色/深色自定义图片",
+            "file-watch": "自动监听工作区文件变动，并在大型仓库监听中断时一键恢复",
+            "workspace-search": "在本地工作区内按文件名、路径或正文快速检索定位",
+            "remote-open": "直接从新建项目向导接入 SSH、Docker 容器或 WSL 远程工作区",
+            "project-health": "在「项目资源」与状态栏查看 Git 改动路径数、会话数、任务数及配置健康度"
+          }
+        },
+        "files-editor": {
+          "title": "文件、代码编辑与多格式预览",
+          "summary": "在会话旁浏览和编辑项目代码，逐文件或逐轮次审阅智能体改动并随时回滚快照，原生支持 Markdown、LaTeX 编译预览与 PDF 高亮批注审阅。",
+          "items": {
+            "file-tree": "在左侧「工作区资源」浏览目录树，新建、读取、重命名或删除文件与文件夹",
+            "edit-save": "在分栏代码编辑器中编辑与保存文件，未保存关闭时自动弹出保护提醒",
+            "diffs": "按单个文件、单次工具操作、单轮对话或整个会话查看代码 Diff 与增删行数统计",
+            "accept-reject": "按单次操作、单个文件或整个会话一键「接受」或「拒绝」智能体产生的代码改动",
+            "snapshots-rollback": "基于自动变更快照查看文件修改轨迹，随时把会话与代码一起回滚到指定历史轮次",
+            "rich-previews-pdf-latex": "原生编辑与预览 Markdown、实施计划、LaTeX 编译文档，并在 PDF 中添加高亮与批注审阅",
+            "indexed-search": "支持文件名通配与正则全文搜索，流式展示工作区匹配行与上下文",
+            "search-index-management": "启用本地工作区加速搜索索引，实现毫秒级大仓库内容检索",
+            "language-actions": "仅在当前语言提供器实际支持时显示格式化、定义与类型跳转、引用、重命名、快速修复和符号导航",
+            "attachments": "在本地桌面会话中直接粘贴剪贴板截图，或把本机文件与文件夹拖进聊天框",
+            "image-analysis": "让智能体直接查看并深度分析工作区配图、UI 截图、报错图或架构草图",
+            "reveal-in-system": "在 Finder 或系统资源管理器中一键定位当前本机文件或文件夹"
+          }
+        },
+        "terminal": {
+          "title": "内置终端与命令行协作",
+          "summary": "在项目目录内随时开启多实例 Shell：清晰区分「我的终端」与「智能体终端」，支持保存常用启动配置，且关掉普通终端标签页不会误杀正在运行的后台服务。",
+          "items": {
+            "create-terminal": "打开终端视图并在当前工作区一键新建终端会话",
+            "terminal-session-management": "按「我的 / 智能体」分类查看、切换终端，或保存常用的终端启动配置",
+            "shells": "自动检测系统可用 Shell（如 zsh、bash、PowerShell、Git Bash）并按需切换新建终端类型",
+            "working-directory": "在文件树任意子目录右键「在此新建终端」，或让智能体在指定子目录执行命令",
+            "command-control": "由智能体执行构建与测试命令、向交互式进程输入内容，或发送中断与停止信号",
+            "resize": "在底部面板与右侧分栏间流畅拖拽调整终端尺寸，自动适配全屏 TUI 与长行排版",
+            "history-integration": "回溯终端命令历史并识别 Shell Integration 状态",
+            "shutdown": "区分「关标签分离视图」与「彻底停止关闭进程」，安全关停单个或全部终端"
+          }
+        },
+        "cli-tui": {
+          "title": "Flint CLI 与终端交互界面（TUI）",
+          "summary": "在系统终端直接运行 `openbitfun`：既有快捷键顺手的全屏交互式 TUI（含 `!` Shell 模式、图片粘贴与多窗口共享运行时），也支持可写进脚本与 CI 的 `exec`、后台 `daemon` 与远程派发。",
+          "items": {
+            "install-quickstart": "一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态",
+            "interactive-tui": "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器",
+            "shell-and-attachments": "在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径",
+            "headless-exec": "用 `openbitfun exec` 执行非交互式任务，输出纯文本、JSON 或流式 JSONL 并显式控制 `--auto` 审批",
+            "shared-tui": "通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时",
+            "daemon-dispatch-server": "使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务"
+          }
+        },
+        "git": {
+          "title": "Git 版本控制与 Worktree 并行隔离",
+          "summary": "在会话与终端中顺畅完成状态检查、暂存提交、分支管理与 Cherry-pick，并借助 Git Worktree 在同一仓库同时并行推进多个互不干扰的 AI 会话。",
+          "items": {
+            "status-diff": "查看仓库工作树状态、已跟踪改动数与逐文件 Diff 详情",
+            "trust-worktrees": "管理仓库信任授权，以及创建、绑定、提升、重建和清理隔离的 Git Worktree",
+            "stage-reset": "按文件精准暂存（Stage）、取消暂存或安全重置到指定提交",
+            "commit": "结合真实改动自动拟定规范提交说明并创建 Git Commit",
+            "branches": "查看本地与远端跟踪分支，新建特性分支、切换分支或清理已合并分支",
+            "sync": "从远端仓库拉取更新（Pull）并将本地提交推送到远端（Push）",
+            "cherry-pick": "跨分支挑选合并指定提交（Cherry-pick），并支持冲突后继续或安全中止",
+            "graph-history": "检索提交历史与演进脉络，快速定位引入回归问题的提交（git log / blame）",
+            "revision-content": "解析任意分支、Tag 或 Commit SHA，直接对比或读取历史版本中的文件内容"
+          }
+        },
+        "code-review": {
+          "title": "深度代码评审（Deep Review）与 Pull Request",
+          "summary": "一站读取 GitHub / GitLab / GitCode / Gitee 的 PR 改动、关联 Issue 与失败的 CI 运行日志，并可调度多角色评审团队对本地修改、指定提交或远端 PR 进行严格结构化审查。",
+          "items": {
+            "deep-review": "针对本地未提交改动、指定 Commit 或远端 PR 发起多角色 Deep Review 结构化审查",
+            "pull-request": "分页读取 Pull Request / Merge Request 的描述、评论讨论与关联代码改动",
+            "ci-logs": "一键拉取 PR 失败或运行中的 CI 任务日志，快速定位构建与测试报错",
+            "workspace-context": "自动识别当前仓库的 Git 远端地址、分支快照与对应的评审平台目标",
+            "issues": "读取关联 Issue 的需求背景、验收标准与讨论上下文",
+            "authentication": "对接本机 GitHub CLI（`gh`）登录态，或安全保存/清除 GitLab、GitCode 与 Gitee 访问令牌",
+            "commit-message": "一键预览、生成或快速填充贴合改动的提交信息"
+          }
+        },
+        "browser": {
+          "title": "内置浏览器与网页元素拾取",
+          "summary": "在会话旁并排预览本地开发服务与文档网页：点一下「元素选择器」就能把页面上的 DOM 节点抓进聊天框改样式，也能让智能体直接在页面上点击、填表、滚动和截图验证。",
+          "items": {
+            "open-urls": "输入完整网址、本地域名或开发服务端口并在 Flint 内打开",
+            "scene-and-panel": "既可作为独立浏览器场景，也可在会话旁的辅助面板中打开",
+            "element-picker": "启动元素选择器，悬停时高亮页面元素并显示标签、ID 和 Class",
+            "element-context": "点击元素后捕获 CSS 路径、属性、文本和 HTML，并加入当前会话上下文",
+            "element-picker-cancel": "再次点击选择按钮或按 Esc 取消元素选择并清理高亮",
+            "agent-page-automation": "让智能体对内置网页执行快照、读取、点击、悬停、填写、按键、滚动、等待、脚本求值和截图",
+            "agent-web-research": "让智能体搜索公开网页并按需抓取指定页面正文用于技术查证",
+            "history-navigation": "使用后退、前进和地址栏顺畅浏览页面访问历史",
+            "reload-status": "一键刷新页面，并实时同步当前 URL、加载进度与错误提示",
+            "shared-browser-action-contract": "内置 WebView 与外部 CDP 浏览器共用同一套 BrowserActions 参数、元素引用、结果与错误契约",
+            "browser-target-selection": "通过 target 选择内置或外部浏览器，并用 session_id、URL 或标题精确定位页面",
+            "embedded-webview": "桌面端采用独立原生 WebView 渲染，Web 端回退受限 iframe，并在当前页接管新窗口链接"
+          }
+        },
+        "computer-use": {
+          "title": "浏览器与桌面控制",
+          "summary": "让智能体连接你平时用的 Chrome / Edge 等外部浏览器（直接复用已登录的网页账号），或在你的明确授权下共享指定应用窗口与桌面画面，完成截图观察、点击、输入和滚动操作，并提供实时预览卡片与一键急停。",
+          "items": {
+            "status": "一键检查桌面控制可用性及「辅助功能」「屏幕录制」授权状态",
+            "request-permissions": "在界面内一键触发桌面控制所需的操作系统权限申请",
+            "system-settings": "直达系统「隐私与安全性」对应设置面板",
+            "browser-discovery": "自动发现本机受支持的浏览器并查看实时 CDP 连接状态",
+            "launch-connect": "启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器",
+            "default-cdp": "一键配置默认 CDP 远程调试参数并按需优雅重启浏览器",
+            "agent-actions": "获权后由智能体完成画面读取、元素定位、点击、输入与滚动",
+            "control-session-preview": "在会话控制卡片中实时查看当前受控目标、模式与授权画面预览",
+            "stop-control-session": "随时一键停止桌面控制会话并立即释放截图与输入占用",
+            "app-sharing": "按单个 App 窗口精细共享，先确认画面再独立授权键鼠控制",
+            "preview-input": "直接在共享预览画面中点击、拖拽、滚动与输入交互",
+            "remembered-control": "按应用可执行文件与控制模式记住常用授权，或随时撤销记忆"
+          }
+        },
+        "skills": {
+          "title": "Skills 技能",
+          "summary": "把领域经验、团队代码规范、排查套路和辅助脚本封装成可复用的 Skill。既能从技能市场一键安装，也能放在项目仓库里随团队共享，或在对话中通过 $、/ 与 @ 随时点名调用。",
+          "items": {
+            "installed-catalog": "集中浏览内置、个人全局、当前项目与外部导入的全部已安装 Skills",
+            "market": "逛 Skill 市场：搜索、分类浏览与刷新社区精选技能",
+            "market-install": "将市场中的 Skill 一键安装到个人全局或当前项目",
+            "local-add": "校验本地文件夹（含 SKILL.md）并添加为个人或项目 Skill",
+            "remove": "安全移除不再需要的个人级或项目级已安装 Skill",
+            "global-enable": "在全局一键启用或暂时停用某个 Skill，无需卸载",
+            "mode-selection": "按智能体模式（如 Standard、Creative）定制可用 Skill 组合并支持恢复默认",
+            "shadowing": "自动按「项目级优先于个人级」处理同名 Skill 并在界面提示遮蔽关系",
+            "invoke": "在会话中由智能体按需自动加载或响应 $ 点名执行可见 Skill"
+          }
+        },
+        "miniapps": {
+          "title": "Spark",
+          "summary": "在 Flint 内逛市场安装现成效率工具，或用自然语言让智能体直接为你写一个带独立界面、本地持久存储、Node/JS 后台 Worker 和内置 AI 对话能力的Spark——支持草稿实时改版、版本回滚，还能发布分享到市场。",
+          "items": {
+            "gallery-lifecycle": "列出、查看源码、直接创建、增量更新或删除已安装Spark",
+            "market": "浏览Spark市场、查看详情与包信息，一键安装或升级版本",
+            "market-account": "登录市场账号，收藏喜欢的Spark、打分评价并查看安装来源",
+            "permissions": "按具体文件夹或工作区精细授权，并在应用定制前审查权限变更",
+            "runtime": "运行Spark前端与后台 Worker、自动安装依赖并管理运行状态",
+            "storage": "为正式版Spark与定制草稿分别提供互不干扰的持久化存储",
+            "agent-ai": "在Spark内部直接调用大模型补全、流式对话与专属智能体会话",
+            "customization": "开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿",
+            "versions": "浏览Spark的每次修改版本历史，随时一键回滚到旧版本",
+            "slide-rendering": "为市场展示和预览渲染Spark展示幻灯片",
+            "agent-authoring": "由智能体包办受管草稿初始化、前后端编写与构建清单校验",
+            "slide-rendering": "在内置 PPT Live 小应用中渲染幻灯片页面",
+            "agent-market-submit": "在你的明确要求下，由智能体整理发布说明并提交Spark到市场审核",
+            "agent-operate-app": "让智能体读懂Spark源码并直接在当前窗口帮你交互操作",
+            "publishing": "查看我的市场投稿审核进度、撤回发布申请与预览展示页"
+          }
+        },
+        "canvas": {
+          "title": "Canvas 与交互产物",
+          "summary": "在会话旁展示和保存智能体生成的可视化、交互页面与结构化产物。",
+          "items": {
+            "artifact-open": "从会话工具结果加载并打开持久化 Canvas 产物",
+            "html-react": "渲染并持续编辑 HTML 或 React 交互界面、图表和可视化",
+            "inline-generative-ui": "在会话中生成紧凑的 HTML/SVG 图表、说明器或交互组件",
+            "state": "在重新打开或刷新 Canvas 时加载和保存交互状态",
+            "source-inspection": "查看 Canvas 源码、编译版本和最后可用版本",
+            "element-context": "选择 Canvas 内的元素并把元素引用加入会话上下文",
+            "runtime-errors": "捕获运行错误、上报诊断并请求智能体自动修复",
+            "export-html": "把当前 Canvas 导出为可独立打开的 HTML 文件"
+          }
+        },
+        "tasks-automation": {
+          "title": "自动化",
+          "summary": "在「自动化」一处查看计划概览、未来 24 小时待执行列表与月度日历，按单次、固定间隔、自定义 Cron、Webhook、GitHub PR/CI 或截止时间触发智能体自动巡检项目、跑回归或写总结，支持跑在已有会话或每次新建会话。",
+          "items": {
+            "board-views": "在自动化概览、待执行列表、日历与已暂停/无后续执行列表间清晰管理",
+            "create-edit": "创建、编辑、暂停/启用、删除或立即运行自动化",
+            "schedule-types": "设置单次、固定间隔、自定义 Cron 或事件触发",
+            "calendar-occurrences": "在月度日历上点选日期，直观预览下一次与未来排期分布",
+            "agent-workspace": "为每项自动化指定工作区、智能体角色、模型及目标会话方式",
+            "local-remote-target": "支持为本机工作区或已连接的远程环境安排定时执行",
+            "host-readiness": "应用启动就绪后再可靠恢复调度，确保任务环境完整可用"
+          }
+        },
+        "ecosystem-compatibility": {
+          "title": "外部导入",
+          "summary": "集中扫描本机或当前工作区中 Claude Code、Codex、OpenCode、ZCode 等外部 AI 工具的配置与历史记录，安全续聊 Codex / ZCode 会话（自动切出独立分支），并按冲突审阅导入受支持的 Skills、MCP 与 Hooks。",
+          "items": {
+            "source-discovery": "自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容",
+            "codex-session-import": "发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊",
+            "zcode-session-import": "发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊",
+            "mcp-import": "预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本",
+            "hooks": "浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划",
+            "source-policy": "按外部来源启用或停用兼容集成，并选择管理、预览或只读策略",
+            "prompts-commands": "查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突",
+            "subagents": "管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型",
+            "tool-targets": "选择外部工具目标、处理同名冲突并控制激活范围",
+            "security-review": "在导入前集中审查配置冲突、执行安全影响与来源控制快照",
+            "reveal-source": "在系统文件管理器或远程环境中直接定位外部配置文件来源路径"
+          }
+        },
+        "remote-workspaces": {
+          "title": "远程工作区（SSH / Docker / WSL）",
+          "summary": "把项目放在远程 Linux 服务器、Docker 容器或 Windows WSL 中直接打开——你在本机流畅浏览与对话，文件读写、全文搜索、终端命令和智能体工具全部在目标环境原生执行。",
+          "items": {
+            "ssh-profiles": "保存、测试与管理常用 SSH 连接配置",
+            "ssh-auth": "支持密码、私钥、证书、~/.ssh/config 与跳板机登录",
+            "docker": "自动发现远程 Docker 容器并进入容器内开发",
+            "wsl": "在 Windows 上直接把 WSL 发行版作为项目工作区",
+            "remote-open": "打开、关闭或移除远程工作区并查看远端系统信息",
+            "remote-files": "在远端文件树直接浏览、搜索、编辑、重命名与删除文件",
+            "transfer": "在本机与远端之间上传、下载文件或压缩包并可随时取消",
+            "remote-execution": "在远端环境执行构建与长耗时命令并保持交互控制",
+            "port-forwarding": "探测远端监听端口并一键开启或关闭本地端口转发",
+            "connection-lifecycle": "查看实时 SSH 连接状态，按需断开单个或全部连接"
+          }
+        },
+        "remote-connect": {
+          "title": "Remote Connect 远控与多设备互控",
+          "summary": "离开工位也能用手机网页，或接入微信、飞书、Telegram 中的聊天机器人查看对话进度、审批权限并继续指挥；同账号多台电脑还能开启 Peer Device Mode，在一个窗口里直接切换操作另一台机器的工作区与会话。",
+          "items": {
+            "device-control-permission": "本机可被控制",
+            "connection-methods": "使用免部署官方 Relay 或桌面端局域网 Relay（可同时开启）",
+            "start-stop-status": "一键启动、停用远控渠道并查看实时连接与设备信息",
+            "network": "查看本机局域网地址、网络网卡状态与扫码邀请链接",
+            "bots": "接入微信扫码、飞书或 Telegram 聊天机器人（每次连接一个聊天应用，与手机远控并行不悖）",
+            "account": "通过 GitHub 或邮箱验证码登录账号并查看身份状态",
+            "devices": "查看同账号在线设备、系统型号、自定义设备别名与移除旧设备",
+            "peer-device": "开启 Peer Device Mode，在当前窗口无缝接管另一台电脑的工作区"
+          }
+        },
+        "detached-dispatch": {
+          "title": "Detached Dispatch 远程派发",
+          "summary": "把耗时的编码、测试或重构任务从当前 Git 工作区派发到另一台同账号设备或 SSH 主机执行。提交后你可以直接合上电脑离开——目标机器在独立 Worktree 中持续跑完并保存完整事件流，重连后随时回看进度、远程批复权限或把代码同步回来。",
+          "items": {
+            "targets": "列出同账号下的所有设备与本机已保存的 SSH 目标",
+            "provision": "为目标主机自动检测、安装或更新 Flint CLI 运行环境",
+            "model-sync": "在派发前按需将任务所选的模型配置同步给目标主机",
+            "submit": "从当前 Git 工作区向设备或 SSH 目标提交可离线运行的持久任务",
+            "status-list": "查看本机或目标机持有的派发任务列表、实时进度与错误详情",
+            "transcript": "断线重连后自动保存、追加并完整恢复任务对话记录",
+            "permission-continuation": "远程批复目标端等待中的权限请求并继续推进任务",
+            "cancel": "随时远程取消本机派发的正在运行任务",
+            "result-sync": "将目标机完成的代码改动安全同步回本机工作区"
+          }
+        },
+        "desktop-cards": {
+          "title": "桌面小卡片",
+          "summary": "让智能体把倒计时提醒、上线核对清单、PR 状态、接口健康指标或行情看板做成轻巧的独立小卡片，贴在屏幕任意顺眼的位置——支持定时自动拉取数据刷新、Windows 桌面图标层固定，关掉应用再重开也会按原位置和尺寸自动恢复。",
+          "items": {
+            "agent-cards": "一句话创建倒计时、清单、便签、进度、指标与图表卡片，支持 HTTP 或命令定时刷新",
+            "home-management": "在「首页 → 小卡片」集中浏览全部卡片，一键显示、隐藏或删除",
+            "card-actions": "在卡片上直接刷新数据、勾选待办项、切换窗口置顶或一键回到来源会话",
+            "desktop-pinning": "在卡片菜单、首页卡片列表或设置里将卡片固定到 Windows 桌面图标层",
+            "drag-restore": "自由拖拽摆放并拉伸卡片边缘调整尺寸，关闭重启 Flint 后自动按原样恢复"
+          }
+        },
+        "generative-ui": {
+          "title": "对话可视化",
+          "summary": "使用 visualize 技能在回复中生成交互图表、日历和性能分析视图。",
+          "items": {
+            "app-generation": "生成交互图表与专用组件",
+            "visual-explainers": "生成静态 HTML 或 SVG 图解",
+            "interactive-state": "在本设备恢复筛选与选择",
+            "library-verification": "校验组件数据并使用会话主题呈现"
+          }
+        }
+      },
+      "setting": {
+        "application": {
+          "general": {
+            "title": "通用设置",
+            "summary": "一站式调整界面语言、开机自启、长任务防休眠、窗口关闭回托盘、系统通知与应用更新。",
+            "items": {
+              "interface-language": "在通用页切换简体中文、English 或繁體中文界面语言",
+              "launch-at-login": "控制登录桌面系统后是否自动启动 Flint",
+              "prevent-sleep": "开启或关闭运行期间阻止电脑空闲自动睡眠",
+              "close-behavior": "选择点击主窗口关闭按钮时最小化到托盘、直接退出或每次询问",
+              "notifications": "分别开启或关闭任务完成通知与权限请求通知"
+            }
+          },
+          "appearance": {
+            "title": "外观",
+            "summary": "自由切换跟随系统与 9 套内置主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。",
+            "items": {
+              "built-in-appearance": "选择跟随系统或暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜等内置主题",
+              "visual-skins": "导入、预览、启用或停用自定义视觉皮肤包（支持动态视频背景）",
+              "ui-font-size": "调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览",
+              "sidebar-navigation": "固定、取消固定或调整左侧导航栏场景入口顺序",
+              "chat-content-width": "微调或重置对话流内容区的首选像素宽度",
+              "session-panel-layout": "在“并排”与“覆盖”之间切换会话侧边面板展示模式",
+              "language": "通过智能体直接切换简体中文、English 或繁體中文界面语言"
+            }
+          },
+          "input": {
+            "title": "输入与交互",
+            "summary": "配置执行中的消息发送策略（立即纠偏 vs 排队）、侧问关闭保护与划词操作栏。",
+            "items": {
+              "message-sending": "配置智能体执行期间发送消息的默认行为（立即发送纠偏 vs 排队等待）",
+              "btw-close-confirmation": "开启或关闭侧问（/btw）面板关闭前的丢弃确认提示",
+              "auto-show-selection-toolbar": "开启或关闭在对话中划选文字后自动弹出快捷操作栏"
+            }
+          },
+          "shortcuts": {
+            "title": "快捷键",
+            "summary": "按作用域浏览和搜索全部快捷键，实时录制改键、标红排查冲突、合并改绑数字组键位，并支持单项恢复与全部重置。",
+            "items": {
+              "shortcut-browser": "搜索和查看全局、智能体会话、代码编辑器、终端与 Git 等全部快捷键",
+              "shortcut-remap": "录制新快捷键、实时检测冲突、恢复单项或重置全部键位并点击应用保存"
+            }
+          },
+          "development": {
+            "title": "编辑器",
+            "summary": "按外观、行为、显示、高级四大分区精细调校代码字体、缩进换行、Minimap 缩略图与自动格式化，并支持通过智能体调整底层自动保存策略。",
+            "items": {
+              "editor-appearance": "调整编辑器外观：代码字体、字重、字号（10–32 px）、行高与光标样式",
+              "indent-wrap": "调整编辑行为：Tab 宽度、空格缩进、自动检测缩进、自动换行、行号与平滑滚动",
+              "editor-display": "调整编辑器显示：Minimap 缩略图、空白字符渲染、当前行高亮与底部滚动边界",
+              "editor-advanced": "调整高级编辑能力：语义高亮、括号配色、保存/粘贴格式化、空白清理与底层自动保存"
+            }
+          },
+          "terminal": {
+            "title": "终端",
+            "summary": "为新建终端标签页与本地工作区智能体命令选择默认 Shell（支持自动检测或指定已安装的 zsh / bash / PowerShell 等）。",
+            "items": {
+              "default-shell": "自动检测或从本机已安装列表中指定默认终端 Shell",
+              "terminal-position": "兼容旧版终端面板位置配置项（当前终端停靠已由工作台分栏布局接管）"
+            }
+          }
+        },
+        "ai": {
+          "models": {
+            "title": "模型与供应商",
+            "summary": "一站式管理 AI 供应商与订阅账号，分配主模型、快速模型与经济模型等默认槽位，并配置智能路由、模型池、独立生图、网络代理与流式超时。",
+            "items": {
+              "providers": "添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务",
+              "credentials-endpoint": "配置 API Key、Base URL、请求格式（含实时派生 URL 预览）与备用通道",
+              "subscription-auth": "登录 Codex、ZCode、OpenCode、Grok、Hermes 等订阅账号与多号订阅池",
+              "default-models": "选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型",
+              "reasoning": "按模型能力选择推理预设或自定义思考预算",
+              "smart-routing": "配置智能模式路由：联动主模型、经济模型与路由分类模型",
+              "model-pools": "管理多成员模型池、路由策略、健康状态与会话模型选择",
+              "connection-test": "测试模型连接或实测图像生成服务，并刷新运行时客户端",
+              "stream-timeouts": "设置或取消首次响应超时与响应间隔超时（默认均 600 秒）",
+              "proxy": "配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则",
+              "advanced-request": "按供应商添加自定义 Header、请求体扩展字段与 SSL 证书校验行为",
+              "available-models": "让智能体读取当前已配置且可用的模型与能力清单",
+              "model-catalog": "查看 models.dev 目录同步状态、手动刷新并打开本地缓存目录"
+            }
+          },
+          "memory": {
+            "title": "长期记忆设置",
+            "summary": "控制 Flint 是否自动生成记忆并在会话中使用记忆，支持自定义外部工具隐私策略、BTW 侧问参与度、两阶段提取/整理模型、会话回溯与候选保留天数及本地记忆目录维护。",
+            "items": {
+              "generation-recall": "启用或停用“自动生成记忆”与“在会话中使用记忆”",
+              "btw": "决定 BTW 顺手侧问是否参与长期记忆提取",
+              "external-context": "存在外部工具上下文时选择清除工具结果、允许保留或跳过整个会话",
+              "rollout-policy": "设置提取前最短空闲时长、会话回溯天数与启动扫描上限",
+              "extraction": "设置第一阶段记忆提取并发数与原始候选上限",
+              "extraction-model": "从已启用模型中选择第一阶段记忆提取模型或跟随主模型",
+              "consolidation": "选择第二阶段记忆整理模型（跟随主模型、提取模型或指定模型）",
+              "retention": "设置未被使用的候选保留天数",
+              "maintenance": "通过“⋯”菜单打开本地记忆目录、恢复默认设置或清空全部记忆"
+            }
+          },
+          "permissions": {
+            "title": "权限规则与自动审批",
+            "summary": "设定智能体执行工具时的默认安全边界（需要确认、自动审批或完全访问），配置自动审批审查模型与超时兜底策略，并集中维护全局 Allow / Ask / Deny 规则。",
+            "items": {
+              "default-permission-posture": "在需要确认（默认）、自动审批与完全访问三种默认权限模式间切换",
+              "auto-approval-screener": "为自动审批选择聊天审查模型或专用 Jev 决策模型并加密保存凭据",
+              "auto-approval-fallbacks": "设置自动审批超时（默认 30 秒）及模型不确定或报错时的兜底动作",
+              "global-permission-rules": "编辑与排序全局 Allow、Ask、Deny 权限规则",
+              "composer-permission-switcher": "控制是否在聊天输入框下方显示权限模式快捷选择器"
+            }
+          }
+        },
+        "workspace": {
+          "session": {
+            "title": "会话与工作区搜索设置",
+            "summary": "管理新建会话的默认智能体执行模式、会话标题自动生成与选型、答复后的下一步候选建议，以及本地项目的加速全文搜索开关。",
+            "items": {
+              "default-agent-harness": "设置默认智能体执行模式：跟随聊天输入框上一次选择，或固定默认模式",
+              "automatic-titles": "启用或停用根据会话内容自动生成标题",
+              "title-model": "让标题模型继承快速模型、主模型或使用指定轻量模型",
+              "next-input-suggestion": "启用或停用智能体答复后在聊天输入框显示的一句话候选建议",
+              "remote-behavior": "远程工作区明确走远端搜索数据面，绝不静默回退到本机文件",
+              "accelerated-search": "为本地工作区启用 Flashgrep 加速搜索",
+              "search-index": "后台自动维护本地 Flashgrep 搜索索引并在文件搜索入口查看状态"
+            }
+          },
+          "worktrees": {
+            "title": "工作区与 Git",
+            "summary": "管理本地加速工作区搜索、AI Git 提交联合作者署名（Co-authored-by），以及并行隔离 Worktree 的存储目录、分支前缀、自动清理与生命周期。",
+            "items": {
+              "workspace-search": "为本地工作区开启或关闭加速工作区搜索",
+              "git-commit-coauthor": "开启或关闭智能体创建 Git 提交时的 Co-authored-by 联合作者署名",
+              "isolation": "了解会话级隔离 Worktree 机制并配置创建与清理默认策略",
+              "root-path": "设置受管 Worktree 的统一存放根目录（默认 ~/.openbitfun/worktrees）",
+              "branch-prefix": "设置隔离工作树自动新建分支的名称前缀（默认 openbitfun/）",
+              "copy-changes": "选择新建隔离工作树时是否带上当前未提交的本地改动",
+              "auto-cleanup": "启用受管 Worktree 自动清理并设定最多保留数量（默认保留 15 个）",
+              "management": "盘点受管 Worktree 的生命周期、未提交改动、未发布提交与关联会话",
+              "open-restore-delete": "一键打开或恢复关联会话，并在脏工作区/未发布提交保护检查后删除 Worktree"
+            }
+          }
+        },
+        "tools": {
+          "execution": {
+            "title": "执行与协作",
+            "summary": "集中调优工具超时、向用户提问等待时间、子智能体默认模型与并发策略、按需加载工具、PTC 工具呈现、参数 JSON 修复、Deep Review 容量，并串联权限及设备控制开关。",
+            "items": {
+              "deferred-tools": "开启“按需加载工具”（延迟加载工具），减少智能体初始上下文",
+              "timeouts": "设置或取消单次工具调用超时",
+              "question-timeout": "设置向用户提问的最长等待响应时间（默认 180 秒）",
+              "subagent-default-model": "指定子智能体默认模型：继承父会话、快速/主模型、指定模型或模型池",
+              "parallelism": "设置子智能体与 Swarm 并发上限及任务并行方式",
+              "tool-presentation": "选择模型使用原生工具调用、PTC TypeScript 或 PTC Python 模式",
+              "json-repair": "控制是否在安全边界内自动修复模型生成的轻微格式错误 JSON",
+              "review-capacity": "设置 Deep Review 最大并行评审者数量与队列等待时间",
+              "permission-mode": "选择需要确认、自动审批或完全访问权限模式并确认高风险提示",
+              "permission-selector": "控制权限模式快捷选择器是否显示在聊天输入框下方",
+              "global-project-rules": "创建、排序和保存全局或项目级 Allow、Ask、Deny 规则",
+              "remembered-grants": "查看、撤销或清空当前项目中已记住的权限授权与审计记录",
+              "computer-use": "开启或关闭已获系统授权的“允许桌面控制”开关",
+              "computer-use-permissions": "查看并请求辅助功能与屏幕录制系统权限",
+              "browser-auto-connect": "控制 Flint 启动时是否自动连接外部 CDP 浏览器",
+              "browser-setup": "发现并选择外部浏览器、开启默认 CDP 配置或按需重启连接",
+              "subagent-model-override": "控制 Agent 能否在启动或继续执行子 Agent 时指定模型"
+            }
+          },
+          "desktop-control": {
+            "title": "桌面控制（Computer Use）",
+            "summary": "管理智能体操作原生桌面应用界面的“允许桌面控制”总开关，清晰核查并引导授予系统“辅助功能”与“屏幕录制”权限，在可控安全边界内完成跨应用自动化。",
+            "items": {
+              "external-control": "为本机集成授权工作区",
+              "permissions": "查看“允许桌面控制”开关及“辅助功能”、“屏幕录制”系统授权状态并完成授权",
+              "safety-posture": "结合应用级总开关、单窗口共享与主机边界安全管控桌面操作"
+            }
+          },
+          "browser-control": {
+            "title": "浏览器控制与网页链接",
+            "summary": "设置对话中的网页链接默认用内置浏览器还是系统默认浏览器打开，并连接本机 Chrome / Edge 的 CDP 远程调试端口，让智能体直接复用你已登录的浏览器环境协作。",
+            "items": {
+              "default-link-target": "设置对话中的网页链接默认在内置浏览器还是系统默认浏览器中打开",
+              "connection": "选择 Chrome 或 Edge 浏览器，查看、建立或断开 CDP 远程调试连接"
+            }
+          },
+          "automation": {
+            "title": "自动化：快捷动作与 Hooks",
+            "summary": "定制编码完成后的一键快捷动作（如提交代码、创建 PR 或自定义检查 Prompt），并通过双门禁安全模型管理兼容 Codex 契约的生命周期 Hooks。",
+            "items": {
+              "built-in-actions": "启用或微调内置的“提交”与“创建 Pull Request”编码后快捷动作",
+              "custom-actions": "添加、编辑和删除自定义编码后快捷动作按钮与专属 Prompt",
+              "hooks-enabled": "整体启用或停用智能体生命周期 Hooks（默认开启用户级配置）",
+              "project-hooks": "为已审阅的可信仓库开启第二道门禁：启用项目级 .openbitfun/config/hooks.json",
+              "hook-files": "定位并编辑用户级或项目级 hooks.json 配置文件（保存后即时生效）",
+              "hook-events": "在会话、用户输入、工具调用前后及结束等 Codex Hook 事件上运行处理器",
+              "external-hooks": "只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录",
+              "hook-import": "预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示"
+            }
+          },
+          "web-search": {
+            "title": "网页搜索",
+            "summary": "为智能体的 WebSearch 工具选择运行时搜索服务（开箱即用的“Exa MCP（免费）”、Exa Search API、Tavily Search API、DeepSeek Search API、Keenable Search API 或自定义 HTTP 服务），并在当前执行主机加密管理搜索凭据。",
+            "items": {
+              "provider": "在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务",
+              "device-credential": "查看当前执行主机的搜索凭据状态，并加密保存、替换或清除 API Key / Secret",
+              "http-endpoint": "为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名",
+              "http-protocol": "查看并一键复制 Flint Search HTTP Protocol v1 的请求、响应与传输限制说明"
+            }
+          },
+          "mcp": {
+            "title": "MCP 服务器",
+            "summary": "通过表单或 JSON 添加和管理 Model Context Protocol（MCP）服务器，支持本机 stdio 进程、Docker 容器与远程 Streamable HTTP（Bearer / OAuth），并查看健康状态、工具清单、Prompt、Resource 与交互式 MCP App。",
+            "items": {
+              "json-config": "通过表单或 JSON 查看服务器状态并增量保存非秘密配置",
+              "server-types": "添加本机 stdio 进程、Docker 容器或远程 Streamable HTTP MCP 服务器",
+              "lifecycle": "单独启动、停止、重启或删除指定的 MCP 服务器",
+              "status": "实时查看初始化、已连接、重连中、待鉴权与失败诊断状态",
+              "remote-auth": "配置远程 Bearer / 自定义 Header 与本地环境变量凭据，或清除已有密钥",
+              "oauth": "发起、等待、取消或重新连接远程 MCP 浏览器 OAuth 授权",
+              "tools-prompts": "列出服务器提供的 MCP Prompts 并按参数渲染指定模板",
+              "resources": "列出并按 URI 读取 MCP 服务器暴露的 Resources",
+              "mcp-tool-ui": "浏览每个 MCP 服务器加载出的工具清单并识别附带的交互界面",
+              "mcp-apps": "打开交互式 MCP App/UI 面板、双向收发消息并完成界面内确认"
+            }
+          },
+          "acp": {
+            "title": "ACP 外部智能体",
+            "summary": "通过 Agent Client Protocol（ACP）把外部命令行智能体接入同一工作台，利用“本机”、“SSH”与“高级 JSON”三页签管理预设安装、“预下载 ACP”、远端探测与会话权限策略。",
+            "items": {
+              "presets": "在“本机”页签启用原生 ACP CLI（opencode、dsh、omp）或 npx 桥接预设（Claude Code、Codex）",
+              "probe": "一键探测 CLI 可执行路径、版本号、适配器状态与连接就绪度",
+              "install": "一键安装受支持的外部智能体 CLI 或点击“预下载 ACP”缓存适配器",
+              "remote-detection": "在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因",
+              "json-config": "在“高级 JSON”页签直接查看、添加自定义命令与保存 ACP 配置",
+              "session-model-options": "在 ACP 会话中选择外部智能体暴露的模型与客户端配置项",
+              "session-commands": "浏览并执行外部 ACP 智能体在会话中公开的斜杠或专属命令",
+              "antigravity-accounts": "登录或切换 Antigravity 账户，或配置 API 密钥",
+              "dialog-permissions": "发起或取消 ACP 会话轮次，并在本地或远程回答外部智能体的权限请求"
+            }
+          },
+          "modules": {
+            "title": "模块与面板",
+            "summary": "管理可选模块，或通过 JSON 导入本地面板。",
+            "items": {
+              "manage-modules": "管理可选模块并导入本地面板"
+            }
+          }
+        },
+        "data": {
+          "usage": {
+            "title": "调用统计",
+            "summary": "通过活跃度热力图、时间范围汇总卡片、输入/输出 Token 趋势图与按模型/按服务商/按端点分布明细，清晰掌握本机 AI 调用情况与缓存命中效率。",
+            "items": {
+              "activity-heatmap": "通过顶部使用活跃度热力图回顾每日 AI 协作密度",
+              "time-range": "按最近 24 小时、今天、本周、本月（默认）或全部时间切换统计窗口",
+              "granularity": "随时间范围自动适配小时级或天级趋势柱状图粒度",
+              "summary": "查看总 Token、输入/输出 Token、请求次数以及缓存 Token 与缓存命中率",
+              "distribution": "切换“按模型”与“按服务商”分布排行，并在详情查看按请求端点明细",
+              "filter": "输入关键词筛选模型、服务商或请求端点的调用明细",
+              "trend": "通过堆叠柱状图查看输入与输出 Token 随时间的变化趋势"
+            }
+          },
+          "storage": {
+            "title": "存储空间",
+            "summary": "按工作区查看本机文件快照占用，手动清理符合条件的会话。",
+            "items": {
+              "clean": "预览并清理会话文件快照"
+            }
+          },
+          "archived": {
+            "title": "已归档会话",
+            "summary": "按工作区折叠分组盘点已归档的对话历史，支持一键恢复回原项目侧栏、单条删除或移除外部导入来源，以及二次确认清空全部归档。",
+            "items": {
+              "browse": "按可折叠的工作区分组浏览全部已归档会话与更新时间",
+              "restore": "一键取消归档并将选中会话连同完整轮次恢复回原工作区",
+              "delete-selected": "二次确认后永久删除单条归档会话，或移除导入的外部会话来源",
+              "delete-all": "明确确认后一键永久清空全部已归档会话",
+              "search": "通过会话侧栏或聊天框 @ 引用按标题与正文检索历史会话"
+            }
+          },
+          "diagnostics": {
+            "title": "日志与诊断",
+            "summary": "即时调整运行日志级别、一键打开本机日志目录、查看上次崩溃或配置恢复提示，并在本地生成自动定位展示的可控隐私 ZIP 诊断包。",
+            "items": {
+              "log-level": "即时切换 Trace、Debug、Info、Warn、Error 或关闭后端运行日志",
+              "sensitive-diagnostics": "控制日志与诊断包是否允许记录敏感调试上下文（默认关闭）",
+              "log-path": "查看当前会话日志目录路径并一键打开本地日志文件夹",
+              "export-bundle": "确认隐私说明后导出本地 ZIP 诊断包并自动在文件管理器中定位",
+              "crash-recovery": "查看上次异常退出、崩溃记录以及启动与配置自动恢复详情",
+              "devtools": "仅开发构建：检查桌面窗口 DevTools 可用状态并打开或关闭调试器",
+              "element-inspector": "仅开发构建：启用主窗口界面元素拾取器并回传选中组件信息"
+            }
+          }
+        }
+      }
+    }
+  }
+}

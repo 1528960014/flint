@@ -1,0 +1,85 @@
+import { isTauriRuntime } from '@/infrastructure/runtime';
+import { configAPI } from '../service-api/ConfigAPI';
+import { createTauriCommandError } from '../errors/TauriCommandError';
+
+const SELECTION_PATH = 'appearance.selection';
+const PREVIEW_STORAGE_KEY = 'openbitfun_appearance_selection';
+
+function readPreviewSelection(): string | undefined {
+  try {
+    return typeof localStorage !== 'undefined'
+      ? localStorage.getItem(PREVIEW_STORAGE_KEY) ?? undefined
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePreviewSelection(selection: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PREVIEW_STORAGE_KEY, selection);
+    }
+  } catch {
+    // Ignore storage failures in restricted preview contexts.
+  }
+}
+
+function isPreviewOfflineError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /WebSocket connection failed/i.test(message);
+}
+
+/**
+ * A theme belongs to the window's installation, including while it renders a
+ * peer. Use the existing local config shape/commands so older installs remain
+ * readable; never send appearance selection through the selected peer adapter.
+ * Server/Web keeps its existing config owner via the web transport, falling
+ * back to localStorage only when standalone browser preview has no WebSocket daemon.
+ */
+export const appearanceSelectionPersistence = {
+  async read(): Promise<unknown> {
+    if (!isTauriRuntime()) {
+      try {
+        const configured = await configAPI.getConfig(SELECTION_PATH, { skipRetryOnNotFound: true });
+        return configured ?? readPreviewSelection();
+      } catch (error) {
+        if (isPreviewOfflineError(error)) return readPreviewSelection();
+        throw error;
+      }
+    }
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke('get_config', {
+        request: { path: SELECTION_PATH, skipRetryOnNotFound: true },
+      });
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+      if (message.includes('not found:') && message.includes('config path')
+        && message.includes(`'${SELECTION_PATH}'`)) return undefined;
+      throw createTauriCommandError('get_config', error, { path: SELECTION_PATH });
+    }
+  },
+
+  async write(selection: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      try {
+        await configAPI.setConfig(SELECTION_PATH, selection);
+        writePreviewSelection(selection);
+      } catch (error) {
+        if (isPreviewOfflineError(error)) {
+          writePreviewSelection(selection);
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('set_config', { request: { path: SELECTION_PATH, value: selection } });
+    } catch (error) {
+      throw createTauriCommandError('set_config', error, { path: SELECTION_PATH });
+    }
+  },
+};

@@ -1,0 +1,1177 @@
+//! Desktop Tauri command surface for Flint's 3-tier Super-Agent backend.
+//!
+//! Keeps all orchestration and 3-tier memory logic inside `openbitfun_core::flint_super_agent`
+//! and wires only Desktop-specific host concerns here:
+//! - Remote-workspace guard (loud degradation, never silent local fallback)
+//! - Real Git serial merge execution via `process_manager::create_tokio_command`
+//! - Worktree claim release on clean merge
+//! - Tauri event delivery (`flint://super-agent-updated`, `flint://chief-alert`)
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+use async_trait::async_trait;
+use openbitfun_core::flint_super_agent::{
+    AgentTier, ApprovalDecision, ApprovalItem, AssistantProfileCard, BatchApprovalResult,
+    ChiefConfig, ChiefConfigPatch, ChiefMemoryBridge, ChiefMemorySearchResponse, DelegationRecord,
+    DelegationStatus, DispatchMissionRequest, DispatchMissionResult, DistillCooldownRequest,
+    DistillCooldownResult, MergeExecutor, MergeOutcome, MergeRequest, MergeReview, ProactiveAlert,
+    ReinforceSquadRequest, ResumeWorkerRequest, SuperAgentCoordinator, SuperAgentOverview,
+    SuperAgentStore, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
+    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
+    SUPER_AGENT_UPDATED_EVENT,
+};
+use openbitfun_core::service::workspace::WorkspaceInfo;
+use openbitfun_core::service::worktree::{
+    WorktreeListRequest, WorktreeRemoveRequest, WorktreeService,
+};
+use openbitfun_core_types::WorkspaceKind;
+use openbitfun_core_types::WorktreeSummary;
+use openbitfun_services_core::process_manager::create_tokio_command;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+use crate::api::flint_api::workers as desktop_workers;
+use crate::api::AppState;
+
+/// Desktop merge executor plugged into the serial Merge Queue.
+/// Performs clean Git merges via `create_tokio_command`, detects conflict files,
+/// aborts conflicted merges cleanly, and releases managed worktree claims on success.
+struct DesktopGitMergeExecutor;
+
+static APPROVAL_REPOSITORY_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn lock_approval_repository(root: &str) -> Result<OwnedMutexGuard<()>, String> {
+    let common = git_checked(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let common = Path::new(common.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve Git repository: {error}"))?;
+    let lock = {
+        let mut locks = APPROVAL_REPOSITORY_LOCKS
+            .lock()
+            .expect("approval repository lock map poisoned");
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(&common).and_then(Weak::upgrade) {
+            lock
+        } else {
+            let lock = Arc::new(AsyncMutex::new(()));
+            locks.insert(common, Arc::downgrade(&lock));
+            lock
+        }
+    };
+    Ok(lock.lock_owned().await)
+}
+
+#[async_trait]
+impl MergeExecutor for DesktopGitMergeExecutor {
+    async fn execute_merge(&self, req: &MergeRequest) -> MergeOutcome {
+        match merge_worktree(req).await {
+            Ok(outcome) => outcome,
+            Err(message) => MergeOutcome::Failed { message },
+        }
+    }
+
+    async fn capture_review(&self, req: &MergeRequest) -> anyhow::Result<MergeReview> {
+        let (root, worktree) = approval_worktree(req).await.map_err(anyhow::Error::msg)?;
+        let _guard = lock_approval_repository(&root)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        snapshot_review(req, &root, &worktree)
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn release_merged_claim(&self, req: &MergeRequest) -> anyhow::Result<()> {
+        let (root, worktree) = approval_worktree(req).await.map_err(anyhow::Error::msg)?;
+        let _guard = lock_approval_repository(&root)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let key = req
+            .claim_key
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Missing worktree claim key"))?;
+        if !WorktreeService::release_claim_for_worktree(&root, &worktree.worktree_id, key).await? {
+            anyhow::bail!("No matching worktree claim was released");
+        }
+        Ok(())
+    }
+
+    async fn discard_worktree(&self, req: &MergeRequest) -> anyhow::Result<()> {
+        let (root, worktree) = approval_worktree(req).await.map_err(anyhow::Error::msg)?;
+        let _guard = lock_approval_repository(&root)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let branch = checked_branch(req, &worktree).map_err(anyhow::Error::msg)?;
+        WorktreeService::remove(WorktreeRemoveRequest {
+            request_id: req.approval_id.clone(),
+            project_workspace_id: None,
+            project_workspace_path: root.clone(),
+            worktree_id: worktree.worktree_id,
+            force: true,
+        })
+        .await?;
+        git_checked(&root, &["branch", "-D", "--", branch])
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "Worktree removed, but branch {branch} could not be discarded: {error}"
+                )
+            })?;
+        Ok(())
+    }
+}
+
+async fn checked_worktree(
+    source: Option<&str>,
+    id: Option<&str>,
+    path: Option<&str>,
+) -> Result<(String, WorktreeSummary), String> {
+    let invalid = "无法确认独立 Git worktree / Cannot verify an isolated Git worktree";
+    let source = source.filter(|s| !s.trim().is_empty()).ok_or(invalid)?;
+    let id = id.filter(|id| !id.trim().is_empty()).ok_or(invalid)?;
+    let path = path.filter(|p| !p.trim().is_empty()).ok_or(invalid)?;
+    let actual = Path::new(path)
+        .canonicalize()
+        .map_err(|e| format!("{invalid}: {path}: {e}"))?;
+    let source_dir = Path::new(source)
+        .canonicalize()
+        .map_err(|e| format!("{invalid}: {source}: {e}"))?;
+    let project = WorktreeService::resolve_project_workspace_path(source)
+        .await
+        .map_err(|e| format!("{invalid}: {e}"))?;
+    let project_dir = Path::new(&project)
+        .canonicalize()
+        .map_err(|e| format!("{invalid}: {e}"))?;
+    if !actual.is_dir() || actual == source_dir || actual == project_dir {
+        return Err(invalid.into());
+    }
+    let worktree = WorktreeService::list(WorktreeListRequest {
+        project_workspace_id: None,
+        project_workspace_path: project.clone(),
+    })
+    .await
+    .map_err(|e| format!("{invalid}: {e}"))?
+    .into_iter()
+    .find(|w| {
+        w.worktree_id == id
+            && !w.is_main
+            && !w.missing
+            && Path::new(&w.path).canonicalize().ok().as_ref() == Some(&actual)
+    })
+    .ok_or(invalid)?;
+    Ok((project, worktree))
+}
+
+async fn approval_worktree(req: &MergeRequest) -> Result<(String, WorktreeSummary), String> {
+    checked_worktree(
+        req.project_workspace_path.as_deref(),
+        req.worktree_id.as_deref(),
+        req.worktree_path.as_deref(),
+    )
+    .await
+}
+
+fn checked_branch<'a>(
+    req: &'a MergeRequest,
+    worktree: &WorktreeSummary,
+) -> Result<&'a str, String> {
+    match req.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+        Some(branch) if worktree.branch.as_deref() == Some(branch) => Ok(branch),
+        _ => Err("The write worker has no valid branch matching its isolated worktree".into()),
+    }
+}
+
+async fn symbolic_head(root: &str) -> Result<String, String> {
+    git_checked(root, &["symbolic-ref", "HEAD"])
+        .await
+        .map(|value| value.trim().to_owned())
+}
+
+async fn commit_oid(root: &str, git_ref: &str) -> Result<String, String> {
+    git_checked(root, &["rev-parse", "--verify", git_ref])
+        .await
+        .map(|value| value.trim().to_owned())
+}
+
+async fn snapshot_review(
+    req: &MergeRequest,
+    root: &str,
+    worktree: &WorktreeSummary,
+) -> Result<MergeReview, String> {
+    let branch = checked_branch(req, worktree)?;
+    let source_ref = format!("refs/heads/{branch}");
+    let source_oid = commit_oid(&worktree.path, "HEAD").await?;
+    if symbolic_head(&worktree.path).await? != source_ref
+        || commit_oid(root, &source_ref).await? != source_oid
+    {
+        return Err("The worker checkout and branch no longer match".into());
+    }
+    let target_ref = symbolic_head(root).await?;
+    if target_ref == source_ref {
+        return Err("The worker branch cannot be its own merge target".into());
+    }
+    Ok(MergeReview {
+        source_oid,
+        target_ref,
+    })
+}
+
+async fn merge_worktree(req: &MergeRequest) -> Result<MergeOutcome, String> {
+    let (root, worktree) = approval_worktree(req).await?;
+    let _guard = lock_approval_repository(&root).await?;
+    let branch = checked_branch(req, &worktree)?;
+    let merge_head = git_checked(
+        &root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "MERGE_HEAD",
+        ],
+    )
+    .await?;
+    let merge_head = Path::new(merge_head.trim());
+    if merge_head.try_exists().map_err(|e| e.to_string())?
+        || !list_conflicting_files(&root).await?.is_empty()
+    {
+        return Err("The project already has a merge or unresolved conflicts; finish it before approving this branch".into());
+    }
+    if !git_checked(&root, &["status", "--porcelain", "--untracked-files=no"])
+        .await?
+        .is_empty()
+    {
+        return Err("The project has staged or unstaged changes; clean the target checkout before approving".into());
+    }
+    let Some(review) = req.review.as_ref() else {
+        return Ok(MergeOutcome::NeedsReview {
+            message: "No recorded Git review snapshot".into(),
+        });
+    };
+    match snapshot_review(req, &root, &worktree).await {
+        Ok(current)
+            if current.source_oid == review.source_oid
+                && current.target_ref == review.target_ref => {}
+        _ => {
+            return Ok(MergeOutcome::NeedsReview {
+                message:
+                    "The worker HEAD, branch, or target ref no longer matches the reviewed snapshot"
+                        .into(),
+            })
+        }
+    }
+    let result = merge_reviewed_oid(&root, merge_head, branch, review).await;
+    Ok(result.unwrap_or_else(|message| MergeOutcome::NeedsReview { message }))
+}
+
+async fn merge_reviewed_oid(
+    root: &str,
+    merge_head: &Path,
+    branch: &str,
+    review: &MergeReview,
+) -> Result<MergeOutcome, String> {
+    let output = git_output(root, &["merge", "--no-edit", "--", &review.source_oid]).await?;
+    if output.status.success() {
+        if symbolic_head(root).await? != review.target_ref {
+            return Err(
+                "Git reported success but the target checkout changed; verify the merge manually"
+                    .into(),
+            );
+        }
+        return Ok(MergeOutcome::Merged {
+            note: format!("Merged branch {branch}"),
+            git_result: Some(commit_oid(root, &review.target_ref).await?),
+        });
+    }
+    let conflicting_files = list_conflicting_files(root).await?;
+    if !conflicting_files.is_empty() && merge_head.try_exists().map_err(|e| e.to_string())? {
+        let head = tokio::fs::read_to_string(merge_head)
+            .await
+            .map_err(|e| format!("Cannot verify merge ownership: {e}"))?;
+        if head.trim() != review.source_oid || symbolic_head(root).await? != review.target_ref {
+            return Err(
+                "Merge failed; MERGE_HEAD does not match the attempted branch. No abort was run"
+                    .into(),
+            );
+        }
+        git_checked(root, &["merge", "--abort"])
+            .await
+            .map_err(|e| {
+                format!("Merge of {branch} conflicted and git merge --abort failed: {e}")
+            })?;
+        return Ok(MergeOutcome::Conflict {
+            conflicting_files,
+            message: format!("Git merge conflict while merging {branch}; aborted cleanly and returned to lead assistant for rebase"),
+        });
+    }
+    Err(git_error("merge", &output))
+}
+
+async fn git_output(root: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    create_tokio_command("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("Failed to invoke git {}: {e}", args[0]))
+}
+
+fn git_error(operation: &str, output: &std::process::Output) -> String {
+    format!(
+        "git {operation} failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    )
+}
+
+async fn git_checked(root: &str, args: &[&str]) -> Result<String, String> {
+    let output = git_output(root, args).await?;
+    if !output.status.success() {
+        return Err(git_error(args[0], &output));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+async fn list_conflicting_files(root: &str) -> Result<Vec<String>, String> {
+    Ok(
+        git_checked(root, &["diff", "--name-only", "-z", "--diff-filter=U"])
+            .await?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+async fn open_coordinator(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<SuperAgentCoordinator, String> {
+    if state.is_remote_workspace().await {
+        return Err(
+            "Flint Super-Agent orchestration is unsupported for remote workspaces".to_string(),
+        );
+    }
+    product_coordinator(app)
+}
+
+pub(crate) fn product_coordinator(app: &AppHandle) -> Result<SuperAgentCoordinator, String> {
+    let store = SuperAgentStore::product().map_err(|e| e.to_string())?;
+    let memory = ChiefMemoryBridge::product(store.clone()).map_err(|e| e.to_string())?;
+    let worker_app = app.clone();
+    let delegation_app = app.clone();
+    Ok(
+        SuperAgentCoordinator::new(store, memory, Arc::new(DesktopGitMergeExecutor))
+            .with_worker_launch_hook(Arc::new(move |workspace, worker| {
+                spawn_desktop_worker(worker_app.clone(), workspace, worker);
+            }))
+            .with_delegation_launch_hook(Arc::new(move |delegation, path, mandate| {
+                spawn_desktop_delegation(delegation_app.clone(), delegation, path, mandate);
+            })),
+    )
+}
+
+pub(crate) fn resolve_assistant_workspace(assistant_id: &str) -> Option<PathBuf> {
+    let paths = openbitfun_core::infrastructure::app_paths::try_get_path_manager_arc().ok()?;
+    let dir = paths.resolve_assistant_workspace_dir(Some(assistant_id), None);
+    if dir.exists() {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
+async fn target_assistant(state: &AppState, id: &str) -> Result<WorkspaceInfo, String> {
+    let trimmed = id.trim();
+    state
+        .workspace_service
+        .get_assistant_workspaces()
+        .await
+        .into_iter()
+        .find(|workspace| {
+            workspace.id == trimmed
+                || workspace.assistant_id.as_deref() == Some(trimmed)
+                || workspace.name.trim() == trimmed
+                || workspace.name.trim().eq_ignore_ascii_case(trimmed)
+                || (trimmed == "assistant-default" && workspace.assistant_id.is_none())
+        })
+        .ok_or_else(|| format!("Assistant workspace is unavailable: {id}"))
+}
+
+async fn delegation_project(
+    state: &AppState,
+    id: Option<&str>,
+    path: Option<&str>,
+) -> Result<Option<WorkspaceInfo>, String> {
+    let project = match (id, path) {
+        (Some(id), _) => Some(
+            state
+                .workspace_service
+                .require_workspace(id)
+                .await
+                .map_err(|error| error.to_string())?,
+        ),
+        (None, Some(path)) => Some(
+            state
+                .workspace_service
+                .resolve_legacy_workspace_reference(None, path, None, None)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("Delegation requires a registered project workspace")?,
+        ),
+        (None, None) => None,
+    };
+    if project.as_ref().is_some_and(|project| {
+        project.workspace_kind != WorkspaceKind::Normal
+            || project.worktree.as_ref().is_some_and(|tree| !tree.is_main)
+    }) {
+        return Err("Delegation project must be a local project workspace".into());
+    }
+    Ok(project)
+}
+
+fn spawn_desktop_delegation(
+    app: AppHandle,
+    delegation: DelegationRecord,
+    path: Option<String>,
+    mandate: WorkerMandate,
+) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let result = async {
+            let assistant =
+                target_assistant(state.inner(), &delegation.target_assistant_id).await?;
+            let project = delegation_project(
+                state.inner(),
+                delegation.project_workspace_id.as_deref(),
+                path.as_deref(),
+            )
+            .await?;
+            desktop_workers::launch_delegation(&app, &delegation, assistant, project, mandate).await
+        }
+        .await;
+        if let Err(error) = result {
+            match SuperAgentStore::product().and_then(|store| {
+                store.transition_delegation(
+                    &delegation.delegation_id,
+                    DelegationStatus::Failed,
+                    Some(&error),
+                )
+            }) {
+                Ok(true) => {
+                    super::flint_api::emit(
+                        &app,
+                        SUPER_AGENT_UPDATED_EVENT,
+                        serde_json::json!({"delegationId": delegation.delegation_id}),
+                    )
+                    .await
+                }
+                Ok(false) => {}
+                Err(ledger_error) => log::error!(
+                    "Could not record delegation launch failure: {error}; {ledger_error}"
+                ),
+            }
+        }
+    });
+}
+
+/// Launch only the attempt issued by the coordinator's persisted claim.
+fn spawn_desktop_worker(app: AppHandle, workspace_path: Option<String>, record: WorkerRunRecord) {
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            let reuse_worktree = record.uses_worktree
+                && (record.worktree_id.is_some()
+                    || record.worktree_path.is_some()
+                    || record.branch.is_some());
+            let reused = if reuse_worktree {
+                Some(
+                    checked_worktree(
+                        workspace_path.as_deref(),
+                        record.worktree_id.as_deref(),
+                        record.worktree_path.as_deref(),
+                    )
+                    .await?
+                    .1,
+                )
+            } else {
+                None
+            };
+            let path = match (reused.as_ref(), workspace_path.as_ref()) {
+                (Some(worktree), _) => worktree.path.clone(),
+                (_, Some(path)) => path.clone(),
+                (_, None) if !record.uses_worktree => resolve_assistant_workspace(
+                    &record.lead_assistant_id,
+                )
+                .ok_or("找不到负责助理的工作区 / The lead assistant's workspace is unavailable")?
+                .to_string_lossy()
+                .into_owned(),
+                _ => {
+                    return Err(
+                        "写任务缺少项目工作区 / The write task has no project workspace".into(),
+                    )
+                }
+            };
+            let engine = if record.engine.trim().is_empty()
+                || record.engine.eq_ignore_ascii_case("readonly")
+            {
+                let state = app.state::<AppState>();
+                let configured = target_assistant(state.inner(), &record.lead_assistant_id)
+                    .await
+                    .ok()
+                    .and_then(|workspace| {
+                        workspace
+                            .external_acp_harness_id()
+                            .map(|client| format!("acp:{client}"))
+                    });
+                product_coordinator(&app)?
+                    .inherited_worker_engine(&record.lead_assistant_id, configured.as_deref())
+                    .map_err(|error| error.to_string())?
+            } else {
+                record.engine.clone()
+            };
+            let dispatch = desktop_workers::Dispatch::super_agent(&record, path, engine, reused);
+            desktop_workers::flint_worker_dispatch(app.clone(), dispatch).await?;
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(error) = result {
+            settle_super_agent_exit(&app, &record.id, WorkerRunStatus::Failed, error).await;
+        }
+    });
+}
+
+pub(crate) async fn settle_super_agent_exit(
+    app: &AppHandle,
+    worker_id: &str,
+    status: WorkerRunStatus,
+    reason: String,
+) {
+    let id = worker_id.to_owned();
+    let app_for_coordinator = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        product_coordinator(&app_for_coordinator)?
+            .settle_worker_exit(&id, status, reason)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {
+            super::flint_api::emit(
+                app,
+                SUPER_AGENT_UPDATED_EVENT,
+                serde_json::json!({"workerId": worker_id}),
+            )
+            .await
+        }
+        Ok(Err(error)) => log::error!("Could not settle Super-Agent worker {worker_id}: {error}"),
+        Err(error) => log::error!("Could not run Super-Agent settlement for {worker_id}: {error}"),
+    }
+}
+
+pub(crate) async fn settle_super_agent_completion(
+    app: &AppHandle,
+    worker_id: &str,
+    report: String,
+) -> Result<(), String> {
+    let coord = product_coordinator(app)?;
+    let worker = coord
+        .store()
+        .get_worker(worker_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Worker not found: {worker_id}"))?;
+    if !worker.status.is_active_execution() {
+        return Ok(()); // Explicit handoff won.
+    }
+    let result = record_desktop_handoff(
+        app,
+        &coord,
+        WorkerHandoff {
+            worker_id: worker_id.to_owned(),
+            summary: report,
+            ..Default::default()
+        },
+    )
+    .await;
+    match result {
+        Ok(_) => Ok(()),
+        Err(_)
+            if coord
+                .store()
+                .get_worker(worker_id)
+                .ok()
+                .flatten()
+                .is_some_and(|w| !w.status.is_active_execution()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn sync_assistants_to_chief_memory(app: &AppHandle) -> bool {
+    let state: tauri::State<'_, AppState> = app.state();
+    let workspaces = state.workspace_service.get_assistant_workspaces().await;
+    let assistants: Vec<(String, String, Option<String>, PathBuf)> = workspaces
+        .into_iter()
+        .filter(|ws| {
+            ws.workspace_kind == openbitfun_core::service::workspace::WorkspaceKind::Assistant
+        })
+        .map(|ws| {
+            let assistant_key = ws
+                .assistant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(ws.id.as_str())
+                .to_string();
+            let display_name = ws
+                .identity
+                .as_ref()
+                .and_then(|id| id.name.as_deref())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(ws.name.as_str())
+                .to_string();
+            let engine = ws
+                .harness_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .map(|e| {
+                    if e.eq_ignore_ascii_case("builtin") || e.eq_ignore_ascii_case("standard") {
+                        "Standard".to_string()
+                    } else if e.starts_with("acp:") {
+                        e.to_string()
+                    } else {
+                        format!("acp:{e}")
+                    }
+                });
+            (assistant_key, display_name, engine, ws.root_path)
+        })
+        .collect();
+    if assistants.is_empty() {
+        return false;
+    }
+
+    let sync_app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let Ok(coord) = product_coordinator(&sync_app) else {
+            return false;
+        };
+        let memory = coord.memory();
+        let mut any_changed = false;
+        for (assistant_key, display_name, engine, root_path) in assistants {
+            match memory.sync_assistant_workspace_identity(
+                &assistant_key,
+                &display_name,
+                engine.as_deref(),
+            ) {
+                Ok(true) => any_changed = true,
+                Ok(false) => {}
+                Err(error) => {
+                    log::debug!("super_agent: skipped profile sync for {assistant_key}: {error}");
+                }
+            }
+            match memory.distill_assistant_memory_entries(&assistant_key, &root_path) {
+                Ok(res) if !res.skipped_noop => {
+                    log::info!(
+                        "super_agent: Track 2 distilled {} memory entries from assistant {}",
+                        res.written_entries.len(),
+                        assistant_key
+                    );
+                    any_changed = true;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::debug!(
+                        "super_agent: Track 2 distill skipped for {assistant_key}: {error}"
+                    );
+                }
+            }
+        }
+        any_changed
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Starts the background Super-Agent lifecycle supervisor:
+/// 1. Startup orphan reconciliation (marks interrupted workers without blind auto-restart)
+/// 2. Assistant profile & Track 2 unidirectional memory distillation sync
+/// 3. Periodic side-effect-free L2 Chief patrol every 5 minutes
+pub(crate) fn start_super_agent_supervisor(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let startup_app = app.clone();
+        let startup_res = tokio::task::spawn_blocking(move || {
+            product_coordinator(&startup_app)?
+                .reconcile_on_startup()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+        match startup_res {
+            Ok(Ok(interrupted)) => {
+                super::flint_api::emit(
+                    &app,
+                    SUPER_AGENT_UPDATED_EVENT,
+                    serde_json::json!({"reconciled": true}),
+                )
+                .await;
+                if !interrupted.is_empty() {
+                    super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &interrupted).await;
+                }
+            }
+            Ok(Err(error)) => log::error!("Super-Agent startup reconciliation failed: {error}"),
+            Err(error) => log::error!("Super-Agent startup reconciliation task failed: {error}"),
+        }
+
+        // Initial startup housekeeping: clean empty session memory dirs, run due
+        // cooldown digest, then sync L1 assistant memories into L2 Chief Track 2.
+        let _ = tokio::task::spawn_blocking(
+            super::flint_memory2_maintenance::cleanup_empty_session_memory_dirs,
+        )
+        .await;
+        let _ = super::flint_memory2_maintenance::run_cooldown_memory_digest(&app).await;
+
+        if sync_assistants_to_chief_memory(&app).await {
+            super::flint_api::emit(
+                &app,
+                SUPER_AGENT_UPDATED_EVENT,
+                serde_json::json!({"memorySynced": true}),
+            )
+            .await;
+        }
+
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let digested = super::flint_memory2_maintenance::run_cooldown_memory_digest(&app).await;
+            let synced = sync_assistants_to_chief_memory(&app).await;
+            if digested > 0 || synced {
+                super::flint_api::emit(
+                    &app,
+                    SUPER_AGENT_UPDATED_EVENT,
+                    serde_json::json!({"memorySynced": true, "digestedEntries": digested}),
+                )
+                .await;
+            }
+            let _ = super::flint_memory2_maintenance::run_periodic_consolidation_if_due(&app, false)
+                .await;
+            let _ = tokio::task::spawn_blocking(
+                super::flint_memory2_maintenance::cleanup_empty_session_memory_dirs,
+            )
+            .await;
+            let patrol_app = app.clone();
+            let patrol_res = tokio::task::spawn_blocking(move || {
+                product_coordinator(&patrol_app)?
+                    .run_chief_patrol()
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            if let Ok(Ok(alerts)) = patrol_res {
+                if !alerts.is_empty() {
+                    log::info!(
+                        "super_agent: proactive Chief patrol surfaced {} alert(s)",
+                        alerts.len()
+                    );
+                    super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &alerts).await;
+                }
+            }
+        }
+    });
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuperAgentEmptyRequest {}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveApprovalsRequest {
+    pub approval_ids: Vec<String>,
+    pub decision: ApprovalDecision,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelMissionRequest {
+    pub mission_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelMissionResponse {
+    pub cancelled_worker_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissAlertRequest {
+    pub alert_id: String,
+    #[serde(default)]
+    pub snooze_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChiefMemorySearchRequest {
+    pub query: String,
+    #[serde(default)]
+    pub include_superseded: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileStartupResponse {
+    pub interrupted_workers: Vec<WorkerRunRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolResponse {
+    pub surfaced_alerts: Vec<ProactiveAlert>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissAlertResponse {
+    pub updated: bool,
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_overview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    _request: SuperAgentEmptyRequest,
+) -> Result<SuperAgentOverview, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    coord.overview().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_update_chief_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ChiefConfigPatch,
+) -> Result<ChiefConfig, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let cfg = tokio::task::spawn_blocking(move || coord.update_chief_config(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &cfg).await;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_dispatch_mission(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: DispatchMissionRequest,
+) -> Result<DispatchMissionResult, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    if request.caller_tier == Some(AgentTier::Chief) {
+        target_assistant(state.inner(), request.lead_assistant_id.trim()).await?;
+    }
+    if request.project_workspace_id.is_some() || request.caller_tier == Some(AgentTier::Chief) {
+        let project = delegation_project(
+            state.inner(),
+            request.project_workspace_id.as_deref(),
+            request.workspace_path.as_deref(),
+        )
+        .await?;
+        if let Some(project) = project {
+            request.project_workspace_id = Some(project.id);
+            request.workspace_path = Some(project.root_path.to_string_lossy().into_owned());
+        }
+    }
+    let result = tokio::task::spawn_blocking(move || coord.dispatch_mission(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &result).await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_reinforce_squad(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ReinforceSquadRequest,
+) -> Result<WorkerRunRecord, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let worker = tokio::task::spawn_blocking(move || coord.reinforce_squad(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &worker).await;
+    Ok(worker)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_cancel_mission(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: CancelMissionRequest,
+) -> Result<CancelMissionResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let cancelled_worker_ids =
+        tokio::task::spawn_blocking(move || coord.cancel_mission(&request.mission_id))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    super::flint_api::emit(
+        &app,
+        SUPER_AGENT_UPDATED_EVENT,
+        &serde_json::json!({"cancelledWorkerIds": cancelled_worker_ids}),
+    )
+    .await;
+    let mut errors = Vec::new();
+    for id in &cancelled_worker_ids {
+        if let Err(error) = desktop_workers::stop_worker_runtime(&app, id).await {
+            errors.push(format!("{id}: {error}"));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(format!(
+            "Mission cancelled in the ledger; could not stop all runtimes: {}",
+            errors.join("; ")
+        ));
+    }
+    Ok(CancelMissionResponse {
+        cancelled_worker_ids,
+    })
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_record_handoff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: WorkerHandoff,
+) -> Result<ApprovalItem, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    record_desktop_handoff(&app, &coord, request).await
+}
+
+async fn record_desktop_handoff(
+    app: &AppHandle,
+    coord: &SuperAgentCoordinator,
+    request: WorkerHandoff,
+) -> Result<ApprovalItem, String> {
+    let worker = coord
+        .store()
+        .get_worker(&request.worker_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Worker not found: {}", request.worker_id))?;
+    let assistant_ws = resolve_assistant_workspace(&worker.lead_assistant_id);
+    let approval = coord
+        .record_worker_handoff(request, assistant_ws.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(app, SUPER_AGENT_UPDATED_EVENT, &approval).await;
+    Ok(approval)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_resolve_approvals(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ResolveApprovalsRequest,
+) -> Result<BatchApprovalResult, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let result = coord
+        .resolve_approvals(
+            &request.approval_ids,
+            request.decision,
+            request.note.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &result).await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_reconcile_startup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    _request: SuperAgentEmptyRequest,
+) -> Result<ReconcileStartupResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let interrupted_workers = tokio::task::spawn_blocking(move || coord.reconcile_on_startup())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(
+        &app,
+        SUPER_AGENT_UPDATED_EVENT,
+        serde_json::json!({"reconciled": true}),
+    )
+    .await;
+    if !interrupted_workers.is_empty() {
+        super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &interrupted_workers).await;
+    }
+    Ok(ReconcileStartupResponse {
+        interrupted_workers,
+    })
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_resume_worker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ResumeWorkerRequest,
+) -> Result<WorkerRunRecord, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let existing = coord
+        .store()
+        .get_worker(&request.worker_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Worker not found: {}", request.worker_id))?;
+    let mission_ws = coord
+        .store()
+        .get_mission(&existing.mission_id)
+        .map_err(|e| e.to_string())?
+        .and_then(|m| m.workspace_path);
+    if existing.uses_worktree {
+        checked_worktree(
+            mission_ws.as_deref(),
+            existing.worktree_id.as_deref(),
+            existing.worktree_path.as_deref(),
+        )
+        .await?;
+    }
+    let worker = tokio::task::spawn_blocking(move || coord.resume_interrupted_worker(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &worker).await;
+    Ok(worker)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_run_patrol(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    _request: SuperAgentEmptyRequest,
+) -> Result<PatrolResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let surfaced_alerts = tokio::task::spawn_blocking(move || coord.run_chief_patrol())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if !surfaced_alerts.is_empty() {
+        super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &surfaced_alerts).await;
+    }
+    Ok(PatrolResponse { surfaced_alerts })
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_dismiss_alert(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: DismissAlertRequest,
+) -> Result<DismissAlertResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let updated = tokio::task::spawn_blocking(move || {
+        coord.dismiss_alert(&request.alert_id, request.snooze_secs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &updated).await;
+    Ok(DismissAlertResponse { updated })
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_chief_search(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ChiefMemorySearchRequest,
+) -> Result<ChiefMemorySearchResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    coord
+        .memory()
+        .search_chief_memory(
+            &request.query,
+            request.include_superseded,
+            request.limit.unwrap_or(12),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_distill_cooldown(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: DistillCooldownRequest,
+) -> Result<DistillCooldownResult, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let result =
+        tokio::task::spawn_blocking(move || coord.memory().distill_session_cooldown(request))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    if !result.skipped_noop {
+        super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &result).await;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_update_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: UpdateAssistantProfileRequest,
+) -> Result<AssistantProfileCard, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let profile =
+        tokio::task::spawn_blocking(move || coord.memory().update_assistant_profile(request))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &profile).await;
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_vector_config_get(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    _request: SuperAgentEmptyRequest,
+) -> Result<VectorModelConfig, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    coord
+        .memory()
+        .get_vector_config()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_vector_config_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: VectorModelConfigWrite,
+) -> Result<VectorModelConfig, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let cfg = coord
+        .memory()
+        .set_vector_config(request)
+        .await
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &cfg).await;
+    Ok(cfg)
+}

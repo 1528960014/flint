@@ -1,0 +1,154 @@
+[package]
+name = "openbitfun-cli"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "OpenBitFun CLI - Terminal User Interface"
+default-run = "openbitfun"
+autobins = false
+autotests = false
+
+[[bin]]
+name = "openbitfun"
+path = "src/main.rs"
+
+[[test]]
+name = "acp_stdio_cli"
+path = "tests/acp_stdio_cli.rs"
+
+[[test]]
+name = "app_server_stdio_cli"
+path = "tests/app_server_stdio_cli.rs"
+
+[[test]]
+name = "cli_command_contracts"
+path = "tests/cli_command_contracts.rs"
+
+[[test]]
+name = "terminal_process_contracts"
+path = "tests/terminal_process_contracts.rs"
+
+[dependencies]
+openbitfun-computer-use = { path = "../../crates/services/computer-use" }
+# Internal crates
+openbitfun-core = { path = "../../crates/assembly/core", features = [
+    "agent-runtime",
+    "decision-model-credentials",
+    "workspace-icons",
+    "product-search",
+    "document-read",
+    "subscription-auth",
+    "remote-connect",
+    "external-sources",
+    "file-watch",
+    "plugin-runtime",
+    "opencode-plugin-host",
+    "ssh-remote",
+    "dispatch-store",
+    "tools-basic",
+    "tools-git",
+    "tools-mcp",
+    "tools-browser-web",
+    "tools-computer-use",
+    "tools-image-analysis",
+    "tools-image-generation",
+    "tools-office-documents",
+    "tools-agent-control",
+] }
+openbitfun-events = { path = "../../crates/contracts/events" }
+openbitfun-core-types = { path = "../../crates/contracts/core-types" }
+openbitfun-acp = { path = "../../crates/interfaces/acp", default-features = false, features = ["client", "server"] }
+openbitfun-agent-runtime = { path = "../../crates/execution/agent-runtime", features = ["agent-runtime"] }
+openbitfun-agent-runtime-ipc = { path = "../../crates/adapters/agent-runtime-ipc" }
+openbitfun-app-server = { path = "../../crates/interfaces/app-server" }
+openbitfun-runtime-ports = { path = "../../crates/contracts/runtime-ports", features = ["agent-api", "git-port", "permission", "plugin-runtime", "workspace-ports"] }
+openbitfun-runtime-services = { path = "../../crates/execution/runtime-services" }
+openbitfun-services-core = { path = "../../crates/services/services-core", features = ["dispatch-workspace", "local-storage", "process-runtime", "runtime-ownership", "tls-provider"] }
+openbitfun-agent-tools = { path = "../../crates/execution/tool-contracts" }
+openbitfun-product-domains = { path = "../../crates/contracts/product-domains", features = ["external-sources"] }
+
+# CLI framework
+clap = { workspace = true }
+
+# TUI framework (Terminal User Interface)
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+
+# Config and serialization
+dirs = { workspace = true }
+toml = { workspace = true }
+
+# Session management
+uuid = { workspace = true }
+chrono = { workspace = true }
+
+# Async trait
+async-trait = { workspace = true }
+
+# Unicode width calculation (for correct wide-char handling)
+unicode-width = { workspace = true }
+
+# Path canonicalization without Windows UNC prefix
+dunce = { workspace = true }
+
+# Markdown parsing and rendering
+pulldown-cmark = { workspace = true }
+
+# Diff computation for tool card rendering
+similar = { workspace = true }
+
+# Syntax highlighting for code blocks and tool cards
+syntect = { workspace = true }
+
+# Lazy initialization for syntax highlighter singleton
+once_cell = { workspace = true }
+
+# Unix-only best-effort terminal color detection (OSC 11)
+libc = { workspace = true }
+
+# Clipboard access (for reliable paste on Windows where bracketed paste is broken)
+arboard = { workspace = true }
+
+# Inherited from workspace
+tokio = { workspace = true, features = ["io-std", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+futures-util = { workspace = true }
+fs2 = { workspace = true }
+base64 = { workspace = true }
+image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
+reqwest = { workspace = true, features = ["http2", "rustls-no-provider", "stream"] }
+sha2 = { workspace = true }
+tempfile = "3"
+thiserror = { workspace = true }
+url = { workspace = true }
+
+[target.'cfg(not(windows))'.dependencies]
+shlex = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true }
+openbitfun-core = { path = "../../crates/assembly/core", features = ["test-support"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
+winsplit = { workspace = true }
+
+# portable-pty: ohos requires 0.9 (nix 0.25 is incompatible); all other
+# platforms use 0.8 to avoid the PSEUDOCONSOLE_INHERIT_CURSOR ConPTY bug.
+[target.'cfg(not(target_env = "ohos"))'.dev-dependencies]
+portable-pty = { workspace = true }
+
+[target.'cfg(target_env = "ohos")'.dev-dependencies]
+portable-pty = "0.9"
+
+[features]
+default = []
+
+[lints]
+workspace = true

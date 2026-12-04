@@ -1,0 +1,1119 @@
+//! Domain contracts and DTOs for Flint's 3-tier Super-Agent backend:
+//! - L2 Chief-of-Staff (dedicated pinned global assistant, proactive patrol, unified approval inbox)
+//! - L1 Peer Persistent Assistants (isolated private memory, smooth 1v1 <-> Lead escalation)
+//! - L0 Stateless Subagent Workers (heterogeneous engine pool, isolated worktrees, ephemeral handoff)
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const DEFAULT_CHIEF_ID: &str = "flint-chief";
+pub const DEFAULT_CHIEF_NAME: &str = "Chief";
+pub const DEFAULT_CHIEF_ENGINE: &str = "Standard";
+pub const DEFAULT_MAX_CONCURRENT_WRITE_WORKERS: usize = 4;
+pub const DEFAULT_MAX_RETRY_ROUNDS: u32 = 2;
+pub const DEFAULT_PATROL_COOLDOWN_SECS: i64 = 900;
+pub const DEFAULT_STALL_THRESHOLD_SECS: i64 = 1800;
+
+pub const SUPER_AGENT_UPDATED_EVENT: &str = "flint://super-agent-updated";
+pub const CHIEF_ALERT_EVENT: &str = "flint://chief-alert";
+
+pub fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Stable worktree claim key bound to the Flint Item when present, so worktree
+/// ownership survives worker restarts and never collides across concurrent leads.
+pub fn item_claim_key(item_id: Option<&str>, worker_id: &str) -> String {
+    match item_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => format!("item:{id}"),
+        None => format!("worker:{worker_id}"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTier {
+    /// L2: Dedicated pinned Chief-of-Staff with read-only global digest visibility.
+    Chief,
+    /// L1: Peer persistent assistant with isolated private memory, capable of leading L0 workers.
+    Assistant,
+    /// L0: Stateless ephemeral subagent drawn from the global engine pool.
+    Worker,
+}
+
+impl AgentTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chief => "chief",
+            Self::Assistant => "assistant",
+            Self::Worker => "worker",
+        }
+    }
+}
+
+/// Validates delegation edges against the strict L2 -> L1 -> L0 hierarchy:
+/// - L2 -> L1 allowed (Chief delegates cross-domain missions to peer assistants)
+/// - L1 -> L0 allowed (Any peer assistant dispatches stateless workers)
+/// - L1 -> L1 forbidden (cross-assistant coordination must go through L2)
+/// - L0 -> *  forbidden (workers are strictly leaf nodes; no recursive spawning)
+pub fn validate_delegation_edge(from: AgentTier, to: AgentTier) -> Result<(), String> {
+    match (from, to) {
+        (AgentTier::Chief, AgentTier::Assistant) => Ok(()),
+        (AgentTier::Assistant, AgentTier::Worker) => Ok(()),
+        (AgentTier::Assistant, AgentTier::Assistant) => Err(
+            "Direct L1-to-L1 delegation is forbidden; record a cross-assistant suggestion for the Chief instead"
+                .to_string(),
+        ),
+        (AgentTier::Worker, _) => Err(
+            "L0 stateless workers are leaf executors and cannot delegate or spawn child agents"
+                .to_string(),
+        ),
+        (AgentTier::Chief, AgentTier::Worker) => Err(
+            "L2 Chief delegates through an L1 domain assistant rather than spawning L0 workers directly"
+                .to_string(),
+        ),
+        (_, AgentTier::Chief) => Err("Cannot delegate upward to the L2 Chief".to_string()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChiefConfig {
+    pub chief_id: String,
+    pub display_name: String,
+    /// Hot-swappable runtime engine for the pinned L2 Chief-of-Staff
+    /// (e.g. `Standard`, `acp:antigravity`, `acp:claude-code`, `acp:codex`, `acp:omp`).
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    pub proactive_enabled: bool,
+    pub patrol_cooldown_secs: i64,
+    pub stall_threshold_secs: i64,
+    pub max_concurrent_write_workers: usize,
+    pub max_retry_rounds: u32,
+    pub updated_at: String,
+}
+
+impl Default for ChiefConfig {
+    fn default() -> Self {
+        Self {
+            chief_id: DEFAULT_CHIEF_ID.to_string(),
+            display_name: DEFAULT_CHIEF_NAME.to_string(),
+            engine: DEFAULT_CHIEF_ENGINE.to_string(),
+            model_id: None,
+            proactive_enabled: true,
+            patrol_cooldown_secs: DEFAULT_PATROL_COOLDOWN_SECS,
+            stall_threshold_secs: DEFAULT_STALL_THRESHOLD_SECS,
+            max_concurrent_write_workers: DEFAULT_MAX_CONCURRENT_WRITE_WORKERS,
+            max_retry_rounds: DEFAULT_MAX_RETRY_ROUNDS,
+            updated_at: now_rfc3339(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChiefConfigPatch {
+    pub display_name: Option<String>,
+    pub engine: Option<String>,
+    pub model_id: Option<String>,
+    pub proactive_enabled: Option<bool>,
+    pub patrol_cooldown_secs: Option<i64>,
+    pub stall_threshold_secs: Option<i64>,
+    pub max_concurrent_write_workers: Option<usize>,
+    pub max_retry_rounds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentTemplate {
+    pub id: String,
+    pub label: String,
+    pub role_prefix: String,
+    pub engine: String,
+    pub uses_worktree: bool,
+    pub readonly: bool,
+    pub description: String,
+}
+
+pub fn builtin_subagent_templates() -> Vec<SubagentTemplate> {
+    vec![
+        SubagentTemplate {
+            id: "coder".to_string(),
+            label: "Code Implementation".to_string(),
+            role_prefix: "coder".to_string(),
+            engine: "acp:antigravity".to_string(),
+            uses_worktree: true,
+            readonly: false,
+            description: "Isolated worktree coding and bug fixes".to_string(),
+        },
+        SubagentTemplate {
+            id: "frontend".to_string(),
+            label: "UI & Interaction".to_string(),
+            role_prefix: "ui-dev".to_string(),
+            engine: "acp:codex".to_string(),
+            uses_worktree: true,
+            readonly: false,
+            description: "Isolated worktree frontend and interaction work".to_string(),
+        },
+        SubagentTemplate {
+            id: "verifier".to_string(),
+            label: "Independent Verification".to_string(),
+            role_prefix: "qa-verifier".to_string(),
+            engine: "acp:claude-code".to_string(),
+            uses_worktree: true,
+            readonly: false,
+            description: "Independent tests, regressions, and verification".to_string(),
+        },
+        SubagentTemplate {
+            id: "researcher".to_string(),
+            label: "Read-only Research".to_string(),
+            role_prefix: "researcher".to_string(),
+            engine: "readonly".to_string(),
+            uses_worktree: false,
+            readonly: true,
+            description: "Zero-worktree research, code audit, and notes".to_string(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionKind {
+    Solo,
+    Squad,
+}
+
+impl MissionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Solo => "solo",
+            Self::Squad => "squad",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "squad" => Self::Squad,
+            _ => Self::Solo,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionStatus {
+    Planned,
+    Running,
+    NeedsApproval,
+    Interrupted,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl MissionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Running => "running",
+            Self::NeedsApproval => "needs_approval",
+            Self::Interrupted => "interrupted",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "planned" => Self::Planned,
+            "running" => Self::Running,
+            "needs_approval" => Self::NeedsApproval,
+            "interrupted" => Self::Interrupted,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Planned,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkerMandate {
+    pub goal: String,
+    pub summary: String,
+    pub allowed_paths: Vec<String>,
+    pub forbidden_paths: Vec<String>,
+    pub done_means: String,
+    pub isolate_worktree: bool,
+    pub readonly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+impl WorkerMandate {
+    pub fn execution_prompt(&self) -> String {
+        let allowed = if self.allowed_paths.is_empty() {
+            "No additional path restriction".to_owned()
+        } else {
+            self.allowed_paths.join(", ")
+        };
+        let forbidden = if self.forbidden_paths.is_empty() {
+            "None specified".to_owned()
+        } else {
+            self.forbidden_paths.join(", ")
+        };
+        let permissions = if self.readonly {
+            "Read-only: do not modify files, Git state, configuration, or other persistent state, and do not delegate mutations."
+        } else if self.isolate_worktree {
+            "Perform project writes only in the assigned worktree."
+        } else {
+            "Follow the path restrictions below."
+        };
+        format!("{}\n\nSummary: {}\nDone means: {}\nPermissions: {permissions}\nAllowed paths: {allowed}\nForbidden paths (take precedence): {forbidden}", self.goal, self.summary, self.done_means)
+    }
+}
+
+/// A read-only role is a permission constraint, not an execution engine.
+pub fn resolve_worker_engine<'a>(
+    template: &'a str,
+    assistant: Option<&'a str>,
+    chief: &'a str,
+) -> &'a str {
+    [Some(template), assistant, Some(chief)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|engine| !engine.is_empty() && !engine.eq_ignore_ascii_case("readonly"))
+        .unwrap_or(DEFAULT_CHIEF_ENGINE)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationStatus {
+    Starting,
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+}
+
+impl DelegationStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running | Self::Waiting)
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub(super) fn mission_status(self) -> MissionStatus {
+        match self {
+            Self::Starting | Self::Running | Self::Waiting => MissionStatus::Running,
+            Self::Completed => MissionStatus::Completed,
+            Self::Failed => MissionStatus::Failed,
+            Self::Interrupted => MissionStatus::Interrupted,
+            Self::Cancelled => MissionStatus::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationRecord {
+    pub delegation_id: String,
+    pub mission_id: String,
+    pub target_assistant_id: String,
+    pub target_workspace_id: Option<String>,
+    pub project_workspace_id: Option<String>,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub engine: Option<String>,
+    pub status: DelegationStatus,
+    pub title: String,
+    pub summary: String,
+    pub last_report: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub struct DelegationBinding<'a> {
+    pub target_workspace_id: &'a str,
+    pub project_workspace_id: Option<&'a str>,
+    pub session_id: &'a str,
+    pub turn_id: &'a str,
+    pub engine: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissionRecord {
+    pub id: String,
+    pub lead_assistant_id: String,
+    #[serde(default)]
+    pub delegated_by_chief: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    pub kind: MissionKind,
+    pub status: MissionStatus,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_max_retries() -> u32 {
+    DEFAULT_MAX_RETRY_ROUNDS
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRunStatus {
+    Queued,
+    Starting,
+    Running,
+    Waiting,
+    ReadyForApproval,
+    Interrupted,
+    Merged,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+impl WorkerRunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::ReadyForApproval => "ready_for_approval",
+            Self::Interrupted => "interrupted",
+            Self::Merged => "merged",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "queued" => Self::Queued,
+            "starting" => Self::Starting,
+            "running" => Self::Running,
+            "waiting" => Self::Waiting,
+            "ready_for_approval" => Self::ReadyForApproval,
+            "interrupted" => Self::Interrupted,
+            "merged" => Self::Merged,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "stopped" => Self::Stopped,
+            _ => Self::Queued,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Merged | Self::Completed | Self::Failed | Self::Stopped
+        )
+    }
+
+    pub fn is_active_execution(self) -> bool {
+        matches!(self, Self::Starting | Self::Running | Self::Waiting)
+    }
+
+    pub fn satisfies_dependency(self) -> bool {
+        matches!(self, Self::Merged | Self::Completed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffOutcome {
+    Succeeded,
+    Failed,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkerHandoff {
+    pub worker_id: String,
+    pub mission_id: String,
+    pub lead_assistant_id: String,
+    pub engine: String,
+    pub outcome: Option<HandoffOutcome>,
+    pub summary: String,
+    pub files_changed: Vec<String>,
+    pub diff_stats: Option<String>,
+    pub pitfalls: Vec<String>,
+    /// Optional suggestion emitted by an L1 assistant when another assistant
+    /// should follow up (e.g. docs sync). Routed to L2 Chief, never L1 -> L1.
+    pub suggest_cross_assistant: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerRunRecord {
+    pub id: String,
+    pub mission_id: String,
+    pub lead_assistant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    pub template_id: String,
+    pub role_name: String,
+    pub title: String,
+    pub engine: String,
+    #[serde(default)]
+    pub layer: u32,
+    pub status: WorkerRunStatus,
+    #[serde(default)]
+    pub uses_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_key: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub retry_round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub mandate: WorkerMandate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<WorkerHandoff>,
+    pub started_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    MergeWorktree,
+    AcceptReadonly,
+    Decision,
+    Escalation,
+    Recovery,
+    ChiefProposal,
+}
+
+impl ApprovalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MergeWorktree => "merge_worktree",
+            Self::AcceptReadonly => "accept_readonly",
+            Self::Decision => "decision",
+            Self::Escalation => "escalation",
+            Self::Recovery => "recovery",
+            Self::ChiefProposal => "chief_proposal",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "merge_worktree" => Self::MergeWorktree,
+            "accept_readonly" => Self::AcceptReadonly,
+            "decision" => Self::Decision,
+            "escalation" => Self::Escalation,
+            "recovery" => Self::Recovery,
+            "chief_proposal" => Self::ChiefProposal,
+            _ => Self::Decision,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Applying,
+    NeedsReview,
+    Approved,
+    Rejected,
+    ConflictReturned,
+    Superseded,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Applying => "applying",
+            Self::NeedsReview => "needs_review",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::ConflictReturned => "conflict_returned",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "pending" => Self::Pending,
+            "applying" => Self::Applying,
+            "needs_review" => Self::NeedsReview,
+            "approved" => Self::Approved,
+            "rejected" => Self::Rejected,
+            "conflict_returned" => Self::ConflictReturned,
+            "superseded" => Self::Superseded,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReview {
+    pub source_oid: String,
+    pub target_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    pub mission_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    pub lead_assistant_id: String,
+    pub kind: ApprovalKind,
+    pub title: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_stats: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    pub status: ApprovalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_review: Option<MergeReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_cleanup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalResolutionItem {
+    pub approval_id: String,
+    pub status: ApprovalStatus,
+    pub message: String,
+    #[serde(default)]
+    pub conflicting_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebase_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchApprovalResult {
+    pub results: Vec<ApprovalResolutionItem>,
+    pub approved_count: usize,
+    pub rejected_count: usize,
+    pub conflict_count: usize,
+    pub failed_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveAlertKind {
+    CrossAssistantConflict,
+    StalledWorker,
+    BatchReadyForApproval,
+    InterruptedRecovery,
+    CrossDomainSuggestion,
+}
+
+impl ProactiveAlertKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CrossAssistantConflict => "cross_assistant_conflict",
+            Self::StalledWorker => "stalled_worker",
+            Self::BatchReadyForApproval => "batch_ready_for_approval",
+            Self::InterruptedRecovery => "interrupted_recovery",
+            Self::CrossDomainSuggestion => "cross_domain_suggestion",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "cross_assistant_conflict" => Self::CrossAssistantConflict,
+            "stalled_worker" => Self::StalledWorker,
+            "batch_ready_for_approval" => Self::BatchReadyForApproval,
+            "interrupted_recovery" => Self::InterruptedRecovery,
+            "cross_domain_suggestion" => Self::CrossDomainSuggestion,
+            _ => Self::CrossDomainSuggestion,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveAlertStatus {
+    Active,
+    Snoozed,
+    Dismissed,
+    Applied,
+}
+
+impl ProactiveAlertStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Snoozed => "snoozed",
+            Self::Dismissed => "dismissed",
+            Self::Applied => "applied",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "active" => Self::Active,
+            "snoozed" => Self::Snoozed,
+            "dismissed" => Self::Dismissed,
+            "applied" => Self::Applied,
+            _ => Self::Active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProactiveAlert {
+    pub id: String,
+    pub kind: ProactiveAlertKind,
+    pub dedup_key: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub related_assistant_ids: Vec<String>,
+    #[serde(default)]
+    pub related_item_ids: Vec<String>,
+    /// True whenever applying this alert causes side effects (merge, abort, new squad).
+    #[serde(default = "default_true")]
+    pub requires_user_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_action: Option<Value>,
+    pub status: ProactiveAlertStatus,
+    pub created_at: String,
+    pub cooldown_until: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 3-Tier Memory, Two-Track Distillation, and Pluggable Vector Search Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestTrack {
+    /// Track 1: immediate structured roll-up on archive, approval, handoff, or failure.
+    StructuredEvent,
+    /// Track 2: 1v1 idle cooldown distillation (preferences, decisions, cross-lead clues).
+    SessionCooldown,
+}
+
+impl DigestTrack {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StructuredEvent => "structured_event",
+            Self::SessionCooldown => "session_cooldown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "session_cooldown" => Self::SessionCooldown,
+            _ => Self::StructuredEvent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestCategory {
+    MissionOutcome,
+    UserPreference,
+    Decision,
+    CrossLeadClue,
+    Conflict,
+}
+
+impl DigestCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissionOutcome => "mission_outcome",
+            Self::UserPreference => "user_preference",
+            Self::Decision => "decision",
+            Self::CrossLeadClue => "cross_lead_clue",
+            Self::Conflict => "conflict",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "user_preference" => Self::UserPreference,
+            "decision" => Self::Decision,
+            "cross_lead_clue" => Self::CrossLeadClue,
+            "conflict" => Self::Conflict,
+            _ => Self::MissionOutcome,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineEntryStatus {
+    Active,
+    Superseded,
+    Archived,
+}
+
+impl TimelineEntryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Superseded => "superseded",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "superseded" => Self::Superseded,
+            "archived" => Self::Archived,
+            _ => Self::Active,
+        }
+    }
+}
+
+/// Living Table #1 (L2 Chief): Global Episodic Timeline.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalTimelineEntry {
+    pub id: String,
+    pub assistant_id: String,
+    pub track: DigestTrack,
+    pub category: DigestCategory,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    pub status: TimelineEntryStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Living Table #2 (L2 Chief): Assistant Capability Profile Card.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AssistantProfileCard {
+    pub assistant_id: String,
+    pub display_name: String,
+    pub engine: String,
+    pub specialties: Vec<String>,
+    pub preferred_worker_engines: Vec<String>,
+    pub total_completed: u64,
+    pub total_failed: u64,
+    pub total_rejected: u64,
+    pub recent_pitfalls: Vec<String>,
+    pub notes: String,
+    pub updated_at: String,
+}
+
+/// Living Table #3 (L2 Chief): Active Cross-Assistant Threads & Conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveThreadStatus {
+    Active,
+    Conflict,
+    Blocked,
+    Resolved,
+}
+
+impl ActiveThreadStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Conflict => "conflict",
+            Self::Blocked => "blocked",
+            Self::Resolved => "resolved",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "conflict" => Self::Conflict,
+            "blocked" => Self::Blocked,
+            "resolved" => Self::Resolved,
+            _ => Self::Active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveThreadEntry {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub assistant_ids: Vec<String>,
+    #[serde(default)]
+    pub item_ids: Vec<String>,
+    pub status: ActiveThreadStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_note: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorProviderKind {
+    #[default]
+    CloudOpenAi,
+    LocalOllama,
+    LocalOpenAiCompat,
+}
+
+/// User-controlled toggle and model binding for optional semantic vector recall.
+/// Markdown + SQLite FTS5 remain the sole source of truth regardless of this switch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VectorModelConfig {
+    pub enabled: bool,
+    pub provider_kind: VectorProviderKind,
+    pub endpoint: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<usize>,
+    pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_masked: Option<String>,
+}
+
+impl Default for VectorModelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider_kind: VectorProviderKind::CloudOpenAi,
+            endpoint: String::new(),
+            model: String::new(),
+            dimensions: None,
+            has_api_key: false,
+            api_key_masked: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VectorModelConfigWrite {
+    pub enabled: bool,
+    pub provider_kind: VectorProviderKind,
+    pub endpoint: String,
+    pub model: String,
+    pub dimensions: Option<usize>,
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChiefMemoryHit {
+    pub entry: GlobalTimelineEntry,
+    pub score: f32,
+    /// `"keyword"` (FTS5 / LIKE) or `"hybrid"` (FTS5 + Vector RRF) or `"semantic"`.
+    pub matched_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChiefMemorySearchResponse {
+    pub query: String,
+    pub hits: Vec<ChiefMemoryHit>,
+    pub vector_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// High-Level Requests & Overview Snapshot
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DispatchMissionRequest {
+    /// Who initiates the dispatch (`Chief` for L2->L1 delegation, `Assistant` for L1->L0 direct).
+    pub caller_tier: Option<AgentTier>,
+    pub lead_assistant_id: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub kind: Option<MissionKind>,
+    pub item_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub project_workspace_id: Option<String>,
+    pub template_ids: Vec<String>,
+    pub allowed_paths: Vec<String>,
+    pub forbidden_paths: Vec<String>,
+    pub done_means: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchMissionResult {
+    pub mission: MissionRecord,
+    pub workers: Vec<WorkerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<DelegationRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReinforceSquadRequest {
+    pub mission_id: String,
+    pub template_id: String,
+    pub title: Option<String>,
+    pub done_means: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeWorkerRequest {
+    pub worker_id: String,
+    /// Optional alternate engine when resuming after a quota or provider outage.
+    pub override_engine: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CooldownSignal {
+    pub category: DigestCategory,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Marks a prior timeline entry as `superseded` when a newer decision overturns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistillCooldownRequest {
+    pub assistant_id: String,
+    pub session_id: String,
+    pub watermark_seq: i64,
+    #[serde(default)]
+    pub signals: Vec<CooldownSignal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistillCooldownResult {
+    pub skipped_noop: bool,
+    pub written_entries: Vec<GlobalTimelineEntry>,
+    pub superseded_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateAssistantProfileRequest {
+    pub assistant_id: String,
+    pub display_name: Option<String>,
+    pub engine: Option<String>,
+    pub specialties: Option<Vec<String>>,
+    pub preferred_worker_engines: Option<Vec<String>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalPoolStats {
+    pub active_write_workers: usize,
+    pub max_concurrent_write_workers: usize,
+    pub active_readonly_workers: usize,
+    pub active_lead_assistants: usize,
+    pub interrupted_workers: usize,
+    pub pending_approvals: usize,
+    pub active_alerts: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuperAgentOverview {
+    pub chief_config: ChiefConfig,
+    pub templates: Vec<SubagentTemplate>,
+    pub pool_stats: GlobalPoolStats,
+    pub profiles: Vec<AssistantProfileCard>,
+    pub missions: Vec<MissionRecord>,
+    pub workers: Vec<WorkerRunRecord>,
+    #[serde(default)]
+    pub delegations: Vec<DelegationRecord>,
+    pub pending_approvals: Vec<ApprovalItem>,
+    pub active_alerts: Vec<ProactiveAlert>,
+    pub active_threads: Vec<ActiveThreadEntry>,
+    pub recent_timeline: Vec<GlobalTimelineEntry>,
+    pub vector_config: VectorModelConfig,
+}

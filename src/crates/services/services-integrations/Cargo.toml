@@ -1,0 +1,504 @@
+[package]
+name = "openbitfun-services-integrations"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "OpenBitFun integration service owner crate"
+autotests = false
+
+[lib]
+name = "openbitfun_services_integrations"
+crate-type = ["rlib"]
+
+[dependencies]
+zstd = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+openbitfun-agent-runtime = { path = "../../execution/agent-runtime", optional = true }
+openbitfun-agent-workflows = { path = "../../execution/agent-workflows", optional = true }
+openbitfun-agent-tools = { path = "../../execution/tool-contracts", optional = true }
+openbitfun-events = { path = "../../contracts/events" }
+openbitfun-core-types = { path = "../../contracts/core-types", optional = true }
+openbitfun-product-domains = { path = "../../contracts/product-domains", optional = true }
+openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", optional = true }
+aes-gcm = { workspace = true, optional = true }
+aes = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+openbitfun-services-core = { path = "../services-core", optional = true }
+
+chrono = { workspace = true, optional = true }
+dunce = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+glob = { workspace = true, optional = true }
+fs2 = { workspace = true, optional = true }
+git2 = { workspace = true, optional = true }
+hostname = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+local-ip-address = { workspace = true, optional = true }
+mac_address = { workspace = true, optional = true }
+md5 = { workspace = true, optional = true }
+notify = { workspace = true, optional = true }
+qrcode = { workspace = true, features = ["image", "svg"], optional = true }
+rand = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["http2"], optional = true }
+rmcp = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+sha2 = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+sse-stream = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, default-features = true, optional = true }
+sioc = { workspace = true, optional = true }
+urlencoding = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+which = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+russh = { workspace = true, optional = true }
+russh-sftp = { workspace = true, optional = true }
+russh-keys = { workspace = true, optional = true }
+shellexpand = { workspace = true, optional = true }
+terminal-core = { path = "../terminal", optional = true }
+x25519-dalek = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = { workspace = true, optional = true }
+schannel = { version = "0.1", optional = true }
+windows-native-keyring-store = { workspace = true, optional = true }
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+keyring-core = { workspace = true, optional = true }
+zbus-secret-service-keyring-store = { workspace = true, optional = true }
+
+[features]
+default = []
+# Derive `ts_rs::TS` on wire types (git/* today). Types that live behind a
+# feature group (e.g. `git`) only derive `TS` when that group is also enabled;
+# app-server's `ts` feature enables `product-full` which pulls `git`.
+ts = ["dep:ts-rs"]
+models-dev = [
+    "openbitfun-services-core/tls-provider",
+    "reqwest",
+    "reqwest/rustls-no-provider",
+    "reqwest/system-proxy",
+    "sha2",
+    "tokio/fs",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "windows",
+]
+browser-control = ["anyhow", "openbitfun-services-core/process-runtime", "openbitfun-services-core/tls-provider", "dirs", "reqwest", "reqwest/json", "reqwest/rustls-no-provider", "thiserror", "tokio/rt", "tokio/time"]
+deep-research = [
+    "anyhow",
+    "async-trait",
+    "dep:openbitfun-agent-workflows",
+    "dep:openbitfun-core-types",
+    "openbitfun-runtime-ports/workspace-ports",
+]
+git = [
+    "async-trait",
+    "openbitfun-runtime-ports/git-port",
+    "openbitfun-services-core/process-runtime",
+    "chrono",
+    "git2",
+    "thiserror",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/macros",
+    "tokio/rt",
+    "tokio/time",
+]
+file-watch = ["notify", "tokio/rt", "tokio/sync"]
+function-agents = [
+    "openbitfun-product-domains/function-agents",
+    "dep:openbitfun-product-domains",
+    "git",
+]
+mcp = [
+    "aes-gcm",
+    "anyhow",
+    "async-trait",
+    "base64",
+    "openbitfun-agent-tools/mcp-bridge",
+    "openbitfun-services-core/process-runtime",
+    "openbitfun-services-core/tls-provider",
+    "futures",
+    "hex",
+    "rand",
+    "reqwest",
+    "reqwest/json",
+    "reqwest/rustls-no-provider",
+    "reqwest/stream",
+    "rmcp",
+    "rmcp/transport-streamable-http-client-reqwest",
+    "sha2",
+    "sse-stream",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/net",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "url",
+    "process-tree",
+]
+miniapp-storage = [
+    "openbitfun-services-core/json-io",
+    "dep:openbitfun-product-domains",
+    "openbitfun-product-domains/miniapp",
+    "tokio/fs",
+    "tokio/time",
+    "uuid",
+]
+miniapp-runtime = [
+    "miniapp-storage",
+    "base64",
+    "openbitfun-product-domains/miniapp",
+    "openbitfun-services-core/process-runtime",
+    "openbitfun-services-core/tls-provider",
+    "dep:openbitfun-product-domains",
+    "dirs",
+    "reqwest",
+    "reqwest/rustls-no-provider",
+    "reqwest/stream",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/net",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "uuid",
+    "which",
+]
+account-identity = [
+    "dep:openbitfun-product-domains",
+    "openbitfun-services-core/tls-provider",
+    "openbitfun-services-core/credential-vault",
+    "openbitfun-services-core/product-identity",
+    "chrono", "dirs", "thiserror",
+    "dep:keyring-core", "dep:windows-native-keyring-store", "dep:zbus-secret-service-keyring-store",
+    "reqwest", "reqwest/json", "reqwest/rustls-no-provider",
+    "tokio/rt", "tokio/sync",
+]
+plugin-source = [
+    "openbitfun-product-domains/plugin-source",
+    "dep:openbitfun-product-domains",
+    "dunce",
+    "fs2",
+    "hex",
+    "libc",
+    "sha2",
+    "thiserror",
+    "tokio/fs",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "uuid",
+    "windows",
+]
+hook-import = [
+    "dep:openbitfun-agent-runtime",
+    "openbitfun-agent-runtime/native-hook-settings",
+    "openbitfun-product-domains/external-sources",
+    "openbitfun-services-core/local-storage",
+    "dep:openbitfun-product-domains",
+    "hex",
+    "sha2",
+    "thiserror",
+    "tokio/fs",
+    "tokio/sync",
+    "uuid",
+]
+remote-connect = [
+    "dep:zstd",
+    "dep:sioc",
+    "dep:pulldown-cmark",
+    "fs2",
+    "dep:openbitfun-product-domains",
+    "thiserror",
+    "dep:hkdf",
+    "account-identity",
+    "remote-persistence",
+    "anyhow",
+    "aes",
+    "aes-gcm",
+    "async-trait",
+    "base64",
+    "dep:openbitfun-agent-tools",
+    "dep:openbitfun-core-types",
+    "openbitfun-services-core/local-storage",
+    "openbitfun-services-core/process-runtime",
+    "openbitfun-services-core/tls-provider",
+    "openbitfun-runtime-ports/agent-api",
+    "openbitfun-runtime-ports/remote-workspace-ports",
+    "openbitfun-runtime-ports/workspace-ports",
+    "chrono",
+    "dirs",
+    "futures",
+    "hostname",
+    "hex",
+    "image",
+    "image/bmp",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "local-ip-address",
+    "mac_address",
+    "md5",
+    "qrcode",
+    "rand",
+    "reqwest",
+    "reqwest/json",
+    "reqwest/multipart",
+    "reqwest/query",
+    "reqwest/rustls-no-provider",
+    "rustls",
+    "rustls-native-certs",
+    "schannel",
+    "sha2",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/net",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "dep:tokio-tungstenite",
+    "tokio-tungstenite?/rustls-tls-native-roots",
+    "urlencoding",
+    "uuid",
+    "windows",
+    "which",
+    "x25519-dalek",
+]
+remote-ssh = [
+    "anyhow",
+    "async-trait",
+    "openbitfun-services-core/filesystem",
+    "openbitfun-services-core/process-runtime",
+    "openbitfun-services-core/workspace-identity",
+    "openbitfun-runtime-ports/remote-exec-port",
+    "openbitfun-runtime-ports/remote-workspace-ports",
+    "openbitfun-runtime-ports/workspace-ports",
+    "regex",
+    "sha2",
+    "terminal-core",
+    "thiserror",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/macros",
+    "tokio/net",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "tokio-util",
+]
+remote-ssh-concrete = [
+    "remote-ssh",
+    "remote-persistence",
+    "aes-gcm",
+    "anyhow",
+    "async-trait",
+    "base64",
+    "dep:openbitfun-core-types",
+    "dep:openbitfun-runtime-ports",
+    "dep:openbitfun-services-core",
+    "chrono",
+    "dirs",
+    "rand",
+    "russh",
+    "russh-sftp",
+    "russh-keys",
+    "shellexpand",
+    "ssh_config",
+    "terminal-core",
+    "thiserror",
+    "uuid",
+    "windows",
+]
+remote-persistence = [
+    "fs2",
+    "aes-gcm",
+    "anyhow",
+    "base64",
+    "hostname",
+    "openbitfun-services-core/product-identity",
+    "rand",
+    "sha2",
+    "windows",
+]
+review-platform = [
+    "async-trait",
+    "openbitfun-services-core/process-runtime",
+    "openbitfun-services-core/tls-provider",
+    "chrono",
+    "futures",
+    "reqwest",
+    "reqwest/json",
+    "reqwest/query",
+    "reqwest/rustls-no-provider",
+    "reqwest/stream",
+    "sha2",
+    "thiserror",
+    "tokio/fs",
+    "tokio/io-util",
+    "tokio/sync",
+    "urlencoding",
+    "windows",
+]
+workspace-search = [
+    "async-trait",
+    "openbitfun-services-core/filesystem",
+    "openbitfun-services-core/process-runtime",
+    "dunce",
+    "thiserror",
+    "tokio/io-util",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "which",
+]
+process-tree = ["openbitfun-services-core/process-runtime"]
+script-tool-runtime = [
+    "async-trait",
+    "openbitfun-runtime-ports/script-tool-runtime",
+    "process-tree",
+    "tokio/io-util",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "which",
+]
+ptc-runtime = [
+    "async-trait",
+    "dep:openbitfun-core-types",
+    "openbitfun-runtime-ports/ptc-runtime",
+    "process-tree",
+    "tokio/io-util",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "which",
+]
+web-tools = [
+    "async-trait",
+    "openbitfun-runtime-ports/web-search-port",
+    "openbitfun-services-core/tls-provider",
+    "chrono",
+    "futures-util",
+    "reqwest",
+    "reqwest/json",
+    "reqwest/rustls-no-provider",
+    "thiserror",
+]
+product-full = [
+    "models-dev",
+    "browser-control",
+    "deep-research",
+    "file-watch",
+    "function-agents",
+    "git",
+    "hook-import",
+    "miniapp-runtime",
+    "mcp",
+    "plugin-source",
+    "remote-connect",
+    "remote-ssh",
+    "remote-ssh-concrete",
+    "review-platform",
+    "script-tool-runtime",
+    "web-tools",
+    "workspace-search",
+]
+skillhub = ["openbitfun-services-core/tls-provider", "reqwest", "reqwest/json", "reqwest/query", "reqwest/rustls-no-provider", "reqwest/stream", "zip", "tempfile", "tokio/fs", "tokio/io-util"]
+ssh_config = ["dep:glob"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
+# Used by contract tests that implement the `EventEmitter` port to observe
+# emitted product events.
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+
+[[test]]
+name = "script_tool_runtime"
+path = "tests/script_tool_runtime.rs"
+required-features = ["script-tool-runtime"]
+
+[[test]]
+name = "file_watch_contracts"
+path = "tests/file_watch_contracts.rs"
+required-features = ["file-watch"]
+
+[[test]]
+name = "function_agent_contracts"
+path = "tests/function_agent_contracts.rs"
+required-features = ["function-agents"]
+
+[[test]]
+name = "git_contracts"
+path = "tests/git_contracts.rs"
+required-features = ["git"]
+
+[[test]]
+name = "mcp_contracts"
+path = "tests/mcp_contracts.rs"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_streamable_http_contracts"
+path = "tests/mcp_streamable_http_contracts.rs"
+required-features = ["mcp"]
+
+[[test]]
+name = "remote_connect_contracts"
+path = "tests/remote_connect_contracts.rs"
+required-features = ["remote-connect"]
+
+[[test]]
+name = "remote_ssh_contracts"
+path = "tests/remote_ssh_contracts.rs"
+required-features = ["remote-ssh"]
+
+[[test]]
+name = "remote_workspace_search_disabled_contracts"
+path = "tests/remote_workspace_search_disabled_contracts.rs"
+required-features = ["remote-ssh", "workspace-search"]
+
+[[test]]
+name = "workspace_search_contracts"
+path = "tests/workspace_search_contracts.rs"
+required-features = ["workspace-search"]
+
+[lints]
+workspace = true
+
+[[example]]
+name = "relay_realtime_probe"
+required-features = ["remote-connect"]

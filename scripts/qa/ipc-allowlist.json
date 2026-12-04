@@ -1,0 +1,164 @@
+{
+  "allow": [
+    {
+      "direction": "registered-not-invoked",
+      "command": "miniapp_shell_call",
+      "reason": "Invoked by the separate miniapp-shell host in src/apps/miniapp-shell/src/shell.html, not by the main Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_frontend_update_status",
+      "reason": "Invoked by the desktop bootstrap UI in src/apps/desktop/bootstrap-ui/frontend-update-confirm.html before the Web UI loads."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "confirm_frontend_update",
+      "reason": "Invoked by the desktop bootstrap UI in src/apps/desktop/bootstrap-ui/frontend-update-confirm.html before the Web UI loads."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "rollback_frontend_update",
+      "reason": "Invoked by the desktop bootstrap UI in src/apps/desktop/bootstrap-ui/frontend-update-confirm.html before the Web UI loads."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "webdriver_bridge_result",
+      "reason": "Invoked from the WebDriver adapter's embedded runtime script in src/crates/adapters/webdriver/src/runtime/script/core/runtime.rs."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "grant_miniapp_workspace",
+      "reason": "MiniApp host bridge command dispatched through the MiniApp runtime, not invoked directly by the main Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "grant_miniapp_path",
+      "reason": "MiniApp host bridge command dispatched through the MiniApp runtime, not invoked directly by the main Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "miniapp_dialog_message",
+      "reason": "MiniApp host bridge command dispatched through the MiniApp runtime, not invoked directly by the main Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "html_preview_read_resource",
+      "reason": "MiniApp HTML preview host bridge command dispatched through the MiniApp runtime, not the main Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_startup_native_trace",
+      "reason": "Called directly by the performance e2e helper tests/e2e/helpers/performance-trace.ts, outside the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "list_project_permission_audit",
+      "reason": "Forwarded by name through the Peer Device adapter's remote command set rather than a literal production Web UI call site."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "cancel_tool",
+      "reason": "Invoked by the Agent runtime and CLI peer host by command name; the Web UI cancels through the shared session transport."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_readonly_tools_info",
+      "reason": "Read through CLI peer host capability negotiation, not invoked literally by the main Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_health_status",
+      "reason": "Used by CLI peer host and the server RPC dispatcher health probes rather than the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_statistics",
+      "reason": "Retained compatibility command forwarded by name through the Peer Device adapter; it has no direct production Web UI call site."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "set_subscription_account_enabled",
+      "reason": "Exercised by the subscription-pool e2e scripts, not by the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "refresh_model_client",
+      "reason": "Retained compatibility command forwarded by name through the Peer Device adapter; it has no direct production Web UI call site."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "explorer_get_file_tree",
+      "reason": "Peer Device explorer interception forwards this command by name instead of calling it from the Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "explorer_get_children_paginated",
+      "reason": "Peer Device explorer interception forwards this command by name instead of calling it from the Web UI."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "list_directory_files",
+      "reason": "CLI peer host and explorer compatibility path invoke this command by name, outside the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "computer_use_request_permissions",
+      "reason": "The CLI peer host deny path and Peer Device adapter route this command by name rather than a literal Web UI call."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_global_config_health",
+      "reason": "Called by the Python e2e harness scripts/qa/e2e/flint_e2e.py, not by the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "flint_mcp_server_status",
+      "reason": "Retained compatibility command for the MCP control surface; no direct production Web UI call site remains."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "flint_mcp_build_injection",
+      "reason": "Retained compatibility command for the MCP control surface; no direct production Web UI call site remains."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "create_turn_checkpoint",
+      "reason": "Checkpoint creation is driven by the Agent runtime and peer host by command name, not by a literal Web UI call."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "truncate_turn_checkpoints",
+      "reason": "Checkpoint retention is driven by the Agent runtime and peer host by command name, not by a literal Web UI call."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_file_diff",
+      "reason": "Retained snapshot compatibility command forwarded by name through the Peer Device adapter; no current Web UI call site remains."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "check_git_isolation",
+      "reason": "Retained snapshot compatibility command forwarded by name through the Peer Device adapter; no current Web UI call site remains."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "get_prevent_sleep_enabled",
+      "reason": "Forwarded by name through the Peer Device command set; the Web UI reads the setting through the shared transport."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "set_prevent_sleep_enabled",
+      "reason": "Forwarded by name through the Peer Device command set; the Web UI writes the setting through the shared transport."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "run_system_command",
+      "reason": "Retained system compatibility command invoked by name from host automation rather than the production Web UI bundle."
+    },
+    {
+      "direction": "registered-not-invoked",
+      "command": "debug_close_devtools",
+      "reason": "Exercised by development e2e helpers and paired with debug_open_devtools; hidden in release builds."
+    }
+  ]
+}

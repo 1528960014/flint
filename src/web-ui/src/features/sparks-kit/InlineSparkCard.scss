@@ -1,0 +1,186 @@
+/* Inline Spark card: transcript-native frame with a quiet top bar. The guest
+   document owns all Spark pixels; this chrome only owns title, state, and the
+   three lifecycle actions. */
+
+.inline-spark-card {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: var(--openbitfun-color-surface-raised);
+  overflow: hidden;
+}
+
+.inline-spark-card__topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  min-block-size: calc(var(--openbitfun-space-6) + var(--openbitfun-space-2));
+  padding-inline: var(--openbitfun-space-3);
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.inline-spark-card__status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--openbitfun-space-2);
+  block-size: var(--openbitfun-space-2);
+}
+
+.inline-spark-card__status-dot {
+  display: block;
+  inline-size: var(--openbitfun-space-2);
+  block-size: var(--openbitfun-space-2);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-status-success-content);
+}
+
+.inline-spark-card__status[data-state='running'] .inline-spark-card__status-dot {
+  background: var(--openbitfun-color-accent-default);
+  animation: inline-spark-pulse 1.4s var(--openbitfun-motion-easing-enter) infinite;
+}
+
+.inline-spark-card__status[data-state='error'] .inline-spark-card__status-dot {
+  background: var(--openbitfun-color-status-danger-content);
+}
+
+.inline-spark-card__status[data-state='stopped'] .inline-spark-card__status-dot {
+  background: var(--openbitfun-color-content-muted);
+}
+
+.inline-spark-card__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-spark-card__permissions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+  max-inline-size: 45%;
+  overflow: hidden;
+}
+
+.inline-spark-card__permissions-label {
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+  white-space: nowrap;
+}
+
+.inline-spark-card__permission {
+  padding: 0 var(--openbitfun-space-1);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-accent-border);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-accent-surface);
+  color: var(--openbitfun-color-accent-default);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+  white-space: nowrap;
+}
+
+.inline-spark-card__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--openbitfun-space-1) / 2);
+  margin-inline-start: auto;
+}
+
+.inline-spark-card__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(var(--openbitfun-space-5) + var(--openbitfun-space-1));
+  block-size: calc(var(--openbitfun-space-5) + var(--openbitfun-space-1));
+  padding: 0;
+  border: 0;
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    color: var(--openbitfun-color-content-primary);
+    background: var(--openbitfun-color-action-quiet-hover);
+  }
+
+  &:focus-visible {
+    outline: var(--openbitfun-border-width-strong) solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    color: var(--openbitfun-color-content-disabled);
+    cursor: not-allowed;
+  }
+}
+
+.inline-spark-card__body {
+  position: relative;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.inline-spark-card__frame {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 5rem;
+  border: 0;
+  background: transparent;
+}
+
+.inline-spark-card__error {
+  padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+  background: var(--openbitfun-color-status-danger-surface);
+  color: var(--openbitfun-color-status-danger-content);
+  font-size: var(--openbitfun-type-flow-meta-font-size);
+  line-height: var(--openbitfun-type-flow-meta-line-height);
+}
+
+.inline-spark-card__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-2);
+  min-block-size: 6rem;
+  padding: var(--openbitfun-space-4);
+}
+
+.inline-spark-card__skeleton-line {
+  display: block;
+  block-size: var(--openbitfun-space-2);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-subtle);
+  animation: inline-spark-pulse 1.4s var(--openbitfun-motion-easing-enter) infinite;
+
+  &:nth-child(2) {
+    inline-size: 72%;
+  }
+
+  &:nth-child(3) {
+    inline-size: 48%;
+  }
+}
+
+@keyframes inline-spark-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inline-spark-card__status[data-state='running'] .inline-spark-card__status-dot,
+  .inline-spark-card__skeleton-line {
+    animation: none;
+  }
+}

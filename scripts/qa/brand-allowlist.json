@@ -1,0 +1,89 @@
+{
+  "allow": [
+    {
+      "id": "internal-type-and-tool-identifiers",
+      "pattern": "\\bOpenBitFun(?:Control|Error|Result|Project|User|Tool|Event|Config|Host|Settings|Runtime)\\b",
+      "reason": "Compiled Rust type names, the OpenBitFunControl tool id, and runtime symbols are compatibility contracts, not product copy."
+    },
+    {
+      "id": "environment-variables",
+      "pattern": "\\bOPENBITFUN_[A-Z0-9_]+\\b",
+      "reason": "Environment variables are a persisted process contract used by existing installations and hooks."
+    },
+    {
+      "id": "persisted-data-directory",
+      "pattern": "\\.openbitfun\\b",
+      "reason": "The on-disk data directory keeps its existing spelling so in-place upgrades do not orphan user data."
+    },
+    {
+      "id": "uri-scheme",
+      "pattern": "openbitfun://[^\\s\"'`)]*",
+      "reason": "The URI scheme is a cross-surface protocol contract used by tools, MiniApps, and remote hosts."
+    },
+    {
+      "id": "css-custom-properties",
+      "pattern": "--openbitfun-[\\w-]+",
+      "reason": "Theme custom-property names are consumed by skins and bundled MiniApps; renaming them is a separate migration."
+    },
+    {
+      "id": "dom-attributes",
+      "pattern": "data-openbitfun-[\\w-]*",
+      "reason": "DOM attribute names are a runtime contract shared with MiniApps, automation, and existing skins."
+    },
+    {
+      "id": "camel-case-js-api",
+      "pattern": "\\bopenbitfun[A-Z]\\w*",
+      "reason": "Camel-case JavaScript globals are bridge API names such as openbitfunCard used by bundled content."
+    },
+    {
+      "id": "package-skill-theme-command-ids",
+      "pattern": "\\bopenbitfun[_-][a-z0-9][\\w-]*",
+      "reason": "Package names, skill ids, theme ids, command ids, and module paths are stable identifiers, not display copy."
+    },
+    {
+      "id": "browser-target-alias",
+      "pattern": "[\"']openbitfun[\"']",
+      "reason": "The built-in browser target alias accepts the historical product token so existing prompts keep working."
+    },
+    {
+      "id": "host-bridge-command-ids",
+      "pattern": "\\b(?:mark|report)_openbitfun_control_\\w+",
+      "reason": "MiniApp and Product Control host bridge command ids are wire contracts between the shell and the runtime."
+    },
+    {
+      "id": "internal-event-names",
+      "pattern": "\\bopenbitfun:[a-z0-9-]+",
+      "reason": "Internal event names use the durable openbitfun namespace consumed by existing automation."
+    },
+    {
+      "id": "internal-sentinels",
+      "pattern": "__OPENBITFUN_[A-Z0-9_]+__|__openbitfun_[a-z0-9_]+",
+      "reason": "Tool-internal sentinel and context keys are process contracts, not product copy."
+    },
+    {
+      "id": "service-hostnames",
+      "pattern": "\\bopenbitfun\\.[a-z]{2,}\\b",
+      "reason": "Published service hostnames are network contracts that the S2 service-disconnection work owns."
+    },
+    {
+      "id": "external-urls",
+      "pattern": "https?://[^\\s)\\]\"'`]*openbitfun[^\\s)\\]\"'`]*",
+      "reason": "Documentation and update URLs are external identifiers; changing them is a link-migration task."
+    },
+    {
+      "id": "documented-paths",
+      "pattern": "(?:~/|\\$[A-Z_]+/|%[A-Z]+%/)[^\\s\"'`)]*openbitfun[^\\s\"'`)]*",
+      "reason": "User-data paths documented in prompts and skills must match the persisted directory contract."
+    },
+    {
+      "id": "slash-paths",
+      "pattern": "\\bopenbitfun/[\\w./-]*",
+      "reason": "Slash-delimited directories such as openbitfun/agents and openbitfun/creative-skills are persisted paths."
+    },
+    {
+      "id": "inline-code",
+      "pattern": "`[^`\\n]*openbitfun[^`\\n]*`",
+      "reason": "Inline code spans document command names, paths, IDs, and URI examples that are contracts rather than display copy."
+    }
+  ]
+}

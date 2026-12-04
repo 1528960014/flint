@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flint Round 3 E2E QA</title>
+    <!-- OPENBITFUN_FONT_PROFILE_STYLESHEET -->
+    <script>
+      // Lightweight Tauri IPC stub for offline headless Chrome visual E2E
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main', windowLabel: 'main' },
+        },
+        transformCallback: function (cb) {
+          const id = Math.floor(Math.random() * 1e9);
+          window['_' + id] = cb;
+          return id;
+        },
+        unregisterCallback: function (id) {
+          delete window['_' + id];
+        },
+        invoke: async function (cmd, args) {
+          if (cmd === 'i18n_get_current_language') return 'zh-CN';
+          if (cmd === 'i18n_set_language') return true;
+          if (cmd === 'get_config') return null;
+          if (cmd === 'get_all_configs' || cmd === 'get_configs') return {};
+          if (cmd === 'plugin:event|listen') return 1;
+          if (cmd === 'plugin:event|unlisten') return null;
+          if (cmd === 'list_local_skins' || cmd === 'flint_list_local_skins') return [];
+          if (cmd === 'get_ai_model_catalog') return { models: [] };
+          if (cmd === 'flint_item_list') return [];
+          return null;
+        },
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/__qa_round3_entry__.tsx"></script>
+  </body>
+</html>
