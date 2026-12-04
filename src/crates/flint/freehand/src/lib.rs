@@ -8,7 +8,7 @@
 //!   Anthropic Messages, OpenRouter cache markers on Chat Completions)
 //! - Native wire-format `transcript.json` with SHA-256 edit detection, `transcript.last_good.json`
 //!   rollback on API rejection, lossless out-of-band `CallTrace`, and live cross-provider switching
-//! - Single universal `bash` tool with Windows Git Bash priority, `win32job` Job Object / Unix
+//! - Universal `bash` tool with Windows Git Bash priority, `win32job` Job Object / Unix
 //!   `killpg` process-tree kill, cross-platform `fs2` session locking, and Desktop Smart Approval
 //! - Zero-context-tax MCP bridge (`flint-mcp` loopback + `flint-freehand mcp`) supporting Stdio
 //!   and Streamable HTTP servers
@@ -25,6 +25,7 @@ pub mod mcp_cli;
 pub mod pricing;
 pub mod progress;
 pub mod providers;
+mod read_files;
 pub mod shell;
 pub mod transcript;
 

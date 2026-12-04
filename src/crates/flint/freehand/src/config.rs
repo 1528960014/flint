@@ -325,6 +325,8 @@ pub struct FreehandConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     pub parallel_tool_calls: bool,
+    /// Opt in to the native, bounded read_files tool.
+    pub batch_read_files: bool,
     pub keep_reasoning_items: bool,
     pub compaction: CompactionConfig,
     pub workdir: PathBuf,
@@ -391,6 +393,7 @@ impl Default for FreehandConfig {
             progress_updates: false,
             max_output_tokens: None,
             parallel_tool_calls: true,
+            batch_read_files: false,
             keep_reasoning_items: true,
             compaction: CompactionConfig::default(),
             workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),

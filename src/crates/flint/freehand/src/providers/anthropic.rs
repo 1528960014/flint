@@ -23,13 +23,12 @@ use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use crate::calltrace::mark_cache_points;
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    apply_custom_headers, build_http_client, check_json_reply, classify_reqwest_error,
+    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
     parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url, ExtractedToolCall,
-    NormalizedResponse, OutgoingRequestInfo, ProviderError, ResponseStatus, SendContext,
-    StreamEvent,
+    ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus,
+    SendContext, StreamEvent,
 };
 use crate::transcript::{parse_data_url, sniff_image_mime, IMAGE_REMOVED_MARKER};
 
@@ -707,6 +706,13 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
 }
 
 pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+    send_with_pool(ctx, &mut ModelHttpPool::default()).await
+}
+
+pub(super) async fn send_with_pool(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
     let t0 = Instant::now();
     let api_base = if ctx.cfg.api_base.trim().is_empty() {
         "https://api.anthropic.com"
@@ -727,25 +733,9 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
         .map(|msgs| compute_cache_points(ctx.request_ends, msgs))
         .unwrap_or_default();
 
-    (ctx.before_send)(&OutgoingRequestInfo {
-        body: params.clone(),
-        items_key: "messages",
-        cache_points: points.clone(),
-    });
+    let wire_bytes = encode_and_trace(ctx, params, "messages", &points)?;
 
-    let mut wire = params;
-    if !points.is_empty() {
-        if let Some(msgs) = wire.get("messages").and_then(Value::as_array).cloned() {
-            wire["messages"] = Value::Array(mark_cache_points(&msgs, &points));
-        }
-    }
-
-    let client = build_http_client(
-        ctx.cfg.skip_ssl_verify,
-        ctx.cfg.stream_idle_timeout_ms,
-        &url,
-        ctx.cfg.http_proxy(),
-    )?;
+    let client = http.client(ctx.cfg, &url)?;
 
     let mut req = client
         .post(&url)
@@ -756,7 +746,7 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
         req = req.header("x-api-key", key);
     }
     req = apply_custom_headers(req, ctx.cfg);
-    req = req.json(&wire);
+    req = req.body(wire_bytes);
 
     let resp = tokio::select! {
         biased;
@@ -806,7 +796,8 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
 
     // Stream SSE events and assemble exact native Anthropic content blocks
     let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
-    let mut stream = resp.bytes_stream().eventsource();
+    let mut body = Box::pin(resp.bytes_stream());
+    let mut stream = (&mut body).eventsource();
     let mut model: Option<String> = None;
     let mut stop_reason: Option<String> = None;
     let mut stop_details: Option<Value> = None;
@@ -955,6 +946,8 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
             }
             "message_stop" => {
                 (ctx.on_stream)(StreamEvent::Completed);
+                drop(stream);
+                http.finish_sse_body(body, &ctx.cancel);
                 break;
             }
             "error" => {

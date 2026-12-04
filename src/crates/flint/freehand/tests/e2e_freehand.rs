@@ -9,6 +9,7 @@
 //! 8. Shell timeout process-tree termination & `fs2` exclusive session locking
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,8 @@ use agent_client_protocol::schema::{
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::{ByteStreams, Client, ConnectionTo};
-use axum::extract::State;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -38,11 +40,30 @@ use flint_freehand::mcp_bridge::SessionMcpBridge;
 use flint_freehand::mcp_cli::McpServerSpec;
 use flint_freehand::shell::{detect_shell, run_shell_command, ShellRunRequest};
 
+fn assert_wire_trace(session: &std::path::Path, raw_requests: &[Bytes]) {
+    let trace = CallTraceReader::open(&trace_dir_for_session(session));
+    assert_eq!(trace.requests.len(), raw_requests.len());
+    for (idx, raw) in raw_requests.iter().enumerate() {
+        let n = idx as u64 + 1;
+        assert_eq!(trace.requests[&n]["bytes"].as_u64(), Some(raw.len() as u64));
+        assert_eq!(
+            trace.requests[&n]["sha"],
+            flint_freehand::transcript::sha256_hex(raw),
+        );
+        assert_eq!(
+            serde_json::to_vec(&trace.rebuild_body(n).unwrap()).unwrap(),
+            raw.as_ref()
+        );
+    }
+}
+
 async fn spawn_mock_server(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .unwrap();
     });
     format!("http://{addr}")
 }
@@ -62,6 +83,8 @@ async fn e2e_openai_responses_loop_caching_and_calltrace() {
     struct MockState {
         calls: Arc<AtomicUsize>,
         recorded_bodies: Arc<Mutex<Vec<Value>>>,
+        raw_requests: Arc<Mutex<Vec<Bytes>>>,
+        peers: Arc<Mutex<Vec<SocketAddr>>>,
         recorded_headers: Arc<Mutex<Vec<HashMap<String, String>>>>,
     }
 
@@ -70,8 +93,14 @@ async fn e2e_openai_responses_loop_caching_and_calltrace() {
         .route(
             "/v1/responses",
             post(
-                |State(st): State<MockState>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                |State(st): State<MockState>,
+                 ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                 headers: HeaderMap,
+                 raw: Bytes| async move {
+                    st.peers.lock().unwrap().push(peer);
                     let n = st.calls.fetch_add(1, Ordering::SeqCst);
+                    let body: Value = serde_json::from_slice(&raw).unwrap();
+                    st.raw_requests.lock().unwrap().push(raw);
                     st.recorded_bodies.lock().unwrap().push(body);
                     let hdrs: HashMap<String, String> = headers
                         .iter()
@@ -209,7 +238,14 @@ async fn e2e_openai_responses_loop_caching_and_calltrace() {
     assert_eq!(agent.meta.cached_tokens, 1100);
     assert!(agent.meta.cost_usd > 0.0);
 
+    // The next tool-loop request uses the same TCP connection as the first.
+    let peers = state.peers.lock().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert_eq!(peers[0], peers[1]);
+    drop(peers);
+
     // Check wire protocol invariants on call 2:
+    assert_wire_trace(&session_dir, &state.raw_requests.lock().unwrap());
     let bodies = state.recorded_bodies.lock().unwrap();
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0]["store"], json!(false));
@@ -226,19 +262,22 @@ async fn e2e_openai_responses_loop_caching_and_calltrace() {
     assert_eq!(reasoning_item["encrypted_content"], "enc_sig_abc123");
     assert!(reasoning_item.get("id").is_none(), "wire item ids must be stripped");
 
-    // Verify tool output arrived on call 2 and status meter was appended
+    // Tool output and per-turn resource meter arrive in call 2, transcript.json, and harness.log.
     let tool_out = input2
         .iter()
         .find(|i| i["type"] == "function_call_output")
         .expect("tool output present");
     assert!(tool_out["output"].as_str().unwrap().contains("FREEHAND_RUST_OK"));
-    assert!(input2.iter().any(|i| {
-        i["role"] == "developer"
-            && i["content"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("[harness] turn 1")
-    }));
+    assert!(
+        input2
+            .iter()
+            .any(|item| item.to_string().contains("[harness] turn 1 | context 1,200 / 272,000 tokens")),
+        "status_line must be appended to model context when status_line=true"
+    );
+    let transcript = std::fs::read_to_string(session_dir.join("transcript.json")).unwrap();
+    assert!(transcript.contains("[harness] turn 1 | context 1,200 / 272,000 tokens"));
+    let log = std::fs::read_to_string(session_dir.join("log/harness.log")).unwrap();
+    assert!(log.contains("turn 1 | context 1,200 / 272,000 tokens"));
 
     // Verify lossless out-of-band CallTrace integrity (outside session_dir!)
     let tdir = trace_dir_for_session(&session_dir);
@@ -350,13 +389,16 @@ async fn e2e_anthropic_sse_thinking_cache_points_and_live_switch() {
     struct AnthState {
         calls: Arc<AtomicUsize>,
         bodies: Arc<Mutex<Vec<Value>>>,
+        raw_requests: Arc<Mutex<Vec<Bytes>>>,
     }
     let st = AnthState::default();
     let app = Router::new()
         .route(
             "/v1/messages",
-            post(|State(st): State<AnthState>, Json(body): Json<Value>| async move {
+            post(|State(st): State<AnthState>, raw: Bytes| async move {
                 let n = st.calls.fetch_add(1, Ordering::SeqCst);
+                let body: Value = serde_json::from_slice(&raw).unwrap();
+                st.raw_requests.lock().unwrap().push(raw);
                 st.bodies.lock().unwrap().push(body);
 
                 if n == 0 {
@@ -450,6 +492,7 @@ async fn e2e_anthropic_sse_thinking_cache_points_and_live_switch() {
     assert_eq!(agent.meta.cached_tokens, 950);
     assert_eq!(agent.meta.cache_write_tokens, 1000);
 
+    assert_wire_trace(&agent.root, &st.raw_requests.lock().unwrap());
     let bodies = st.bodies.lock().unwrap();
     assert_eq!(bodies.len(), 2);
     // Call 2 preserves thinking signature AND marks rolling cache breakpoint at message 0!
@@ -474,13 +517,16 @@ async fn e2e_openai_chat_interleaved_reasoning_and_stream_options_fallback() {
     struct ChatState {
         calls: Arc<AtomicUsize>,
         bodies: Arc<Mutex<Vec<Value>>>,
+        raw_requests: Arc<Mutex<Vec<Bytes>>>,
     }
     let st = ChatState::default();
     let app = Router::new()
         .route(
             "/v1/chat/completions",
-            post(|State(st): State<ChatState>, Json(body): Json<Value>| async move {
+            post(|State(st): State<ChatState>, raw: Bytes| async move {
                 let n = st.calls.fetch_add(1, Ordering::SeqCst);
+                let body: Value = serde_json::from_slice(&raw).unwrap();
+                st.raw_requests.lock().unwrap().push(raw);
                 st.bodies.lock().unwrap().push(body.clone());
 
                 // First call rejects `stream_options` with HTTP 400 to test automatic retry without it
@@ -543,6 +589,7 @@ async fn e2e_openai_chat_interleaved_reasoning_and_stream_options_fallback() {
     let out = agent.submit("Test DeepSeek", vec![], None).await.unwrap();
     assert_eq!(out, TurnOutcome::Replied("DeepSeek done!".to_string()));
 
+    assert_wire_trace(&agent.root, &st.raw_requests.lock().unwrap());
     let bodies = st.bodies.lock().unwrap();
     assert_eq!(bodies.len(), 3);
     assert!(bodies[0].get("stream_options").is_some());
@@ -920,4 +967,581 @@ async fn shell_timeout_kills_process_tree_and_session_lock_blocks_concurrent_wri
     }
     a1.set_observer(Arc::new(DummyObs));
     let _ = lock_f.unlock();
+}
+
+
+#[test]
+fn transcript_save_preserves_bytes_and_last_good_snapshot() {
+    use flint_freehand::transcript::{sha256_hex, write_json_atomic};
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let path = root.join("transcript.json");
+    let backup = root.join(".state/transcript.last_good.json");
+    let mut agent = FreehandAgent::open(root, None).unwrap();
+    agent.items = vec![json!({
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "你好\n\"one\""}],
+    })];
+    agent.save_transcript(true);
+    let first = fs::read(&path).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), first);
+
+    agent.items[0]["content"][0]["text"] = json!("你好\n\"two\"");
+    let expected = write_json_atomic(
+        &tmp.path().join("legacy.json"),
+        &json!({"items": agent.items}),
+    )
+    .unwrap();
+    agent.save_transcript(true);
+    assert_ne!(expected, first);
+    assert_eq!(expected.len(), first.len());
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(fs::read(&backup).unwrap(), expected);
+    assert_eq!(agent.meta.transcript_sha, sha256_hex(&expected));
+
+    agent.items.clear();
+    agent.save_transcript(false);
+    let live = fs::read(&path).unwrap();
+    assert_eq!(live, b"{\n \"items\": []\n}\n");
+    assert_eq!(agent.meta.transcript_sha, sha256_hex(&live));
+    assert_eq!(fs::read(&backup).unwrap(), expected);
+}
+
+#[test]
+fn tool_checkpoint_recovery_is_idempotent_and_locked() {
+    use fs2::FileExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut agent = FreehandAgent::open(root.clone(), None).unwrap();
+    agent.items.push(json!({"type":"message","role":"user","content":[]}));
+    agent.save_transcript(true);
+    agent.save_meta();
+    let checkpoint = root.join(".state/tool-batch.json");
+    let started = json!({
+        "provider": "openai-responses",
+        "turn": 2,
+        "base_sha": agent.meta.transcript_sha,
+        "calls": ["one", "two", "three"],
+        "completed": 1,
+        "in_flight": true,
+        "items": [
+            {"type":"function_call","call_id":"one","name":"bash","arguments":"{}"},
+            {"type":"function_call","call_id":"two","name":"bash","arguments":"{}"},
+            {"type":"function_call","call_id":"three","name":"bash","arguments":"{}"},
+            {"type":"function_call_output","call_id":"one","output":"written once"}
+        ]
+    });
+    std::fs::write(&checkpoint, started.to_string()).unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).write(true)
+        .open(root.join(".state/session.lock")).unwrap();
+    lock.try_lock_exclusive().unwrap();
+    assert!(matches!(FreehandAgent::open(root.clone(), None), Err(AgentError::SessionBusy(_))));
+    assert!(checkpoint.exists());
+    let _ = FileExt::unlock(&lock);
+
+    let restored = FreehandAgent::open(root.clone(), None).unwrap();
+    assert_eq!(restored.meta.turn, 2);
+    assert_eq!(restored.items.len(), 7);
+    assert_eq!(restored.items[4]["output"], "written once");
+    assert!(restored.items[5]["output"].as_str().unwrap().contains("may have run"));
+    assert!(restored.items[6]["output"].as_str().unwrap().contains("did not start"));
+    assert!(!checkpoint.exists());
+
+    // Simulate publishing the recovered transcript immediately before the next kill.
+    std::fs::write(&checkpoint, started.to_string()).unwrap();
+    let again = FreehandAgent::open(root, None).unwrap();
+    assert_eq!(again.items, restored.items);
+    assert!(!checkpoint.exists());
+}
+
+#[test]
+fn tool_checkpoint_quarantines_corrupt_and_provider_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut agent = FreehandAgent::open(root.clone(), None).unwrap();
+    agent
+        .items
+        .push(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}));
+    agent.save_transcript(true);
+    agent.save_meta();
+
+    let checkpoint = root.join(".state/tool-batch.json");
+    std::fs::write(&checkpoint, b"{corrupt json").unwrap();
+    let reopened = FreehandAgent::open(root.clone(), None).unwrap();
+    assert!(!checkpoint.exists());
+    assert_eq!(reopened.items.len(), 1);
+    let journal = std::fs::read_to_string(root.join("log/journal.jsonl")).unwrap();
+    assert!(journal.contains("\"kind\":\"tool_batch_quarantined\""));
+    assert!(journal.contains("\"reason\":\"invalid_json\""));
+
+    // Cross-provider checkpoint (anthropic checkpoint in openai-responses session) must not brick open().
+    let mismatched = json!({
+        "provider": "anthropic",
+        "turn": 3,
+        "base_sha": reopened.meta.transcript_sha,
+        "calls": ["c1"],
+        "completed": 0,
+        "in_flight": true,
+        "items": [{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"bash","input":{}}]}]
+    });
+    std::fs::write(&checkpoint, mismatched.to_string()).unwrap();
+    let reopened2 = FreehandAgent::open(root.clone(), None).unwrap();
+    assert!(!checkpoint.exists());
+    assert_eq!(reopened2.items.len(), 1);
+    let journal2 = std::fs::read_to_string(root.join("log/journal.jsonl")).unwrap();
+    assert!(journal2.contains("\"reason\":\"provider_mismatch\""));
+}
+
+#[test]
+fn tool_checkpoint_recovers_when_transcript_missing_using_last_good() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut agent = FreehandAgent::open(root.clone(), None).unwrap();
+    agent
+        .items
+        .push(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}));
+    agent.save_transcript(true);
+    agent.save_meta();
+
+    let checkpoint = root.join(".state/tool-batch.json");
+    let started = json!({
+        "provider": "openai-responses",
+        "turn": 2,
+        "base_sha": agent.meta.transcript_sha,
+        "calls": ["one", "two"],
+        "completed": 1,
+        "in_flight": true,
+        "items": [
+            {"type":"function_call","call_id":"one","name":"bash","arguments":"{}"},
+            {"type":"function_call","call_id":"two","name":"bash","arguments":"{}"},
+            {"type":"function_call_output","call_id":"one","output":"saved_from_one"}
+        ]
+    });
+    std::fs::write(&checkpoint, started.to_string()).unwrap();
+
+    // Remove the live transcript.json so recovery must fall back to .state/transcript.last_good.json.
+    std::fs::remove_file(root.join("transcript.json")).unwrap();
+    assert!(root.join(".state/transcript.last_good.json").exists());
+
+    let restored = FreehandAgent::open(root.clone(), None).unwrap();
+    assert!(!checkpoint.exists());
+    assert!(root.join("transcript.json").exists());
+    assert_eq!(restored.items.len(), 5);
+    assert_eq!(restored.items[3]["output"], "saved_from_one");
+    assert!(restored.items[4]["output"]
+        .as_str()
+        .unwrap()
+        .contains("may have run"));
+    let journal = std::fs::read_to_string(root.join("log/journal.jsonl")).unwrap();
+    assert!(journal.contains("\"used_backup\":true"));
+}
+
+#[test]
+fn tool_checkpoint_does_not_skip_repeated_identical_call_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut cfg = FreehandConfig {
+        provider: ProviderKind::OpenAiChat,
+        ..Default::default()
+    };
+    cfg.workdir = tmp.path().to_path_buf();
+    let mut agent = FreehandAgent::open(root.clone(), Some(cfg)).unwrap();
+    let turn1_tail = vec![
+        json!({
+            "role": "assistant",
+            "tool_calls": [{"id": "call_0", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]
+        }),
+        json!({"role": "tool", "tool_call_id": "call_0", "content": "same output"}),
+    ];
+    agent
+        .items
+        .push(json!({"role": "user", "content": "turn 1"}));
+    agent.items.extend(turn1_tail.clone());
+    agent.save_transcript(true);
+    agent.save_meta();
+
+    let checkpoint = root.join(".state/tool-batch.json");
+    let turn2 = json!({
+        "provider": "openai-chat",
+        "turn": 2,
+        "base_sha": agent.meta.transcript_sha,
+        "calls": ["call_0"],
+        "completed": 1,
+        "in_flight": false,
+        "items": turn1_tail
+    });
+    std::fs::write(&checkpoint, turn2.to_string()).unwrap();
+
+    let restored = FreehandAgent::open(root, None).unwrap();
+    assert_eq!(
+        restored.items.len(),
+        5,
+        "second turn with identical call_0 must not be dropped"
+    );
+}
+
+#[test]
+fn tool_checkpoint_recovery_works_for_anthropic_provider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut cfg = FreehandConfig {
+        provider: ProviderKind::Anthropic,
+        model: "claude-opus-5".to_string(),
+        ..Default::default()
+    };
+    cfg.workdir = tmp.path().to_path_buf();
+    let mut agent = FreehandAgent::open(root.clone(), Some(cfg)).unwrap();
+    agent.items.push(json!({
+        "role": "user",
+        "content": [{"type": "text", "text": "run tools"}]
+    }));
+    agent.save_transcript(true);
+    agent.save_meta();
+
+    let checkpoint = root.join(".state/tool-batch.json");
+    let started = json!({
+        "provider": "anthropic",
+        "turn": 2,
+        "base_sha": agent.meta.transcript_sha,
+        "calls": ["tu_1", "tu_2", "tu_3"],
+        "completed": 1,
+        "in_flight": true,
+        "items": [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "echo 1"}},
+                    {"type": "tool_use", "id": "tu_2", "name": "bash", "input": {"command": "sleep 30"}},
+                    {"type": "tool_use", "id": "tu_3", "name": "bash", "input": {"command": "echo 3"}}
+                ]
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "one_done"}]
+            }
+        ]
+    });
+    std::fs::write(&checkpoint, started.to_string()).unwrap();
+
+    let restored = FreehandAgent::open(root.clone(), None).unwrap();
+    assert!(!checkpoint.exists());
+    assert_eq!(restored.items.len(), 5);
+    assert_eq!(restored.items[2]["content"][0]["content"], "one_done");
+    assert!(restored.items[3]["content"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("may have run"));
+    assert!(restored.items[4]["content"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("did not start"));
+    assert!(restored.provider().open_calls(&restored.items).is_empty());
+}
+
+#[test]
+fn atomic_transcript_writes_survive_concurrent_readers() {
+    use std::sync::atomic::AtomicBool;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("session");
+    let mut agent = FreehandAgent::open(root.clone(), None).unwrap();
+    agent.items.push(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"init"}]}));
+    agent.save_transcript(true);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let stop_r = stop.clone();
+        let t_path = root.join("transcript.json");
+        readers.push(std::thread::spawn(move || {
+            while !stop_r.load(Ordering::Relaxed) {
+                if let Ok(raw) = std::fs::read(&t_path) {
+                    let parsed: Value = serde_json::from_slice(&raw)
+                        .expect("concurrent reader must never observe partial JSON");
+                    assert!(parsed["items"].is_array());
+                }
+            }
+        }));
+    }
+
+    for i in 0..40 {
+        agent.items.push(json!({"type":"message","role":"user","content":[{"type":"input_text","text": format!("msg {i}")}]}));
+        agent.save_transcript(true);
+        assert_eq!(agent.meta.transcript_sha, flint_freehand::transcript::sha256_hex(&std::fs::read(root.join("transcript.json")).unwrap()));
+    }
+    stop.store(true, Ordering::Relaxed);
+    for h in readers {
+        h.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn interactive_cancel_mid_tool_batch_preserves_completed_and_skips_crash_recovery() {
+    let app = Router::new().route(
+        "/v1/responses",
+        post(|| async {
+            let resp = json!({
+                "status": "completed",
+                "model": "gpt-6-astra",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "cancel_1",
+                        "name": "bash",
+                        "arguments": "{\"command\":\"printf 'DONE_ONE'\",\"description\":\"Fast step\"}"
+                    },
+                    {
+                        "type": "function_call",
+                        "call_id": "cancel_2",
+                        "name": "bash",
+                        "arguments": "{\"command\":\"sleep 30\",\"description\":\"Slow step\"}"
+                    },
+                    {
+                        "type": "function_call",
+                        "call_id": "cancel_3",
+                        "name": "bash",
+                        "arguments": "{\"command\":\"printf 'NEVER_RUN'\",\"description\":\"Third step\"}"
+                    }
+                ],
+                "usage": {"input_tokens": 100, "output_tokens": 20}
+            });
+            Json(resp).into_response()
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let session = tmp.path().join("session");
+
+    let cfg = FreehandConfig {
+        model: "gpt-6-astra".to_string(),
+        provider: ProviderKind::OpenAiResponses,
+        api_base: format!("{base}/v1"),
+        api_key: Some("sk-test".to_string()),
+        stream: false,
+        workdir,
+        permission_policy: BashPermissionPolicy::AutoApprove,
+        ..Default::default()
+    };
+    let mut agent = FreehandAgent::open(session.clone(), Some(cfg)).unwrap();
+    let control = agent.control_handle();
+
+    struct CancelOnSecondTool {
+        control: flint_freehand::agent::AgentControlHandle,
+    }
+    impl AgentObserver for CancelOnSecondTool {
+        fn on_event(&self, event: AgentEvent) {
+            if let AgentEvent::ToolStart { call_id, .. } = event {
+                if call_id == "cancel_2" {
+                    let ctrl = self.control.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        ctrl.cancel();
+                    });
+                }
+            }
+        }
+    }
+    agent.set_observer(Arc::new(CancelOnSecondTool { control }));
+
+    let outcome = agent.submit("Run batch", vec![], None).await.unwrap();
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    assert_eq!(agent.meta.status, "idle");
+    assert!(!session.join(".state/tool-batch.json").exists());
+
+    let outputs: HashMap<String, String> = agent
+        .items
+        .iter()
+        .filter(|it| it["type"] == "function_call_output")
+        .map(|it| {
+            (
+                it["call_id"].as_str().unwrap().to_string(),
+                it["output"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(outputs["cancel_1"].contains("DONE_ONE"));
+    assert!(outputs["cancel_2"].contains("[interrupted by the user before this finished]"));
+    assert!(outputs["cancel_3"].contains("[interrupted by the user before this finished]"));
+
+    let journal = std::fs::read_to_string(session.join("log/journal.jsonl")).unwrap();
+    assert!(journal.contains("\"kind\":\"interrupt\""));
+    assert!(!journal.contains("\"kind\":\"tool_batch_recovered\""));
+}
+
+#[tokio::test]
+async fn e2e_in_process_acp_cancel_mid_batch_and_resume() {
+    use agent_client_protocol::schema::CancelNotification;
+
+    let counter = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/responses",
+        post({
+            let counter = counter.clone();
+            move |Json(_body): Json<Value>| {
+                let counter = counter.clone();
+                async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let resp = json!({
+                            "status": "completed",
+                            "model": "gpt-6.2-astra",
+                            "output": [
+                                {
+                                    "type": "function_call",
+                                    "call_id": "acp_c1",
+                                    "name": "bash",
+                                    "arguments": "{\"command\":\"printf 'ACP_ONE'\",\"description\":\"Step 1\"}"
+                                },
+                                {
+                                    "type": "function_call",
+                                    "call_id": "acp_c2",
+                                    "name": "bash",
+                                    "arguments": "{\"command\":\"sleep 30\",\"description\":\"Slow step 2\"}"
+                                }
+                            ],
+                            "usage": {"input_tokens": 120, "output_tokens": 25}
+                        });
+                        Json(resp).into_response()
+                    } else {
+                        let resp = json!({
+                            "status": "completed",
+                            "model": "gpt-6.2-astra",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Resumed cleanly after cancel"}]
+                            }],
+                            "usage": {"input_tokens": 200, "output_tokens": 10}
+                        });
+                        Json(resp).into_response()
+                    }
+                }
+            }
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let sessions_root = tmp.path().join("acp_sessions");
+
+    let default_cfg = FreehandConfig {
+        model: "gpt-6.2-astra".to_string(),
+        provider: ProviderKind::OpenAiResponses,
+        api_base: format!("{base}/v1"),
+        api_key: Some("sk-acp".to_string()),
+        stream: false,
+        workdir: workdir.clone(),
+        permission_policy: BashPermissionPolicy::AutoApprove,
+        ..Default::default()
+    };
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+
+    let server = Arc::new(FreehandAcpServer::new(
+        sessions_root.clone(),
+        Arc::new(EnvModelCatalog { default_cfg }),
+    ));
+    tokio::spawn(async move {
+        let _ = server
+            .serve(ByteStreams::new(
+                server_write.compat_write(),
+                server_read.compat(),
+            ))
+            .await;
+    });
+
+    let saw_second_tool = Arc::new(tokio::sync::Notify::new());
+    let tool_count = Arc::new(AtomicUsize::new(0));
+    let notify_c = saw_second_tool.clone();
+    let count_c = tool_count.clone();
+    let wd = workdir.clone();
+
+    Client
+        .builder()
+        .name("test-acp-cancel-client")
+        .on_receive_notification(
+            {
+                let notify_c = notify_c.clone();
+                let count_c = count_c.clone();
+                async move |notif: SessionNotification, _cx: ConnectionTo<agent_client_protocol::Agent>| {
+                    if let SessionUpdate::ToolCall(_) = notif.update {
+                        if count_c.fetch_add(1, Ordering::SeqCst) == 1 {
+                            notify_c.notify_one();
+                        }
+                    }
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(
+            ByteStreams::new(client_write.compat_write(), client_read.compat()),
+            async move |cx| {
+                let _ = cx
+                    .send_request(
+                        InitializeRequest::new(ProtocolVersion::V1)
+                            .client_capabilities(ClientCapabilities::new()),
+                    )
+                    .block_task()
+                    .await?;
+                let new_sess = cx
+                    .send_request(NewSessionRequest::new(wd.clone()))
+                    .block_task()
+                    .await?;
+                let sid = new_sess.session_id.clone();
+
+                // Set AutoApprove over ACP so batch commands execute without waiting for approval UI.
+                let _ = cx
+                    .send_request(SetSessionConfigOptionRequest::new(
+                        sid.clone(),
+                        "permission_policy",
+                        SessionConfigOptionValue::ValueId {
+                            value: "auto_approve".into(),
+                        },
+                    ))
+                    .block_task()
+                    .await?;
+
+                let cx_cancel = cx.clone();
+                let sid_cancel = sid.clone();
+                let wait_notify = saw_second_tool.clone();
+                tokio::spawn(async move {
+                    wait_notify.notified().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    let _ = cx_cancel.send_notification(CancelNotification::new(sid_cancel));
+                });
+
+                let cancelled = cx
+                    .send_request(PromptRequest::new(
+                        sid.clone(),
+                        vec![ContentBlock::from("Run slow batch".to_string())],
+                    ))
+                    .block_task()
+                    .await?;
+                assert_eq!(cancelled.stop_reason, StopReason::Cancelled);
+
+                // Follow-up prompt on the same ACP session must succeed cleanly.
+                let resumed = cx
+                    .send_request(PromptRequest::new(
+                        sid,
+                        vec![ContentBlock::from("Continue now".to_string())],
+                    ))
+                    .block_task()
+                    .await?;
+                assert_eq!(resumed.stop_reason, StopReason::EndTurn);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
 }

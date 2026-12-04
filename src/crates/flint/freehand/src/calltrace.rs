@@ -38,24 +38,63 @@ pub fn trace_dir_for_session(session_root: &Path) -> PathBuf {
 /// Apply Anthropic ephemeral cache breakpoints to the last content block of each message index
 /// in `points` without mutating the source slice.
 pub fn mark_cache_points(items: &[Value], points: &[usize]) -> Vec<Value> {
-    if points.is_empty() {
-        return items.to_vec();
-    }
     let mut out = items.to_vec();
     for &idx in points {
-        let Some(item) = out.get_mut(idx) else {
-            continue;
-        };
-        if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
-            if let Some(last) = content.last_mut().and_then(Value::as_object_mut) {
-                last.insert(
-                    "cache_control".to_string(),
-                    json!({ "type": "ephemeral" }),
-                );
-            }
+        if let Some(last) = cache_control_block(&mut out, idx) {
+            last.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
         }
     }
     out
+}
+
+fn cache_control_block(
+    items: &mut [Value],
+    idx: usize,
+) -> Option<&mut serde_json::Map<String, Value>> {
+    items
+        .get_mut(idx)?
+        .get_mut("content")?
+        .as_array_mut()?
+        .last_mut()?
+        .as_object_mut()
+}
+
+/// Serialize the outgoing body with ephemeral breakpoints, then restore the unmarked
+/// items for the trace delta. Only the affected cache_control values are moved.
+pub(crate) fn encode_request(
+    body: &mut Value,
+    items_key: &str,
+    points: &[usize],
+) -> serde_json::Result<Vec<u8>> {
+    let mut undo = Vec::new();
+    if !points.is_empty() {
+        if let Some(items) = body.get_mut(items_key).and_then(Value::as_array_mut) {
+            for &idx in points {
+                if let Some(block) = cache_control_block(items, idx) {
+                    let previous =
+                        block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                    undo.push((idx, previous));
+                }
+            }
+        }
+    }
+    let encoded = serde_json::to_vec(body);
+    if !undo.is_empty() {
+        let items = body[items_key]
+            .as_array_mut()
+            .expect("cache points were applied to an array");
+        // Restore in reverse order, including if the same index appeared twice.
+        for (idx, previous) in undo.into_iter().rev() {
+            let block = cache_control_block(items, idx)
+                .expect("inserting cache_control preserves the block");
+            if let Some(previous) = previous {
+                block.insert("cache_control".to_string(), previous);
+            } else {
+                block.remove("cache_control");
+            }
+        }
+    }
+    encoded
 }
 
 /// Append-only content-addressed call tracer.
@@ -140,6 +179,44 @@ impl CallTrace {
         turn: u64,
         cache_points: Option<&[usize]>,
     ) -> u64 {
+        // Legacy callers do not have a serialized body from transport.
+        let sent_raw = if let Some(points) = cache_points.filter(|p| !p.is_empty()) {
+            let mut sent = body.clone();
+            if let Some(obj) = sent.as_object_mut() {
+                let items = body
+                    .get(items_key)
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                obj.insert(
+                    items_key.to_string(),
+                    Value::Array(mark_cache_points(items, points)),
+                );
+            }
+            serde_json::to_vec(&sent)
+        } else {
+            serde_json::to_vec(body)
+        }
+        .unwrap_or_default();
+        self.record_encoded_request(
+            body,
+            items_key,
+            turn,
+            cache_points.unwrap_or_default(),
+            &sent_raw,
+        )
+    }
+
+    /// Record the exact serialized request that transport will send, while preserving
+    /// the unmarked item hashes and the cache-point delta on disk.
+    pub(crate) fn record_encoded_request(
+        &mut self,
+        body: &Value,
+        items_key: &str,
+        turn: u64,
+        cache_points: &[usize],
+        sent_raw: &[u8],
+    ) -> u64 {
         let items = body
             .get(items_key)
             .and_then(Value::as_array)
@@ -151,28 +228,28 @@ impl CallTrace {
             keep += 1;
         }
 
-        let sent = if let Some(points) = cache_points.filter(|p| !p.is_empty()) {
-            let mut copy = body.clone();
-            if let Some(obj) = copy.as_object_mut() {
-                obj.insert(
+        // Never clone the item array just to replace it. Preserve object key order,
+        // including when serde_json's preserve_order feature is enabled.
+        let frame_hash = if let Some(obj) = body.as_object() {
+            let mut frame = serde_json::Map::new();
+            for (key, value) in obj {
+                let value = if key == items_key {
+                    Value::String(TRACE_ITEMS_HOLE.to_string())
+                } else {
+                    value.clone()
+                };
+                frame.insert(key.clone(), value);
+            }
+            if !obj.contains_key(items_key) {
+                frame.insert(
                     items_key.to_string(),
-                    Value::Array(mark_cache_points(items, points)),
+                    Value::String(TRACE_ITEMS_HOLE.to_string()),
                 );
             }
-            copy
+            self.put(&Value::Object(frame))
         } else {
-            body.clone()
+            self.put(body)
         };
-        let sent_raw = serde_json::to_vec(&sent).unwrap_or_default();
-
-        let mut frame = body.clone();
-        if let Some(obj) = frame.as_object_mut() {
-            obj.insert(
-                items_key.to_string(),
-                Value::String(TRACE_ITEMS_HOLE.to_string()),
-            );
-        }
-        let frame_hash = self.put(&frame);
 
         self.n += 1;
         let mut rec = json!({
@@ -185,11 +262,11 @@ impl CallTrace {
             "keep": keep,
             "add": &hashes[keep..],
             "items": hashes.len(),
-            "sha": sha256_hex(&sent_raw),
+            "sha": sha256_hex(sent_raw),
             "bytes": sent_raw.len(),
         });
-        if let Some(points) = cache_points.filter(|p| !p.is_empty()) {
-            rec["cache_points"] = json!(points);
+        if !cache_points.is_empty() {
+            rec["cache_points"] = json!(cache_points);
         }
         self.write_record(&rec);
         self.last = hashes;
@@ -363,6 +440,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn request_encoding_restores_cache_control_and_ignores_invalid_points() {
+        let mut body = json!({
+            "messages": [
+                {"content": [{"type": "text", "text": "你好", "cache_control": {"ttl": "1h"}}]},
+                {"content": [{"type": "text", "text": "two"}]},
+                {"content": [null]},
+                {"content": []},
+            ],
+            "model": "fixture",
+        });
+        let original = serde_json::to_vec(&body).unwrap();
+        let points = [0, 1, 0, 2, 3, 100];
+        let mut expected = body.clone();
+        expected["messages"] = Value::Array(mark_cache_points(
+            body["messages"].as_array().unwrap(),
+            &points,
+        ));
+        let encoded = encode_request(&mut body, "messages", &points).unwrap();
+        assert_eq!(encoded, serde_json::to_vec(&expected).unwrap());
+        assert_eq!(serde_json::to_vec(&body).unwrap(), original);
+    }
+
+    #[test]
     fn records_prefix_deltas_and_rebuilds_exact_sha() {
         let tmp = tempfile::tempdir().unwrap();
         let mut trace = CallTrace::open(tmp.path().join("trace")).unwrap();
@@ -393,6 +493,46 @@ mod tests {
         assert_eq!(
             rebuilt["messages"][0]["content"][0]["cache_control"]["type"],
             "ephemeral"
+        );
+    }
+
+    #[test]
+    fn encoded_request_large_payload_rebuilds_byte_for_byte_with_cache_points() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut trace = CallTrace::open(tmp.path().join("trace")).unwrap();
+        let big = "自由手上下文测试-line\n".repeat(16 * 1024);
+        let mut body1 = json!({
+            "model": "claude-opus-5",
+            "stream": true,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": big.clone()}]}
+            ]
+        });
+        let raw1 = encode_request(&mut body1, "messages", &[]).unwrap();
+        let n1 = trace.record_encoded_request(&body1, "messages", 1, &[], &raw1);
+
+        let mut body2 = json!({
+            "model": "claude-opus-5",
+            "stream": true,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": big}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "ack"}]},
+                {"role": "user", "content": [{"type": "text", "text": "next"}]}
+            ]
+        });
+        let raw2 = encode_request(&mut body2, "messages", &[0, 2]).unwrap();
+        let n2 = trace.record_encoded_request(&body2, "messages", 2, &[0, 2], &raw2);
+
+        let reader = CallTraceReader::open(&tmp.path().join("trace"));
+        assert!(reader.verify_sha(n1));
+        assert!(reader.verify_sha(n2));
+        assert_eq!(
+            serde_json::to_vec(&reader.rebuild_body(n1).unwrap()).unwrap(),
+            raw1
+        );
+        assert_eq!(
+            serde_json::to_vec(&reader.rebuild_body(n2).unwrap()).unwrap(),
+            raw2
         );
     }
 }

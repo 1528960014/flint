@@ -14,10 +14,10 @@ use serde_json::{json, Map, Value};
 
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    apply_custom_headers, build_http_client, check_json_reply, classify_reqwest_error,
+    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
     format_session_uuid, parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url,
-    ExtractedToolCall, NormalizedResponse, OutgoingRequestInfo, ProviderError, ResponseStatus,
-    SendContext, StreamEvent,
+    ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError,
+    ResponseStatus, SendContext, StreamEvent,
 };
 use crate::transcript::IMAGE_REMOVED_MARKER;
 
@@ -346,6 +346,13 @@ fn normalize_final_response(raw: Value, latency_s: f64) -> NormalizedResponse {
 }
 
 pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+    send_with_pool(ctx, &mut ModelHttpPool::default()).await
+}
+
+pub(super) async fn send_with_pool(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
     let t0 = Instant::now();
     let api_base = if ctx.cfg.api_base.trim().is_empty() {
         "https://api.openai.com/v1"
@@ -355,18 +362,9 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
     let url = resolve_endpoint_url(ctx.cfg.request_url.as_deref(), api_base, "/responses");
     let body = build_request_body(ctx);
 
-    (ctx.before_send)(&OutgoingRequestInfo {
-        body: body.clone(),
-        items_key: "input",
-        cache_points: Vec::new(),
-    });
+    let wire_bytes = encode_and_trace(ctx, body, "input", &[])?;
 
-    let client = build_http_client(
-        ctx.cfg.skip_ssl_verify,
-        ctx.cfg.stream_idle_timeout_ms,
-        &url,
-        ctx.cfg.http_proxy(),
-    )?;
+    let client = http.client(ctx.cfg, &url)?;
 
     let mut req = client
         .post(&url)
@@ -379,7 +377,7 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
         req = req.header("session_id", format_session_uuid(ctx.session_id));
     }
     req = apply_custom_headers(req, ctx.cfg);
-    req = req.json(&body);
+    req = req.body(wire_bytes);
 
     let resp = tokio::select! {
         biased;
@@ -428,7 +426,8 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
     }
 
     let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
-    let mut stream = resp.bytes_stream().eventsource();
+    let mut body = Box::pin(resp.bytes_stream());
+    let mut stream = (&mut body).eventsource();
     let mut done_items: Vec<(usize, Value)> = Vec::new();
     let mut final_resp: Option<Value> = None;
 
@@ -533,6 +532,11 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
             }
             _ => {}
         }
+    }
+
+    if final_resp.is_some() {
+        drop(stream);
+        http.finish_sse_body(body, &ctx.cancel);
     }
 
     let Some(fin) = final_resp else {

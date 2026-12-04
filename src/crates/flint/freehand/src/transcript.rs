@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use base64::Engine;
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -27,19 +28,33 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Serialize a transcript from borrowed items, without rebuilding their JSON tree.
+pub(crate) fn write_transcript_atomic(path: &Path, items: &[Value]) -> std::io::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Transcript<'a> {
+        items: &'a [Value],
+    }
+
+    write_json_atomic(path, &Transcript { items })
+}
+
 /// Atomically serialize JSON with 1-space indent + trailing newline (matching FreeHand's exact
 /// human/model-editable `transcript.json` format) and replace the target file safely.
-pub fn write_json_atomic(path: &Path, value: &Value) -> std::io::Result<Vec<u8>> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+pub fn write_json_atomic(path: &Path, value: &(impl Serialize + ?Sized)) -> std::io::Result<Vec<u8>> {
     let mut raw = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
     let mut ser = serde_json::Serializer::with_formatter(&mut raw, formatter);
-    serde::Serialize::serialize(value, &mut ser)
+    value.serialize(&mut ser)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     raw.push(b'\n');
+    write_bytes_atomic(path, &raw)?;
+    Ok(raw)
+}
 
+pub(crate) fn write_bytes_atomic(path: &Path, raw: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let tmp_name = format!(
         "{}.tmp.{}",
         path.file_name()
@@ -48,25 +63,50 @@ pub fn write_json_atomic(path: &Path, value: &Value) -> std::io::Result<Vec<u8>>
         uuid::Uuid::new_v4().simple()
     );
     let tmp = path.with_file_name(tmp_name);
-    fs::write(&tmp, &raw)?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        // On Windows, fs::rename can fail if destination exists and is temporarily locked by antivirus/reader.
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(err2);
+    if let Err(err) = fs::write(&tmp, raw) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    // Rename replaces an existing file atomically. Never delete the existing file on failure;
+    // on Windows, briefly retry transient antivirus / concurrent-reader sharing violations.
+    if let Err(err) = rename_replacing_with_retry(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn rename_replacing_with_retry(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: &[u64] = &[5, 10, 20, 40, 80];
+        let mut attempt = 0;
+        loop {
+            match fs::rename(tmp, dest) {
+                Ok(()) => return Ok(()),
+                Err(err) if is_windows_transient_lock(&err) && attempt < RETRY_DELAYS_MS.len() => {
+                    std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
             }
-            let _ = err;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
         }
     }
-    Ok(raw)
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, dest)
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_transient_lock(err: &std::io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    matches!(
+        err.raw_os_error(),
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+    ) || err.kind() == std::io::ErrorKind::PermissionDenied
 }
 
 /// Sniff image MIME type from magic header bytes (never trust file extensions).

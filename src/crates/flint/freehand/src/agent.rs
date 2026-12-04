@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use fs2::FileExt;
 use rand::Rng;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +33,7 @@ use crate::compaction::{
     SUMMARY_PREFIX, SUMMARY_SUFFIX, SUMMARY_SYSTEM,
 };
 use crate::config::{
-    bash_tool_specs, unix_now_secs, BashPermissionPolicy, FreehandConfig, SessionMeta,
+    bash_tool_specs, unix_now_secs, BashPermissionPolicy, FreehandConfig, ProviderKind, SessionMeta,
     DEFAULT_SYSTEM_PROMPT,
 };
 use crate::hooks::{run_hooks, HookEvent};
@@ -40,15 +41,18 @@ use crate::pricing::{compute_cost_usd, TurnUsage};
 use crate::progress::{ProgressReminder, PROGRESS_PROMPT_ADDENDUM};
 use crate::providers::{
     error_detail, is_image_input_error, is_non_retryable_code, is_unpaired_tool_error, ModelError,
-    NormalizedResponse, Provider, ProviderError, ResponseStatus, SendContext, StreamEvent,
+    ModelHttpPool, NormalizedResponse, Provider, ProviderError, ResponseStatus, SendContext,
+    StreamEvent,
 };
+use crate::read_files;
 use crate::shell::{
     classify_command_safety, detect_shell, filter_env, run_shell_command, CommandSafety,
     ResolvedShell, ShellRunRequest,
 };
 use crate::transcript::{
     convert_transcript, detect_viewed_images, estimate_tokens_after_edit, sha256_hex,
-    write_json_atomic, ViewedImageInfo, NO_RESULT_MARKER,
+    write_bytes_atomic, write_json_atomic, write_transcript_atomic, ViewedImageInfo,
+    NO_RESULT_MARKER,
 };
 
 const RETRY_DELAY_S: f64 = 0.2;
@@ -274,6 +278,24 @@ impl Drop for SessionLockGuard {
     }
 }
 
+const TOOL_CHECKPOINT: &str = "tool-batch.json";
+const TOOL_MAY_HAVE_RUN: &str = "[harness] this tool may have run before interruption; its result was not saved. Inspect the workspace before deciding whether to run it again.";
+const TOOL_NOT_STARTED: &str = "[harness] this tool did not start before interruption.";
+
+/// Save only this turn's tail, not another copy of the entire transcript.
+#[derive(Serialize, Deserialize)]
+struct ToolBatchCheckpoint {
+    provider: ProviderKind,
+    turn: u64,
+    base_sha: String,
+    calls: Vec<String>,
+    /// Completed results are a prefix in execution order.
+    completed: usize,
+    /// Recorded before execution; a crash can leave the side effects ambiguous.
+    in_flight: bool,
+    items: Vec<Value>,
+}
+
 /// The Rust-native Flint-Freehand agent runtime.
 pub struct FreehandAgent {
     pub root: PathBuf,
@@ -297,6 +319,7 @@ pub struct FreehandAgent {
     extra_path_dirs: Vec<PathBuf>,
     extra_env: HashMap<String, String>,
     trace: CallTrace,
+    model_http: ModelHttpPool,
     control: AgentControlHandle,
     observer: Arc<dyn AgentObserver>,
     approval_gate: Arc<dyn BashApprovalGate>,
@@ -340,6 +363,7 @@ impl FreehandAgent {
             extra_path_dirs: Vec::new(),
             extra_env: HashMap::new(),
             trace,
+            model_http: ModelHttpPool::default(),
             control: AgentControlHandle::new(),
             observer: Arc::new(NoopObserver),
             approval_gate: Arc::new(AutoApproveGate),
@@ -379,7 +403,11 @@ impl FreehandAgent {
     }
 
     pub fn tools(&self) -> Vec<Value> {
-        bash_tool_specs(&self.user_name, &self.shell.label)
+        let mut tools = bash_tool_specs(&self.user_name, &self.shell.label);
+        if self.cfg.batch_read_files {
+            tools.push(read_files::spec());
+        }
+        tools
     }
 
     /// Build a one-time `<environment>` block injected into the FIRST user message (never
@@ -403,10 +431,16 @@ impl FreehandAgent {
 
     /// Load existing state, config, and prompt; returns `true` if resuming an earlier session.
     pub fn start(&mut self) -> Result<bool, AgentError> {
+        let _lock = self.acquire_session_lock()?;
+        self.start_locked()
+    }
+
+    fn start_locked(&mut self) -> Result<bool, AgentError> {
         let resumed = self.load_state();
         self.load_or_init_config();
         self.shell = detect_shell(self.cfg.shell_executable.as_deref());
         self.load_or_init_prompt();
+        self.recover_tool_batch()?;
         if resumed {
             self.repair_tool_pairs();
         }
@@ -498,22 +532,33 @@ impl FreehandAgent {
         self.meta = meta;
         self.edited_pending = self.meta.transcript_edit_pending;
 
-        let t_path = self.root.join("transcript.json");
-        if let Ok(raw) = fs::read(&t_path) {
-            if let Ok(parsed) = parse_transcript_bytes(&raw) {
-                self.items = parsed;
-                self.transcript_sha = sha256_hex(&raw);
-                self.saved_bytes = raw.len();
-            } else if let Ok(good_raw) = fs::read(self.state_dir.join("transcript.last_good.json"))
-            {
-                if let Ok(parsed) = parse_transcript_bytes(&good_raw) {
-                    self.items = parsed;
-                    self.transcript_sha.clear();
-                }
+        if let Ok((parsed, sha, bytes, used_backup)) = self.load_transcript_or_backup() {
+            self.items = parsed;
+            if used_backup {
+                self.transcript_sha.clear();
+            } else {
+                self.transcript_sha = sha;
+                self.saved_bytes = bytes;
             }
             self.saved_len = self.items.len();
         }
         true
+    }
+
+    fn load_transcript_or_backup(
+        &self,
+    ) -> Result<(Vec<Value>, String, usize, bool), String> {
+        let primary_err = match fs::read(self.root.join("transcript.json")) {
+            Ok(raw) => match parse_transcript_bytes(&raw) {
+                Ok(items) => return Ok((items, sha256_hex(&raw), raw.len(), false)),
+                Err(err) => err,
+            },
+            Err(err) => err.to_string(),
+        };
+        let backup_raw = fs::read(self.state_dir.join("transcript.last_good.json"))
+            .map_err(|_| primary_err.clone())?;
+        let items = parse_transcript_bytes(&backup_raw).map_err(|_| primary_err)?;
+        Ok((items, sha256_hex(&backup_raw), backup_raw.len(), true))
     }
 
     pub fn sync_from_disk(&mut self) -> bool {
@@ -538,27 +583,153 @@ impl FreehandAgent {
     }
 
     pub fn save_transcript(&mut self, good: bool) {
+        let _ = self.write_transcript(good);
+    }
+
+    fn write_transcript(&mut self, good: bool) -> std::io::Result<()> {
         self.meta.transcript_edit_pending = self.edited_pending;
-        let payload = json!({ "items": self.items });
-        if let Ok(raw) = write_json_atomic(&self.root.join("transcript.json"), &payload) {
-            self.saved_bytes = raw.len();
-            self.transcript_sha = sha256_hex(&raw);
-            self.saved_len = self.items.len();
-            self.meta.transcript_sha = self.transcript_sha.clone();
-            if good && !self.edited_pending {
-                let _ = fs::copy(
-                    self.root.join("transcript.json"),
-                    self.state_dir.join("transcript.last_good.json"),
-                );
-            }
+        let raw = write_transcript_atomic(&self.root.join("transcript.json"), &self.items)?;
+        self.saved_bytes = raw.len();
+        self.transcript_sha = sha256_hex(&raw);
+        self.saved_len = self.items.len();
+        self.meta.transcript_sha = self.transcript_sha.clone();
+        if good && !self.edited_pending {
+            // Save exactly the accepted bytes; an editor may already have changed the live file.
+            let _ = write_bytes_atomic(&self.state_dir.join("transcript.last_good.json"), &raw);
         }
+        Ok(())
     }
 
     pub fn save_meta(&mut self) {
+        let _ = self.write_meta();
+    }
+
+    fn write_meta(&mut self) -> std::io::Result<()> {
         self.meta.elapsed_s = ((unix_now_secs() - self.meta.t0) * 10.0).round() / 10.0;
-        if let Ok(val) = serde_json::to_value(&self.meta) {
-            let _ = write_json_atomic(&self.state_dir.join("meta.json"), &val);
+        write_json_atomic(&self.state_dir.join("meta.json"), &serde_json::to_value(&self.meta)?)?;
+        Ok(())
+    }
+
+    fn write_tool_batch(&self, batch: &ToolBatchCheckpoint) -> std::io::Result<()> {
+        write_json_atomic(&self.state_dir.join(TOOL_CHECKPOINT), &serde_json::to_value(batch)?)?;
+        Ok(())
+    }
+
+    fn clear_tool_batch(&self) -> std::io::Result<()> {
+        match fs::remove_file(self.state_dir.join(TOOL_CHECKPOINT)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
+    }
+
+    fn quarantine_tool_batch(&mut self, reason: &str, mut fields: Map<String, Value>) {
+        let src = self.state_dir.join(TOOL_CHECKPOINT);
+        let stamp_ms = (unix_now_secs() * 1000.0) as u64;
+        let dst = self
+            .state_dir
+            .join(format!("tool-batch.quarantined-{stamp_ms}.json"));
+        let moved = fs::rename(&src, &dst).is_ok();
+        if !moved {
+            let _ = self.clear_tool_batch();
+        }
+        fields.insert("reason".to_string(), json!(reason));
+        if moved {
+            fields.insert(
+                "quarantined_path".to_string(),
+                json!(dst.to_string_lossy()),
+            );
+        }
+        self.journal("tool_batch_quarantined", fields);
+        self.notes.push(format!(
+            "[harness] an incompatible or damaged tool recovery checkpoint was quarantined ({reason}); inspect the workspace before deciding whether to re-run interrupted tools."
+        ));
+    }
+
+    fn recover_tool_batch(&mut self) -> Result<(), AgentError> {
+        let raw = match fs::read(self.state_dir.join(TOOL_CHECKPOINT)) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let batch: ToolBatchCheckpoint = match serde_json::from_slice(&raw) {
+            Ok(batch) => batch,
+            Err(err) => {
+                let mut f = Map::new();
+                f.insert("error".to_string(), json!(err.to_string()));
+                self.quarantine_tool_batch("invalid_json", f);
+                return Ok(());
+            }
+        };
+        if batch.provider != self.cfg.provider {
+            let mut f = Map::new();
+            f.insert(
+                "checkpoint_provider".to_string(),
+                json!(batch.provider.as_str()),
+            );
+            f.insert(
+                "session_provider".to_string(),
+                json!(self.cfg.provider.as_str()),
+            );
+            self.quarantine_tool_batch("provider_mismatch", f);
+            return Ok(());
+        }
+        if batch.items.is_empty()
+            || batch.calls.is_empty()
+            || batch.completed > batch.calls.len()
+            || (batch.in_flight && batch.completed == batch.calls.len())
+        {
+            self.quarantine_tool_batch("invalid_checkpoint_state", Map::new());
+            return Ok(());
+        }
+        // Use the on-disk transcript (falling back to transcript.last_good.json if missing or
+        // unreadable), not an in-memory tail left by a canceled turn.
+        let (mut items, base_disk_sha, used_backup) = match self.load_transcript_or_backup() {
+            Ok((items, sha, _bytes, used_backup)) => (items, sha, used_backup),
+            Err(err) => {
+                let mut f = Map::new();
+                f.insert("error".to_string(), json!(err));
+                self.quarantine_tool_batch("unreadable_transcript", f);
+                return Ok(());
+            }
+        };
+        let provider = self.provider();
+        let mut tail = batch.items;
+        for (index, id) in batch.calls.iter().enumerate().skip(batch.completed) {
+            let text = if index == batch.completed && batch.in_flight {
+                TOOL_MAY_HAVE_RUN
+            } else {
+                TOOL_NOT_STARTED
+            };
+            tail.push(provider.tool_result(id, text));
+        }
+        // If the process died between publishing the transcript and removing the checkpoint,
+        // the batch tail is already at the end of the updated transcript (optionally followed
+        // by at most two end-of-turn notes/status_line items when finalized normally).
+        let max_trailing = if batch.completed == batch.calls.len() && !batch.in_flight {
+            2
+        } else {
+            0
+        };
+        let already_applied =
+            base_disk_sha != batch.base_sha && tail_present_at_suffix(&items, &tail, max_trailing);
+        if !already_applied {
+            if !used_backup {
+                self.edited_pending |= batch.base_sha != base_disk_sha;
+            }
+            items.extend(tail);
+        }
+        self.items = items;
+        self.meta.turn = self.meta.turn.max(batch.turn);
+        self.write_transcript(true)?;
+        self.write_meta()?;
+        self.clear_tool_batch()?;
+        self.journal("tool_batch_recovered", Map::from_iter([
+            ("completed".into(), json!(batch.completed)),
+            ("in_flight".into(), json!(batch.in_flight)),
+            ("total".into(), json!(batch.calls.len())),
+            ("used_backup".into(), json!(used_backup)),
+        ]));
+        Ok(())
     }
 
     fn log_line(&self, msg: &str) {
@@ -638,6 +809,7 @@ impl FreehandAgent {
         let mut combined = parsed.clone();
         combined.extend(tail.clone());
         self.items = combined;
+        self.saved_len = after_len;
         self.transcript_sha = disk_sha;
         self.edited_pending = true;
         self.meta.transcript_edits += 1;
@@ -699,7 +871,7 @@ impl FreehandAgent {
         let added = self.provider().pair_calls(&mut self.items, NO_RESULT_MARKER);
         if added > 0 {
             self.notes.push(format!(
-                "[harness] {added} tool call(s) had no result because the agent process stopped before they returned; each got an error result. Re-run them if still needed."
+                "[harness] {added} tool call(s) had no result because the agent process stopped before they returned; each got an error result. Inspect the workspace before deciding whether to run them again."
             ));
             let mut j = Map::new();
             j.insert("added".to_string(), json!(added));
@@ -782,7 +954,7 @@ impl FreehandAgent {
     pub async fn run_headless(&mut self) -> Result<TurnOutcome, AgentError> {
         let _lock = self.acquire_session_lock()?;
         let cancel = self.control.reset_cancel();
-        let resumed = self.start()?;
+        let resumed = self.start_locked()?;
         self.fire_session_start_hooks().await;
 
         if !resumed || self.items.is_empty() {
@@ -794,7 +966,8 @@ impl FreehandAgent {
                 .provider()
                 .user_message(&[json!({ "type": "input_text", "text": full_first })]);
             self.items = vec![msg];
-            self.save_transcript(true);
+            self.write_transcript(true)?;
+            self.write_meta()?;
             self.log_line(&format!(
                 "start: model={} provider={} api={}",
                 self.cfg.model, self.cfg.provider, self.cfg.api_base
@@ -808,7 +981,28 @@ impl FreehandAgent {
         }
 
         let outcome = self.run_turn_loop(false, cancel).await;
-        self.finish_headless(&outcome);
+        match &outcome {
+            TurnOutcome::Cancelled => {
+                let open = self.provider().open_calls(&self.items);
+                for cid in open {
+                    let res = self
+                        .provider()
+                        .tool_result(&cid, "[interrupted by the user before this finished]");
+                    self.items.push(res);
+                }
+                if self.finish_headless(&outcome) {
+                    let _ = self.clear_tool_batch();
+                }
+            }
+            _ => {
+                if let Err(err) = self.recover_tool_batch() {
+                    self.log_line(&format!(
+                        "tool batch recovery on headless finish failed: {err}"
+                    ));
+                }
+                self.finish_headless(&outcome);
+            }
+        }
         Ok(outcome)
     }
 
@@ -822,6 +1016,7 @@ impl FreehandAgent {
         let _lock = self.acquire_session_lock()?;
         let cancel = self.control.reset_cancel();
         self.sync_from_disk();
+        self.recover_tool_batch()?;
         self.load_transcript_if_edited("between turns");
         self.flush_notes();
 
@@ -848,19 +1043,26 @@ impl FreehandAgent {
         self.journal("user", j);
 
         self.meta.status = "running".to_string();
-        self.save_transcript(true);
+        self.write_transcript(true)?;
+        self.write_meta()?;
 
         let outcome = self.run_turn_loop(true, cancel).await;
         match &outcome {
             TurnOutcome::Cancelled => {
-                self.handle_interrupted();
+                if self.handle_interrupted() {
+                    let _ = self.clear_tool_batch();
+                }
             }
             TurnOutcome::Replied(_) | TurnOutcome::Done(_) => {
+                let _ = self.clear_tool_batch();
                 self.meta.status = "idle".to_string();
                 self.meta.finish_summary = None;
                 self.save_meta();
             }
             other => {
+                if let Err(err) = self.recover_tool_batch() {
+                    self.log_line(&format!("tool batch recovery after turn error failed: {err}"));
+                }
                 self.meta.status = other.status_str().to_string();
                 self.meta.finish_summary = Some(other.summary_text().to_string());
                 let mut j = Map::new();
@@ -892,6 +1094,7 @@ impl FreehandAgent {
     pub async fn compact_now(&mut self) -> Result<String, AgentError> {
         let _lock = self.acquire_session_lock()?;
         let cancel = self.control.reset_cancel();
+        self.recover_tool_batch()?;
         let before = estimate_context_tokens(
             &self.cfg,
             &self.prompt,
@@ -928,7 +1131,7 @@ impl FreehandAgent {
         .await;
     }
 
-    fn handle_interrupted(&mut self) {
+    fn handle_interrupted(&mut self) -> bool {
         let open = self.provider().open_calls(&self.items);
         for cid in open {
             let res = self
@@ -940,11 +1143,12 @@ impl FreehandAgent {
             .push("[harness] the user interrupted your previous turn.".to_string());
         self.journal("interrupt", Map::new());
         self.meta.status = "idle".to_string();
-        self.save_transcript(true);
+        let saved = self.write_transcript(true).is_ok();
         self.save_meta();
+        saved
     }
 
-    fn finish_headless(&mut self, outcome: &TurnOutcome) {
+    fn finish_headless(&mut self, outcome: &TurnOutcome) -> bool {
         self.meta.status = outcome.status_str().to_string();
         self.meta.finish_summary = Some(outcome.summary_text().to_string());
         let _ = fs::write(
@@ -956,7 +1160,7 @@ impl FreehandAgent {
         let short_sum: String = outcome.summary_text().chars().take(2000).collect();
         j.insert("summary".to_string(), json!(short_sum));
         self.journal("finish", j);
-        self.save_transcript(true);
+        let saved = self.write_transcript(true).is_ok();
         self.save_meta();
         let cost = if self.meta.cost_known {
             format!("${:.2}", self.meta.cost_usd)
@@ -968,6 +1172,7 @@ impl FreehandAgent {
             outcome.status_str(),
             self.meta.turn
         ));
+        saved
     }
 
     async fn run_turn_loop(&mut self, interactive: bool, cancel: CancellationToken) -> TurnOutcome {
@@ -1205,6 +1410,20 @@ impl FreehandAgent {
             if let Some(ref mut reminder) = progress {
                 reminder.observe(&reply);
             }
+            let mut batch = (!calls.is_empty()).then(|| ToolBatchCheckpoint {
+                provider: self.cfg.provider,
+                turn: self.meta.turn,
+                base_sha: self.transcript_sha.clone(),
+                calls: calls.iter().map(|call| call.call_id.clone()).collect(),
+                completed: 0,
+                in_flight: false,
+                // Also preserve notes and steering since the latest transcript save.
+                items: self.items[self.saved_len.min(self.items.len())..]
+                    .iter()
+                    .chain(&new_items)
+                    .cloned()
+                    .collect(),
+            });
             self.items.extend(new_items);
 
             if resp.status == ResponseStatus::Incomplete {
@@ -1226,6 +1445,12 @@ impl FreehandAgent {
                 let mut j = Map::new();
                 j.insert("entries".to_string(), it.clone());
                 self.journal("input_transformations", j);
+            }
+
+            if let Some(batch) = &batch {
+                if let Err(err) = self.write_meta().and_then(|_| self.write_tool_batch(batch)) {
+                    return TurnOutcome::Error(format!("Cannot save tool batch: {err}"));
+                }
             }
 
             // Execute tool calls in order.
@@ -1255,11 +1480,27 @@ impl FreehandAgent {
                 jc.insert("args".to_string(), json!(args_obj.to_string()));
                 self.journal("tool_call", jc);
 
-                let cmd_str = args_obj
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let read = if call.name == read_files::NAME && validation_err.is_none() {
+                    if !self.cfg.batch_read_files {
+                        validation_err = Some("read_files: disabled in this session".into());
+                        None
+                    } else {
+                        match read_files::parse(&args_obj) {
+                            Ok(paths) => Some(paths),
+                            Err(err) => {
+                                validation_err = Some(err.into());
+                                None
+                            }
+                        }
+                    }
+                } else {
+                    None
+                };
+                let cmd_str = if let Some(paths) = &read {
+                    format!("read_files {}", json!(paths))
+                } else {
+                    args_obj.get("command").and_then(Value::as_str).unwrap_or("").to_string()
+                };
                 let desc_str = args_obj
                     .get("description")
                     .and_then(Value::as_str)
@@ -1290,10 +1531,33 @@ impl FreehandAgent {
                     output_path: out_path.clone(),
                 });
 
+                if let Some(batch) = batch.as_mut() {
+                    batch.in_flight = true;
+                    if let Err(err) = self.write_tool_batch(batch) {
+                        return TurnOutcome::Error(format!("Cannot checkpoint before tool execution: {err}"));
+                    }
+                }
+
                 let (result_text, exit_code, duration_s, blocked) = if let Some(err) =
                     validation_err.take()
                 {
                     (err, None, 0.0, false)
+                } else if let Some(paths) = read {
+                    let start = std::time::Instant::now();
+                    let decision = self.approval_gate.check_bash(
+                        &call.call_id, &cmd_str, &desc_str, &self.cfg.workdir,
+                        CommandSafety::SafeReadOnly, self.cfg.permission_policy,
+                    ).await;
+                    if let ApprovalDecision::Deny(reason) = decision {
+                        (format!("read_files: rejected: {reason}"), None, 0.0, true)
+                    } else {
+                        let Some(result) = read_files::run(self.cfg.workdir.clone(), paths, &cancel).await else {
+                            return TurnOutcome::Cancelled;
+                        };
+                        let code = i32::from(result.get("error").is_some() || result["files"]
+                            .as_array().is_some_and(|files| files.iter().all(|f| f.get("error").is_some())));
+                        (result.to_string(), Some(code), start.elapsed().as_secs_f64(), false)
+                    }
                 } else if call.name == "bash" {
                     match self
                         .execute_bash_tool(
@@ -1319,6 +1583,14 @@ impl FreehandAgent {
                 };
 
                 let tool_item = self.provider().tool_result(&call.call_id, &result_text);
+                if let Some(batch) = batch.as_mut() {
+                    batch.items.push(tool_item.clone());
+                    batch.completed += 1;
+                    batch.in_flight = false;
+                    if let Err(err) = self.write_tool_batch(batch) {
+                        return TurnOutcome::Error(format!("Cannot checkpoint tool result; inspect the workspace before retrying: {err}"));
+                    }
+                }
                 self.items.push(tool_item);
                 self.observer.on_event(AgentEvent::ToolEnd {
                     call_id: call.call_id.clone(),
@@ -1340,8 +1612,18 @@ impl FreehandAgent {
                 let status_line = self.status_line();
                 self.append_note(&status_line);
             }
-            self.save_transcript(true);
-            self.save_meta();
+            if batch.is_some() {
+                if let Err(err) = self
+                    .write_transcript(true)
+                    .and_then(|_| self.write_meta())
+                    .and_then(|_| self.clear_tool_batch())
+                {
+                    return TurnOutcome::Error(format!("Cannot finalize tool checkpoint: {err}"));
+                }
+            } else {
+                self.save_transcript(true);
+                self.save_meta();
+            }
 
             let sl = self.status_line();
             let trimmed_sl = sl.strip_prefix("[harness] ").unwrap_or(&sl);
@@ -1690,7 +1972,7 @@ impl FreehandAgent {
         let archive = self
             .out_dir
             .join(format!("compaction-{:04}-{short_id}.json", self.meta.turn));
-        let _ = write_json_atomic(&archive, &json!({ "items": &original_items }));
+        let _ = write_transcript_atomic(&archive, &original_items);
         self.trace
             .record_edit(self.meta.turn, "compaction", &original_items, &replacement);
         self.items = replacement;
@@ -1967,6 +2249,11 @@ impl FreehandAgent {
             match attempt_res {
                 Ok(resp) => return Ok(resp),
                 Err(ProviderError::Cancelled) => return Err(CallOutcome::Cancelled),
+                Err(ProviderError::RequestEncoding(msg)) => {
+                    let mut err = ModelError::new(0, format!("could not encode model request: {msg}"));
+                    err.retried_s = waited_s;
+                    return Err(CallOutcome::Failed(err));
+                }
                 Err(ProviderError::HttpStatus {
                     status,
                     body,
@@ -2198,13 +2485,14 @@ impl FreehandAgent {
         let mut pending_summaries: Vec<String> = Vec::new();
         let trace = &mut self.trace;
 
-        let mut before_send = |info: &crate::providers::OutgoingRequestInfo| {
-            let pts = if info.cache_points.is_empty() {
-                None
-            } else {
-                Some(info.cache_points.as_slice())
-            };
-            req_num = Some(trace.record_request(&info.body, info.items_key, turn, pts));
+        let mut before_send = |info: &crate::providers::OutgoingRequestInfo<'_>| {
+            req_num = Some(trace.record_encoded_request(
+                info.body,
+                info.items_key,
+                turn,
+                info.cache_points,
+                info.wire_bytes,
+            ));
         };
 
         let mut on_stream = |ev: StreamEvent| {
@@ -2246,7 +2534,9 @@ impl FreehandAgent {
             on_stream: &mut on_stream,
         };
 
-        let result = Provider::new(cfg.provider).send(&mut send_ctx).await;
+        let result = Provider::new(cfg.provider)
+            .send_with_pool(&mut send_ctx, &mut self.model_http)
+            .await;
 
         if !compacting {
             self.request_ends = request_ends;
@@ -2449,6 +2739,21 @@ fn is_reasoning_error(body: &str) -> bool {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)reasoning|encrypted|thinking|signature|thought").expect("valid"))
         .is_match(body)
+}
+
+fn tail_present_at_suffix(items: &[Value], tail: &[Value], max_trailing: usize) -> bool {
+    if tail.is_empty() || items.len() < tail.len() {
+        return false;
+    }
+    let max_skip = max_trailing.min(items.len() - tail.len());
+    for skip in 0..=max_skip {
+        let end = items.len() - skip;
+        let start = end - tail.len();
+        if items[start..end] == *tail {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn format_commas(n: u64) -> String {

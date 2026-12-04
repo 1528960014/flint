@@ -685,6 +685,10 @@ impl FreehandAcpServer {
                 agent.cfg.compaction.enabled = enabled;
                 agent.save_config();
             }
+            "batch_read_files" => {
+                agent.cfg.batch_read_files = parse_bool_config_value(&request.value)?;
+                agent.save_config();
+            }
             "progress_updates" => {
                 let enabled = parse_bool_config_value(&request.value)?;
                 agent.cfg.progress_updates = enabled;
@@ -1145,6 +1149,8 @@ fn build_config_options(cfg: &FreehandConfig) -> Vec<SessionConfigOption> {
             cfg.compaction.enabled,
         )
         .description("Off by default: let the model self-manage transcript.json"),
+        SessionConfigOption::boolean("batch_read_files", "Batch File Reads", cfg.batch_read_files)
+            .description("Opt in to bounded parallel workspace text reads without using the shell"),
         SessionConfigOption::boolean(
             "progress_updates",
             "Progress Updates",

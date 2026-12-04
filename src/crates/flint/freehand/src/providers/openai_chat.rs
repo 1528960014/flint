@@ -17,10 +17,10 @@ use crate::config::SendReasoningMode;
 use crate::pricing::TurnUsage;
 use crate::providers::anthropic::valid_image_source;
 use crate::providers::{
-    apply_custom_headers, build_http_client, check_json_reply, classify_reqwest_error,
+    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
     format_session_uuid, parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url,
-    ExtractedToolCall, NormalizedResponse, OutgoingRequestInfo, ProviderError, ResponseStatus,
-    SendContext, StreamEvent,
+    ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError,
+    ResponseStatus, SendContext, StreamEvent,
 };
 use crate::transcript::{sha256_hex, IMAGE_REMOVED_MARKER};
 
@@ -834,6 +834,13 @@ fn from_json_response(data: Value, latency_s: f64) -> NormalizedResponse {
 }
 
 pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+    send_with_pool(ctx, &mut ModelHttpPool::default()).await
+}
+
+pub(super) async fn send_with_pool(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
     if ctx.cfg.api_base.trim().is_empty() && ctx.cfg.request_url.is_none() {
         return Err(ProviderError::HttpStatus {
             status: 400,
@@ -842,18 +849,21 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
             retry_after_s: None,
         });
     }
-    match send_attempt(ctx).await {
+    match send_attempt(ctx, http).await {
         Err(ProviderError::HttpStatus { status: 400, body, .. })
             if body.contains("stream_options") && !*ctx.no_stream_options =>
         {
             *ctx.no_stream_options = true;
-            send_attempt(ctx).await
+            send_attempt(ctx, http).await
         }
         other => other,
     }
 }
 
-async fn send_attempt(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+async fn send_attempt(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
     let t0 = Instant::now();
     let url = resolve_endpoint_url(
         ctx.cfg.request_url.as_deref(),
@@ -862,18 +872,9 @@ async fn send_attempt(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, P
     );
     let body = build_request_body(ctx);
 
-    (ctx.before_send)(&OutgoingRequestInfo {
-        body: body.clone(),
-        items_key: "messages",
-        cache_points: Vec::new(),
-    });
+    let wire_bytes = encode_and_trace(ctx, body, "messages", &[])?;
 
-    let client = build_http_client(
-        ctx.cfg.skip_ssl_verify,
-        ctx.cfg.stream_idle_timeout_ms,
-        &url,
-        ctx.cfg.http_proxy(),
-    )?;
+    let client = http.client(ctx.cfg, &url)?;
 
     let mut req = client
         .post(&url)
@@ -890,7 +891,7 @@ async fn send_attempt(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, P
         req = req.header("x-session-id", format_session_uuid(ctx.session_id));
     }
     req = apply_custom_headers(req, ctx.cfg);
-    req = req.json(&body);
+    req = req.body(wire_bytes);
 
     let resp = tokio::select! {
         biased;
@@ -942,7 +943,8 @@ async fn send_attempt(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, P
     }
 
     let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
-    let mut stream = resp.bytes_stream().eventsource();
+    let mut body = Box::pin(resp.bytes_stream());
+    let mut stream = (&mut body).eventsource();
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut reasoning_details: Vec<Value> = Vec::new();
@@ -1108,6 +1110,11 @@ async fn send_attempt(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, P
                 }
             }
         }
+    }
+
+    if done {
+        drop(stream);
+        http.finish_sse_body(body, &ctx.cancel);
     }
 
     if !done && finish.is_none() {

@@ -9,11 +9,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::DateTime;
+use futures_util::{FutureExt, Stream, StreamExt};
 use regex::Regex;
 use reqwest::header::HeaderMap;
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::calltrace::encode_request;
 use crate::config::{FreehandConfig, ProviderKind, FREEHAND_VERSION};
 use crate::pricing::TurnUsage;
 
@@ -69,14 +72,32 @@ pub struct NormalizedResponse {
     pub latency_s: f64,
 }
 
-/// Structured result of recording an outgoing request in `CallTrace` before transmission.
-pub struct OutgoingRequestInfo {
-    pub body: Value,
+/// The unmarked body for trace reconstruction and the exact bytes passed to HTTP.
+pub struct OutgoingRequestInfo<'a> {
+    pub body: &'a Value,
     pub items_key: &'static str,
-    pub cache_points: Vec<usize>,
+    pub cache_points: &'a [usize],
+    pub wire_bytes: &'a [u8],
 }
 
-pub type BeforeSendCallback<'a> = &'a mut (dyn FnMut(&OutgoingRequestInfo) + Send);
+pub type BeforeSendCallback<'a> = &'a mut (dyn FnMut(&OutgoingRequestInfo<'_>) + Send);
+
+pub(super) fn encode_and_trace(
+    ctx: &mut SendContext<'_>,
+    mut body: Value,
+    items_key: &'static str,
+    cache_points: &[usize],
+) -> Result<Vec<u8>, ProviderError> {
+    let wire_bytes = encode_request(&mut body, items_key, cache_points)
+        .map_err(|err| ProviderError::RequestEncoding(err.to_string()))?;
+    (ctx.before_send)(&OutgoingRequestInfo {
+        body: &body,
+        items_key,
+        cache_points,
+        wire_bytes: &wire_bytes,
+    });
+    Ok(wire_bytes)
+}
 
 /// Per-call runtime context handed from `FreehandAgent` into a provider adapter.
 pub struct SendContext<'a> {
@@ -96,6 +117,7 @@ pub struct SendContext<'a> {
 /// Low-level failure from one provider HTTP/SSE attempt.
 #[derive(Debug, Clone)]
 pub enum ProviderError {
+    RequestEncoding(String),
     HttpStatus {
         status: u16,
         body: String,
@@ -128,6 +150,7 @@ impl std::fmt::Display for ProviderError {
                 code.as_deref().unwrap_or("stream_error"),
                 truncate_chars(body, 2000)
             ),
+            Self::RequestEncoding(msg) => write!(f, "could not encode model request: {msg}"),
             Self::StreamInterrupted(msg) => write!(f, "{msg}"),
             Self::Network { message, .. } => write!(f, "{message}"),
             Self::Cancelled => write!(f, "cancelled"),
@@ -444,6 +467,142 @@ impl FreehandConfig {
     }
 }
 
+// Limits apply to work after the terminal event, not to the model's actual reply.
+const SSE_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
+const SSE_TAIL_CHUNKS: usize = 16;
+const SSE_TAIL_BYTES: usize = 16 * 1024;
+
+async fn drain_sse_tail<S, B, E>(
+    body: &mut S,
+    cancel: &CancellationToken,
+    chunks: usize,
+    mut remaining: usize,
+) where
+    S: Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let deadline = tokio::time::sleep(SSE_TAIL_TIMEOUT);
+    tokio::pin!(deadline);
+    for _ in 0..chunks {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = &mut deadline => return,
+            next = body.next() => match next {
+                Some(Ok(chunk)) if chunk.as_ref().len() < remaining => {
+                    remaining -= chunk.as_ref().len();
+                }
+                _ => return,
+            },
+        }
+    }
+}
+
+/// One active connection pool per agent. Model API keys and request headers are still
+/// attached per request; only transport settings can make a client reusable.
+#[derive(Default)]
+pub(crate) struct ModelHttpPool {
+    active: Option<(HttpClientSettings, reqwest::Client)>,
+    sse_tail: Option<JoinHandle<()>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct HttpClientSettings {
+    loopback: bool,
+    skip_ssl_verify: bool,
+    idle_timeout_ms: u64,
+    proxy: Option<(String, Option<String>, Option<String>)>,
+}
+
+impl ModelHttpPool {
+    /// A completed response is ready immediately. Drain an already-readable footer
+    /// inline; otherwise give the socket a short chance to return to the pool while
+    /// tool execution or the next user turn proceeds. Never queue multiple drains.
+    fn finish_sse_body<S, B, E>(&mut self, mut body: S, cancel: &CancellationToken)
+    where
+        S: Stream<Item = Result<B, E>> + Unpin + Send + 'static,
+        B: AsRef<[u8]> + Send + 'static,
+        E: Send + 'static,
+    {
+        let mut remaining = SSE_TAIL_BYTES;
+        for index in 0..SSE_TAIL_CHUNKS {
+            if cancel.is_cancelled() {
+                return;
+            }
+            match body.next().now_or_never() {
+                Some(Some(Ok(chunk))) if chunk.as_ref().len() < remaining => {
+                    remaining -= chunk.as_ref().len();
+                }
+                Some(_) => return,
+                None => {
+                    self.abort_sse_tail();
+                    let cancel = cancel.clone();
+                    self.sse_tail = Some(tokio::spawn(async move {
+                        drain_sse_tail(&mut body, &cancel, SSE_TAIL_CHUNKS - index, remaining)
+                            .await;
+                    }));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn abort_sse_tail(&mut self) {
+        if let Some(task) = self.sse_tail.take() {
+            task.abort();
+        }
+    }
+
+    fn client(
+        &mut self,
+        cfg: &FreehandConfig,
+        url: &str,
+    ) -> Result<reqwest::Client, ProviderError> {
+        let loopback = is_loopback_url(url);
+        let proxy = if loopback { None } else { cfg.http_proxy() };
+        let settings = HttpClientSettings {
+            loopback,
+            skip_ssl_verify: cfg.skip_ssl_verify,
+            idle_timeout_ms: cfg.stream_idle_timeout_ms.max(1000),
+            proxy: proxy.map(|p| {
+                (
+                    p.url.to_owned(),
+                    p.username.map(str::to_owned),
+                    p.password.map(str::to_owned),
+                )
+            }),
+        };
+        if let Some((active, client)) = &self.active {
+            if *active == settings {
+                return Ok(client.clone());
+            }
+        }
+        // Drop connections with stale transport settings, even if the replacement fails.
+        self.abort_sse_tail();
+        self.active = None;
+        let client = build_http_client(
+            settings.skip_ssl_verify,
+            settings.idle_timeout_ms,
+            url,
+            proxy,
+        )?;
+        self.active = Some((settings, client.clone()));
+        Ok(client)
+    }
+}
+
+impl Drop for ModelHttpPool {
+    fn drop(&mut self) {
+        self.abort_sse_tail();
+    }
+}
+
+// Keep pooled idle sockets shorter than typical NAT / API gateway idle cutoffs (30-60s)
+// so desktop pauses between turns don't reuse a silently half-closed TCP connection.
+const MODEL_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(35);
+const MODEL_POOL_MAX_IDLE_PER_HOST: usize = 2;
+const MODEL_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
+
 /// Build a `reqwest::Client` using Flint's ring TLS provider, respecting loopback no-proxy,
 /// Flint's optional configured proxy, and optional self-signed TLS bypass.
 pub fn build_http_client(
@@ -456,7 +615,10 @@ pub fn build_http_client(
     let mut builder = reqwest::Client::builder()
         .user_agent(format!("flint-freehand/{FREEHAND_VERSION}"))
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_millis(idle_timeout_ms.max(1000)));
+        .read_timeout(Duration::from_millis(idle_timeout_ms.max(1000)))
+        .pool_idle_timeout(MODEL_POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(MODEL_POOL_MAX_IDLE_PER_HOST)
+        .tcp_keepalive(MODEL_TCP_KEEPALIVE);
     if skip_ssl_verify {
         builder = builder.danger_accept_invalid_certs(true);
     }
@@ -678,10 +840,102 @@ impl Provider {
 
     /// Send one HTTP/SSE request to the active provider.
     pub async fn send(self, ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
+        self.send_with_pool(ctx, &mut ModelHttpPool::default()).await
+    }
+
+    pub(crate) async fn send_with_pool(
+        self,
+        ctx: &mut SendContext<'_>,
+        http: &mut ModelHttpPool,
+    ) -> Result<NormalizedResponse, ProviderError> {
         match self.kind {
-            ProviderKind::OpenAiResponses => openai_responses::send(ctx).await,
-            ProviderKind::Anthropic => anthropic::send(ctx).await,
-            ProviderKind::OpenAiChat => openai_chat::send(ctx).await,
+            ProviderKind::OpenAiResponses => openai_responses::send_with_pool(ctx, http).await,
+            ProviderKind::Anthropic => anthropic::send_with_pool(ctx, http).await,
+            ProviderKind::OpenAiChat => openai_chat::send_with_pool(ctx, http).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod model_http_pool_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_body_cleanup_is_bounded_and_cancelable() {
+        let cancel = CancellationToken::new();
+        let mut stalled = futures_util::stream::pending::<Result<&[u8], ()>>();
+        let started = tokio::time::Instant::now();
+        drain_sse_tail(&mut stalled, &cancel, SSE_TAIL_CHUNKS, SSE_TAIL_BYTES).await;
+        assert_eq!(started.elapsed(), SSE_TAIL_TIMEOUT);
+        let mut endless = futures_util::stream::repeat(Ok::<_, ()>(&[][..]));
+        let started = tokio::time::Instant::now();
+        drain_sse_tail(&mut endless, &cancel, SSE_TAIL_CHUNKS, SSE_TAIL_BYTES).await;
+        cancel.cancel();
+        drain_sse_tail(&mut stalled, &cancel, SSE_TAIL_CHUNKS, SSE_TAIL_BYTES).await;
+        assert!(started.elapsed().is_zero());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_footer_does_not_block_reply_and_drains_to_eof() {
+        let mut pool = ModelHttpPool::default();
+        let cancel = CancellationToken::new();
+        let body = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            Ok::<_, ()>(&b"footer"[..])
+        });
+        let started = tokio::time::Instant::now();
+        pool.finish_sse_body(Box::pin(body), &cancel);
+        assert!(started.elapsed().is_zero());
+        pool.sse_tail.take().unwrap().await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_millis(75));
+    }
+
+    #[tokio::test]
+    async fn replacing_or_dropping_pool_aborts_old_tail() {
+        let mut pool = ModelHttpPool::default();
+        let cancel = CancellationToken::new();
+        let pending = || futures_util::stream::pending::<Result<&[u8], ()>>();
+        pool.finish_sse_body(pending(), &cancel);
+        let old = pool.sse_tail.as_ref().unwrap().abort_handle();
+        pool.finish_sse_body(pending(), &cancel);
+        let current = pool.sse_tail.as_ref().unwrap().abort_handle();
+        drop(pool);
+        tokio::task::yield_now().await;
+        assert!(old.is_finished());
+        assert!(current.is_finished());
+    }
+
+    #[tokio::test]
+    async fn invalid_proxy_clears_pool_but_does_not_affect_loopback() {
+        let mut pool = ModelHttpPool::default();
+        let cfg = FreehandConfig {
+            proxy_url: Some("http://[".into()),
+            ..Default::default()
+        };
+        pool.client(&cfg, "http://127.0.0.1/v1/responses").unwrap();
+        assert!(pool.active.as_ref().unwrap().0.loopback);
+        assert!(pool.client(&cfg, "https://example.invalid/v1/responses").is_err());
+        assert!(pool.active.is_none());
+    }
+
+    #[tokio::test]
+    async fn pool_key_tracks_effective_transport_settings() {
+        let mut pool = ModelHttpPool::default();
+        let mut cfg = FreehandConfig {
+            proxy_url: Some("http://localhost:9111".into()),
+            proxy_username: Some("user".into()),
+            proxy_password: Some("first".into()),
+            ..Default::default()
+        };
+        let url = "https://example.invalid/v1/responses";
+        pool.client(&cfg, url).unwrap();
+        cfg.proxy_password = Some("second".into());
+        cfg.skip_ssl_verify = true;
+        cfg.stream_idle_timeout_ms = 17;
+        pool.client(&cfg, url).unwrap();
+        let settings = &pool.active.as_ref().unwrap().0;
+        assert_eq!(settings.proxy.as_ref().unwrap().2.as_deref(), Some("second"));
+        assert!(settings.skip_ssl_verify);
+        assert_eq!(settings.idle_timeout_ms, 1000);
     }
 }
