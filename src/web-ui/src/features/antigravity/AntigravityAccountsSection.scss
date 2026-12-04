@@ -132,6 +132,45 @@
     line-height: var(--openbitfun-type-body-xs-line-height);
   }
 
+  &__quota-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__quota-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    line-height: 1.45;
+
+    &--healthy,
+    &--reset {
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &--warning {
+      color: var(--openbitfun-color-status-warning-content);
+    }
+
+    &--danger {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+
+  &__quota-label {
+    font-weight: 600;
+    opacity: 0.85;
+  }
+
   &__actions {
     display: flex;
     flex: 0 0 auto;

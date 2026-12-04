@@ -58,7 +58,9 @@ export function AntigravityAuthRecoveryCard({
     if (busy) return;
     setBusy(true);
     try {
-      await startSignIn({ intent: 'sign_in' });
+      await startSignIn({
+        intent: snapshot.accounts.length > 0 ? 'add_account' : 'sign_in',
+      });
     } finally {
       setBusy(false);
     }

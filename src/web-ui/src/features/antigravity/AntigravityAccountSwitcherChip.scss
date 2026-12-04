@@ -1,8 +1,34 @@
+@keyframes openbitfun-antigravity-chip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .openbitfun-antigravity-chip {
   display: inline-flex;
   align-items: center;
   min-width: 0;
   max-width: 14rem;
+
+  &__dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--openbitfun-radius-pill);
+
+    &--healthy,
+    &--reset {
+      background: var(--openbitfun-color-status-success-emphasis);
+    }
+
+    &--warning {
+      background: var(--openbitfun-color-status-warning-emphasis);
+    }
+
+    &--danger {
+      background: var(--openbitfun-color-status-danger-emphasis);
+    }
+  }
 
   &__trigger {
     display: inline-flex;
@@ -79,8 +105,17 @@
     user-select: none;
   }
 
-  &__popover-count {
+  &__popover-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  &__popover-count {
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
@@ -88,7 +123,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    max-height: 220px;
+    max-height: 300px;
     overflow-y: auto;
     scrollbar-width: thin;
   }
@@ -109,9 +144,7 @@
     align-items: center;
     flex: 1 1 auto;
     min-width: 0;
-    gap: 6px;
-    min-height: 30px;
-    padding: 4px 8px;
+    padding: 5px 8px;
     border: 0;
     border-radius: var(--openbitfun-radius-md);
     background: transparent;
@@ -124,6 +157,21 @@
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);
     }
+  }
+
+  &__row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  &__row-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
   }
 
   &__row--active &__row-btn {
@@ -152,14 +200,87 @@
     color: var(--openbitfun-color-status-success-emphasis);
   }
 
-  &__row-remove {
+  &__quota-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__quota-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  &__quota-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    white-space: nowrap;
+
+    &--healthy,
+    &--reset {
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &--warning {
+      color: var(--openbitfun-color-status-warning-content);
+    }
+
+    &--danger {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+
+  &__quota-prefix {
+    font-weight: 600;
+    opacity: 0.8;
+  }
+
+  &__quota-age {
+    flex: 0 0 auto;
+    color: var(--openbitfun-color-content-muted);
+    opacity: 0.78;
+    white-space: nowrap;
+  }
+
+  &__quota-status {
+    color: var(--openbitfun-color-content-muted);
+    opacity: 0.8;
+
+    &--danger {
+      color: var(--openbitfun-color-status-danger-content);
+      opacity: 1;
+    }
+  }
+
+  &__row-actions {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 1px;
+    margin-right: 4px;
+  }
+
+  &__row-icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    margin-right: 4px;
+    width: 22px;
+    height: 22px;
     border: 0;
     border-radius: var(--openbitfun-radius-sm);
     background: transparent;
@@ -169,14 +290,30 @@
     transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 
     &:hover:not(:disabled) {
-      color: var(--openbitfun-color-status-danger-content);
+      color: var(--openbitfun-color-content-primary);
       background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:disabled {
+      cursor: default;
+    }
+
+    &--visible {
+      opacity: 1;
+    }
+
+    &--danger:hover:not(:disabled) {
+      color: var(--openbitfun-color-status-danger-content);
     }
   }
 
-  &__row:hover &__row-remove,
-  &__row-remove:focus-visible {
+  &__row:hover &__row-icon-btn,
+  &__row-icon-btn:focus-visible {
     opacity: 1;
+  }
+
+  &__spin {
+    animation: openbitfun-antigravity-chip-spin 0.9s linear infinite;
   }
 
   &__footer {

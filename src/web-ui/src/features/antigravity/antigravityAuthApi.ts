@@ -2,7 +2,10 @@ import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { getActiveSurfaceId, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
-import { invalidateAntigravityUsageCache } from './antigravityUsageApi';
+import {
+  invalidateAntigravityUsageCache,
+  normalizeAntigravityUsageSnapshot,
+} from './antigravityUsageApi';
 import type {
   AntigravityAccountList,
   AntigravityAccountRecord,
@@ -155,6 +158,10 @@ function normalizeAccount(
   const email = firstString(record.email);
   const displayName = firstString(record.displayName, record.display_name, record.name) ?? email;
   const active = firstBoolean(record.active, record.isActive, record.is_active);
+  const rawUsage = record.usage;
+  const usage = rawUsage && typeof rawUsage === 'object'
+    ? normalizeAntigravityUsageSnapshot(rawUsage)
+    : undefined;
   return {
     id,
     email,
@@ -167,6 +174,7 @@ function normalizeAccount(
     lastVerifiedAt: normalizeTimestamp(
       record.lastVerifiedAt ?? record.last_verified_at ?? record.updatedAt ?? record.updated_at,
     ),
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -424,11 +432,7 @@ export async function completeAntigravitySignIn(
     { action: 'complete', flowId, code },
     STATUS_TIMEOUT_MS,
   );
-  const result = normalizeSignInResult(response);
-  if (result.phase === 'signed_in') {
-    invalidateAntigravityUsageCache();
-  }
-  return result;
+  return normalizeSignInResult(response);
 }
 
 export async function cancelAntigravitySignIn(
@@ -450,7 +454,6 @@ export async function switchAntigravityAccount(
     { accountId },
     ACCOUNT_ACTION_TIMEOUT_MS,
   );
-  invalidateAntigravityUsageCache();
   return normalizeAntigravityAccountList(response);
 }
 
@@ -462,7 +465,7 @@ export async function removeAntigravityAccount(
     { accountId },
     ACCOUNT_ACTION_TIMEOUT_MS,
   );
-  invalidateAntigravityUsageCache();
+  invalidateAntigravityUsageCache(accountId);
   return normalizeAntigravityAccountList(response);
 }
 
@@ -475,7 +478,6 @@ export async function setAntigravityApiKey(
     { apiKey, ...(geminiDir ? { geminiDir } : {}) },
     ACCOUNT_ACTION_TIMEOUT_MS,
   );
-  invalidateAntigravityUsageCache();
   return normalizeAntigravityAccountList(response);
 }
 

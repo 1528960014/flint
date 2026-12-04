@@ -48,7 +48,9 @@ export function AntigravitySignInPanel({
     setCode('');
     try {
       await startSignIn({
-        intent: snapshot.status === 'signed_in' ? 'add_account' : 'sign_in',
+        intent: snapshot.accounts.length > 0 || snapshot.status === 'signed_in'
+          ? 'add_account'
+          : 'sign_in',
       });
     } finally {
       setBusy(false);

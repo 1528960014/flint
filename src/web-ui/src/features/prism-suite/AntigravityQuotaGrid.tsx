@@ -3,8 +3,8 @@ import { RefreshCw } from 'lucide-react';
 import {
   fetchAntigravityUsage,
   getCachedAntigravityUsage,
-  invalidateAntigravityUsageCache,
 } from '@/features/antigravity/antigravityUsageApi';
+import { useAntigravityAuthStore } from '@/features/antigravity/useAntigravityAuthStore';
 import type {
   AntigravityUsageBucket,
   AntigravityUsageSnapshot,
@@ -82,20 +82,26 @@ export const AntigravityQuotaGrid: React.FC<AntigravityQuotaGridProps> = ({
   fallbackContent,
   standalone = false,
 }) => {
+  const activeAccountId = useAntigravityAuthStore(state => state.snapshot.activeAccountId);
   const [snapshot, setSnapshot] = useState<AntigravityUsageSnapshot | null>(
-    () => initialSnapshot ?? getCachedAntigravityUsage(),
+    () => initialSnapshot ?? getCachedAntigravityUsage(activeAccountId, { allowStale: true }),
   );
   const [loading, setLoading] = useState<boolean>(
-    () => initialSnapshot === undefined && getCachedAntigravityUsage() === null,
+    () => initialSnapshot === undefined && getCachedAntigravityUsage(activeAccountId, { allowStale: false }) === null,
   );
 
-  const loadQuota = useCallback((force: boolean) => {
+  const loadQuota = useCallback((force: boolean, targetAccountId?: string | null) => {
     let active = true;
+    const resolvedId = targetAccountId ?? useAntigravityAuthStore.getState().snapshot.activeAccountId;
     setLoading(true);
-    void fetchAntigravityUsage({ force }).then(result => {
+    void fetchAntigravityUsage({
+      force,
+      ...(resolvedId ? { accountId: resolvedId } : {}),
+    }).then(result => {
       if (!active) return;
       setSnapshot(result);
       setLoading(false);
+      useAntigravityAuthStore.getState().applyAccountUsage(result);
     });
     return () => {
       active = false;
@@ -108,20 +114,31 @@ export const AntigravityQuotaGrid: React.FC<AntigravityQuotaGridProps> = ({
       setLoading(false);
       return undefined;
     }
-    const cached = getCachedAntigravityUsage();
-    if (cached) {
-      setSnapshot(cached);
+    const fresh = getCachedAntigravityUsage(activeAccountId, { allowStale: false });
+    if (fresh) {
+      setSnapshot(fresh);
       setLoading(false);
       return undefined;
     }
-    return loadQuota(false);
-  }, [initialSnapshot, loadQuota]);
+    const stale = getCachedAntigravityUsage(activeAccountId, { allowStale: true });
+    if (stale) {
+      setSnapshot(stale);
+    }
+    return loadQuota(false, activeAccountId);
+  }, [activeAccountId, initialSnapshot, loadQuota]);
 
   useEffect(() => {
     if (initialSnapshot !== undefined) return undefined;
-    const onAccountSwitched = () => {
-      invalidateAntigravityUsageCache();
-      loadQuota(true);
+    const onAccountSwitched = (event: Event) => {
+      const detail = (event as CustomEvent<{ accountId?: string }>).detail;
+      const nextId = detail?.accountId ?? useAntigravityAuthStore.getState().snapshot.activeAccountId;
+      const cached = getCachedAntigravityUsage(nextId, { allowStale: true });
+      if (cached) {
+        setSnapshot(cached);
+        setLoading(false);
+        return;
+      }
+      loadQuota(false, nextId);
     };
     window.addEventListener('openbitfun:antigravity-account-switched', onAccountSwitched);
     return () => {
@@ -131,8 +148,8 @@ export const AntigravityQuotaGrid: React.FC<AntigravityQuotaGridProps> = ({
 
   const handleRefresh = useCallback(() => {
     if (loading) return;
-    loadQuota(true);
-  }, [loadQuota, loading]);
+    loadQuota(true, activeAccountId);
+  }, [activeAccountId, loadQuota, loading]);
 
   const checkedTime = formatCheckedTime(snapshot?.checkedAt);
   const hasGroups = snapshot?.status === 'ok' && snapshot.groups.length > 0;

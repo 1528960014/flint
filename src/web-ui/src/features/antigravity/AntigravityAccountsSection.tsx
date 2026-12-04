@@ -13,6 +13,7 @@ import {
 } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { antigravityErrorKey } from './antigravityErrors';
+import { formatShortResetCountdown, summarizeAccountUsage } from './antigravityUsageApi';
 import { AntigravitySignInPanel } from './AntigravitySignInPanel';
 import { useAntigravityAuthStore } from './useAntigravityAuthStore';
 import type { AntigravityAccountRecord, AntigravityAuthKind, AntigravityAuthStatus } from './types';
@@ -78,10 +79,12 @@ export function AntigravityAccountsSection() {
   const signIn = useAntigravityAuthStore(state => state.signIn);
   const errorCode = useAntigravityAuthStore(state => state.errorCode);
   const refreshing = useAntigravityAuthStore(state => state.refreshing);
+  const refreshingUsageAccountId = useAntigravityAuthStore(state => state.refreshingUsageAccountId);
   const switchingAccountId = useAntigravityAuthStore(state => state.switchingAccountId);
   const pendingAccountId = useAntigravityAuthStore(state => state.pendingAccountId);
   const initialize = useAntigravityAuthStore(state => state.initialize);
   const refresh = useAntigravityAuthStore(state => state.refresh);
+  const refreshAccountUsage = useAntigravityAuthStore(state => state.refreshAccountUsage);
   const retry = useAntigravityAuthStore(state => state.retry);
   const startSignIn = useAntigravityAuthStore(state => state.startSignIn);
   const switchAccount = useAntigravityAuthStore(state => state.switchAccount);
@@ -173,6 +176,9 @@ export function AntigravityAccountsSection() {
     const isActive = account.id === snapshot.activeAccountId || account.active;
     const isSwitching = switchingAccountId === account.id;
     const isPending = pendingAccountId === account.id;
+    const isRefreshingUsage = refreshingUsageAccountId === account.id;
+    const canProbeUsage = account.authKind === 'google_oauth';
+    const usageSummary = canProbeUsage ? summarizeAccountUsage(account.usage) : null;
     const lastVerifiedAt = account.lastVerifiedAt ? Date.parse(account.lastVerifiedAt) : NaN;
     const lastVerified = Number.isNaN(lastVerifiedAt)
       ? null
@@ -206,8 +212,66 @@ export function AntigravityAccountsSection() {
           {detailText && (
             <span className="openbitfun-antigravity-accounts__meta">{detailText}</span>
           )}
+          {canProbeUsage && (
+            <div className="openbitfun-antigravity-accounts__quota-row">
+              {usageSummary && usageSummary.status === 'ok' && usageSummary.metrics.length > 0 ? (
+                <>
+                  {usageSummary.metrics.map(metric => {
+                    const fhText = metric.fiveHourRemaining !== null
+                      ? (metric.fiveHourResetPassed ? '5h 已重置' : `5h ${metric.fiveHourRemaining}%`)
+                      : null;
+                    const wkText = metric.weeklyRemaining !== null
+                      ? (metric.weeklyResetPassed ? '7d 已重置' : `7d ${metric.weeklyRemaining}%`)
+                      : null;
+                    const fhReset = !metric.fiveHourResetPassed
+                      ? formatShortResetCountdown(metric.fiveHourResetsAt)
+                      : null;
+                    return (
+                      <span
+                        key={metric.shortLabel}
+                        className={`openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--${metric.tone}`}
+                        title={fhReset ? `${metric.shortLabel} · 5h ${fhReset}` : metric.shortLabel}
+                      >
+                        <span className="openbitfun-antigravity-accounts__quota-label">
+                          {metric.shortLabel}
+                        </span>
+                        <span>{[fhText, wkText].filter(Boolean).join(' · ')}</span>
+                      </span>
+                    );
+                  })}
+                  {usageSummary.staleLabel && (
+                    <span className="openbitfun-antigravity-accounts__meta">
+                      {usageSummary.staleLabel}
+                    </span>
+                  )}
+                </>
+              ) : usageSummary?.status === 'signed_out' ? (
+                <span className="openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--danger">
+                  凭据失效 · 需重登
+                </span>
+              ) : (
+                <span className="openbitfun-antigravity-accounts__meta">
+                  暂无本地额度缓存（可点右侧单号查额度）
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <div className="openbitfun-antigravity-accounts__actions">
+          {canProbeUsage && (
+            <Tooltip content="仅查询该账号当前配额（按需单查，不批量请求）">
+              <IconButton
+                variant="quiet"
+                size="xs"
+                aria-label="查询该账号配额"
+                disabled={busy || Boolean(refreshingUsageAccountId)}
+                icon={isRefreshingUsage
+                  ? <Loader2 size={12} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
+                  : <RefreshCw size={12} aria-hidden="true" />}
+                onClick={() => void refreshAccountUsage?.(account.id, { force: true })}
+              />
+            </Tooltip>
+          )}
           {isSwitching && <Spinner size="xs" />}
           {!isActive && (
             <>

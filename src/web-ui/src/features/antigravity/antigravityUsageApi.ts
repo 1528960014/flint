@@ -1,6 +1,7 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import type {
+  AntigravityAccountRecord,
   AntigravityUsageBucket,
   AntigravityUsageGroup,
   AntigravityUsageRequest,
@@ -12,14 +13,17 @@ export const ANTIGRAVITY_USAGE_COMMAND = 'flint_agy_auth_usage';
 
 const USAGE_TIMEOUT_MS = 35_000;
 const CLIENT_CACHE_TTL_MS = 5 * 60_000;
+const DEFAULT_CACHE_KEY = '__active__';
 
 interface CachedEntry {
-  storedAt: number;
+  /** 0 when seeded passively from backend disk cache; timestamp when fetched live in this session. */
+  fetchedAt: number;
   snapshot: AntigravityUsageSnapshot;
 }
 
-let cachedUsage: CachedEntry | null = null;
-let inFlightUsage: Promise<AntigravityUsageSnapshot> | null = null;
+const cachedUsageByAccount = new Map<string, CachedEntry>();
+const inFlightUsageByAccount = new Map<string, Promise<AntigravityUsageSnapshot>>();
+let lastActiveCacheKey: string | null = null;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -105,31 +109,74 @@ export function normalizeAntigravityUsageSnapshot(raw: unknown): AntigravityUsag
   };
 }
 
-export function getCachedAntigravityUsage(): AntigravityUsageSnapshot | null {
-  if (!cachedUsage) return null;
-  if (Date.now() - cachedUsage.storedAt >= CLIENT_CACHE_TTL_MS) {
-    cachedUsage = null;
-    return null;
+export function seedCachedAntigravityUsages(
+  accounts: readonly AntigravityAccountRecord[],
+): void {
+  for (const account of accounts) {
+    if (!account.usage) continue;
+    const existing = cachedUsageByAccount.get(account.id);
+    const incomingTime = Date.parse(account.usage.checkedAt);
+    const existingTime = existing ? Date.parse(existing.snapshot.checkedAt) : NaN;
+    if (
+      !existing
+      || (Number.isFinite(incomingTime) && (!Number.isFinite(existingTime) || incomingTime > existingTime))
+    ) {
+      cachedUsageByAccount.set(account.id, {
+        fetchedAt: existing?.fetchedAt ?? 0,
+        snapshot: { ...account.usage, accountId: account.usage.accountId ?? account.id, cached: true },
+      });
+    }
+    if (account.active) {
+      lastActiveCacheKey = account.id;
+    }
   }
-  return { ...cachedUsage.snapshot, cached: true };
 }
 
-export function invalidateAntigravityUsageCache(): void {
-  cachedUsage = null;
-  inFlightUsage = null;
+export function getCachedAntigravityUsage(
+  accountId?: string | null,
+  options?: { allowStale?: boolean },
+): AntigravityUsageSnapshot | null {
+  const key = accountId?.trim() || lastActiveCacheKey || DEFAULT_CACHE_KEY;
+  const entry = cachedUsageByAccount.get(key);
+  if (!entry) return null;
+  const allowStale = options?.allowStale ?? false;
+  if (!allowStale) {
+    if (entry.fetchedAt === 0 || Date.now() - entry.fetchedAt >= CLIENT_CACHE_TTL_MS) {
+      return null;
+    }
+  }
+  return { ...entry.snapshot, cached: true };
+}
+
+export function invalidateAntigravityUsageCache(accountId?: string | null): void {
+  const trimmed = accountId?.trim();
+  if (trimmed) {
+    cachedUsageByAccount.delete(trimmed);
+    inFlightUsageByAccount.delete(trimmed);
+    if (lastActiveCacheKey === trimmed) {
+      lastActiveCacheKey = null;
+    }
+    return;
+  }
+  cachedUsageByAccount.clear();
+  inFlightUsageByAccount.clear();
+  lastActiveCacheKey = null;
 }
 
 export async function fetchAntigravityUsage(
   request: AntigravityUsageRequest = {},
 ): Promise<AntigravityUsageSnapshot> {
   const force = Boolean(request.force);
+  const requestedKey = request.accountId?.trim() || lastActiveCacheKey || DEFAULT_CACHE_KEY;
+
   if (!force) {
-    const cached = getCachedAntigravityUsage();
+    const cached = getCachedAntigravityUsage(request.accountId, { allowStale: false });
     if (cached && (!request.accountId || cached.accountId === request.accountId)) {
       return cached;
     }
-    if (inFlightUsage) {
-      return inFlightUsage;
+    const existingInFlight = inFlightUsageByAccount.get(requestedKey);
+    if (existingInFlight) {
+      return existingInFlight;
     }
   }
 
@@ -151,8 +198,19 @@ export async function fetchAntigravityUsage(
     )
     .then(raw => {
       const normalized = normalizeAntigravityUsageSnapshot(raw);
-      if (normalized.status === 'ok') {
-        cachedUsage = { storedAt: Date.now(), snapshot: normalized };
+      const resolvedKey = normalized.accountId?.trim() || request.accountId?.trim() || DEFAULT_CACHE_KEY;
+      if (!request.accountId && resolvedKey !== DEFAULT_CACHE_KEY) {
+        lastActiveCacheKey = resolvedKey;
+      }
+      if (
+        normalized.status === 'ok'
+        || normalized.status === 'signed_out'
+        || normalized.status === 'unsupported'
+      ) {
+        cachedUsageByAccount.set(resolvedKey, {
+          fetchedAt: Date.now(),
+          snapshot: normalized,
+        });
       }
       return normalized;
     })
@@ -160,6 +218,7 @@ export async function fetchAntigravityUsage(
       const msg = error instanceof Error ? error.message : String(error);
       return {
         status: 'unavailable',
+        ...(request.accountId ? { accountId: request.accountId } : {}),
         groups: [],
         checkedAt: new Date().toISOString(),
         cached: false,
@@ -169,13 +228,165 @@ export async function fetchAntigravityUsage(
       };
     })
     .finally(() => {
-      if (inFlightUsage === pending) {
-        inFlightUsage = null;
+      if (inFlightUsageByAccount.get(requestedKey) === pending) {
+        inFlightUsageByAccount.delete(requestedKey);
       }
     });
 
   if (!force) {
-    inFlightUsage = pending;
+    inFlightUsageByAccount.set(requestedKey, pending);
   }
   return pending;
+}
+
+export type AntigravityQuotaTone = 'healthy' | 'warning' | 'danger' | 'reset' | 'muted';
+
+export interface CompactQuotaMetric {
+  groupKey: 'gemini' | 'third_party' | 'other';
+  shortLabel: string;
+  fiveHourRemaining: number | null;
+  fiveHourResetPassed: boolean;
+  fiveHourResetsAt?: string;
+  weeklyRemaining: number | null;
+  weeklyResetPassed: boolean;
+  weeklyResetsAt?: string;
+  tone: AntigravityQuotaTone;
+}
+
+export interface AccountUsageSummary {
+  status: AntigravityUsageStatus;
+  metrics: CompactQuotaMetric[];
+  overallTone: AntigravityQuotaTone;
+  minEffectiveRemaining: number | null;
+  checkedAt: string;
+  staleLabel: string | null;
+  message?: string;
+}
+
+export function isBucketResetPassed(bucket: AntigravityUsageBucket, nowMs: number): boolean {
+  if (!bucket.resetsAt) return false;
+  const targetMs = Date.parse(bucket.resetsAt);
+  return Number.isFinite(targetMs) && targetMs <= nowMs;
+}
+
+export function resolveEffectiveRemaining(
+  bucket: AntigravityUsageBucket,
+  nowMs: number,
+): { remaining: number; resetPassed: boolean } {
+  const resetPassed = isBucketResetPassed(bucket, nowMs);
+  if (resetPassed && bucket.remainingPercent < 99.5) {
+    return { remaining: 100, resetPassed: true };
+  }
+  return { remaining: Math.round(bucket.remainingPercent), resetPassed: false };
+}
+
+export function resolveQuotaToneFromPercent(
+  remainingPercent: number,
+  resetPassed = false,
+): AntigravityQuotaTone {
+  if (resetPassed) return 'reset';
+  if (remainingPercent < 20) return 'danger';
+  if (remainingPercent < 50) return 'warning';
+  return 'healthy';
+}
+
+export function formatUsageAge(checkedAt: string | undefined, nowMs = Date.now()): string | null {
+  if (!checkedAt) return null;
+  const ts = Date.parse(checkedAt);
+  if (!Number.isFinite(ts)) return null;
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}小时前`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays}天前`;
+}
+
+export function formatShortResetCountdown(
+  resetsAt: string | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!resetsAt) return null;
+  const targetMs = Date.parse(resetsAt);
+  if (!Number.isFinite(targetMs)) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 60_000) return '已过重置点';
+  const totalMins = Math.round(diffMs / 60_000);
+  const days = Math.floor(totalMins / (24 * 60));
+  const hours = Math.floor((totalMins % (24 * 60)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return hours > 0 ? `${days}d${hours}h后重置` : `${days}d后重置`;
+  if (hours > 0) return mins > 0 ? `${hours}h${mins}m后重置` : `${hours}h后重置`;
+  return `${mins}m后重置`;
+}
+
+export function summarizeAccountUsage(
+  usage: AntigravityUsageSnapshot | null | undefined,
+  nowMs = Date.now(),
+): AccountUsageSummary | null {
+  if (!usage) return null;
+  const staleLabel = formatUsageAge(usage.checkedAt, nowMs);
+  if (usage.status !== 'ok' || usage.groups.length === 0) {
+    return {
+      status: usage.status,
+      metrics: [],
+      overallTone: usage.status === 'signed_out' ? 'danger' : 'muted',
+      minEffectiveRemaining: null,
+      checkedAt: usage.checkedAt,
+      staleLabel,
+      message: usage.message,
+    };
+  }
+
+  const metrics: CompactQuotaMetric[] = usage.groups.map(group => {
+    const trimmed = group.name.trim();
+    const isGemini = /gemini/i.test(trimmed);
+    const isThirdParty = /claude|gpt/i.test(trimmed);
+    const fiveHour = group.buckets.find(b => b.window === '5h');
+    const weekly = group.buckets.find(b => b.window === 'weekly');
+
+    const fh = fiveHour ? resolveEffectiveRemaining(fiveHour, nowMs) : null;
+    const wk = weekly ? resolveEffectiveRemaining(weekly, nowMs) : null;
+
+    const candidates = [fh?.remaining, wk?.remaining].filter((v): v is number => typeof v === 'number');
+    const worst = candidates.length > 0 ? Math.min(...candidates) : 100;
+    const allResetPassed = Boolean(
+      (fh?.resetPassed || !fh)
+      && (wk?.resetPassed || !wk)
+      && (fh?.resetPassed || wk?.resetPassed),
+    );
+    const tone = resolveQuotaToneFromPercent(worst, allResetPassed && worst >= 99.5);
+
+    return {
+      groupKey: isGemini ? 'gemini' : isThirdParty ? 'third_party' : 'other',
+      shortLabel: isGemini ? 'Gemini' : isThirdParty ? 'Claude/GPT' : trimmed,
+      fiveHourRemaining: fh ? fh.remaining : null,
+      fiveHourResetPassed: fh?.resetPassed ?? false,
+      ...(fiveHour?.resetsAt ? { fiveHourResetsAt: fiveHour.resetsAt } : {}),
+      weeklyRemaining: wk ? wk.remaining : null,
+      weeklyResetPassed: wk?.resetPassed ?? false,
+      ...(weekly?.resetsAt ? { weeklyResetsAt: weekly.resetsAt } : {}),
+      tone,
+    };
+  });
+
+  const allValues = metrics.flatMap(m =>
+    [m.fiveHourRemaining, m.weeklyRemaining].filter((v): v is number => typeof v === 'number'),
+  );
+  const minEffectiveRemaining = allValues.length > 0 ? Math.min(...allValues) : null;
+  const overallTone = minEffectiveRemaining === null
+    ? 'muted'
+    : resolveQuotaToneFromPercent(minEffectiveRemaining);
+
+  return {
+    status: usage.status,
+    metrics,
+    overallTone,
+    minEffectiveRemaining,
+    checkedAt: usage.checkedAt,
+    staleLabel,
+    message: usage.message,
+  };
 }

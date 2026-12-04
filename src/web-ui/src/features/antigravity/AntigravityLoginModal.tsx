@@ -179,7 +179,7 @@ export const AntigravityLoginModal: React.FC<AntigravityLoginModalProps> = ({
           </DialogTitle>
           <DialogDescription>
             {t('antigravityChip.loginDescription', {
-              defaultValue: '每个账号使用独立凭据目录隔离保存，随时可在底栏一键切换。',
+              defaultValue: '完全独立于本机 Antigravity 客户端，每个账号单独隔离保存；若添加其他 Google 账号，建议复制链接在无痕窗口或切换账号后授权。',
             })}
           </DialogDescription>
         </DialogHeading>

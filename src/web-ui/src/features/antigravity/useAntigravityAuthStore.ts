@@ -16,10 +16,15 @@ import {
   switchAntigravityAccount,
 } from './antigravityAuthApi';
 import {
+  fetchAntigravityUsage,
+  seedCachedAntigravityUsages,
+} from './antigravityUsageApi';
+import {
   type AntigravityAccountList,
   type AntigravityAuthSnapshot,
   type AntigravitySignInFlow,
   type AntigravitySignInIntent,
+  type AntigravityUsageSnapshot,
   isSettledSignInPhase,
 } from './types';
 
@@ -49,6 +54,7 @@ export interface AntigravityAuthStoreState {
   signIn: AntigravitySignInFlow | null;
   initialized: boolean;
   refreshing: boolean;
+  refreshingUsageAccountId: string | null;
   switchingAccountId: string | null;
   pendingAccountId: string | null;
   errorCode: string | null;
@@ -56,6 +62,8 @@ export interface AntigravityAuthStoreState {
 
   initialize: () => void;
   refresh: (options?: AntigravityRefreshOptions) => Promise<void>;
+  refreshAccountUsage: (accountId: string, options?: { force?: boolean }) => Promise<AntigravityUsageSnapshot | null>;
+  applyAccountUsage: (usage: AntigravityUsageSnapshot) => void;
   retry: () => Promise<void>;
   startSignIn: (options?: { intent?: AntigravitySignInIntent; geminiDir?: string }) => Promise<boolean>;
   completeSignIn: (code: string) => Promise<boolean>;
@@ -162,35 +170,63 @@ async function pollSignIn(): Promise<void> {
   }
 }
 
+function mergeCachedUsageIntoAccounts(
+  previousAccounts: AntigravityAuthSnapshot['accounts'],
+  incomingAccounts: AntigravityAuthSnapshot['accounts'],
+): AntigravityAuthSnapshot['accounts'] {
+  const prevById = new Map(previousAccounts.map(account => [account.id, account.usage]));
+  return incomingAccounts.map(account => {
+    const incomingUsage = account.usage ?? null;
+    const previousUsage = prevById.get(account.id) ?? null;
+    if (incomingUsage && previousUsage) {
+      const inTs = Date.parse(incomingUsage.checkedAt);
+      const prevTs = Date.parse(previousUsage.checkedAt);
+      if (Number.isFinite(prevTs) && (!Number.isFinite(inTs) || prevTs > inTs)) {
+        return { ...account, usage: previousUsage };
+      }
+    }
+    if (!incomingUsage && previousUsage) {
+      return { ...account, usage: previousUsage };
+    }
+    return account;
+  });
+}
+
 function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
   const previous = store.getState();
+  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.snapshot.accounts, snapshot.accounts);
+  const nextSnapshot: AntigravityAuthSnapshot = {
+    ...snapshot,
+    accounts: mergedAccounts,
+  };
+  seedCachedAntigravityUsages(mergedAccounts);
   let signIn = previous.signIn;
-  if (snapshot.flow) {
-    signIn = snapshot.flow;
-    if (!isSettledSignInPhase(snapshot.flow.phase)) {
+  if (nextSnapshot.flow) {
+    signIn = nextSnapshot.flow;
+    if (!isSettledSignInPhase(nextSnapshot.flow.phase)) {
       if (!signInStartedAt) signInStartedAt = Date.now();
     }
-  } else if (signIn && !isSettledSignInPhase(signIn.phase) && snapshot.status === 'signed_in') {
+  } else if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status === 'signed_in') {
     signIn = { ...signIn, phase: 'signed_in' };
   }
 
   store.setState({
-    snapshot,
+    snapshot: nextSnapshot,
     signIn,
-    errorCode: snapshot.status === 'unavailable'
-      ? snapshotErrorCode(snapshot.error) ?? 'antigravity.backend_unavailable'
+    errorCode: nextSnapshot.status === 'unavailable'
+      ? snapshotErrorCode(nextSnapshot.error) ?? 'antigravity.backend_unavailable'
       : null,
   });
 
   if (
     previous.snapshot.activeAccountId
-    && snapshot.activeAccountId
-    && previous.snapshot.activeAccountId !== snapshot.activeAccountId
+    && nextSnapshot.activeAccountId
+    && previous.snapshot.activeAccountId !== nextSnapshot.activeAccountId
   ) {
-    notifyAntigravityAccountSwitched(snapshot.activeAccountId);
+    notifyAntigravityAccountSwitched(nextSnapshot.activeAccountId);
   }
 
-  if (signIn && !isSettledSignInPhase(signIn.phase) && snapshot.status !== 'unavailable') {
+  if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status !== 'unavailable') {
     ensureSignInPolling();
   } else {
     stopSignInPolling();
@@ -199,9 +235,11 @@ function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
 
 function applyAccountList(list: AntigravityAccountList): void {
   const previous = store.getState().snapshot;
+  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.accounts, list.accounts);
+  seedCachedAntigravityUsages(mergedAccounts);
   const snapshot: AntigravityAuthSnapshot = {
     ...previous,
-    accounts: list.accounts,
+    accounts: mergedAccounts,
     activeAccountId: list.activeAccountId,
     authKind: list.authKind,
     adcAvailable: list.adcAvailable,
@@ -263,6 +301,7 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   signIn: null,
   initialized: false,
   refreshing: false,
+  refreshingUsageAccountId: null,
   switchingAccountId: null,
   pendingAccountId: null,
   errorCode: null,
@@ -323,6 +362,47 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
     return refreshPromise;
   },
 
+  refreshAccountUsage: async (accountId: string, options = {}) => {
+    if (!isActive() || !accountId.trim()) return null;
+    if (get().refreshingUsageAccountId) return null;
+    set({ refreshingUsageAccountId: accountId });
+    try {
+      const result = await fetchAntigravityUsage({
+        accountId,
+        force: options.force ?? true,
+      });
+      get().applyAccountUsage({
+        ...result,
+        accountId: result.accountId ?? accountId,
+      });
+      return result;
+    } finally {
+      if (get().refreshingUsageAccountId === accountId) {
+        set({ refreshingUsageAccountId: null });
+      }
+    }
+  },
+
+  applyAccountUsage: (usage: AntigravityUsageSnapshot) => {
+    const targetId = usage.accountId?.trim();
+    if (!targetId) return;
+    const current = get().snapshot;
+    let changed = false;
+    const nextAccounts = current.accounts.map(account => {
+      if (account.id !== targetId) return account;
+      // Do not clobber a previously known good snapshot with a transient unavailable error.
+      if (usage.status === 'unavailable' && account.usage?.status === 'ok') {
+        return account;
+      }
+      changed = true;
+      return { ...account, usage };
+    });
+    if (changed) {
+      seedCachedAntigravityUsages(nextAccounts);
+      set({ snapshot: { ...current, accounts: nextAccounts } });
+    }
+  },
+
   retry: async () => {
     if (!isActive()) return;
     resetAntigravityAuthBackendAvailability();
@@ -338,7 +418,11 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
     set({ errorCode: null });
     try {
       const result = await startAntigravitySignIn({
-        intent: options.intent ?? (get().snapshot.status === 'signed_in' ? 'add_account' : 'sign_in'),
+        intent: options.intent ?? (
+          get().snapshot.accounts.length > 0 || get().snapshot.status === 'signed_in'
+            ? 'add_account'
+            : 'sign_in'
+        ),
         ...(options.geminiDir ? { geminiDir: options.geminiDir } : {}),
       });
       signInStartedAt = Date.now();

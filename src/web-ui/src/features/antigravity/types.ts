@@ -30,6 +30,8 @@ export interface AntigravityAccountRecord {
   active: boolean;
   /** ISO-8601 timestamp of the last successful host verification. */
   lastVerifiedAt: string | null;
+  /** Last passively cached usage snapshot for this account (zero network cost). */
+  usage?: AntigravityUsageSnapshot | null;
 }
 
 export interface AntigravitySignInFlow {
