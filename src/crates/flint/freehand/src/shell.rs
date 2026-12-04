@@ -300,15 +300,17 @@ pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<Shel
     let t0 = Instant::now();
     let mut child = cmd.spawn()?;
 
-    // Attach to a Windows Job Object configured with KILL_ON_JOB_CLOSE so timeout/cancel
-    // cleanly terminates every descendant process (cargo, python, node, subshells).
+    // Attach to a Windows Job Object configured with KILL_ON_JOB_CLOSE so timeout/cancel/crash
+    // cleanly terminates every descendant process (cargo, python, node, subshells). Also allow
+    // breakaway and clear KILL_ON_JOB_CLOSE on normal exit so detached/GUI children (e.g.
+    // `start "" file.html`, `Start-Process`, background jobs) survive after bash exits.
     #[cfg(windows)]
     let job_guard = {
         let mut guard: Option<win32job::Job> = None;
         if let Some(raw_handle) = child.raw_handle() {
             if let Ok(job) = win32job::Job::create() {
                 let mut info = win32job::ExtendedLimitInfo::new();
-                info.limit_kill_on_job_close();
+                info.limit_kill_on_job_close().limit_breakaway_ok();
                 if job.set_extended_limit_info(&info).is_ok()
                     && job.assign_process(raw_handle as isize).is_ok()
                 {
@@ -345,7 +347,15 @@ pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<Shel
         }
         res = tokio::time::timeout(timeout, child.wait()) => {
             match res {
-                Ok(Ok(status)) => status.code().unwrap_or(-1),
+                Ok(Ok(status)) => {
+                    #[cfg(windows)]
+                    if let Some(ref job) = job_guard {
+                        let mut info = win32job::ExtendedLimitInfo::new();
+                        info.clear_limits();
+                        let _ = job.set_extended_limit_info(&info);
+                    }
+                    status.code().unwrap_or(-1)
+                }
                 Ok(Err(err)) => return Err(err),
                 Err(_) => {
                     killed_by_timeout = true;
@@ -588,6 +598,54 @@ mod tests {
         assert_eq!(
             classify_command_safety("rm -rf build"),
             CommandSafety::RequiresApproval
+        );
+    }
+
+    #[tokio::test]
+    async fn detached_child_survives_normal_shell_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = detect_shell(None);
+        let outfile = tmp.path().join("out.txt");
+        let marker = tmp.path().join("survived.txt");
+        let command = match shell.flavor {
+            ShellFlavor::Bash => {
+                "(sleep 0.4 && printf 'ALIVE' > survived.txt) </dev/null >/dev/null 2>&1 &"
+            }
+            ShellFlavor::PowerShell => {
+                "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Milliseconds 400; Set-Content -NoNewline -Path survived.txt -Value ALIVE'"
+            }
+        };
+        let env: HashMap<String, String> = std::env::vars().collect();
+        let res = run_shell_command(ShellRunRequest {
+            command,
+            workdir: tmp.path(),
+            outfile: &outfile,
+            timeout_s: 10,
+            max_output_chars: 4000,
+            shell: &shell,
+            env,
+            cancel: CancellationToken::new(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.exit_code, 0);
+        assert!(!res.killed_by_timeout);
+        assert!(!res.cancelled);
+
+        let mut survived = false;
+        for _ in 0..30 {
+            if std::fs::read_to_string(&marker)
+                .map(|s| s == "ALIVE")
+                .unwrap_or(false)
+            {
+                survived = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            survived,
+            "detached background child must survive normal exit 0 (not be killed by KILL_ON_JOB_CLOSE)"
         );
     }
 }
