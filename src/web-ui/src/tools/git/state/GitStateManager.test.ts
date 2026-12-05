@@ -890,3 +890,89 @@ describe('GitStateManager branch switch propagation', () => {
     expect(manager.getState(repositoryPath)?.currentBranch).toBe('main');
   });
 });
+
+describe('GitStateManager background listener error handling', () => {
+  let manager: GitStateManager;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    GitStateManager.resetInstance();
+    manager = GitStateManager.getInstance();
+    manager.setCacheConfig({ basic: 0, status: 0, detailed: 0 });
+
+    gitApiMocks.isGitRepository.mockResolvedValue(true);
+    gitApiMocks.getRepositoryBasic.mockRejectedValue(
+      new Error('git_repository_untrusted: /workspace/repo/.git')
+    );
+    gitApiMocks.getStatus.mockRejectedValue(
+      new Error('git_repository_untrusted: /workspace/repo/.git')
+    );
+    gitApiMocks.getBranches.mockResolvedValue([]);
+    gitApiMocks.getCommits.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    manager.dispose();
+    GitStateManager.resetInstance();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  function registeredHandler(eventType: string): (event: unknown) => void {
+    const call = gitEventServiceMock.on.mock.calls.find(([type]) => type === eventType);
+    if (!call) {
+      throw new Error(`${eventType} handler was not registered`);
+    }
+    return call[1] as (event: unknown) => void;
+  }
+
+  async function expectNoUnhandledRejections(trigger: () => void): Promise<void> {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      trigger();
+      await vi.advanceTimersByTimeAsync(150);
+      await Promise.resolve();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  }
+
+  it('catches rejected refreshes triggered by window focus', async () => {
+    const unregister = manager.registerWindowFocusRefresh(repositoryPath);
+    try {
+      await expectNoUnhandledRejections(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(manager.getState(repositoryPath)).toMatchObject({
+        repositoryTrustRequired: true,
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('catches rejected refreshes triggered by operation:completed', async () => {
+    const handler = registeredHandler('operation:completed');
+    await expectNoUnhandledRejections(() => {
+      handler({ data: { repositoryPath, operationType: 'commit' } });
+    });
+    expect(manager.getState(repositoryPath)).toMatchObject({
+      repositoryTrustRequired: true,
+    });
+  });
+
+  it('catches rejected refreshes triggered by branch:changed', async () => {
+    const handler = registeredHandler('branch:changed');
+    await expectNoUnhandledRejections(() => {
+      handler({ data: { repositoryPath, branch: { name: 'feature' } } });
+    });
+    expect(manager.getState(repositoryPath)).toMatchObject({
+      repositoryTrustRequired: true,
+    });
+  });
+});
