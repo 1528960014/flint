@@ -19,6 +19,32 @@ import {
 
 const OVERLAY_WHITE_04 = 'rgba(255, 255, 255, 0.04)';
 
+// Unified WCAG AA+ syntax palettes shared across Markdown code fences,
+// CodePreview, WindowedCodeContent, and InlineDiffPreview in Flint themes.
+const PRISM_LIGHT_SYNTAX = {
+  foreground: '#1f1e1c',
+  comment: '#535b64',
+  keyword: '#b91c1c',
+  string: '#0451a5',
+  function: '#6d28d9',
+  number: '#0550ae',
+  tag: '#116329',
+  punctuation: '#535b64',
+  property: '#9a3412',
+} as const;
+
+const PRISM_DARK_SYNTAX = {
+  foreground: '#e5e5e5',
+  comment: '#82ac72',
+  keyword: '#d896d4',
+  string: '#e0a084',
+  function: '#e5dc9b',
+  number: '#b8d8a8',
+  tag: '#6cb4ee',
+  punctuation: '#c7c4be',
+  property: '#6cb4ee',
+} as const;
+
 function color(value: string): AppearanceColorValue {
   const trimmed = value.trim();
   if (trimmed === 'transparent') return { kind: 'transparent' };
@@ -298,6 +324,7 @@ function createAppearanceOwnedTokens(
   // remains visually contained by the section instead of appearing as a gap.
   const configPageRowHover = configPage?.rowHover
     ?? (palette.type === 'dark' ? colors.element.base : colors.element.soft);
+  const syntax = palette.type === 'light' ? PRISM_LIGHT_SYNTAX : PRISM_DARK_SYNTAX;
   return {
     ...themeValuesToCssTokens(createThemeTokenValues(palette), palette),
     ...(flint ? {
@@ -310,6 +337,17 @@ function createAppearanceOwnedTokens(
       '--openbitfun-color-status-warning-emphasis': flint.warning,
       '--openbitfun-color-status-danger-emphasis': flint.danger,
       '--openbitfun-color-status-info-emphasis': flint.info,
+      '--openbitfun-color-code-diff-foreground': flint.text,
+      '--openbitfun-color-code-diff-syntax-comment': syntax.comment,
+      '--openbitfun-color-code-diff-syntax-punctuation': syntax.punctuation,
+      '--openbitfun-color-code-diff-syntax-keyword': syntax.keyword,
+      '--openbitfun-color-code-diff-syntax-declaration': palette.type === 'light' ? syntax.function : syntax.tag,
+      '--openbitfun-color-code-diff-syntax-function': syntax.function,
+      '--openbitfun-color-code-diff-syntax-string': syntax.string,
+      '--openbitfun-color-code-diff-syntax-number': syntax.number,
+      '--openbitfun-color-code-diff-syntax-property': syntax.property,
+      '--openbitfun-color-code-diff-syntax-variable': syntax.property,
+      '--openbitfun-color-code-diff-syntax-operator': palette.type === 'light' ? syntax.number : syntax.punctuation,
     } : {}),
     ...createSubagentAvatarTokens(palette),
     '--openbitfun-component-config-page-section-background': configPage?.section.background ?? colors.background.tertiary,
@@ -387,24 +425,24 @@ function createAppearanceOwnedTokens(
     '--openbitfun-domain-language-green': colors.semantic.success,
     '--openbitfun-domain-language-purple': purple[500],
     '--openbitfun-domain-language-slate': '#64748b',
-    '--openbitfun-domain-prism-light-foreground': '#1f1e1c',
-    '--openbitfun-domain-prism-light-comment': '#535b64',
-    '--openbitfun-domain-prism-light-keyword': '#b91c1c',
-    '--openbitfun-domain-prism-light-string': '#0451a5',
-    '--openbitfun-domain-prism-light-function': '#6d28d9',
-    '--openbitfun-domain-prism-light-number': '#0550ae',
-    '--openbitfun-domain-prism-light-tag': '#116329',
-    '--openbitfun-domain-prism-light-punctuation': '#535b64',
-    '--openbitfun-domain-prism-light-property': '#9a3412',
-    '--openbitfun-domain-prism-dark-foreground': '#e5e5e5',
-    '--openbitfun-domain-prism-dark-comment': '#82ac72',
-    '--openbitfun-domain-prism-dark-keyword': '#d896d4',
-    '--openbitfun-domain-prism-dark-string': '#e0a084',
-    '--openbitfun-domain-prism-dark-function': '#e5dc9b',
-    '--openbitfun-domain-prism-dark-number': '#b8d8a8',
-    '--openbitfun-domain-prism-dark-tag': '#6cb4ee',
-    '--openbitfun-domain-prism-dark-punctuation': '#c7c4be',
-    '--openbitfun-domain-prism-dark-property': '#6cb4ee',
+    '--openbitfun-domain-prism-light-foreground': PRISM_LIGHT_SYNTAX.foreground,
+    '--openbitfun-domain-prism-light-comment': PRISM_LIGHT_SYNTAX.comment,
+    '--openbitfun-domain-prism-light-keyword': PRISM_LIGHT_SYNTAX.keyword,
+    '--openbitfun-domain-prism-light-string': PRISM_LIGHT_SYNTAX.string,
+    '--openbitfun-domain-prism-light-function': PRISM_LIGHT_SYNTAX.function,
+    '--openbitfun-domain-prism-light-number': PRISM_LIGHT_SYNTAX.number,
+    '--openbitfun-domain-prism-light-tag': PRISM_LIGHT_SYNTAX.tag,
+    '--openbitfun-domain-prism-light-punctuation': PRISM_LIGHT_SYNTAX.punctuation,
+    '--openbitfun-domain-prism-light-property': PRISM_LIGHT_SYNTAX.property,
+    '--openbitfun-domain-prism-dark-foreground': PRISM_DARK_SYNTAX.foreground,
+    '--openbitfun-domain-prism-dark-comment': PRISM_DARK_SYNTAX.comment,
+    '--openbitfun-domain-prism-dark-keyword': PRISM_DARK_SYNTAX.keyword,
+    '--openbitfun-domain-prism-dark-string': PRISM_DARK_SYNTAX.string,
+    '--openbitfun-domain-prism-dark-function': PRISM_DARK_SYNTAX.function,
+    '--openbitfun-domain-prism-dark-number': PRISM_DARK_SYNTAX.number,
+    '--openbitfun-domain-prism-dark-tag': PRISM_DARK_SYNTAX.tag,
+    '--openbitfun-domain-prism-dark-punctuation': PRISM_DARK_SYNTAX.punctuation,
+    '--openbitfun-domain-prism-dark-property': PRISM_DARK_SYNTAX.property,
   };
 }
 

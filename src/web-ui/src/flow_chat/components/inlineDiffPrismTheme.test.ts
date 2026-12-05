@@ -1,5 +1,6 @@
 import Prism from 'prismjs';
 import { describe, expect, it } from 'vitest';
+import { buildSharedPrismStyle } from '@/shared/prism/prismTheme';
 import { getInlineDiffTokenStyle } from './inlineDiffPrismTheme';
 import { splitTokensByNewlines, type PrismToken } from './inlineDiffTokens';
 
@@ -37,5 +38,16 @@ describe('inline diff syntax theme', () => {
       expect(getInlineDiffTokenStyle(token)).not.toHaveProperty('fontWeight');
       expect(getInlineDiffTokenStyle(token)).not.toHaveProperty('fontSize');
     }
+  });
+
+  it('uses Prism kebab-case keys in the shared syntax stylesheet so class and attribute tokens highlight', () => {
+    const light = buildSharedPrismStyle(true, { pre: {}, code: {} });
+    expect(light['class-name']).toBeDefined();
+    expect(light['attr-name']).toBeDefined();
+    expect(light['attr-value']).toBeDefined();
+    expect(light['function-variable']).toBeDefined();
+    expect(light).not.toHaveProperty('className');
+    expect(light).not.toHaveProperty('attrName');
+    expect(light).not.toHaveProperty('attrValue');
   });
 });

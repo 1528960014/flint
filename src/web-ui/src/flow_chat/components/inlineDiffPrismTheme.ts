@@ -21,15 +21,18 @@ const syntaxColors: Record<SyntaxRole, string> = {
 // explicit so nested scopes do not accidentally inherit their parent's color.
 const tokenRoles: Record<string, SyntaxRole> = {
   comment: 'comment', prolog: 'comment', doctype: 'comment', cdata: 'comment',
-  punctuation: 'punctuation',
-  keyword: 'keyword', tag: 'keyword', important: 'keyword', atrule: 'keyword',
-  builtin: 'declaration', 'class-name': 'declaration',
-  function: 'function', 'function-variable': 'function',
+  punctuation: 'punctuation', 'template-punctuation': 'punctuation',
+  keyword: 'keyword', 'control-flow': 'keyword', module: 'keyword',
+  tag: 'keyword', important: 'keyword', atrule: 'keyword', deleted: 'keyword',
+  builtin: 'declaration', 'class-name': 'declaration', 'maybe-class-name': 'declaration',
+  'type-definition': 'declaration', generic: 'declaration', macro: 'declaration',
+  function: 'function', 'function-variable': 'function', 'generic-function': 'function',
+  decorator: 'function', annotation: 'function', attribute: 'function',
   string: 'string', char: 'string', regex: 'string', url: 'string',
-  'attr-value': 'string', 'template-string': 'string',
-  boolean: 'number', number: 'number',
+  'attr-value': 'string', 'template-string': 'string', inserted: 'string',
+  boolean: 'number', number: 'number', nil: 'number',
   property: 'property', 'attr-name': 'property', 'literal-property': 'property',
-  'property-access': 'property',
+  'property-access': 'property', key: 'property', lifetime: 'property',
   variable: 'variable', constant: 'variable', symbol: 'variable', namespace: 'variable',
   operator: 'operator', entity: 'operator', selector: 'keyword',
 };
@@ -53,5 +56,8 @@ export function getInlineDiffTokenStyle(token: Prism.Token): CSSProperties {
     if (constants.has(text)) role = 'number';
   }
   // Weight and size belong to the design-system code role, never a syntax theme.
-  return role ? { color: syntaxColors[role] } : {};
+  if (!role) return {};
+  return role === 'comment'
+    ? { color: syntaxColors.comment, fontStyle: 'italic' }
+    : { color: syntaxColors[role] };
 }

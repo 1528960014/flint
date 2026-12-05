@@ -12,6 +12,7 @@
  */
 
 import React, { useMemo, memo, useRef, useCallback, useState, useLayoutEffect, CSSProperties } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ScrollArea, type ScrollAreaEdgeFade, type ScrollbarVisibility } from '@openbitfun/ui';
 import { getPrismLanguage } from '@/infrastructure/language-detection';
@@ -22,14 +23,30 @@ import { type LineTokens, type PrismToken } from './inlineDiffTokens';
 import { useHighlightedLines } from '../timeline/highlightResources';
 import { FlowChatResourceCache } from '../timeline/resourceCache';
 import './InlineDiffPreview.scss';
-import { truncateForDiff } from './inlineDiffTruncation';
+import {
+  shouldPreTruncateForDiff,
+  truncateDiffLines,
+  truncateForDiff,
+} from './inlineDiffTruncation';
 
 const log = createLogger('InlineDiffPreview');
 
 /** Estimated row height in px; the virtualizer measures the resolved typography. */
 const ROW_HEIGHT = 22;
 
-const diffCache = new FlowChatResourceCache<string, DiffLine[]>(8 * 1024 * 1024, 64);
+/**
+ * Full-file worker tokenization preserves multi-line string/comment state up to
+ * ~4,500-line source files; beyond this threshold we tokenize only visible hunks.
+ */
+const MAX_FULL_TOKENIZE_CHARS = 180_000;
+
+interface DiffPreviewCacheEntry {
+  lines: DiffLine[];
+  truncated: boolean;
+  omittedLines: number | null;
+}
+
+const diffCache = new FlowChatResourceCache<string, DiffPreviewCacheEntry>(8 * 1024 * 1024, 64);
 
 export interface InlineDiffPreviewProps {
   /** Original content. */
@@ -108,7 +125,19 @@ function renderTokenLine(tokens: LineTokens): React.ReactNode {
 // Context folding
 // ---------------------------------------------------------------------------
 
-function applyContextCollapsing(lines: DiffLine[], contextLines: number): DiffLine[] {
+interface DiffLabels {
+  noDifferences: string;
+  omittedLines: (count: number) => string;
+  omittedFirstLines: (count: number) => string;
+  omittedLastLines: (count: number) => string;
+  diffFailed: string;
+}
+
+function applyContextCollapsing(
+  lines: DiffLine[],
+  contextLines: number,
+  labels: DiffLabels,
+): DiffLine[] {
   if (contextLines < 0) return lines;
 
   const changeIndices: number[] = [];
@@ -117,7 +146,7 @@ function applyContextCollapsing(lines: DiffLine[], contextLines: number): DiffLi
   });
 
   if (changeIndices.length === 0) {
-    return [{ type: 'context-separator', content: 'No differences; contents are identical.' }];
+    return [{ type: 'context-separator', content: labels.noDifferences }];
   }
 
   const showLine = new Set<number>();
@@ -133,7 +162,7 @@ function applyContextCollapsing(lines: DiffLine[], contextLines: number): DiffLi
   for (let i = 0; i < lines.length; i++) {
     if (showLine.has(i)) {
       if (lastShownIndex >= 0 && i > lastShownIndex + 1) {
-        result.push({ type: 'context-separator', content: `... omitted ${i - lastShownIndex - 1} lines ...` });
+        result.push({ type: 'context-separator', content: labels.omittedLines(i - lastShownIndex - 1) });
       }
       result.push(lines[i]);
       lastShownIndex = i;
@@ -143,14 +172,14 @@ function applyContextCollapsing(lines: DiffLine[], contextLines: number): DiffLi
   if (result.length > 0 && result[0].type !== 'context-separator') {
     const firstShownIdx = Array.from(showLine).sort((a, b) => a - b)[0];
     if (firstShownIdx > 0) {
-      result.unshift({ type: 'context-separator', content: `... omitted first ${firstShownIdx} lines ...` });
+      result.unshift({ type: 'context-separator', content: labels.omittedFirstLines(firstShownIdx) });
     }
   }
 
   if (lastShownIndex < lines.length - 1) {
     result.push({
       type: 'context-separator',
-      content: `... omitted last ${lines.length - 1 - lastShownIndex} lines ...`,
+      content: labels.omittedLastLines(lines.length - 1 - lastShownIndex),
     });
   }
 
@@ -184,8 +213,20 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
   contextLines = 3,
   onLineClick,
 }) => {
+  const { t, i18n } = useTranslation('flow-chat');
   const containerRef = useRef<HTMLDivElement>(null);
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+
+  const labels = useMemo<DiffLabels>(() => ({
+    noDifferences: t('toolCards.inlineDiff.noDifferences', 'No differences; contents are identical.'),
+    omittedLines: (count: number) =>
+      t('toolCards.inlineDiff.omittedLines', { count, defaultValue: `··· omitted ${count} unchanged lines ···` }),
+    omittedFirstLines: (count: number) =>
+      t('toolCards.inlineDiff.omittedFirstLines', { count, defaultValue: `··· omitted first ${count} unchanged lines ···` }),
+    omittedLastLines: (count: number) =>
+      t('toolCards.inlineDiff.omittedLastLines', { count, defaultValue: `··· omitted last ${count} unchanged lines ···` }),
+    diffFailed: t('toolCards.inlineDiff.diffFailed', 'Diff computation failed; file may be too large.'),
+  }), [t]);
 
   const detectedLanguage = useMemo(() => {
     if (language) return language;
@@ -193,27 +234,54 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
     return 'text';
   }, [language, filePath]);
 
-  // Truncate very large inputs before diff/tokenization to protect the main thread.
-  const truncated = useMemo(
-    () => truncateForDiff(originalContent, modifiedContent),
+  // Only pre-truncate truly huge/minified blobs before diffing. Normal large
+  // source files (e.g. 2000+ lines from ACP edits) diff first so middle edits
+  // are preserved instead of being discarded by head/tail slicing.
+  const preTruncated = useMemo(
+    () => (shouldPreTruncateForDiff(originalContent, modifiedContent)
+      ? truncateForDiff(originalContent, modifiedContent)
+      : { originalContent, modifiedContent, truncated: false, omittedLines: 0 as number | null }),
     [originalContent, modifiedContent],
   );
 
-  // Compute diff line list (fast, O(ND))
-  const diffLineList = useMemo<DiffLine[]>(() => {
+  // Compute diff line list, collapse unchanged context, then cap huge rendered diffs.
+  const diffPreview = useMemo<DiffPreviewCacheEntry>(() => {
     try {
-      const key = JSON.stringify([truncated.originalContent, truncated.modifiedContent, contextLines]);
+      const key = JSON.stringify([
+        i18n.language,
+        preTruncated.originalContent,
+        preTruncated.modifiedContent,
+        contextLines,
+      ]);
       const cached = diffCache.get(key);
       if (cached) return cached;
-      const rawDiff = computeLineDiff(truncated.originalContent, truncated.modifiedContent);
-      const lines = applyContextCollapsing(rawDiff, contextLines);
-      diffCache.set(key, lines, key.length * 2 + lines.reduce((bytes, line) => bytes + line.content.length * 2 + 80, 0));
-      return lines;
+      const rawDiff = computeLineDiff(preTruncated.originalContent, preTruncated.modifiedContent);
+      const collapsed = applyContextCollapsing(rawDiff, contextLines, labels);
+      const bounded = truncateDiffLines(collapsed, 500, labels.omittedLines);
+      const entry: DiffPreviewCacheEntry = {
+        lines: bounded.lines,
+        truncated: preTruncated.truncated || bounded.truncated,
+        omittedLines: preTruncated.truncated
+          ? preTruncated.omittedLines
+          : bounded.omittedLines,
+      };
+      diffCache.set(
+        key,
+        entry,
+        key.length * 2 + entry.lines.reduce((bytes, line) => bytes + line.content.length * 2 + 80, 0),
+      );
+      return entry;
     } catch (error) {
       log.error('Diff computation failed', error);
-      return [{ type: 'context-separator' as const, content: 'Diff computation failed; file may be too large.' }];
+      return {
+        lines: [{ type: 'context-separator' as const, content: labels.diffFailed }],
+        truncated: false,
+        omittedLines: 0,
+      };
     }
-  }, [truncated.originalContent, truncated.modifiedContent, contextLines]);
+  }, [i18n.language, preTruncated.originalContent, preTruncated.modifiedContent, preTruncated.truncated, preTruncated.omittedLines, contextLines, labels]);
+
+  const diffLineList = diffPreview.lines;
 
   // One hidden plain-text node supplies the intrinsic width of every line,
   // including offscreen rows. Horizontal scrolling stays stable as rows mount.
@@ -224,24 +292,67 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
   const lineNumberDigits = useMemo(() => Math.max(2, ...diffLineList.map(line =>
     String(Math.max(line.originalLineNumber ?? 0, line.modifiedLineNumber ?? 0)).length)), [diffLineList]);
 
-  // Tokenize each content once — O(content_length), not O(lines²)
-  const originalLineTokens = useHighlightedLines(truncated.originalContent, detectedLanguage);
-  const modifiedLineTokens = useHighlightedLines(truncated.modifiedContent, detectedLanguage);
+  // Build syntax-highlighting inputs: tokenize full source for ordinary files to
+  // preserve multi-line token state, or compact visible hunk lines for huge files.
+  const highlightPlan = useMemo(() => {
+    const hasRemoved = diffLineList.some(line => line.type === 'removed');
+    const hasModified = diffLineList.some(line => line.type === 'added' || line.type === 'unchanged');
+    const useFullSource =
+      preTruncated.originalContent.length <= MAX_FULL_TOKENIZE_CHARS
+      && preTruncated.modifiedContent.length <= MAX_FULL_TOKENIZE_CHARS;
+
+    if (useFullSource) {
+      return {
+        originalInput: hasRemoved ? preTruncated.originalContent : '',
+        modifiedInput: hasModified ? preTruncated.modifiedContent : '',
+        originalIndexMap: null as Map<DiffLine, number> | null,
+        modifiedIndexMap: null as Map<DiffLine, number> | null,
+      };
+    }
+
+    const origLines: string[] = [];
+    const modLines: string[] = [];
+    const originalIndexMap = new Map<DiffLine, number>();
+    const modifiedIndexMap = new Map<DiffLine, number>();
+    for (const line of diffLineList) {
+      if (line.type === 'removed') {
+        originalIndexMap.set(line, origLines.length);
+        origLines.push(line.content);
+      } else if (line.type === 'added' || line.type === 'unchanged') {
+        modifiedIndexMap.set(line, modLines.length);
+        modLines.push(line.content);
+      }
+    }
+    return {
+      originalInput: origLines.join('\n'),
+      modifiedInput: modLines.join('\n'),
+      originalIndexMap,
+      modifiedIndexMap,
+    };
+  }, [diffLineList, preTruncated.originalContent, preTruncated.modifiedContent]);
+
+  // Tokenize each active side once in the background worker — O(content_length)
+  const originalLineTokens = useHighlightedLines(highlightPlan.originalInput, detectedLanguage);
+  const modifiedLineTokens = useHighlightedLines(highlightPlan.modifiedInput, detectedLanguage);
 
   // Line number → token array lookup helpers
   const getTokensForLine = useCallback(
     (line: DiffLine): LineTokens => {
       if (line.type === 'removed') {
-        const idx = (line.originalLineNumber ?? 1) - 1;
-        return originalLineTokens[idx] ?? [line.content];
+        const idx = highlightPlan.originalIndexMap
+          ? highlightPlan.originalIndexMap.get(line) ?? -1
+          : (line.originalLineNumber ?? 1) - 1;
+        return idx >= 0 ? (originalLineTokens[idx] ?? [line.content]) : [line.content];
       }
       if (line.type === 'added' || line.type === 'unchanged') {
-        const idx = (line.modifiedLineNumber ?? 1) - 1;
-        return modifiedLineTokens[idx] ?? [line.content];
+        const idx = highlightPlan.modifiedIndexMap
+          ? highlightPlan.modifiedIndexMap.get(line) ?? -1
+          : (line.modifiedLineNumber ?? 1) - 1;
+        return idx >= 0 ? (modifiedLineTokens[idx] ?? [line.content]) : [line.content];
       }
       return [line.content];
     },
-    [originalLineTokens, modifiedLineTokens],
+    [highlightPlan.originalIndexMap, highlightPlan.modifiedIndexMap, originalLineTokens, modifiedLineTokens],
   );
 
   // Keep dynamic measurement for custom font sizes and context separators.
@@ -294,7 +405,9 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
   if (!originalContent && !modifiedContent) {
     return (
       <div data-openbitfun-component="inline-diff-preview" data-openbitfun-part="root" data-openbitfun-state="empty" className={`inline-diff-preview inline-diff-preview--empty ${className}`}>
-        <span className="inline-diff-preview__placeholder" data-openbitfun-component="inline-diff-preview" data-openbitfun-part="placeholder">No content</span>
+        <span className="inline-diff-preview__placeholder" data-openbitfun-component="inline-diff-preview" data-openbitfun-part="placeholder">
+          {t('toolCards.inlineDiff.noContent', 'No content')}
+        </span>
       </div>
     );
   }
@@ -334,12 +447,18 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
       data-openbitfun-component="inline-diff-preview"
       data-openbitfun-part="root"
       data-line-numbers={showLineNumbers ? 'visible' : 'hidden'}
+      data-prefix={showPrefix ? 'visible' : 'hidden'}
       className={`inline-diff-preview ${className}`}
       style={{ '--_diff-number-digits': lineNumberDigits } as CSSProperties}
     >
-      {truncated.truncated && (
+      {diffPreview.truncated && (
         <div className="inline-diff-preview__truncation-notice" data-openbitfun-component="inline-diff-preview" data-openbitfun-part="notice">
-          Content too large; showing first and last portions{truncated.omittedLines === null ? '.' : ` (${truncated.omittedLines} lines omitted).`}
+          {diffPreview.omittedLines === null
+            ? t('toolCards.inlineDiff.truncatedNoCount', 'Diff is too large; showing first and last portions.')
+            : t('toolCards.inlineDiff.truncatedWithCount', {
+                count: diffPreview.omittedLines,
+                defaultValue: `Diff is too large; showing first and last portions (${diffPreview.omittedLines} lines omitted).`,
+              })}
         </div>
       )}
       <ScrollArea

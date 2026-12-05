@@ -243,7 +243,7 @@ const GenericFileOperationToolCard: React.FC<FileOperationToolCardProps> = ({
     [currentFilePath, currentWorkspace?.rootPath],
   );
 
-  const { oldStringContent, newStringContent, contentPreview } = useMemo(
+  const { oldStringContent, newStringContent, contentPreview, isFullFileDiff } = useMemo(
     () => fileOperationPreview(toolItem), [toolItem],
   );
 
@@ -586,15 +586,16 @@ const GenericFileOperationToolCard: React.FC<FileOperationToolCardProps> = ({
         return (
           <div data-testid="chat-file-change-preview">
             <InlineDiffPreview
-              edgeFade="none"
+              edgeFade="vertical"
               scrollbarVisibility="hover"
               originalContent={oldStringContent}
               modifiedContent={newStringContent}
               filePath={currentFilePath}
               maxHeight={previewMaxHeight}
-              showLineNumbers={false}
-              showPrefix={false}
-              contextLines={-1}
+              showLineNumbers={isFullFileDiff}
+              lineNumberMode="single"
+              showPrefix={true}
+              contextLines={3}
             />
           </div>
         );
@@ -607,7 +608,7 @@ const GenericFileOperationToolCard: React.FC<FileOperationToolCardProps> = ({
           <div data-testid="chat-file-change-preview">
             <CodePreview
               inset
-              edgeFade="none"
+              edgeFade="vertical"
               scrollbarVisibility="hover"
               content={writeDisplayContent}
               filePath={currentFilePath}
@@ -625,13 +626,14 @@ const GenericFileOperationToolCard: React.FC<FileOperationToolCardProps> = ({
         return (
           <div data-testid="chat-file-change-preview">
             <InlineDiffPreview
-              edgeFade="none"
+              edgeFade="vertical"
               scrollbarVisibility="hover"
               originalContent=""
               modifiedContent={contentPreview}
               filePath={currentFilePath}
               maxHeight={previewMaxHeight}
-              showLineNumbers={false}
+              showLineNumbers={true}
+              lineNumberMode="single"
               showPrefix={false}
               contextLines={-1}
             />

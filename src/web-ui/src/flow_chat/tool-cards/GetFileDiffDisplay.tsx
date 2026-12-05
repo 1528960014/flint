@@ -123,10 +123,11 @@ export const GetFileDiffDisplay: React.FC<ToolCardProps> = React.memo(({
           modifiedContent={resultData.modified_content}
           filePath={filePath}
           maxHeight={400}
+          edgeFade="vertical"
           showLineNumbers={true}
           lineNumberMode="single"
-          showPrefix={false}
-          contextLines={-1}
+          showPrefix={true}
+          contextLines={3}
         />
       )
     : undefined;

@@ -60,4 +60,10 @@ it('uses the app worker protocol without Prism installing its JSON worker handle
 
   expect(replies).toHaveLength(1);
   expect(replies[0]).toMatchObject({ id: 7 });
+
+  // Verify newly registered non-JS grammars (e.g. SCSS, YAML) produce real tokens
+  sandbox.onmessage!({ data: { id: 8, content: '.card { $gap: 8px; color: var(--fg); }', language: 'scss' } });
+  const scssReply = replies.find((r): r is { id: number; lines: unknown[][] } => typeof r === 'object' && r !== null && (r as { id?: number }).id === 8);
+  expect(scssReply).toBeDefined();
+  expect(scssReply!.lines[0].some(tok => typeof tok === 'object' && tok !== null)).toBe(true);
 }, 20_000);

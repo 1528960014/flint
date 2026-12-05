@@ -56,11 +56,13 @@ export function fileOperationPreview(item: FlowToolItem) {
   const newStringContent = paramNew
     || (paramOld ? '' : (acpDiff?.newText || (tool.toolName === 'Edit' ? paramContent : '')));
   const contentPreview = paramContent || acpDiff?.newText || '';
+  const isFullFileDiff = !paramOld && !paramNew && Boolean(acpDiff);
 
   return {
     oldStringContent,
     newStringContent,
     contentPreview,
+    isFullFileDiff,
   };
 }
 

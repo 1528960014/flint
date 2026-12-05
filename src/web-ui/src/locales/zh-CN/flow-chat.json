@@ -2162,6 +2162,16 @@
       "preparing": "准备获取差异",
       "failed": "获取差异失败"
     },
+    "inlineDiff": {
+      "noContent": "暂无内容",
+      "noDifferences": "内容一致，无差异。",
+      "omittedLines": "··· 已省略 {{count}} 行未改动代码 ···",
+      "omittedFirstLines": "··· 已省略顶部 {{count}} 行未改动代码 ···",
+      "omittedLastLines": "··· 已省略底部 {{count}} 行未改动代码 ···",
+      "diffFailed": "差异计算失败，文件可能过大。",
+      "truncatedNoCount": "差异内容过大，仅展示首尾部分。",
+      "truncatedWithCount": "差异内容过大，仅展示首尾部分（已省略 {{count}} 行）。"
+    },
     "generativeUI": {
       "action": "生成界面",
       "streamingPreview": "预览流式生成中",

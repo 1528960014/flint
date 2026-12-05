@@ -2162,6 +2162,16 @@
       "preparing": "Preparing diff",
       "failed": "Diff failed"
     },
+    "inlineDiff": {
+      "noContent": "No content",
+      "noDifferences": "No differences; contents are identical.",
+      "omittedLines": "··· omitted {{count}} unchanged lines ···",
+      "omittedFirstLines": "··· omitted first {{count}} unchanged lines ···",
+      "omittedLastLines": "··· omitted last {{count}} unchanged lines ···",
+      "diffFailed": "Diff computation failed; file may be too large.",
+      "truncatedNoCount": "Diff is too large; showing first and last portions.",
+      "truncatedWithCount": "Diff is too large; showing first and last portions ({{count}} lines omitted)."
+    },
     "generativeUI": {
       "action": "Generate interface",
       "streamingPreview": "Streaming preview",

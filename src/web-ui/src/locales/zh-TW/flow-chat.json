@@ -2162,6 +2162,16 @@
       "preparing": "準備獲取差異",
       "failed": "獲取差異失敗"
     },
+    "inlineDiff": {
+      "noContent": "暫無內容",
+      "noDifferences": "內容一致，無差異。",
+      "omittedLines": "··· 已省略 {{count}} 行未改動程式碼 ···",
+      "omittedFirstLines": "··· 已省略頂部 {{count}} 行未改動程式碼 ···",
+      "omittedLastLines": "··· 已省略底部 {{count}} 行未改動程式碼 ···",
+      "diffFailed": "差異計算失敗，檔案可能過大。",
+      "truncatedNoCount": "差異內容過大，僅顯示首尾部分。",
+      "truncatedWithCount": "差異內容過大，僅顯示首尾部分（已省略 {{count}} 行）。"
+    },
     "generativeUI": {
       "action": "產生介面",
       "streamingPreview": "預覽流式生成中",

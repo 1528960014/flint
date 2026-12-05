@@ -60,4 +60,27 @@ describe('inline diff presentation', () => {
     expect(lines.map(line => line.type)).toEqual(['removed', 'added', 'unchanged', 'removed', 'added']);
     expect(lines[2]).toMatchObject({ content: 'keep();', originalLineNumber: 2, modifiedLineNumber: 2 });
   });
+
+  it('accurately diffs localized middle edits in large multi-thousand-line files', () => {
+    const head = Array.from({ length: 1000 }, (_, i) => `const line_${i + 1} = ${i + 1};`);
+    const tail = Array.from({ length: 1000 }, (_, i) => `const tail_${i + 1} = ${i + 1};`);
+    const original = [...head, 'const target = "old";', ...tail].join('\n');
+    const modified = [...head, 'const target = "new";', 'const extra = true;', ...tail].join('\n');
+
+    const lines = computeLineDiff(original, modified);
+    const removed = lines.filter(l => l.type === 'removed');
+    const added = lines.filter(l => l.type === 'added');
+
+    expect(removed).toEqual([{ type: 'removed', content: 'const target = "old";', originalLineNumber: 1001 }]);
+    expect(added).toEqual([
+      { type: 'added', content: 'const target = "new";', modifiedLineNumber: 1001 },
+      { type: 'added', content: 'const extra = true;', modifiedLineNumber: 1002 },
+    ]);
+    expect(lines.at(-1)).toMatchObject({
+      type: 'unchanged',
+      content: 'const tail_1000 = 1000;',
+      originalLineNumber: 2001,
+      modifiedLineNumber: 2002,
+    });
+  });
 });
