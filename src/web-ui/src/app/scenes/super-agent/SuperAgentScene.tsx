@@ -2,13 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Check,
+  Eye,
+  GitBranch,
+  LayoutDashboard,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
   Plus,
   Radar,
   RefreshCw,
   Send,
+  ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
+import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import {
   BUILTIN_SUBAGENT_TEMPLATES,
   ensureChiefAssistantWorkspace,
@@ -33,10 +42,20 @@ import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import DispatchMissionModal, {
   type AssistantDispatchOption,
   type ProjectRepoOption,
+  type UpstreamMissionOption,
 } from './DispatchMissionModal';
 import SuperAgentChiefPane from './SuperAgentChiefPane';
 import SuperAgentOpsPanel from './SuperAgentOpsPanel';
 import SuperAgentLivePane from './SuperAgentLivePane';
+import SuperAgentWorkflowPane from './SuperAgentWorkflowPane';
+import SuperAgentPreviewPane from './SuperAgentPreviewPane';
+import {
+  collectSuperAgentArtifacts,
+  createPinnedPreviewItem,
+  loadPinnedPreviews,
+  savePinnedPreviews,
+  type PinnedPreviewItem,
+} from './superAgentArtifacts';
 import {
   colorForAssistant,
   isActiveDelegationStatus,
@@ -53,6 +72,7 @@ import {
   type LiveTarget,
   type QuoteDraft,
   type RightOpsTab,
+  type RightWorkspaceMode,
 } from './superAgentViewModel';
 import './SuperAgentScene.scss';
 
@@ -100,10 +120,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const [hiddenMissionIds, setHiddenMissionIds] = useState<string[]>(() =>
     loadHiddenMissionIds(surfaceId),
   );
+  const [rightMode, setRightMode] = useState<RightWorkspaceMode>('board');
   const [rightTab, setRightTab] = useState<RightOpsTab>('board');
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
+  const [filterAssistantId, setFilterAssistantId] = useState<string | null>(null);
+  const [selectedWorkflowMissionId, setSelectedWorkflowMissionId] = useState<string | null>(null);
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [pinnedPreviews, setPinnedPreviews] = useState<PinnedPreviewItem[]>(() =>
+    loadPinnedPreviews(surfaceId),
+  );
+  const [rightExpanded, setRightExpanded] = useState(false);
+  const [chatArtifactVersion, setChatArtifactVersion] = useState(0);
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [dispatchAssistantOverride, setDispatchAssistantOverride] = useState<string | null>(null);
   const [steerDrafts, setSteerDrafts] = useState<Partial<Record<string, string>>>({});
   const [ensuredChiefWorkspace, setEnsuredChiefWorkspace] = useState<{
     id: string;
@@ -119,11 +149,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const latestRatioRef = useRef(splitRatio);
   latestRatioRef.current = splitRatio;
 
-  // Reload persisted Chief session & hidden mission list when surface switches
+  // Reload persisted Chief session, hidden mission list & pinned previews when surface switches
   useEffect(() => {
     setChiefSessionId(loadPersistedChiefSessionId(surfaceId));
     setHiddenMissionIds(loadHiddenMissionIds(surfaceId));
+    setPinnedPreviews(loadPinnedPreviews(surfaceId));
   }, [surfaceId]);
+
+  // Refresh live-sniffed session artifacts when user is viewing Preview or Workflow
+  useEffect(() => {
+    if (!isActive || (rightMode !== 'preview' && rightMode !== 'workflow')) return;
+    return flowChatStore.subscribe(() => {
+      setChatArtifactVersion((v) => v + 1);
+    });
+  }, [isActive, rightMode]);
 
   const handleChiefSessionChange = useCallback(
     (nextSessionId: string | null) => {
@@ -321,6 +360,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     [normalWorkspacesList],
   );
 
+  const upstreamMissionOptions = useMemo<UpstreamMissionOption[]>(
+    () =>
+      (overview?.missions ?? [])
+        .filter((m) => m.status === 'running' || m.status === 'planned' || m.status === 'needs_approval')
+        .map((m) => {
+          const owner = allKnownAssistants.find((a) => matchesAssistantId(m.leadAssistantId, a));
+          return {
+            id: m.id,
+            label: `${owner?.displayLabel ?? m.leadAssistantId} · ${m.title}`,
+          };
+        }),
+    [allKnownAssistants, overview?.missions],
+  );
+
   const hostWorkspace = useMemo(() => {
     if (chiefWorkspace) {
       return { id: chiefWorkspace.id, rootPath: chiefWorkspace.rootPath };
@@ -344,6 +397,128 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     if (!w) return null;
     return assistants.find((a) => matchesAssistantId(w.leadAssistantId, a))?.id ?? null;
   }, [assistants, liveTarget, overview?.missions, overview?.workers]);
+
+  // Unified artifacts aggregated across pinned targets, approvals, workers & live delegation sessions
+  const artifacts = useMemo(() => {
+    void chatArtifactVersion;
+    return collectSuperAgentArtifacts({
+      overview,
+      assistants: allKnownAssistants,
+      pinnedItems: pinnedPreviews,
+      projectWorkspaces: projectRepos.map((r) => ({ id: r.id, rootPath: r.rootPath })),
+    });
+  }, [allKnownAssistants, chatArtifactVersion, overview, pinnedPreviews, projectRepos]);
+
+  const artifactCountByMission = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of artifacts) {
+      if (!item.missionId) continue;
+      counts.set(item.missionId, (counts.get(item.missionId) ?? 0) + 1);
+    }
+    return counts;
+  }, [artifacts]);
+
+  const pendingApprovals = useMemo(
+    () =>
+      (overview?.pendingApprovals ?? []).filter(
+        (a) => a.status === 'pending' || a.status === 'applying' || a.status === 'needs_review',
+      ),
+    [overview?.pendingApprovals],
+  );
+
+  const runningTotalCount = useMemo(() => {
+    if (!overview) return 0;
+    const workersRunning = overview.workers.filter((w) => !w.supersededBy && isActiveWorkerStatus(w.status)).length;
+    const delegationsRunning = (overview.delegations ?? []).filter((d) => isActiveDelegationStatus(d.status)).length;
+    return workersRunning + delegationsRunning;
+  }, [overview]);
+
+  // Resolve an effective live target when user clicks the Live tab directly
+  const effectiveLiveTarget = useMemo<LiveTarget | null>(() => {
+    if (liveTarget) return liveTarget;
+    const runningDelegation = (overview?.delegations ?? []).find((d) => isActiveDelegationStatus(d.status));
+    if (runningDelegation) {
+      return { type: 'mission', missionId: runningDelegation.missionId };
+    }
+    const firstAssistant = assistants[0];
+    if (firstAssistant) {
+      return { type: 'assistant', assistantId: firstAssistant.id };
+    }
+    return null;
+  }, [assistants, liveTarget, overview?.delegations]);
+
+  const handleOpenLiveTarget = useCallback((target: LiveTarget) => {
+    setLiveTarget(target);
+    setRightMode('live');
+  }, []);
+
+  const handleBackToBoard = useCallback(() => {
+    setLiveTarget(null);
+    setRightMode('board');
+  }, []);
+
+  const handleOpenWorkflowMission = useCallback((missionId?: string) => {
+    if (missionId) {
+      setSelectedWorkflowMissionId(missionId);
+    }
+    setRightMode('workflow');
+  }, []);
+
+  const handleOpenPreviewForMission = useCallback(
+    (missionId: string, approvalId?: string) => {
+      const match =
+        (approvalId ? artifacts.find((a) => a.approvalId === approvalId) : undefined)
+        ?? artifacts.find((a) => a.missionId === missionId && a.kind !== 'report')
+        ?? artifacts.find((a) => a.missionId === missionId);
+      if (match) {
+        setSelectedArtifactId(match.id);
+      }
+      setRightMode('preview');
+    },
+    [artifacts],
+  );
+
+  const handlePinPreviewTarget = useCallback(
+    (rawTarget: string) => {
+      const item = createPinnedPreviewItem(rawTarget);
+      if (!item) return;
+      setPinnedPreviews((prev) => {
+        const next = [item, ...prev.filter((p) => p.target !== item.target)];
+        savePinnedPreviews(surfaceId, next);
+        return next;
+      });
+      setSelectedArtifactId(item.id);
+      setRightMode('preview');
+    },
+    [surfaceId],
+  );
+
+  const handleUnpinPreviewTarget = useCallback(
+    (pinId: string) => {
+      setPinnedPreviews((prev) => {
+        const next = prev.filter((p) => p.id !== pinId);
+        savePinnedPreviews(surfaceId, next);
+        return next;
+      });
+    },
+    [surfaceId],
+  );
+
+  const handleOpenDispatchModal = useCallback((assistantId?: string) => {
+    setDispatchAssistantOverride(assistantId ?? null);
+    setDispatchOpen(true);
+  }, []);
+
+  const handlePulseAssistantClick = useCallback(
+    (assistantId: string) => {
+      if (rightMode === 'workflow' || rightMode === 'preview') {
+        setFilterAssistantId((prev) => (prev === assistantId ? null : assistantId));
+        return;
+      }
+      handleOpenLiveTarget({ type: 'assistant', assistantId });
+    },
+    [handleOpenLiveTarget, rightMode],
+  );
 
   // Dragging splitter
   const handleResizerMouseDown = useCallback((e: React.MouseEvent) => {
@@ -450,14 +625,14 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       });
       notificationService.success(`已重新派发给 ${targetAssistant.displayLabel}：${mission.title}`);
       if (result?.mission?.id) {
-        setLiveTarget({ type: 'mission', missionId: result.mission.id });
+        handleOpenLiveTarget({ type: 'mission', missionId: result.mission.id });
       }
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(actionErrorMessage(error, '重新派发失败'));
       }
     }
-  }, [assistants, dispatchMission]);
+  }, [assistants, dispatchMission, handleOpenLiveTarget]);
 
   const handleRunPatrol = useCallback(async () => {
     try {
@@ -465,6 +640,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       notificationService.success(t('chief.actions.patrolDone', { count: surfaced.length }));
       if (surfaced.length > 0) {
         setLiveTarget(null);
+        setRightMode('board');
         setRightTab('alerts');
       }
     } catch (error) {
@@ -494,7 +670,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       const result = await dispatchMission(request);
       notificationService.success(t('superAgent.dispatch.dispatchedToast', { title: request.title }));
       if (result?.mission?.id) {
-        setLiveTarget({ type: 'mission', missionId: result.mission.id });
+        setSelectedWorkflowMissionId(result.mission.id);
+        handleOpenLiveTarget({ type: 'mission', missionId: result.mission.id });
       }
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
@@ -502,7 +679,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       }
       throw error;
     }
-  }, [dispatchMission, t]);
+  }, [dispatchMission, handleOpenLiveTarget, t]);
 
   const handleSingleApproval = useCallback(
     async (item: ApprovalItem, decision: 'approve' | 'reject') => {
@@ -644,6 +821,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
             data-testid="sa-brand-home-btn"
             onClick={() => {
               setLiveTarget(null);
+              setFilterAssistantId(null);
+              setRightMode('board');
               setRightTab('board');
             }}
             title="返回指挥面板"
@@ -698,7 +877,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
             variant="outline"
             size="xs"
             data-testid="sa-open-dispatch-btn"
-            onClick={() => setDispatchOpen(true)}
+            onClick={() => handleOpenDispatchModal()}
           >
             <Send size={12} />
             <span>派发</span>
@@ -729,11 +908,11 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         </div>
       )}
 
-      {/* ── Main Resizable 2-Pane Split (A + C) ────────────────────────── */}
+      {/* ── Main Resizable 2-Pane Split (Left Chief + Right Global Command Deck) ── */}
       <div className="sa2-workspace" ref={workspaceRef}>
         <section
           className="sa2-left-pane"
-          style={{ width: `${splitRatio}%` }}
+          style={{ width: `${rightExpanded ? 28 : splitRatio}%` }}
         >
           <SuperAgentChiefPane
             chiefDisplayName={chiefDisplayName}
@@ -756,77 +935,337 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           aria-orientation="vertical"
           aria-label="拖动调整左右比例"
           title="拖动调整左右比例（双击重置）"
-          onMouseDown={handleResizerMouseDown}
-          onDoubleClick={handleResetSplit}
+          onMouseDown={(e) => {
+            if (rightExpanded) setRightExpanded(false);
+            handleResizerMouseDown(e);
+          }}
+          onDoubleClick={() => {
+            setRightExpanded(false);
+            handleResetSplit();
+          }}
         />
 
-        <aside className="sa2-right-pane">
-          {liveTarget ? (
-            <SuperAgentLivePane
-              target={liveTarget}
-              overview={overview}
-              assistants={allKnownAssistants}
-              busyAction={busyAction}
-              isActive={isActive}
-              isDraggingSplit={isDraggingSplit}
-              steerDrafts={steerDrafts}
-              onSteerDraftChange={(workerId, value) =>
-                setSteerDrafts((prev) => ({ ...prev, [workerId]: value }))
-              }
-              onClearSteerDraft={(workerId, expected) =>
-                setSteerDrafts((prev) => {
-                  if (prev[workerId] !== expected) return prev;
-                  const next = { ...prev };
-                  delete next[workerId];
-                  return next;
-                })
-              }
-              onBackToOps={() => setLiveTarget(null)}
-              onOpenLiveTarget={setLiveTarget}
-              onQuoteToChief={handleQuoteToChief}
-              onOpenFullScreenAssistant={(wsId) => void handleOpenFullScreenAssistant(wsId)}
-              onSteerWorker={handleSteerWorker}
-              onResumeWorker={(workerId) => handleResumeWorker(workerId)}
-              onCancelMission={(missionId) => void handleCancelMission(missionId)}
-              onRetryMission={(mission) => void handleRetryMission(mission)}
-            />
-          ) : (
-            <SuperAgentOpsPanel
-              overview={overview}
-              assistants={assistants}
-              assistantLookup={allKnownAssistants}
-              hiddenMissionIds={hiddenMissionIds}
-              rightTab={rightTab}
-              onRightTabChange={setRightTab}
-              busyAction={busyAction}
-              searching={searching}
-              searchResult={searchResult}
-              onOpenLiveTarget={setLiveTarget}
-              onQuoteToChief={handleQuoteToChief}
-              onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
-              onApproveAll={(items) => void handleApproveAll(items)}
-              onResumeWorker={(workerId, overrideEngine) => void handleResumeWorker(workerId, overrideEngine)}
-              onCancelMission={(missionId) => void handleCancelMission(missionId)}
-              onRetryMission={(mission) => void handleRetryMission(mission)}
-              onHideMission={handleHideMission}
-              onClearFailedMissions={handleClearFailedMissions}
-              onRestoreHiddenMissions={handleRestoreHiddenMissions}
-              onRunPatrol={() => void handleRunPatrol()}
-              onDismissAlert={(alertId, snoozeSecs) => void handleDismissAlert(alertId, snoozeSecs)}
-              onSearchMemory={handleSearchMemory}
-              onClearMemorySearch={clearSearch}
-            />
+        <aside className="sa2-right-pane" data-testid="sa-command-deck">
+          {/* Global Command Deck Mode Bar */}
+          <div className="sa2-deck-bar" data-testid="sa-mode-bar">
+            <div className="sa2-deck-modes" role="tablist" aria-label="全局视图模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightMode === 'board'}
+                className={`sa2-deck-mode-btn ${rightMode === 'board' ? 'is-active' : ''}`}
+                data-testid="sa-mode-board"
+                onClick={() => setRightMode('board')}
+              >
+                <LayoutDashboard size={12} />
+                <span>工作台</span>
+                {pendingApprovals.length > 0 && (
+                  <span className="sa2-badge sa2-badge--warn">{pendingApprovals.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightMode === 'workflow'}
+                className={`sa2-deck-mode-btn ${rightMode === 'workflow' ? 'is-active' : ''}`}
+                data-testid="sa-mode-workflow"
+                onClick={() => setRightMode('workflow')}
+              >
+                <GitBranch size={12} />
+                <span>工作流</span>
+                {runningTotalCount > 0 && (
+                  <span className="sa2-badge sa2-badge--accent">{runningTotalCount}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightMode === 'preview'}
+                className={`sa2-deck-mode-btn ${rightMode === 'preview' ? 'is-active' : ''}`}
+                data-testid="sa-mode-preview"
+                onClick={() => setRightMode('preview')}
+              >
+                <Eye size={12} />
+                <span>预览</span>
+                {artifacts.length > 0 && (
+                  <span className="sa2-badge">{artifacts.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightMode === 'live'}
+                className={`sa2-deck-mode-btn ${rightMode === 'live' ? 'is-active' : ''}`}
+                data-testid="sa-mode-live"
+                onClick={() => setRightMode('live')}
+              >
+                <MessageSquare size={12} />
+                <span>实时现场</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="sa2-icon-btn"
+              data-testid="sa-deck-expand-btn"
+              onClick={() => setRightExpanded((prev) => !prev)}
+              title={rightExpanded ? '恢复默认分屏' : '宽屏展开右侧控制台'}
+              aria-label={rightExpanded ? '恢复默认分屏' : '宽屏展开右侧控制台'}
+            >
+              {rightExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          </div>
+
+          {/* Persistent Team Pulse Bar (click to filter workflow/preview or switch live assistant) */}
+          {assistants.length > 0 && (
+            <div className="sa2-pulse-bar" data-testid="sa-pulse-bar">
+              <span className="sa2-pulse-bar__label">团队</span>
+              <div className="sa2-team-strip">
+                {assistants.map((assistant) => {
+                  const isActivePulse =
+                    rightMode === 'live'
+                      ? activeLiveAssistantId === assistant.id
+                        || (effectiveLiveTarget?.type === 'assistant' && effectiveLiveTarget.assistantId === assistant.id)
+                      : (rightMode === 'workflow' || rightMode === 'preview')
+                        && filterAssistantId === assistant.id;
+                  return (
+                    <button
+                      key={assistant.id}
+                      type="button"
+                      className={`sa2-member-pill ${isActivePulse ? 'is-active' : ''}`}
+                      data-testid={`sa-pulse-assistant-${assistant.id}`}
+                      onClick={() => handlePulseAssistantClick(assistant.id)}
+                      title={
+                        rightMode === 'workflow' || rightMode === 'preview'
+                          ? `按 ${assistant.displayLabel} 筛选（再次点击取消）`
+                          : `直连 ${assistant.displayLabel} 实时现场`
+                      }
+                    >
+                      <AssistantAvatar
+                        size={16}
+                        presetId={assistant.avatarPresetId}
+                        emoji={assistant.avatarEmoji}
+                        stableKey={assistant.id}
+                        name={assistant.name}
+                      />
+                      <span>{assistant.displayLabel}</span>
+                      <span className={`sa2-dot sa2-dot--${assistant.status}`} />
+                      {assistant.activeCount > 0 && (
+                        <span className="sa2-badge sa2-badge--accent">{assistant.activeCount}</span>
+                      )}
+                      {assistant.pendingApprovalCount > 0 && (
+                        <span className="sa2-badge sa2-badge--warn">{assistant.pendingApprovalCount}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Active Stage Body */}
+          <div className="sa2-deck-stage">
+            {rightMode === 'workflow' && (
+              <SuperAgentWorkflowPane
+                chiefDisplayName={chiefDisplayName}
+                chiefEngineBadge={chiefEngineBadge}
+                overview={overview}
+                assistants={assistants}
+                assistantLookup={allKnownAssistants}
+                hiddenMissionIds={hiddenMissionIds}
+                filterAssistantId={filterAssistantId}
+                selectedMissionId={selectedWorkflowMissionId}
+                artifactCountByMission={artifactCountByMission}
+                busyAction={busyAction}
+                steerDrafts={steerDrafts}
+                onSteerDraftChange={(workerId, value) =>
+                  setSteerDrafts((prev) => ({ ...prev, [workerId]: value }))
+                }
+                onClearSteerDraft={(workerId, expected) =>
+                  setSteerDrafts((prev) => {
+                    if (prev[workerId] !== expected) return prev;
+                    const next = { ...prev };
+                    delete next[workerId];
+                    return next;
+                  })
+                }
+                onClearAssistantFilter={() => setFilterAssistantId(null)}
+                onOpenDispatch={handleOpenDispatchModal}
+                onOpenLiveTarget={handleOpenLiveTarget}
+                onOpenPreviewForMission={handleOpenPreviewForMission}
+                onQuoteToChief={handleQuoteToChief}
+                onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
+                onCancelMission={(missionId) => void handleCancelMission(missionId)}
+                onRetryMission={(mission) => void handleRetryMission(mission)}
+                onResumeWorker={(workerId) => handleResumeWorker(workerId)}
+                onSteerWorker={handleSteerWorker}
+              />
+            )}
+
+            {rightMode === 'preview' && (
+              <SuperAgentPreviewPane
+                artifacts={artifacts}
+                overview={overview}
+                assistants={allKnownAssistants}
+                selectedArtifactId={selectedArtifactId}
+                filterAssistantId={filterAssistantId}
+                isActive={isActive}
+                isDraggingSplit={isDraggingSplit}
+                busyAction={busyAction}
+                onSelectArtifact={setSelectedArtifactId}
+                onPinTarget={handlePinPreviewTarget}
+                onUnpinTarget={handleUnpinPreviewTarget}
+                onClearAssistantFilter={() => setFilterAssistantId(null)}
+                onQuoteToChief={handleQuoteToChief}
+                onOpenLiveTarget={handleOpenLiveTarget}
+                onFocusWorkflowMission={handleOpenWorkflowMission}
+                onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
+              />
+            )}
+
+            {rightMode === 'live' && (
+              effectiveLiveTarget ? (
+                <SuperAgentLivePane
+                  target={effectiveLiveTarget}
+                  overview={overview}
+                  assistants={allKnownAssistants}
+                  liveAssistants={assistants}
+                  busyAction={busyAction}
+                  isActive={isActive}
+                  isDraggingSplit={isDraggingSplit}
+                  steerDrafts={steerDrafts}
+                  onSteerDraftChange={(workerId, value) =>
+                    setSteerDrafts((prev) => ({ ...prev, [workerId]: value }))
+                  }
+                  onClearSteerDraft={(workerId, expected) =>
+                    setSteerDrafts((prev) => {
+                      if (prev[workerId] !== expected) return prev;
+                      const next = { ...prev };
+                      delete next[workerId];
+                      return next;
+                    })
+                  }
+                  onBackToOps={handleBackToBoard}
+                  onOpenLiveTarget={handleOpenLiveTarget}
+                  onOpenWorkflowMission={handleOpenWorkflowMission}
+                  onOpenPreviewForMission={(missionId) => handleOpenPreviewForMission(missionId)}
+                  onQuoteToChief={handleQuoteToChief}
+                  onOpenFullScreenAssistant={(wsId) => void handleOpenFullScreenAssistant(wsId)}
+                  onSteerWorker={handleSteerWorker}
+                  onResumeWorker={(workerId) => handleResumeWorker(workerId)}
+                  onCancelMission={(missionId) => void handleCancelMission(missionId)}
+                  onRetryMission={(mission) => void handleRetryMission(mission)}
+                />
+              ) : (
+                <div className="sa2-empty-mini sa2-empty-mini--live">
+                  暂无可直连的助理或任务现场，请先启用个人助理或在左侧下达指令。
+                </div>
+              )
+            )}
+
+            {rightMode === 'board' && (
+              <SuperAgentOpsPanel
+                overview={overview}
+                assistants={assistants}
+                assistantLookup={allKnownAssistants}
+                hiddenMissionIds={hiddenMissionIds}
+                rightTab={rightTab}
+                onRightTabChange={setRightTab}
+                busyAction={busyAction}
+                searching={searching}
+                searchResult={searchResult}
+                onOpenLiveTarget={handleOpenLiveTarget}
+                onOpenWorkflowMission={handleOpenWorkflowMission}
+                onOpenPreviewForMission={handleOpenPreviewForMission}
+                onQuoteToChief={handleQuoteToChief}
+                onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
+                onApproveAll={(items) => void handleApproveAll(items)}
+                onResumeWorker={(workerId, overrideEngine) => void handleResumeWorker(workerId, overrideEngine)}
+                onCancelMission={(missionId) => void handleCancelMission(missionId)}
+                onRetryMission={(mission) => void handleRetryMission(mission)}
+                onHideMission={handleHideMission}
+                onClearFailedMissions={handleClearFailedMissions}
+                onRestoreHiddenMissions={handleRestoreHiddenMissions}
+                onRunPatrol={() => void handleRunPatrol()}
+                onDismissAlert={(alertId, snoozeSecs) => void handleDismissAlert(alertId, snoozeSecs)}
+                onSearchMemory={handleSearchMemory}
+                onClearMemorySearch={clearSearch}
+              />
+            )}
+          </div>
+
+          {/* Sticky Global Approval Dock (visible across workflow / preview / live whenever approvals wait) */}
+          {pendingApprovals.length > 0 && rightMode !== 'board' && (
+            <div className="sa2-approval-dock" data-testid="sa-approval-dock">
+              <div className="sa2-approval-dock__info">
+                <ShieldAlert size={14} />
+                <span>
+                  <strong>{pendingApprovals.length} 项待拍板</strong>
+                  {pendingApprovals[0] ? ` · ${pendingApprovals[0].title}` : ''}
+                </span>
+              </div>
+              <div className="sa2-approval-dock__actions">
+                {pendingApprovals[0]?.missionId && (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    onClick={() =>
+                      handleOpenPreviewForMission(pendingApprovals[0].missionId, pendingApprovals[0].id)
+                    }
+                  >
+                    看预览
+                  </button>
+                )}
+                {pendingApprovals[0]?.status === 'pending' && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={busyAction === 'resolveApprovals'}
+                    onClick={() => void handleSingleApproval(pendingApprovals[0], 'approve')}
+                  >
+                    <Check size={11} />
+                    {pendingApprovals[0].kind === 'merge_worktree' ? '合并' : '同意'}
+                  </Button>
+                )}
+                {pendingApprovals.length > 1 && (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    onClick={() => {
+                      setRightMode('board');
+                      setRightTab('board');
+                    }}
+                  >
+                    查看全部
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </aside>
       </div>
 
       <DispatchMissionModal
         open={dispatchOpen}
-        onOpenChange={setDispatchOpen}
+        onOpenChange={(nextOpen) => {
+          setDispatchOpen(nextOpen);
+          if (!nextOpen) setDispatchAssistantOverride(null);
+        }}
         assistants={dispatchAssistants}
         projectRepos={projectRepos}
-        defaultLeadId={activeLiveAssistantId ?? assistants[0]?.id ?? 'assistant-default'}
-        defaultCallerTier={activeLiveAssistantId ? 'assistant' : 'chief'}
+        upstreamMissions={upstreamMissionOptions}
+        defaultLeadId={dispatchAssistantOverride ?? activeLiveAssistantId ?? assistants[0]?.id ?? 'assistant-default'}
+        defaultCallerTier={
+          dispatchAssistantOverride
+            ? 'chief'
+            : activeLiveAssistantId
+              ? 'assistant'
+              : 'chief'
+        }
         templates={templates}
         poolHint={poolHint}
         submitting={busyAction === 'dispatch'}

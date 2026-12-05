@@ -3,9 +3,6 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tempfile::TempDir;
 
-use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
-use flint_memory2::engine::InMemorySecretStore;
-use flint_memory2::types::CloudEmbeddingSettings;
 use crate::memory_bridge::ChiefMemoryBridge;
 use crate::orchestrator::{
     LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
@@ -15,11 +12,15 @@ use crate::types::{
     item_claim_key, validate_delegation_edge, ActiveThreadStatus, AgentTier, ApprovalDecision,
     ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard, ChiefConfig,
     ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus, DigestCategory,
-    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview, MissionKind,
-    MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, ReinforceSquadRequest,
-    ResumeWorkerRequest, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
-    VectorProviderKind, WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
+    MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
+    ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
+    UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite, VectorProviderKind,
+    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
 };
+use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
+use flint_memory2::engine::InMemorySecretStore;
+use flint_memory2::types::CloudEmbeddingSettings;
 
 fn init_git(dir: &std::path::Path) -> String {
     let output = openbitfun_services_core::process_manager::create_command("git")
@@ -1266,8 +1267,8 @@ async fn track2_distills_assistant_memory_entries_and_syncs_identity_idempotentl
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
     let assistant_ws = sb._dir.path().join("assistant-hakimi");
     let global_root = sb.memory.chief_root().parent().unwrap().to_path_buf();
-    let roots = flint_memory2::types::MemoryRoots::new(global_root)
-        .with_assistant(assistant_ws.clone());
+    let roots =
+        flint_memory2::types::MemoryRoots::new(global_root).with_assistant(assistant_ws.clone());
     let engine = flint_memory2::engine::MemoryEngine::open_with_secrets(
         roots,
         Arc::new(InMemorySecretStore::new()),
@@ -1325,12 +1326,12 @@ fn chief_delegation_does_not_require_git_workspace_or_force_readonly() {
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
     let launched = Arc::new(Mutex::new(None));
     let capture = Arc::clone(&launched);
-    let coord = sb
-        .coord
-        .clone()
-        .with_delegation_launch_hook(Arc::new(move |record, path, mandate| {
-            *capture.lock().unwrap() = Some((record, path, mandate));
-        }));
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, path, mandate| {
+                *capture.lock().unwrap() = Some((record, path, mandate));
+            }));
 
     // 1. Plain delegation without workspace_path or template_ids succeeds and is writable by default.
     let plain = coord
@@ -1375,4 +1376,121 @@ fn l1_subagent_delegation_prompt_guides_proactive_dispatch_without_breaking_topo
 
     let without_id = crate::types::build_l1_subagent_delegation_prompt(Some("   "));
     assert!(without_id.contains("your own `leadAssistantId`"));
+}
+
+#[tokio::test]
+async fn cross_assistant_mission_dag_auto_unlocks_and_records_artifacts() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&launched);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _path, _mandate| {
+                capture.lock().unwrap().push(record.mission_id);
+            }));
+
+    // Step 1: Chief dispatches upstream mission to assistant A -> launches immediately.
+    let upstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Build dashboard prototype".into(),
+            summary: Some("Create initial web page".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(upstream.mission.status, MissionStatus::Running);
+    let upstream_del = upstream.delegation.unwrap();
+    assert_eq!(upstream_del.status, DelegationStatus::Starting);
+    assert_eq!(
+        launched.lock().unwrap().as_slice(),
+        std::slice::from_ref(&upstream.mission.id)
+    );
+
+    // Step 2: Chief chains downstream mission to assistant B depending on upstream -> queued, not launched yet.
+    let downstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Run QA & preview verification".into(),
+            summary: Some("Verify UI after assistant A completes".into()),
+            depends_on_mission_ids: vec![upstream.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(downstream.mission.status, MissionStatus::Planned);
+    assert_eq!(
+        downstream.mission.workflow_id.as_deref(),
+        Some(upstream.mission.id.as_str())
+    );
+    assert_eq!(
+        downstream.mission.depends_on_mission_ids,
+        vec![upstream.mission.id.clone()]
+    );
+    let downstream_del = downstream.delegation.unwrap();
+    assert_eq!(downstream_del.status, DelegationStatus::Queued);
+    assert_eq!(launched.lock().unwrap().len(), 1);
+
+    // Step 3: Record structured preview artifacts (deduplicating identical URLs).
+    let updated = coord
+        .record_mission_artifact(RecordMissionArtifactRequest {
+            mission_id: upstream.mission.id.clone(),
+            kind: MissionArtifactKind::Web,
+            title: "Live Prototype".into(),
+            url: Some("http://localhost:5173/demo".into()),
+            summary: Some("Interactive command deck preview".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.artifacts.len(), 1);
+    let deduped = coord
+        .record_mission_artifact(RecordMissionArtifactRequest {
+            mission_id: upstream.mission.id.clone(),
+            kind: MissionArtifactKind::Web,
+            title: "Duplicate URL".into(),
+            url: Some("http://localhost:5173/demo".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(deduped.artifacts.len(), 1);
+
+    // Step 4: Upstream delegation completes -> downstream mission automatically unlocks & launches!
+    assert!(sb
+        .store
+        .bind_delegation(
+            &upstream_del.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws-a",
+                project_workspace_id: None,
+                session_id: "sess-a",
+                turn_id: "turn-a",
+                engine: "acp:antigravity",
+            },
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(
+            &upstream_del.delegation_id,
+            DelegationStatus::Completed,
+            Some("Prototype ready"),
+        )
+        .unwrap());
+
+    assert_eq!(
+        launched.lock().unwrap().as_slice(),
+        &[upstream.mission.id.clone(), downstream.mission.id.clone()]
+    );
+    let unlocked_mission = sb
+        .store
+        .get_mission(&downstream.mission.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unlocked_mission.status, MissionStatus::Running);
+    let unlocked_del = sb
+        .store
+        .get_delegation(&downstream_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unlocked_del.status, DelegationStatus::Starting);
 }

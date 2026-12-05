@@ -16,12 +16,25 @@ use serde_json::Value;
 use crate::types::{
     now_rfc3339, ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
     AssistantProfileCard, ChiefConfig, DelegationBinding, DelegationRecord, DelegationStatus,
-    DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry, MissionKind, MissionRecord,
-    MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, TimelineEntryStatus,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, DEFAULT_CHIEF_ID,
+    DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry, MissionArtifact,
+    MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
+    ProactiveAlertStatus, TimelineEntryStatus, WorkerHandoff, WorkerMandate, WorkerRunRecord,
+    WorkerRunStatus, DEFAULT_CHIEF_ID,
 };
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+
+const MIGRATE_V5: &str = "
+    ALTER TABLE missions ADD COLUMN workflow_id TEXT;
+    ALTER TABLE missions ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE missions ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]';
+    CREATE INDEX IF NOT EXISTS missions_workflow_idx ON missions(workflow_id);
+    PRAGMA user_version = 5;
+";
+
+const MISSION_COLUMNS: &str = "id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
+    title, summary, kind, status, retry_count, max_retries, created_at, updated_at,
+    workflow_id, depends_on_json, artifacts_json";
 
 const MIGRATE_V4: &str = "
     CREATE TABLE delegations (
@@ -305,6 +318,9 @@ impl SuperAgentStore {
             if current < 4 {
                 tx.execute_batch(MIGRATE_V4)?;
             }
+            if current < 5 {
+                tx.execute_batch(MIGRATE_V5)?;
+            }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
                 log::warn!(
@@ -431,8 +447,9 @@ impl SuperAgentStore {
         tx.execute(
             "INSERT INTO missions (
                 id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
-                title, summary, kind, status, retry_count, max_retries, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                title, summary, kind, status, retry_count, max_retries, created_at, updated_at,
+                workflow_id, depends_on_json, artifacts_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 mission.id,
                 mission.lead_assistant_id,
@@ -447,6 +464,9 @@ impl SuperAgentStore {
                 i64::from(mission.max_retries),
                 mission.created_at,
                 mission.updated_at,
+                mission.workflow_id,
+                serde_json::to_string(&mission.depends_on_mission_ids)?,
+                serde_json::to_string(&mission.artifacts)?,
             ],
         )?;
         for worker in workers {
@@ -456,9 +476,9 @@ impl SuperAgentStore {
             tx.execute(
                 "INSERT INTO delegations (delegation_id, mission_id, target_assistant_id, project_workspace_id,
                     status, title, summary, created_at, updated_at, execution_epoch, mandate_json)
-                 VALUES (?1, ?2, ?3, ?4, 'starting', ?5, ?6, ?7, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
                 params![row.delegation_id, row.mission_id, row.target_assistant_id, row.project_workspace_id,
-                    row.title, row.summary, row.created_at, epoch, serde_json::to_string(mandate)?],
+                    row.status.as_str(), row.title, row.summary, row.created_at, epoch, serde_json::to_string(mandate)?],
             )?;
         }
         tx.commit()?;
@@ -544,6 +564,100 @@ impl SuperAgentStore {
         Ok(mission.is_some())
     }
 
+    pub(super) fn claim_runnable_delegations(
+        &self,
+        epoch: &str,
+    ) -> Result<Vec<(DelegationRecord, Option<String>, WorkerMandate)>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let candidates = {
+            let mut stmt = tx.prepare(
+                "SELECT d.delegation_id, d.mission_id, d.target_assistant_id, d.target_workspace_id,
+                        d.project_workspace_id, d.session_id, d.turn_id, d.engine, d.status,
+                        d.title, d.summary, d.last_report, d.created_at, d.updated_at,
+                        m.workspace_path, d.mandate_json
+                 FROM delegations d
+                 JOIN missions m ON m.id = d.mission_id
+                 WHERE d.status = 'queued'
+                   AND m.status NOT IN ('completed', 'failed', 'cancelled')
+                   AND NOT EXISTS (
+                     SELECT 1 FROM json_each(m.depends_on_json) dep
+                     LEFT JOIN missions up ON up.id = dep.value
+                     WHERE up.id IS NULL OR up.status != 'completed'
+                   )
+                 ORDER BY d.created_at ASC, d.rowid ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let delegation = read_delegation(row)?;
+                let workspace_path: Option<String> = row.get(14)?;
+                let mandate_json: String = row.get(15)?;
+                Ok((delegation, workspace_path, mandate_json))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut claimed = Vec::new();
+        let now = now_rfc3339();
+        for (mut delegation, workspace_path, mandate_json) in candidates {
+            tx.execute(
+                "UPDATE delegations SET status = 'starting', execution_epoch = ?1, updated_at = ?2
+                 WHERE delegation_id = ?3 AND status = 'queued'",
+                params![epoch, now, delegation.delegation_id],
+            )?;
+            tx.execute(
+                "UPDATE missions SET status = 'running', updated_at = ?1
+                 WHERE id = ?2 AND status = 'planned'",
+                params![now, delegation.mission_id],
+            )?;
+            delegation.status = DelegationStatus::Starting;
+            delegation.updated_at.clone_from(&now);
+            let mandate = serde_json::from_str::<WorkerMandate>(&mandate_json).unwrap_or_default();
+            claimed.push((delegation, workspace_path, mandate));
+        }
+        tx.commit()?;
+        Ok(claimed)
+    }
+
+    pub fn append_mission_artifact(
+        &self,
+        mission_id: &str,
+        artifact: MissionArtifact,
+    ) -> Result<MissionRecord> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut mission = tx
+            .query_row(
+                &format!("SELECT {MISSION_COLUMNS} FROM missions WHERE id = ?1"),
+                params![mission_id],
+                read_mission,
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("Mission not found: {mission_id}"))?;
+
+        let duplicate = mission.artifacts.iter().any(|existing| {
+            (artifact.url.is_some() && existing.url == artifact.url)
+                || (artifact.path.is_some() && existing.path == artifact.path)
+                || (artifact.url.is_none()
+                    && artifact.path.is_none()
+                    && existing.title == artifact.title
+                    && existing.kind == artifact.kind)
+        });
+        if !duplicate {
+            mission.artifacts.push(artifact);
+            mission.updated_at = now_rfc3339();
+            tx.execute(
+                "UPDATE missions SET artifacts_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![
+                    serde_json::to_string(&mission.artifacts)?,
+                    mission.updated_at,
+                    mission_id
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(mission)
+    }
+
     pub(super) fn claim_runnable_workers(
         &self,
         epoch: &str,
@@ -562,6 +676,11 @@ impl SuperAgentStore {
                 "SELECT w.*, m.workspace_path FROM worker_runs w JOIN missions m ON m.id = w.mission_id
                  WHERE w.status = 'queued' AND w.superseded_by IS NULL
                    AND m.status NOT IN ('completed', 'failed', 'cancelled')
+                   AND NOT EXISTS (
+                     SELECT 1 FROM json_each(m.depends_on_json) mdep
+                     LEFT JOIN missions up ON up.id = mdep.value
+                     WHERE up.id IS NULL OR up.status != 'completed'
+                   )
                    AND NOT EXISTS (
                      SELECT 1 FROM json_each(w.depends_on_json) d
                      LEFT JOIN worker_runs p ON p.id = d.value AND p.mission_id = w.mission_id
@@ -587,6 +706,10 @@ impl SuperAgentStore {
             tx.execute(
                 "UPDATE worker_runs SET status = 'starting', execution_epoch = ?1, updated_at = ?2 WHERE id = ?3",
                 params![epoch, now, worker.id],
+            )?;
+            tx.execute(
+                "UPDATE missions SET status = 'running', updated_at = ?1 WHERE id = ?2 AND status = 'planned'",
+                params![now, worker.mission_id],
             )?;
             worker.status = WorkerRunStatus::Starting;
             worker.updated_at.clone_from(&now);
@@ -651,9 +774,7 @@ impl SuperAgentStore {
     pub fn get_mission(&self, mission_id: &str) -> Result<Option<MissionRecord>> {
         let db = self.connect()?;
         db.query_row(
-            "SELECT id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
-                    title, summary, kind, status, retry_count, max_retries, created_at, updated_at
-             FROM missions WHERE id = ?1",
+            &format!("SELECT {MISSION_COLUMNS} FROM missions WHERE id = ?1"),
             params![mission_id],
             read_mission,
         )
@@ -663,13 +784,12 @@ impl SuperAgentStore {
 
     pub fn list_missions(&self, include_terminal: bool) -> Result<Vec<MissionRecord>> {
         let db = self.connect()?;
-        let mut stmt = db.prepare(
-            "SELECT id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
-                    title, summary, kind, status, retry_count, max_retries, created_at, updated_at
+        let mut stmt = db.prepare(&format!(
+            "SELECT {MISSION_COLUMNS}
              FROM missions
              WHERE ?1 OR status NOT IN ('completed', 'failed', 'cancelled')
-             ORDER BY updated_at DESC",
-        )?;
+             ORDER BY updated_at DESC"
+        ))?;
         let rows = stmt.query_map(params![include_terminal], read_mission)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
@@ -867,6 +987,8 @@ impl SuperAgentStore {
                 .any(|(_, status, _)| status.is_active_execution())
         {
             MissionStatus::Running
+        } else if delegation == Some("queued") {
+            MissionStatus::Planned
         } else if delegation == Some("interrupted") || has(WorkerRunStatus::Interrupted) {
             MissionStatus::Interrupted
         } else if !reviewing.is_empty() {
@@ -1130,7 +1252,7 @@ impl SuperAgentStore {
         };
         if worker_id.is_none() {
             let mut stmt = tx.prepare("UPDATE delegations SET status = 'cancelled', updated_at = ?1, last_report = 'Mission cancelled'
-                WHERE mission_id = ?2 AND status IN ('starting', 'running', 'waiting', 'interrupted') RETURNING delegation_id")?;
+                WHERE mission_id = ?2 AND status IN ('queued', 'starting', 'running', 'waiting', 'interrupted') RETURNING delegation_id")?;
             let rows = stmt.query_map(params![now, mission_id], |row| row.get::<_, String>(0))?;
             ids.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         }
@@ -1827,6 +1949,8 @@ fn read_delegation(row: &Row<'_>) -> rusqlite::Result<DelegationRecord> {
 }
 
 fn read_mission(row: &Row<'_>) -> rusqlite::Result<MissionRecord> {
+    let depends_raw: String = row.get(14)?;
+    let artifacts_raw: String = row.get(15)?;
     Ok(MissionRecord {
         id: row.get(0)?,
         lead_assistant_id: row.get(1)?,
@@ -1841,6 +1965,9 @@ fn read_mission(row: &Row<'_>) -> rusqlite::Result<MissionRecord> {
         max_retries: row.get::<_, i64>(10)?.max(0) as u32,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
+        workflow_id: row.get(13)?,
+        depends_on_mission_ids: serde_json::from_str(&depends_raw).unwrap_or_default(),
+        artifacts: serde_json::from_str(&artifacts_raw).unwrap_or_default(),
     })
 }
 

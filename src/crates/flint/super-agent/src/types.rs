@@ -336,6 +336,7 @@ pub fn resolve_worker_engine<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DelegationStatus {
+    Queued,
     Starting,
     Running,
     Waiting,
@@ -352,6 +353,7 @@ impl DelegationStatus {
 
     pub(super) fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
             Self::Starting => "starting",
             Self::Running => "running",
             Self::Waiting => "waiting",
@@ -364,6 +366,7 @@ impl DelegationStatus {
 
     pub(super) fn mission_status(self) -> MissionStatus {
         match self {
+            Self::Queued => MissionStatus::Planned,
             Self::Starting | Self::Running | Self::Waiting => MissionStatus::Running,
             Self::Completed => MissionStatus::Completed,
             Self::Failed => MissionStatus::Failed,
@@ -400,6 +403,34 @@ pub struct DelegationBinding<'a> {
     pub engine: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionArtifactKind {
+    Web,
+    Diff,
+    Markdown,
+    Code,
+    Image,
+    Pdf,
+    #[default]
+    Report,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MissionArtifact {
+    pub id: String,
+    pub kind: MissionArtifactKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissionRecord {
@@ -407,6 +438,12 @@ pub struct MissionRecord {
     pub lead_assistant_id: String,
     #[serde(default)]
     pub delegated_by_chief: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on_mission_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<MissionArtifact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1047,6 +1084,9 @@ pub struct DispatchMissionRequest {
     pub title: String,
     pub summary: Option<String>,
     pub kind: Option<MissionKind>,
+    pub workflow_id: Option<String>,
+    pub depends_on_mission_ids: Vec<String>,
+    pub artifacts: Vec<MissionArtifact>,
     pub item_id: Option<String>,
     pub workspace_path: Option<String>,
     pub project_workspace_id: Option<String>,
@@ -1056,6 +1096,17 @@ pub struct DispatchMissionRequest {
     pub done_means: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordMissionArtifactRequest {
+    pub mission_id: String,
+    pub kind: MissionArtifactKind,
+    pub title: String,
+    pub path: Option<String>,
+    pub url: Option<String>,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

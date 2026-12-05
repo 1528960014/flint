@@ -130,6 +130,18 @@ vi.mock('@/app/components/AssistantAvatar', () => ({
   ),
 }));
 
+vi.mock('@/app/components/panels/base/FlexiblePanel', () => ({
+  default: ({ content }: { content: { type: string; title?: string; data?: any } | null }) => (
+    <div
+      data-testid="mock-flexible-panel"
+      data-content-type={content?.type ?? 'empty'}
+      data-content-title={content?.title ?? ''}
+      data-content-url={content?.data?.url ?? ''}
+      data-content-filepath={content?.data?.filePath ?? ''}
+    />
+  ),
+}));
+
 vi.mock('@/shared/notification-system', () => ({
   notificationService: {
     success: vi.fn(),
@@ -457,5 +469,207 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
     expect(steer).toHaveBeenNthCalledWith(2, first.workers[0].id, 'keep worker one draft');
     expect(steerInput().value).toBe('');
+  });
+
+  it('supports global Command Deck modes: Workflow DAG, Unified Preview, Team Pulse switching, Dual-Live & Approval Dock', async () => {
+    const overview = await superAgentApi.overview();
+    mockSessions.set('dlg-session-web', {
+      sessionId: 'dlg-session-web',
+      workspaceId: 'ws-alpha',
+      dialogTurns: [
+        {
+          id: 'turn-1',
+          modelRounds: [
+            {
+              id: 'r-1',
+              items: [
+                {
+                  id: 'tool-1',
+                  type: 'tool',
+                  toolName: 'write_file',
+                  status: 'completed',
+                  timestamp: 1,
+                  toolCall: { id: 'c1', input: { file_path: 'src/App.tsx' } },
+                },
+                {
+                  id: 'text-1',
+                  type: 'text',
+                  status: 'completed',
+                  timestamp: 2,
+                  isStreaming: false,
+                  content: 'Preview server ready at http://localhost:5173/dashboard',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const approval: ApprovalItem = {
+      id: 'apr-merge-1',
+      missionId: 'msn-dag-1',
+      workerId: 'wrk-2',
+      leadAssistantId: 'alpha',
+      kind: 'merge_worktree',
+      title: 'Merge dashboard UI',
+      summary: 'Adds dashboard layout',
+      diffStats: '2 files changed, +84/-12',
+      worktreePath: '/project',
+      status: 'pending',
+      options: [],
+      createdAt: '',
+    };
+
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-dag-1',
+            leadAssistantId: 'alpha',
+            delegatedByChief: true,
+            kind: 'squad',
+            status: 'running',
+            title: 'Build command dashboard',
+            summary: 'Coordinate UI and verification',
+            workspacePath: '/project',
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-05T10:00:00Z',
+          },
+        ],
+        delegations: [
+          {
+            delegationId: 'dlg-1',
+            missionId: 'msn-dag-1',
+            targetAssistantId: 'alpha',
+            targetWorkspaceId: 'ws-alpha',
+            sessionId: 'dlg-session-web',
+            status: 'running',
+            title: 'Build command dashboard',
+            summary: 'Coordinate UI and verification',
+            createdAt: '',
+            updatedAt: '2026-12-05T10:00:00Z',
+          },
+        ],
+        workers: [
+          {
+            id: 'wrk-1',
+            missionId: 'msn-dag-1',
+            leadAssistantId: 'alpha',
+            templateId: 'frontend',
+            roleName: 'ui-dev',
+            title: 'Implement dashboard shell',
+            engine: 'acp:antigravity',
+            layer: 0,
+            status: 'completed',
+            usesWorktree: true,
+            worktreePath: '/project',
+            dependsOn: [],
+            retryRound: 0,
+            mandate: {
+              goal: 'Build UI',
+              allowedPaths: [],
+              forbiddenPaths: [],
+              doneMeans: 'Tests pass',
+              isolateWorktree: true,
+              readonly: false,
+            },
+            handoff: {
+              workerId: 'wrk-1',
+              missionId: 'msn-dag-1',
+              leadAssistantId: 'alpha',
+              engine: 'acp:antigravity',
+              summary: 'Built dashboard components',
+              filesChanged: ['src/Dashboard.tsx'],
+              pitfalls: [],
+            },
+            startedAt: '',
+            updatedAt: '',
+          },
+          {
+            id: 'wrk-2',
+            missionId: 'msn-dag-1',
+            leadAssistantId: 'alpha',
+            templateId: 'verifier',
+            roleName: 'qa-verifier',
+            title: 'Verify dashboard tests',
+            engine: 'acp:claude-code',
+            layer: 1,
+            status: 'running',
+            usesWorktree: true,
+            worktreePath: '/project',
+            dependsOn: ['wrk-1'],
+            retryRound: 0,
+            mandate: {
+              goal: 'Run vitest',
+              allowedPaths: [],
+              forbiddenPaths: [],
+              doneMeans: 'All green',
+              isolateWorktree: true,
+              readonly: false,
+            },
+            startedAt: '',
+            updatedAt: '',
+          },
+        ],
+        pendingApprovals: [approval],
+      },
+    });
+
+    const resolveSpy = vi.spyOn(useSuperAgentStore.getState(), 'resolveApprovals').mockResolvedValueOnce({
+      approvedCount: 1, rejectedCount: 0, conflictCount: 0, failedCount: 0, results: [],
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Switch to Workflow DAG mode
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mode-workflow"]')!.click());
+    expect(container.querySelector('[data-testid="sa-workflow-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-wf-node-chief:root"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-wf-node-mission:msn-dag-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-wf-node-worker:wrk-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-wf-node-worker:wrk-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-wf-node-approval:apr-merge-1"]')).not.toBeNull();
+
+    // Sticky approval dock is visible outside Board mode
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).not.toBeNull();
+
+    // Select approval node in Workflow and jump straight to Unified Preview
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-wf-node-approval:apr-merge-1"]')!.click());
+    expect(container.querySelector('[data-testid="sa-wf-inspector"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-wf-open-preview-btn"]')!.click());
+
+    // Unified Preview renders with aggregated diff + sniffed localhost URL + changed file
+    expect(container.querySelector('[data-testid="sa-preview-pane"]')).not.toBeNull();
+    const flexPanel = () => container.querySelector<HTMLElement>('[data-testid="mock-flexible-panel"]')!;
+    expect(flexPanel().getAttribute('data-content-type')).toBe('git-diff');
+
+    // Pin a custom localhost preview URL -> immediately renders in BrowserPanel
+    const pinInput = container.querySelector<HTMLInputElement>('[data-testid="sa-preview-pin-input"]')!;
+    act(() => typeText(pinInput, 'http://localhost:3000/live'));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-pin-submit"]')!.click();
+    });
+    expect(flexPanel().getAttribute('data-content-type')).toBe('browser');
+    expect(flexPanel().getAttribute('data-content-url')).toBe('http://localhost:3000/live');
+
+    // Quote active preview artifact back to Chief composer
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-quote-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-quote-banner"]')?.textContent).toContain('localhost:3000/live');
+
+    // Switch directly to an assistant via Team Pulse Bar -> switches to Live mode, then toggle Dual-Live split
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mode-live"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-pulse-assistant-beta-std"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-pane"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-dual-split-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-secondary-pane"]')).not.toBeNull();
+
+    // Approve pending merge directly from Sticky Approval Dock without returning to Board
+    const dockApproveBtn = container.querySelector<HTMLButtonElement>('[data-testid="sa-approval-dock"] button[type="button"]:not(.sa2-ghost-btn)')!;
+    await act(async () => dockApproveBtn.click());
+    expect(resolveSpy).toHaveBeenCalledWith({ approvalIds: ['apr-merge-1'], decision: 'approve' });
   });
 });

@@ -33,6 +33,7 @@ export type LiveTarget =
   | { type: 'mission'; missionId: string }
   | { type: 'worker'; workerId: string };
 
+export type RightWorkspaceMode = 'board' | 'workflow' | 'preview' | 'live';
 export type RightOpsTab = 'board' | 'alerts' | 'memory';
 export type MissionFilter = 'all' | 'running' | 'approval' | 'done' | 'failed';
 
@@ -137,6 +138,9 @@ export function deriveMissionEffectiveStatus(
   );
   if (hasPendingApproval) return 'needs_approval';
   if (delegation) {
+    if (delegation.status === 'queued') {
+      return 'planned';
+    }
     if (delegation.status === 'running' || delegation.status === 'starting' || delegation.status === 'waiting') {
       return 'running';
     }
@@ -180,6 +184,9 @@ export function humanizeMissionSummary(
   if (missionSummary && missionSummary !== mission.title.trim()) return missionSummary;
 
   if (delegation) {
+    if (delegation.status === 'queued') {
+      return '等待前置任务完成后自动接力启动。';
+    }
     if (delegation.status === 'completed') {
       return '执行已完成，点击「看现场」查看完整输出。';
     }
@@ -302,6 +309,7 @@ export function buildChiefFirstTurnPrompt(params: {
     `调度指引：`,
     `- 你可以直接回答用户问题，也可以主动调用 super_agent_* 工具协同团队。`,
     `- 需要把任务分派给某位助理时，调用 super_agent_dispatch，传 callerTier="chief"、leadAssistantId（上述 id 或名字）、title、summary（完整要求）即可直接在该助理会话中启动执行；普通目录或无项目时也可直接委派（可选传 workspacePath）；仅需只读调研时再传 templateIds=["researcher"]。`,
+    `- 需要多位助理按先后顺序接力协作时，可在后续任务的 super_agent_dispatch 中传入 dependsOnMissionIds=[前置任务ID]（及可选 workflowId），系统会在前置任务完成后自动启动下游助理。`,
     `- 需要汇报团队进度或巡检异常时，优先调用 super_agent_overview / super_agent_patrol / super_agent_chief_search 获取实时数据后再答复。`,
     `- 回复简洁清晰、避免内部术语。`,
     ``,

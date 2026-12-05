@@ -1135,6 +1135,7 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                 "super_agent_dispatch",
                 "Dispatch a Solo or Squad mission, or delegate a task to another Flint assistant. \
                  Pass callerTier='chief' to open a real receiving turn in the target assistant (visible in its sidebar & active worker bar; works with or without a registered project workspace, and optional workspacePath passes target directory context). \
+                 Pass dependsOnMissionIds (and optional workflowId) to chain cross-assistant missions in a DAG: downstream missions stay queued/planned and auto-launch once every upstream mission completes. \
                  leadAssistantId may be an assistant workspace ID, assistantId, or display name (e.g. 'Researcher', 'Coder'). \
                  Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
                 super::protocol::object_schema(
@@ -1150,6 +1151,8 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                             "kind",
                             json!({ "type": "string", "enum": ["solo", "squad"] }),
                         ),
+                        ("workflowId", schema::string()),
+                        ("dependsOnMissionIds", schema::array_of(schema::string())),
                         ("itemId", schema::string()),
                         ("workspacePath", schema::string()),
                         ("projectWorkspaceId", schema::string()),

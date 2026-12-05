@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowUp, ExternalLink, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowUp,
+  Columns2,
+  ExternalLink,
+  Eye,
+  GitBranch,
+  MessageSquare,
+  Plus,
+  RotateCcw,
+  Square,
+} from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import ChatPane from '@/app/scenes/session/ChatPane';
@@ -37,6 +48,7 @@ export interface SuperAgentLivePaneProps {
   target: LiveTarget;
   overview: SuperAgentOverview | null;
   assistants: AssistantViewItem[];
+  liveAssistants?: AssistantViewItem[];
   busyAction: string | null;
   isActive: boolean;
   isDraggingSplit: boolean;
@@ -45,6 +57,8 @@ export interface SuperAgentLivePaneProps {
   onClearSteerDraft: (workerId: string, expected: string) => void;
   onBackToOps: () => void;
   onOpenLiveTarget?: (target: LiveTarget) => void;
+  onOpenWorkflowMission?: (missionId: string) => void;
+  onOpenPreviewForMission?: (missionId: string) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onOpenFullScreenAssistant: (workspaceId: string) => void;
   onSteerWorker: (workerId: string, content: string) => Promise<boolean>;
@@ -57,6 +71,7 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   target,
   overview,
   assistants,
+  liveAssistants,
   busyAction,
   isActive,
   isDraggingSplit,
@@ -65,6 +80,8 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   onClearSteerDraft,
   onBackToOps,
   onOpenLiveTarget,
+  onOpenWorkflowMission,
+  onOpenPreviewForMission,
   onQuoteToChief,
   onOpenFullScreenAssistant,
   onSteerWorker,
@@ -78,6 +95,8 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   const [draftSessionByKey, setDraftSessionByKey] = useState<Record<string, string>>({});
   const [forceDraftKey, setForceDraftKey] = useState<string | null>(null);
   const [storeVersion, setStoreVersion] = useState(0);
+  const [dualSplitOpen, setDualSplitOpen] = useState(false);
+  const [secondaryAssistantId, setSecondaryAssistantId] = useState<string | null>(null);
   const sendingRef = useRef(false);
 
   // Re-evaluate latest workspace session when FlowChatStore updates
@@ -321,6 +340,79 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     ? `${resolved.assistant?.displayLabel ?? ''}现场：${resolved.mission.title}`
     : `${resolved.assistant?.displayLabel ?? '助理'} 1v1 现场`;
 
+  const switcherAssistants = liveAssistants ?? assistants;
+  const secondaryCandidates = useMemo(
+    () => switcherAssistants.filter((a) => a.id !== resolved.assistant?.id && a.workspaceId && a.workspacePath),
+    [resolved.assistant?.id, switcherAssistants],
+  );
+  const secondaryAssistant = useMemo(() => {
+    if (!dualSplitOpen) return null;
+    if (secondaryAssistantId) {
+      const exact = secondaryCandidates.find((a) => a.id === secondaryAssistantId);
+      if (exact) return exact;
+    }
+    return secondaryCandidates[0] ?? null;
+  }, [dualSplitOpen, secondaryAssistantId, secondaryCandidates]);
+
+  const secondarySessionId = useMemo(() => {
+    void storeVersion;
+    if (!secondaryAssistant?.workspaceId) return null;
+    const activeDelegation = (overview?.delegations ?? []).find(
+      (d) =>
+        (matchesAssistantId(d.targetAssistantId, secondaryAssistant)
+          || d.targetWorkspaceId === secondaryAssistant.workspaceId)
+        && Boolean(d.sessionId)
+        && isActiveDelegationStatus(d.status),
+    );
+    if (activeDelegation?.sessionId) return activeDelegation.sessionId;
+    const sessions = [...flowChatStore.getState().sessions.values()].filter((s) =>
+      sessionBelongsToWorkspaceNavRow(s, secondaryAssistant.workspaceId)
+      && !s.isTransient
+      && s.persistedStatus !== 'archived'
+      && s.sessionKind !== 'subagent',
+    );
+    sessions.sort(compareSessionsForDisplay);
+    return sessions[0]?.sessionId ?? null;
+  }, [overview?.delegations, secondaryAssistant, storeVersion]);
+
+  const handleSecondarySubmit = useCallback(async (submission: ChatInputSubmission) => {
+    const trimmed = submission.text.trim();
+    if (!trimmed || !secondaryAssistant?.workspaceId || !secondaryAssistant.workspacePath) return;
+    try {
+      let sid = secondarySessionId;
+      const existing = sid ? flowChatStore.getState().sessions.get(sid) : undefined;
+      if (!sid || !existing) {
+        sid = await flowChatManager.createChatSession({
+          workspaceId: secondaryAssistant.workspaceId,
+          workspacePath: secondaryAssistant.workspacePath,
+        });
+      }
+      await flowChatManager.sendMessage(trimmed, sid, submission.displayText);
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(error instanceof Error ? error.message : '发送消息失败');
+      }
+    }
+  }, [secondaryAssistant, secondarySessionId]);
+
+  const secondaryChatInputRegistration = useMemo<ChatInputRegistration>(() => ({
+    registrationId: `super-agent-live-secondary:${secondaryAssistant?.id ?? 'none'}`,
+    placeholder: secondaryAssistant
+      ? `直接对 ${secondaryAssistant.displayLabel} 补充指令…`
+      : '输入消息…',
+    workspacePath: secondaryAssistant?.workspacePath ?? '',
+    onSubmit: handleSecondarySubmit,
+  }), [handleSecondarySubmit, secondaryAssistant]);
+
+  const secondarySessionRef = useMemo(
+    () => ({
+      sessionId:
+        secondarySessionId || `${LIVE_DRAFT_SENTINEL_PREFIX}:secondary:${secondaryAssistant?.id ?? 'none'}`,
+      surfaceId,
+    }),
+    [secondaryAssistant?.id, secondarySessionId, surfaceId],
+  );
+
   const canSteerCurrentWorker = Boolean(
     resolved.worker && (resolved.worker.status === 'running' || resolved.worker.status === 'waiting'),
   );
@@ -371,6 +463,40 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
         </div>
 
         <div className="sa2-live-header__actions">
+          {resolved.mission && onOpenWorkflowMission && (
+            <button
+              type="button"
+              className="sa2-ghost-btn"
+              onClick={() => onOpenWorkflowMission(resolved.mission!.id)}
+              title="在工作流图中定位此任务"
+            >
+              <GitBranch size={11} />
+              工作流
+            </button>
+          )}
+          {resolved.mission && onOpenPreviewForMission && (
+            <button
+              type="button"
+              className="sa2-ghost-btn"
+              onClick={() => onOpenPreviewForMission(resolved.mission!.id)}
+              title="查看该任务的产物预览"
+            >
+              <Eye size={11} />
+              预览
+            </button>
+          )}
+          {secondaryCandidates.length > 0 && (
+            <button
+              type="button"
+              className={`sa2-ghost-btn ${dualSplitOpen ? 'sa2-ghost-btn--accent' : ''}`}
+              data-testid="sa-live-dual-split-btn"
+              onClick={() => setDualSplitOpen((prev) => !prev)}
+              title={dualSplitOpen ? '关闭双现场同屏' : '开启双现场同屏监控'}
+            >
+              <Columns2 size={11} />
+              双现场
+            </button>
+          )}
           {resolved.mission && resolved.effectiveStatus === 'running' && onCancelMission && (
             <button
               type="button"
@@ -428,29 +554,78 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
       )}
 
       {canRenderChatPane ? (
-        <div className="sa2-chat-host">
-          <ChatPane
-            sessionRef={sessionRef}
-            viewId="super-agent-live"
-            presentation="compact"
-            width={0}
-            isFullscreen={false}
-            isSceneActive={isActive}
-            isDragging={isDraggingSplit}
-            workspacePath={ownerWorkspacePath}
-            showChatInput
-            resizeSuspended={isDraggingSplit}
-            emptyState={
-              <div className="sa2-empty-mini sa2-empty-mini--live">
-                <p>
-                  {resolved.assistant
-                    ? `还没有和 ${resolved.assistant.displayLabel} 展开会话，直接在下方发消息即可开始 1v1 对话。`
-                    : '直接在下方发消息即可开始对话。'}
-                </p>
+        <div className={`sa2-live-split-body ${dualSplitOpen && secondaryAssistant ? 'is-dual' : ''}`}>
+          <div className="sa2-chat-host">
+            <ChatPane
+              sessionRef={sessionRef}
+              viewId="super-agent-live"
+              presentation="compact"
+              width={0}
+              isFullscreen={false}
+              isSceneActive={isActive}
+              isDragging={isDraggingSplit}
+              workspacePath={ownerWorkspacePath}
+              showChatInput
+              resizeSuspended={isDraggingSplit}
+              emptyState={
+                <div className="sa2-empty-mini sa2-empty-mini--live">
+                  <p>
+                    {resolved.assistant
+                      ? `还没有和 ${resolved.assistant.displayLabel} 展开会话，直接在下方发消息即可开始 1v1 对话。`
+                      : '直接在下方发消息即可开始对话。'}
+                  </p>
+                </div>
+              }
+              chatInputRegistration={chatInputRegistration}
+            />
+          </div>
+
+          {dualSplitOpen && secondaryAssistant && (
+            <div className="sa2-live-secondary" data-testid="sa-live-secondary-pane">
+              <div className="sa2-live-secondary__bar">
+                <div className="sa2-live-secondary__tabs">
+                  <span className="sa2-live-secondary__label">副现场</span>
+                  {secondaryCandidates.map((cand) => (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      className={`sa2-filter-chip ${secondaryAssistant.id === cand.id ? 'is-active' : ''}`}
+                      onClick={() => setSecondaryAssistantId(cand.id)}
+                    >
+                      {cand.displayLabel}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="sa2-ghost-btn"
+                  onClick={() => onOpenLiveTarget?.({ type: 'assistant', assistantId: secondaryAssistant.id })}
+                >
+                  切为主现场
+                </button>
               </div>
-            }
-            chatInputRegistration={chatInputRegistration}
-          />
+              <div className="sa2-chat-host">
+                <ChatPane
+                  sessionRef={secondarySessionRef}
+                  viewId="super-agent-live-secondary"
+                  presentation="compact"
+                  width={0}
+                  isFullscreen={false}
+                  isSceneActive={isActive}
+                  isDragging={isDraggingSplit}
+                  workspacePath={secondaryAssistant.workspacePath}
+                  showChatInput
+                  resizeSuspended={isDraggingSplit}
+                  emptyState={
+                    <div className="sa2-empty-mini sa2-empty-mini--live">
+                      <p>副现场直连 {secondaryAssistant.displayLabel}，可直接发消息。</p>
+                    </div>
+                  }
+                  chatInputRegistration={secondaryChatInputRegistration}
+                />
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="sa2-worker-detail">

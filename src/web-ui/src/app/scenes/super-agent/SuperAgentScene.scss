@@ -1120,3 +1120,697 @@
     grid-template-columns: 1fr;
   }
 }
+
+// ── Global Command Deck Chrome (Mode Bar, Team Pulse Bar, Approval Dock) ───
+
+.sa2-deck-bar {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--openbitfun-color-surface-elevated);
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.sa2-deck-modes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.sa2-deck-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+
+  &:hover {
+    background: var(--openbitfun-color-surface-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-active {
+    background: color-mix(in srgb, var(--openbitfun-color-accent-primary) 12%, transparent);
+    color: var(--openbitfun-color-accent-primary);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-primary) 28%, transparent);
+  }
+}
+
+.sa2-pulse-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--openbitfun-color-surface-scene);
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.sa2-pulse-bar__label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.sa2-deck-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.sa2-approval-dock {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning) 11%, var(--openbitfun-color-surface-elevated));
+  border-top: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning) 30%, transparent);
+}
+
+.sa2-approval-dock__info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--openbitfun-color-content-primary);
+
+  svg {
+    color: var(--openbitfun-color-status-warning);
+    flex: 0 0 auto;
+  }
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.sa2-approval-dock__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+// ── Workflow DAG Canvas ────────────────────────────────────────────────────
+
+.sa2-workflow {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--openbitfun-color-surface-scene);
+}
+
+.sa2-wf-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-elevated);
+}
+
+.sa2-wf-toolbar__left,
+.sa2-wf-toolbar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sa2-wf-active-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-accent-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-primary) 10%, transparent);
+  color: var(--openbitfun-color-accent-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sa2-wf-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-scene);
+}
+
+.sa2-wf-zoom__val {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--openbitfun-color-content-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sa2-wf-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  cursor: grab;
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--openbitfun-color-border-strong) 45%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 18px 18px;
+
+  &.is-panning {
+    cursor: grabbing;
+    user-select: none;
+  }
+}
+
+.sa2-wf-stage {
+  position: relative;
+  transform-origin: top left;
+  transition: transform 0.08s linear;
+}
+
+.sa2-wf-edges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.sa2-wf-edge {
+  fill: none;
+  stroke: var(--openbitfun-color-border-strong);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  transition: stroke 0.16s ease;
+
+  &--running {
+    stroke: var(--openbitfun-color-accent-primary);
+  }
+
+  &--warn {
+    stroke: var(--openbitfun-color-status-warning);
+  }
+
+  &--ok {
+    stroke: var(--openbitfun-color-status-success);
+  }
+
+  &--danger {
+    stroke: var(--openbitfun-color-status-danger);
+  }
+
+  &.is-animated {
+    stroke-dasharray: 6 5;
+    animation: sa2-flow-dash 1.2s linear infinite;
+  }
+}
+
+@keyframes sa2-flow-dash {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+
+.sa2-wf-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-elevated);
+  color: var(--openbitfun-color-content-primary);
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-primary) 48%, transparent);
+    transform: translateY(-1px);
+  }
+
+  &.is-selected {
+    border-color: var(--openbitfun-color-accent-primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-primary) 22%, transparent);
+  }
+
+  &--chief {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-primary) 42%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-primary) 7%, var(--openbitfun-color-surface-elevated));
+  }
+
+  &--tone-running {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-primary) 46%, transparent);
+  }
+
+  &--tone-warn {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-warning) 50%, transparent);
+  }
+
+  &--tone-danger {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-danger) 46%, transparent);
+  }
+}
+
+.sa2-wf-node__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sa2-wf-node__owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-wf-node__badge {
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-wf-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+  background: var(--openbitfun-color-content-muted);
+
+  &--running {
+    background: var(--openbitfun-color-accent-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-primary) 25%, transparent);
+  }
+
+  &--warn {
+    background: var(--openbitfun-color-status-warning);
+  }
+
+  &--ok {
+    background: var(--openbitfun-color-status-success);
+  }
+
+  &--danger {
+    background: var(--openbitfun-color-status-danger);
+  }
+}
+
+.sa2-wf-node__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-wf-node__sub {
+  font-size: 11px;
+  color: var(--openbitfun-color-content-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-wf-node__artifact-chip {
+  position: absolute;
+  right: 8px;
+  bottom: -9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  background: var(--openbitfun-color-surface-elevated);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-wf-inspector {
+  flex: 0 0 auto;
+  padding: 11px 14px;
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sa2-wf-inspector__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sa2-wf-inspector__title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+
+  strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.sa2-wf-inspector__desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--openbitfun-color-content-secondary);
+  max-height: 56px;
+  overflow-y: auto;
+}
+
+.sa2-wf-inspector__files {
+  font-size: 11px;
+  color: var(--openbitfun-color-content-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-wf-inspector__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sa2-wf-inspector__steer {
+  padding: 5px 8px;
+}
+
+// ── Unified Artifact Preview Workbench ─────────────────────────────────────
+
+.sa2-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--openbitfun-color-surface-scene);
+}
+
+.sa2-preview-rail {
+  width: 224px;
+  flex: 0 0 224px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-right: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-elevated);
+  overflow: hidden;
+}
+
+.sa2-preview-pin-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-scene);
+
+  &:focus-within {
+    border-color: var(--openbitfun-color-accent-primary);
+  }
+
+  input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--openbitfun-color-content-primary);
+    font-size: 11.5px;
+  }
+}
+
+.sa2-preview-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sa2-preview-assistant-filter {
+  align-self: flex-start;
+}
+
+.sa2-preview-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sa2-preview-item {
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-scene);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-primary) 42%, transparent);
+  }
+
+  &.is-active {
+    border-color: var(--openbitfun-color-accent-primary);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-primary) 8%, var(--openbitfun-color-surface-scene));
+  }
+}
+
+.sa2-preview-item__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sa2-preview-item__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--openbitfun-color-content-muted);
+}
+
+.sa2-preview-item__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-preview-item__sub {
+  font-size: 11px;
+  color: var(--openbitfun-color-content-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-preview-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sa2-preview-stage-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-elevated);
+}
+
+.sa2-preview-stage-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sa2-preview-stage-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  strong {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  span {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.sa2-preview-stage-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.sa2-preview-stage-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sa2-preview-flexible-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.sa2-preview-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px;
+  gap: 8px;
+  color: var(--openbitfun-color-content-muted);
+
+  h4 {
+    margin: 4px 0 0;
+    font-size: 14px;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  p {
+    margin: 0;
+    max-width: 380px;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+}
+
+// ── Dual-Live Split Inspection ─────────────────────────────────────────────
+
+.sa2-live-split-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  &.is-dual > .sa2-chat-host {
+    flex: 1 1 50%;
+    border-bottom: 1px solid var(--openbitfun-color-border-strong);
+  }
+}
+
+.sa2-live-secondary {
+  flex: 1 1 50%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sa2-live-secondary__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--openbitfun-color-surface-subtle);
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.sa2-live-secondary__tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+}
+
+.sa2-live-secondary__label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-muted);
+  white-space: nowrap;
+}

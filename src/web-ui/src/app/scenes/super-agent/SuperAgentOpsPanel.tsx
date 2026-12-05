@@ -42,6 +42,8 @@ export interface SuperAgentOpsPanelProps {
   searching: boolean;
   searchResult: ChiefMemorySearchResponse | null;
   onOpenLiveTarget: (target: LiveTarget) => void;
+  onOpenWorkflowMission?: (missionId: string) => void;
+  onOpenPreviewForMission?: (missionId: string, approvalId?: string) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
   onApproveAll: (items: ApprovalItem[]) => void;
@@ -97,6 +99,8 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   searching,
   searchResult,
   onOpenLiveTarget,
+  onOpenWorkflowMission,
+  onOpenPreviewForMission,
   onQuoteToChief,
   onApproveSingle,
   onApproveAll,
@@ -395,6 +399,15 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                                 看现场
                               </button>
                             )}
+                            {item.missionId && onOpenPreviewForMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => onOpenPreviewForMission(item.missionId, item.id)}
+                              >
+                                预览
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="sa2-ghost-btn"
@@ -567,6 +580,24 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                                 aria-label="从列表隐藏此失败记录"
                               >
                                 <EyeOff size={12} />
+                              </button>
+                            )}
+                            {onOpenWorkflowMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => onOpenWorkflowMission(mission.id)}
+                              >
+                                工作流
+                              </button>
+                            )}
+                            {onOpenPreviewForMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => onOpenPreviewForMission(mission.id)}
+                              >
+                                预览
                               </button>
                             )}
                             <button

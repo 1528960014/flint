@@ -1031,9 +1031,11 @@ async fn update_delegation(
     status: DelegationStatus,
     report: Option<&str>,
 ) {
-    match SuperAgentStore::product()
-        .and_then(|store| store.transition_delegation(&worker.id, status, report))
-    {
+    match product_coordinator(app).and_then(|coord| {
+        coord
+            .transition_delegation(&worker.id, status, report)
+            .map_err(|error| error.to_string())
+    }) {
         Ok(true) => emit(app, SUPER_AGENT_UPDATED_EVENT, worker).await,
         Ok(false) => {}
         Err(error) => log::error!("Could not persist delegation {}: {error}", worker.id),

@@ -130,10 +130,25 @@ export interface WorkerMandate {
   readonly: boolean;
 }
 
+export type MissionArtifactKind = 'web' | 'diff' | 'markdown' | 'code' | 'image' | 'pdf' | 'report';
+
+export interface MissionArtifact {
+  id: string;
+  kind: MissionArtifactKind;
+  title: string;
+  path?: string | null;
+  url?: string | null;
+  summary?: string | null;
+  createdAt: string;
+}
+
 export interface MissionRecord {
   id: string;
   leadAssistantId: string;
   delegatedByChief: boolean;
+  workflowId?: string | null;
+  dependsOnMissionIds?: string[];
+  artifacts?: MissionArtifact[];
   itemId?: string | null;
   workspacePath?: string | null;
   title: string;
@@ -155,7 +170,7 @@ export interface DelegationRecord {
   sessionId?: string | null;
   turnId?: string | null;
   engine?: string | null;
-  status: 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+  status: 'queued' | 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
   title: string;
   summary: string;
   lastReport?: string | null;
@@ -339,6 +354,9 @@ export interface DispatchMissionRequest {
   title: string;
   summary?: string;
   kind?: MissionKind;
+  workflowId?: string;
+  dependsOnMissionIds?: string[];
+  artifacts?: MissionArtifact[];
   itemId?: string;
   workspacePath?: string;
   projectWorkspaceId?: string;

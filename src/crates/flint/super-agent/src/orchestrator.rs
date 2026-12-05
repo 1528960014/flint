@@ -25,10 +25,11 @@ use crate::types::{
     validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision,
     ApprovalItem, ApprovalKind, ApprovalResolutionItem, ApprovalStatus, BatchApprovalResult,
     ChiefConfig, ChiefConfigPatch, DelegationRecord, DelegationStatus, DigestCategory,
-    DispatchMissionRequest, DispatchMissionResult, HandoffOutcome, MergeReview, MissionKind,
-    MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
-    ReinforceSquadRequest, ResumeWorkerRequest, SubagentTemplate, SuperAgentOverview,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    DispatchMissionRequest, DispatchMissionResult, HandoffOutcome, MergeReview, MissionArtifact,
+    MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
+    ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
+    SubagentTemplate, SuperAgentOverview, WorkerHandoff, WorkerMandate, WorkerRunRecord,
+    WorkerRunStatus,
 };
 
 #[derive(Debug, Clone)]
@@ -164,6 +165,16 @@ impl SuperAgentCoordinator {
         self.store.claim_runnable_workers(&EXECUTION_EPOCH)
     }
 
+    pub fn claim_runnable_delegations(
+        &self,
+    ) -> Result<Vec<(DelegationRecord, Option<String>, WorkerMandate)>> {
+        self.store.claim_runnable_delegations(&EXECUTION_EPOCH)
+    }
+
+    pub fn schedule_unlocked(&self) {
+        self.schedule();
+    }
+
     fn schedule(&self) {
         if let Some(launch) = &self.launch {
             match self.claim_runnable_workers() {
@@ -177,6 +188,60 @@ impl SuperAgentCoordinator {
                 }
             }
         }
+        if let Some(launch_delegation) = &self.launch_delegation {
+            match self.claim_runnable_delegations() {
+                Ok(claimed) => {
+                    for (delegation, workspace, mandate) in claimed {
+                        launch_delegation(delegation, workspace, mandate);
+                    }
+                }
+                Err(error) => {
+                    log::error!("Super-Agent could not claim runnable delegations: {error:#}")
+                }
+            }
+        }
+    }
+
+    pub fn transition_delegation(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+    ) -> Result<bool> {
+        let changed = self
+            .store
+            .transition_delegation(delegation_id, status, report)?;
+        if changed && status == DelegationStatus::Completed {
+            self.schedule();
+        }
+        Ok(changed)
+    }
+
+    pub fn record_mission_artifact(
+        &self,
+        req: RecordMissionArtifactRequest,
+    ) -> Result<MissionRecord> {
+        let mission_id = require_non_empty("missionId", &req.mission_id)?;
+        let title = require_non_empty("title", &req.title)?;
+        let artifact = MissionArtifact {
+            id: format!("art_{}", Uuid::new_v4().simple()),
+            kind: req.kind,
+            title,
+            path: req
+                .path
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            url: req
+                .url
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty()),
+            summary: req
+                .summary
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            created_at: now_rfc3339(),
+        };
+        self.store.append_mission_artifact(&mission_id, artifact)
     }
 
     pub fn begin_worker(&self, worker_id: &str) -> Result<bool> {
@@ -318,16 +383,83 @@ impl SuperAgentCoordinator {
 
         let now = now_rfc3339();
         let mission_id = format!("msn_{}", Uuid::new_v4().simple());
+
+        // Validate cross-assistant upstream mission dependencies (DAG)
+        let mut depends_on_mission_ids = Vec::new();
+        let mut seen_deps = HashSet::new();
+        let mut upstream_blocked = false;
+        let mut inherited_workflow_id: Option<String> = None;
+        for raw_dep in &req.depends_on_mission_ids {
+            let dep_id = raw_dep.trim();
+            if dep_id.is_empty() || !seen_deps.insert(dep_id.to_string()) {
+                continue;
+            }
+            let upstream = self
+                .store
+                .get_mission(dep_id)?
+                .ok_or_else(|| anyhow!("Upstream mission not found: {dep_id}"))?;
+            if matches!(
+                upstream.status,
+                MissionStatus::Failed | MissionStatus::Cancelled
+            ) {
+                bail!(
+                    "Cannot depend on upstream mission {dep_id} in terminal state {}",
+                    upstream.status.as_str()
+                );
+            }
+            if inherited_workflow_id.is_none() {
+                inherited_workflow_id = upstream
+                    .workflow_id
+                    .clone()
+                    .or_else(|| Some(upstream.id.clone()));
+            }
+            if upstream.status != MissionStatus::Completed {
+                upstream_blocked = true;
+            }
+            depends_on_mission_ids.push(dep_id.to_string());
+        }
+
+        let workflow_id = req
+            .workflow_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(inherited_workflow_id);
+
+        let initial_artifacts: Vec<MissionArtifact> = req
+            .artifacts
+            .into_iter()
+            .map(|mut artifact| {
+                if artifact.id.trim().is_empty() {
+                    artifact.id = format!("art_{}", Uuid::new_v4().simple());
+                }
+                if artifact.created_at.trim().is_empty() {
+                    artifact.created_at = now.clone();
+                }
+                artifact
+            })
+            .collect();
+
+        let initial_mission_status = if upstream_blocked {
+            MissionStatus::Planned
+        } else {
+            MissionStatus::Running
+        };
+
         let mission = MissionRecord {
             id: mission_id.clone(),
             lead_assistant_id: lead_assistant_id.clone(),
             delegated_by_chief: caller == AgentTier::Chief,
+            workflow_id,
+            depends_on_mission_ids,
+            artifacts: initial_artifacts,
             item_id: req.item_id.clone(),
             workspace_path: req.workspace_path.clone(),
             title: title.clone(),
             summary: req.summary.unwrap_or_default(),
             kind,
-            status: MissionStatus::Running,
+            status: initial_mission_status,
             retry_count: 0,
             max_retries: cfg.max_retry_rounds,
             created_at: now.clone(),
@@ -359,6 +491,11 @@ impl SuperAgentCoordinator {
                 readonly,
                 ..mandate
             };
+            let initial_delegation_status = if upstream_blocked {
+                DelegationStatus::Queued
+            } else {
+                DelegationStatus::Starting
+            };
             let delegation = DelegationRecord {
                 delegation_id: format!("dlg_{}", Uuid::new_v4().simple()),
                 mission_id,
@@ -368,7 +505,7 @@ impl SuperAgentCoordinator {
                 session_id: None,
                 turn_id: None,
                 engine: None,
-                status: DelegationStatus::Starting,
+                status: initial_delegation_status,
                 title,
                 summary: mission.summary.clone(),
                 last_report: None,
@@ -381,7 +518,12 @@ impl SuperAgentCoordinator {
                 &mandate,
                 &EXECUTION_EPOCH,
             )?;
-            launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+            if !upstream_blocked {
+                launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+            } else {
+                // Re-check in case upstream completed concurrently during insert
+                self.schedule();
+            }
             return Ok(DispatchMissionResult {
                 mission,
                 workers: Vec::new(),
@@ -1200,10 +1342,7 @@ impl SuperAgentCoordinator {
                     group.iter().filter_map(|w| w.item_id.clone()).collect();
 
                 let thread = ActiveThreadEntry {
-                    id: format!(
-                        "thr_conflict_{}",
-                        flint_memory2::text::short_hash(&key, 12)
-                    ),
+                    id: format!("thr_conflict_{}", flint_memory2::text::short_hash(&key, 12)),
                     title: format!("Overlapping write scope on {path}"),
                     assistant_ids: lead_list.clone(),
                     item_ids: item_ids.clone(),

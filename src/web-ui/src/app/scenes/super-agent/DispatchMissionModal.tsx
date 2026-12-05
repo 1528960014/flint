@@ -44,11 +44,17 @@ export interface DispatchPreset {
   titlePlaceholder?: string;
 }
 
+export interface UpstreamMissionOption {
+  id: string;
+  label: string;
+}
+
 interface DispatchMissionModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   assistants: AssistantDispatchOption[];
   projectRepos: ProjectRepoOption[];
+  upstreamMissions?: UpstreamMissionOption[];
   defaultLeadId: string;
   defaultCallerTier: AgentTier;
   templates: SubagentTemplate[];
@@ -68,6 +74,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   onOpenChange,
   assistants,
   projectRepos,
+  upstreamMissions = [],
   defaultLeadId,
   defaultCallerTier,
   templates,
@@ -87,6 +94,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const [doneMeans, setDoneMeans] = useState('');
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>(['coder']);
   const [delegationReadonly, setDelegationReadonly] = useState(false);
+  const [dependsOnMissionId, setDependsOnMissionId] = useState('');
   const wasOpenRef = useRef(false);
 
   // Only reset form state when modal transitions from closed -> open
@@ -111,6 +119,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       setTitle('');
       setSummary('');
       setDoneMeans('');
+      setDependsOnMissionId('');
     }
     wasOpenRef.current = open;
   }, [assistants, defaultLeadId, isDelegation, open, preset, projectRepos]);
@@ -134,6 +143,11 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     }
     return projectRepos.map((repo) => ({ value: repo.id, label: repo.label }));
   }, [isDelegation, projectRepos, t]);
+
+  const upstreamOptions = useMemo<SelectOption[]>(() => [
+    { value: '', label: '立即启动（不等待前置任务）' },
+    ...upstreamMissions.map((m) => ({ value: m.id, label: m.label })),
+  ], [upstreamMissions]);
 
   const targetRepo = projectRepos.find((repo) => repo.id === targetRepoId);
   // Only L1 -> L0 isolated worktree write workers require an opened Git project repo.
@@ -185,6 +199,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         title: trimmedTitle,
         summary: summary.trim() || undefined,
         kind: effectiveKind,
+        dependsOnMissionIds: dependsOnMissionId ? [dependsOnMissionId] : undefined,
         workspacePath: effectiveWorkspacePath,
         projectWorkspaceId: targetRepo?.id,
         templateIds: effectiveTemplates,
@@ -198,6 +213,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     customWorkspacePath,
     defaultCallerTier,
     delegationReadonly,
+    dependsOnMissionId,
     doneMeans,
     isDelegation,
     leadAssistantId,
@@ -289,6 +305,19 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                 <span>{t('superAgent.mc.dispatchModeSquad')}</span>
               </label>
             </div>}
+
+            {upstreamMissions.length > 0 && (
+              <label className="sa-field">
+                <span className="sa-field__label">前置依赖任务（可选，前置完成后自动接力启动）</span>
+                <Select
+                  size="sm"
+                  value={dependsOnMissionId}
+                  options={upstreamOptions}
+                  aria-label="前置依赖任务"
+                  onValueChange={(v) => setDependsOnMissionId(normalizeSelect(v))}
+                />
+              </label>
+            )}
 
             <label className="sa-field">
               <span className="sa-field__label">{t('superAgent.dispatch.missionTitleLabel')}</span>
