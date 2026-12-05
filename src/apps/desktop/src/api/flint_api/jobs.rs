@@ -231,7 +231,11 @@ fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-fn build_wakeup_prompt(job: &FlintBackgroundJob, tail_lines: &[String], elapsed: Duration) -> String {
+fn build_wakeup_prompt(
+    job: &FlintBackgroundJob,
+    tail_lines: &[String],
+    elapsed: Duration,
+) -> String {
     let header = match job.status {
         BackgroundJobStatus::Completed => "[Flint Background Job Completed]",
         BackgroundJobStatus::Failed => "[Flint Background Job Failed]",
@@ -281,7 +285,7 @@ fn build_wakeup_prompt(job: &FlintBackgroundJob, tail_lines: &[String], elapsed:
 fn resolve_log_path(job_id: &str) -> PathBuf {
     let base = openbitfun_core::infrastructure::try_get_path_manager_arc()
         .map(|pm| pm.user_data_dir().join("bg_jobs"))
-        .unwrap_or_else(|| {
+        .unwrap_or_else(|_| {
             dirs::home_dir()
                 .map(|home| home.join(".flint").join("bg_jobs"))
                 .unwrap_or_else(|| std::env::temp_dir().join("flint_bg_jobs"))
@@ -436,7 +440,11 @@ pub(crate) async fn start_job(
 
     {
         let state = app.state::<BackgroundJobState>();
-        state.jobs.lock().await.insert(job_id.clone(), Arc::clone(&live));
+        state
+            .jobs
+            .lock()
+            .await
+            .insert(job_id.clone(), Arc::clone(&live));
     }
     emit_job_update(&app, &view).await;
 
@@ -784,10 +792,7 @@ mod tests {
         }
         assert_eq!(live.view.line_count, MAX_TAIL_LINES + 15);
         assert_eq!(live.tail.len(), MAX_TAIL_LINES);
-        assert_eq!(
-            live.view.last_output_line.as_deref(),
-            Some("line-134")
-        );
+        assert_eq!(live.view.last_output_line.as_deref(), Some("line-134"));
         let slice = live.tail_slice(3);
         assert_eq!(slice, vec!["line-132", "line-133", "line-134"]);
     }
