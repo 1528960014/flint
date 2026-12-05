@@ -1134,9 +1134,9 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "super_agent_dispatch",
                 "Dispatch a Solo or Squad mission, or delegate a task to another Flint assistant. \
-                 Pass callerTier='chief' to open a real receiving turn in the target assistant (visible in its sidebar & active worker bar). \
+                 Pass callerTier='chief' to open a real receiving turn in the target assistant (visible in its sidebar & active worker bar; works with or without a registered project workspace, and optional workspacePath passes target directory context). \
                  leadAssistantId may be an assistant workspace ID, assistantId, or display name (e.g. 'Researcher', 'Coder'). \
-                 Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Write tasks require a Git project workspace.",
+                 Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
                 super::protocol::object_schema(
                     props(vec![
                         (

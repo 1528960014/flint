@@ -312,7 +312,7 @@ impl SuperAgentCoordinator {
         });
 
         let selected_tpls = resolve_templates(&templates, kind, &req.template_ids);
-        if selected_tpls.iter().any(|tpl| tpl.uses_worktree) {
+        if caller != AgentTier::Chief && selected_tpls.iter().any(|tpl| tpl.uses_worktree) {
             require_git_workspace(req.workspace_path.as_deref())?;
         }
 
@@ -353,8 +353,10 @@ impl SuperAgentCoordinator {
                 .launch_delegation
                 .as_ref()
                 .ok_or_else(|| anyhow!("This host does not support receiving delegated turns"))?;
+            let readonly = !req.template_ids.is_empty()
+                && selected_tpls.iter().all(|template| template.readonly);
             let mandate = WorkerMandate {
-                readonly: selected_tpls.iter().all(|template| template.readonly),
+                readonly,
                 ..mandate
             };
             let delegation = DelegationRecord {

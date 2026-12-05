@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
+import {
+  compareSessionsForDisplay,
+  sessionBelongsToWorkspaceNavRow,
+} from '@/flow_chat/utils/sessionOrdering';
 import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
 import type { SuperAgentOverview } from '@/core/super-agent';
@@ -20,7 +24,8 @@ const CHIEF_DRAFT_SENTINEL_SESSION_ID = '__super_agent_chief_draft__';
 export interface SuperAgentChiefPaneProps {
   chiefDisplayName: string;
   chiefSessionId: string | null;
-  onSessionIdChange: (sessionId: string) => void;
+  newChatNonce: number;
+  onSessionIdChange: (sessionId: string | null) => void;
   hostWorkspace: { id: string; rootPath: string } | null;
   overview: SuperAgentOverview | null;
   assistants: AssistantViewItem[];
@@ -33,6 +38,7 @@ export interface SuperAgentChiefPaneProps {
 const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
   chiefDisplayName,
   chiefSessionId,
+  newChatNonce,
   onSessionIdChange,
   hostWorkspace,
   overview,
@@ -44,41 +50,97 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 }) => {
   const surfaceId = getActiveSurfaceId();
   const sendingRef = useRef(false);
+  const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
+  const lastNewChatNonceRef = useRef(newChatNonce);
 
-  // Hydrate persisted Chief session if it exists as historical metadata-only or not yet loaded
+  // When hostWorkspace is ready:
+  // 1) If chiefSessionId exists, verify it belongs to hostWorkspace and hydrate history.
+  // 2) Otherwise (unless user explicitly requested a blank chat), try the latest Chief session
+  //    or reserve a real workspace-bound draft so ChatInput shows Chief's real engine & models.
   useEffect(() => {
-    if (!chiefSessionId || !isActive) return;
+    if (!isActive || !hostWorkspace?.id || !hostWorkspace.rootPath) return;
     let cancelled = false;
-    const ensureLoaded = async () => {
+    const forceBlank = newChatNonce !== lastNewChatNonceRef.current;
+    lastNewChatNonceRef.current = newChatNonce;
+
+    const syncSession = async () => {
       try {
-        let session = flowChatStore.getState().sessions.get(chiefSessionId);
-        if ((!session || session.externalPlaceholder) && hostWorkspace?.id) {
-          const ok = await flowChatStore.ensurePersistedSessionMetadata(chiefSessionId, hostWorkspace.id);
-          if (cancelled || !ok) return;
-          session = flowChatStore.getState().sessions.get(chiefSessionId);
+        if (chiefSessionId && !forceBlank) {
+          let session = flowChatStore.getState().sessions.get(chiefSessionId);
+          if (session && session.workspaceId && session.workspaceId !== hostWorkspace.id) {
+            // Stale persisted session from an older build bound to a non-Chief assistant workspace.
+            if (!cancelled) onSessionIdChange(null);
+          } else {
+            if (!session || session.externalPlaceholder) {
+              const ok = await flowChatStore.ensurePersistedSessionMetadata(
+                chiefSessionId,
+                hostWorkspace.id,
+              );
+              if (cancelled) return;
+              if (!ok) {
+                onSessionIdChange(null);
+              } else {
+                session = flowChatStore.getState().sessions.get(chiefSessionId);
+              }
+            }
+            if (
+              !cancelled
+              && session?.isHistorical
+              && (session.historyState === 'metadata-only' || session.historyState === 'failed')
+            ) {
+              await flowChatManager.hydrateSessionHistoryForDetail(chiefSessionId);
+            }
+            if (!cancelled && session) {
+              setDraftSessionId(null);
+              return;
+            }
+          }
         }
-        if (
-          !cancelled
-          && session?.isHistorical
-          && (session.historyState === 'metadata-only' || session.historyState === 'failed')
-        ) {
-          await flowChatManager.hydrateSessionHistoryForDetail(chiefSessionId);
+
+        if (!forceBlank) {
+          const existingChiefSessions = [...flowChatStore.getState().sessions.values()].filter(
+            (s) =>
+              sessionBelongsToWorkspaceNavRow(s, hostWorkspace.id)
+              && !s.isTransient
+              && s.persistedStatus !== 'archived'
+              && s.sessionKind !== 'subagent',
+          );
+          existingChiefSessions.sort(compareSessionsForDisplay);
+          const latest = existingChiefSessions[0];
+          if (latest && !cancelled) {
+            setDraftSessionId(null);
+            onSessionIdChange(latest.sessionId);
+            return;
+          }
+        }
+
+        if (typeof flowChatManager.createChatDraft === 'function') {
+          const reserved = await flowChatManager.createChatDraft({
+            workspaceId: hostWorkspace.id,
+            workspacePath: hostWorkspace.rootPath,
+          });
+          if (!cancelled && reserved) {
+            setDraftSessionId(reserved);
+          }
         }
       } catch {
-        // Keep clean draft fallback if historical session no longer exists
+        // Non-fatal: keep clean draft sentinel fallback.
       }
     };
-    void ensureLoaded();
+
+    void syncSession();
     return () => {
       cancelled = true;
     };
-  }, [chiefSessionId, hostWorkspace?.id, isActive]);
+  }, [chiefSessionId, hostWorkspace?.id, hostWorkspace?.rootPath, isActive, newChatNonce, onSessionIdChange]);
+
+  const activeSessionId = chiefSessionId || draftSessionId;
 
   const sendChiefMessage = useCallback(async (rawText: string, displayOverride?: string) => {
     const trimmed = rawText.trim();
     if (!trimmed || sendingRef.current) return;
     if (!hostWorkspace) {
-      notificationService.error('未找到可用的本地助理工作区，请先创建或启用一个助理后再对话。');
+      notificationService.error('未找到可用的 Chief 助理工作区，请稍候或在配置中启用。');
       return;
     }
 
@@ -91,15 +153,19 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
     if (activeQuote) onClearQuote();
 
     try {
-      let sessionId = chiefSessionId;
+      let sessionId = activeSessionId;
       const existing = sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined;
-      if (!sessionId || !existing) {
+      const belongsToChief = !existing?.workspaceId || existing.workspaceId === hostWorkspace.id;
+      if (!sessionId || !existing || !belongsToChief) {
         sessionId = await flowChatManager.createChatSession({
           workspaceId: hostWorkspace.id,
           workspacePath: hostWorkspace.rootPath,
         });
+      }
+      if (sessionId !== chiefSessionId) {
         onSessionIdChange(sessionId);
       }
+      setDraftSessionId(null);
 
       const currentSession = flowChatStore.getState().sessions.get(sessionId);
       const isFirstTurn = (currentSession?.dialogTurns.length ?? 0) === 0;
@@ -123,6 +189,7 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
       sendingRef.current = false;
     }
   }, [
+    activeSessionId,
     assistants,
     chiefDisplayName,
     chiefSessionId,
@@ -146,10 +213,10 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 
   const sessionRef = useMemo(
     () => ({
-      sessionId: chiefSessionId || CHIEF_DRAFT_SENTINEL_SESSION_ID,
+      sessionId: activeSessionId || CHIEF_DRAFT_SENTINEL_SESSION_ID,
       surfaceId,
     }),
-    [chiefSessionId, surfaceId],
+    [activeSessionId, surfaceId],
   );
 
   const runningCount = useMemo(() => {

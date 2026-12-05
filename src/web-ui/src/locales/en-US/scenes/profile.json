@@ -552,7 +552,8 @@
         "interrupted": "Interrupted",
         "completed": "Completed",
         "failed": "Failed",
-        "stopped": "Stopped"
+        "stopped": "Stopped",
+        "cancelled": "Cancelled"
       },
       "workerStatus": {
         "queued": "Queued",

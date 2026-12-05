@@ -1319,3 +1319,45 @@ async fn track2_distills_assistant_memory_entries_and_syncs_identity_idempotentl
         "unchanged assistant memory must be NO-OP"
     );
 }
+
+#[test]
+fn chief_delegation_does_not_require_git_workspace_or_force_readonly() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&launched);
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(move |record, path, mandate| {
+            *capture.lock().unwrap() = Some((record, path, mandate));
+        }));
+
+    // 1. Plain delegation without workspace_path or template_ids succeeds and is writable by default.
+    let plain = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "hakimi".into(),
+            title: "Polish prototype directory".into(),
+            summary: Some("Update non-git prototype files".into()),
+            workspace_path: Some(sb.root.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .expect("chief delegation should work without a git repository");
+    assert!(plain.mission.delegated_by_chief);
+    let (_, path, mandate) = launched.lock().unwrap().take().unwrap();
+    assert_eq!(path.as_deref(), Some(sb.root.to_string_lossy().as_ref()));
+    assert!(!mandate.readonly);
+
+    // 2. Explicit assistant-tier coder worker still requires a valid Git worktree.
+    let err = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "hakimi".into(),
+            title: "Edit repo in isolated worktree".into(),
+            workspace_path: Some(sb.root.to_string_lossy().into_owned()),
+            template_ids: vec!["coder".into()],
+            ..Default::default()
+        })
+        .expect_err("L1->L0 write worker must still require a git repository");
+    assert!(err.to_string().contains("Git"));
+}

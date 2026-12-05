@@ -11,10 +11,14 @@ import {
 import { Button } from '@openbitfun/ui';
 import {
   BUILTIN_SUBAGENT_TEMPLATES,
+  ensureChiefAssistantWorkspace,
+  findChiefAssistantWorkspace,
+  isChiefAssistantWorkspace,
   resolveChiefDisplayName,
   useSuperAgentStore,
   type ApprovalItem,
   type DispatchMissionRequest,
+  type MissionRecord,
 } from '@/core/super-agent';
 import {
   getActiveSurfaceId,
@@ -36,9 +40,11 @@ import {
   colorForAssistant,
   isActiveDelegationStatus,
   isActiveWorkerStatus,
+  loadHiddenMissionIds,
   loadPersistedChiefSessionId,
   loadSplitRatio,
   matchesAssistantId,
+  saveHiddenMissionIds,
   savePersistedChiefSessionId,
   saveSplitRatio,
   shortEngineBadge,
@@ -61,6 +67,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const { t } = useTranslation('scenes/profile');
   const {
     allAssistantWorkspacesList,
+    openedWorkspacesList,
     normalWorkspacesList,
     setActiveWorkspace,
   } = useWorkspaceContext();
@@ -73,6 +80,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const refresh = useSuperAgentStore((s) => s.refresh);
   const ensureSubscribed = useSuperAgentStore((s) => s.ensureSubscribed);
   const dispatchMission = useSuperAgentStore((s) => s.dispatchMission);
+  const cancelMission = useSuperAgentStore((s) => s.cancelMission);
   const resolveApprovals = useSuperAgentStore((s) => s.resolveApprovals);
   const resumeWorker = useSuperAgentStore((s) => s.resumeWorker);
   const steerWorker = useSuperAgentStore((s) => s.steerWorker);
@@ -87,11 +95,21 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const [chiefSessionId, setChiefSessionId] = useState<string | null>(() =>
     loadPersistedChiefSessionId(surfaceId),
   );
+  const [newChatNonce, setNewChatNonce] = useState(0);
+  const [hiddenMissionIds, setHiddenMissionIds] = useState<string[]>(() =>
+    loadHiddenMissionIds(surfaceId),
+  );
   const [rightTab, setRightTab] = useState<RightOpsTab>('board');
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [steerDrafts, setSteerDrafts] = useState<Partial<Record<string, string>>>({});
+  const [ensuredChiefWorkspace, setEnsuredChiefWorkspace] = useState<{
+    id: string;
+    rootPath: string;
+    harnessType?: string;
+  } | null>(null);
+  const autoProvisionChiefRef = useRef(false);
 
   // Resizable 2-pane split (default 58% / 42%)
   const [splitRatio, setSplitRatio] = useState<number>(() => loadSplitRatio());
@@ -100,9 +118,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const latestRatioRef = useRef(splitRatio);
   latestRatioRef.current = splitRatio;
 
-  // Reload persisted Chief session when surface switches
+  // Reload persisted Chief session & hidden mission list when surface switches
   useEffect(() => {
     setChiefSessionId(loadPersistedChiefSessionId(surfaceId));
+    setHiddenMissionIds(loadHiddenMissionIds(surfaceId));
   }, [surfaceId]);
 
   const handleChiefSessionChange = useCallback(
@@ -113,15 +132,48 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     [surfaceId],
   );
 
+  // Resolve the real L2 Chief assistant workspace instead of grabbing an arbitrary peer assistant.
+  const chiefWorkspace = useMemo(
+    () =>
+      findChiefAssistantWorkspace(openedWorkspacesList ?? [])
+      ?? findChiefAssistantWorkspace(allAssistantWorkspacesList ?? []),
+    [allAssistantWorkspacesList, openedWorkspacesList],
+  );
+
+  useEffect(() => {
+    if (chiefWorkspace || autoProvisionChiefRef.current || !isActive) return;
+    // Only auto-provision when running in a real host with workspaceManager available.
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    autoProvisionChiefRef.current = true;
+    void ensureChiefAssistantWorkspace(overview?.chiefConfig)
+      .then((ws) => {
+        setEnsuredChiefWorkspace({
+          id: ws.id,
+          rootPath: ws.rootPath,
+          harnessType: ws.harnessType,
+        });
+      })
+      .catch(() => {
+        autoProvisionChiefRef.current = false;
+      });
+  }, [chiefWorkspace, isActive, overview?.chiefConfig]);
+
   const chiefDisplayName = resolveChiefDisplayName(
     overview?.chiefConfig.displayName,
     t('chief.title'),
   );
-  const chiefEngineBadge = shortEngineBadge(overview?.chiefConfig.engine);
+  const chiefEngineBadge = shortEngineBadge(
+    chiefWorkspace?.harnessType ?? ensuredChiefWorkspace?.harnessType ?? overview?.chiefConfig.engine,
+  );
 
-  // Build unified assistant roster with automatic name disambiguation
-  const assistants = useMemo<AssistantViewItem[]>(() => {
-    const rawItems: Array<{
+  // Build unified assistant roster:
+  // - `assistants`: live peer assistants (excludes L2 Chief itself and ghost profiles without local workspaces)
+  // - `allKnownAssistants`: includes historical profiles so old missions/memories still resolve names & colors
+  const { assistants, allKnownAssistants } = useMemo<{
+    assistants: AssistantViewItem[];
+    allKnownAssistants: AssistantViewItem[];
+  }>(() => {
+    const rawLive: Array<{
       id: string;
       name: string;
       engine: string;
@@ -129,20 +181,25 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       workspacePath?: string;
       profile?: NonNullable<typeof overview>['profiles'][number];
     }> = [];
+    const rawHistorical: typeof rawLive = [];
     const seen = new Set<string>();
 
     const profilesById = new Map((overview?.profiles ?? []).map((p) => [p.assistantId, p]));
 
     for (const ws of allAssistantWorkspacesList ?? []) {
       const id = ws.assistantId?.trim() || ws.id;
-      const profile = profilesById.get(id) ?? profilesById.get(ws.id);
-      const name = resolveAssistantName(ws, t('shared:agents.Claw'));
       seen.add(id);
       seen.add(ws.id);
-      rawItems.push({
+      if (isChiefAssistantWorkspace(ws)) {
+        continue;
+      }
+      const profile = profilesById.get(id) ?? profilesById.get(ws.id);
+      const name = resolveAssistantName(ws, t('shared:agents.Claw'));
+      const engine = ws.harnessType?.trim() || profile?.engine || 'Standard';
+      rawLive.push({
         id,
         name,
-        engine: profile?.engine ?? 'Standard',
+        engine,
         workspaceId: ws.id,
         workspacePath: ws.rootPath,
         profile,
@@ -152,7 +209,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     for (const profile of overview?.profiles ?? []) {
       if (!seen.has(profile.assistantId)) {
         seen.add(profile.assistantId);
-        rawItems.push({
+        rawHistorical.push({
           id: profile.assistantId,
           name: profile.displayName || profile.assistantId,
           engine: profile.engine || 'Standard',
@@ -161,71 +218,79 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       }
     }
 
-    // Count duplicate names for clean disambiguation (e.g. "Beta · Standard" vs "Beta · OMP")
-    const nameCounts = new Map<string, number>();
-    for (const item of rawItems) {
-      nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
-    }
-
     const workers = overview?.workers ?? [];
     const delegations = overview?.delegations ?? [];
     const approvals = overview?.pendingApprovals ?? [];
     const missions = overview?.missions ?? [];
 
-    return rawItems.map((item) => {
-      const engineLabel = shortEngineBadge(item.engine);
-      const duplicate = (nameCounts.get(item.name) ?? 0) > 1;
-      const disambig = duplicate ? engineLabel : '';
-      const displayLabel = disambig ? `${item.name} · ${disambig}` : item.name;
-      const stub = { id: item.id, workspaceId: item.workspaceId };
+    const buildViewItems = (items: typeof rawLive): AssistantViewItem[] => {
+      const nameCounts = new Map<string, number>();
+      for (const item of items) {
+        nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
+      }
 
-      const activeWorkers = workers.filter(
-        (w) => matchesAssistantId(w.leadAssistantId, stub) && isActiveWorkerStatus(w.status),
-      );
-      const activeDelegations = delegations.filter(
-        (d) =>
-          (matchesAssistantId(d.targetAssistantId, stub) || d.targetWorkspaceId === item.workspaceId)
-          && isActiveDelegationStatus(d.status),
-      );
-      const pendingApprovals = approvals.filter(
-        (a) => matchesAssistantId(a.leadAssistantId, stub) && a.status === 'pending',
-      );
-      const activeCount = activeWorkers.length + activeDelegations.length;
-      const status: AssistantViewItem['status'] =
-        activeCount > 0 ? 'running' : pendingApprovals.length > 0 ? 'warn' : 'idle';
+      return items.map((item) => {
+        const engineLabel = shortEngineBadge(item.engine);
+        const duplicate = (nameCounts.get(item.name) ?? 0) > 1;
+        const disambig = duplicate ? engineLabel : '';
+        const displayLabel = disambig ? `${item.name} · ${disambig}` : item.name;
+        const stub = { id: item.id, workspaceId: item.workspaceId, name: item.name };
 
-      const runningMission = missions.find(
-        (m) => matchesAssistantId(m.leadAssistantId, stub) && (m.status === 'running' || m.status === 'needs_approval'),
-      );
-      const currentTask =
-        activeDelegations[0]?.title
-        ?? activeWorkers[0]?.title
-        ?? runningMission?.title
-        ?? '';
+        const activeWorkers = workers.filter(
+          (w) => matchesAssistantId(w.leadAssistantId, stub) && isActiveWorkerStatus(w.status),
+        );
+        const activeDelegations = delegations.filter(
+          (d) =>
+            (matchesAssistantId(d.targetAssistantId, stub) || d.targetWorkspaceId === item.workspaceId)
+            && isActiveDelegationStatus(d.status),
+        );
+        const pendingApprovals = approvals.filter(
+          (a) => matchesAssistantId(a.leadAssistantId, stub) && a.status === 'pending',
+        );
+        const activeCount = activeWorkers.length + activeDelegations.length;
+        const status: AssistantViewItem['status'] =
+          activeCount > 0 ? 'running' : pendingApprovals.length > 0 ? 'warn' : 'idle';
 
-      const specialty =
-        item.profile?.specialties?.length
-          ? item.profile.specialties.join(' · ')
-          : item.profile?.notes?.trim() || '';
+        const runningMission = missions.find(
+          (m) => matchesAssistantId(m.leadAssistantId, stub) && (m.status === 'running' || m.status === 'needs_approval'),
+        );
+        const currentTask =
+          activeDelegations[0]?.title
+          ?? activeWorkers[0]?.title
+          ?? runningMission?.title
+          ?? '';
 
-      return {
-        id: item.id,
-        name: item.name,
-        disambig,
-        displayLabel,
-        engine: item.engine,
-        engineLabel,
-        color: colorForAssistant(item.id),
-        workspaceId: item.workspaceId,
-        workspacePath: item.workspacePath,
-        specialty,
-        status,
-        activeCount,
-        pendingApprovalCount: pendingApprovals.length,
-        currentTask,
-        profile: item.profile,
-      };
-    });
+        const specialty =
+          item.profile?.specialties?.length
+            ? item.profile.specialties.join(' · ')
+            : item.profile?.notes?.trim() || '';
+
+        return {
+          id: item.id,
+          name: item.name,
+          disambig,
+          displayLabel,
+          engine: item.engine,
+          engineLabel,
+          color: colorForAssistant(item.id),
+          workspaceId: item.workspaceId,
+          workspacePath: item.workspacePath,
+          specialty,
+          status,
+          activeCount,
+          pendingApprovalCount: pendingApprovals.length,
+          currentTask,
+          profile: item.profile,
+        };
+      });
+    };
+
+    const liveItems = buildViewItems(rawLive);
+    const historicalItems = buildViewItems(rawHistorical);
+    return {
+      assistants: liveItems,
+      allKnownAssistants: [...liveItems, ...historicalItems],
+    };
   }, [allAssistantWorkspacesList, overview, t]);
 
   const dispatchAssistants = useMemo<AssistantDispatchOption[]>(
@@ -250,9 +315,15 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   );
 
   const hostWorkspace = useMemo(() => {
+    if (chiefWorkspace) {
+      return { id: chiefWorkspace.id, rootPath: chiefWorkspace.rootPath };
+    }
+    if (ensuredChiefWorkspace) {
+      return { id: ensuredChiefWorkspace.id, rootPath: ensuredChiefWorkspace.rootPath };
+    }
     const first = allAssistantWorkspacesList?.[0];
     return first ? { id: first.id, rootPath: first.rootPath } : null;
-  }, [allAssistantWorkspacesList]);
+  }, [allAssistantWorkspacesList, chiefWorkspace, ensuredChiefWorkspace]);
 
   const activeLiveAssistantId = useMemo(() => {
     if (!liveTarget) return null;
@@ -320,9 +391,74 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   const handleNewChiefChat = useCallback(() => {
     handleChiefSessionChange(null);
+    setNewChatNonce((n) => n + 1);
     setQuoteDraft(null);
     notificationService.success('已开启新的 Super Agent 对话');
   }, [handleChiefSessionChange]);
+
+  const handleHideMission = useCallback((missionId: string) => {
+    setHiddenMissionIds((prev) => {
+      if (prev.includes(missionId)) return prev;
+      const next = [...prev, missionId];
+      saveHiddenMissionIds(surfaceId, next);
+      return next;
+    });
+  }, [surfaceId]);
+
+  const handleClearFailedMissions = useCallback((missionIds: string[]) => {
+    if (missionIds.length === 0) return;
+    setHiddenMissionIds((prev) => {
+      const next = Array.from(new Set([...prev, ...missionIds]));
+      saveHiddenMissionIds(surfaceId, next);
+      return next;
+    });
+    notificationService.success(`已清理 ${missionIds.length} 条历史失败/取消记录`);
+  }, [surfaceId]);
+
+  const handleRestoreHiddenMissions = useCallback(() => {
+    setHiddenMissionIds([]);
+    saveHiddenMissionIds(surfaceId, []);
+  }, [surfaceId]);
+
+  const handleCancelMission = useCallback(async (missionId: string) => {
+    try {
+      await cancelMission(missionId);
+      notificationService.success('已中止该任务');
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, '中止任务失败'));
+      }
+    }
+  }, [cancelMission]);
+
+  const handleRetryMission = useCallback(async (mission: MissionRecord) => {
+    try {
+      const targetAssistant =
+        assistants.find((a) => matchesAssistantId(mission.leadAssistantId, a))
+        ?? assistants[0];
+      if (!targetAssistant) {
+        notificationService.error('暂无可用助理承接重派任务');
+        return;
+      }
+      const result = await dispatchMission({
+        callerTier: 'chief',
+        leadAssistantId: targetAssistant.id,
+        title: mission.title,
+        summary: mission.summary || undefined,
+        workspacePath: mission.workspacePath || undefined,
+        kind: 'solo',
+        templateIds: [],
+      });
+      notificationService.success(`已重新派发给 ${targetAssistant.displayLabel}：${mission.title}`);
+      if (result?.mission?.id) {
+        setLiveTarget({ type: 'mission', missionId: result.mission.id });
+      }
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, '重新派发失败'));
+      }
+    }
+  }, [assistants, dispatchMission]);
 
   const handleRunPatrol = useCallback(async () => {
     try {
@@ -614,6 +750,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           <SuperAgentChiefPane
             chiefDisplayName={chiefDisplayName}
             chiefSessionId={chiefSessionId}
+            newChatNonce={newChatNonce}
             onSessionIdChange={(sid) => handleChiefSessionChange(sid)}
             hostWorkspace={hostWorkspace}
             overview={overview}
@@ -640,7 +777,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
             <SuperAgentLivePane
               target={liveTarget}
               overview={overview}
-              assistants={assistants}
+              assistants={allKnownAssistants}
               busyAction={busyAction}
               isActive={isActive}
               isDraggingSplit={isDraggingSplit}
@@ -657,15 +794,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
                 })
               }
               onBackToOps={() => setLiveTarget(null)}
+              onOpenLiveTarget={setLiveTarget}
               onQuoteToChief={handleQuoteToChief}
               onOpenFullScreenAssistant={(wsId) => void handleOpenFullScreenAssistant(wsId)}
               onSteerWorker={handleSteerWorker}
               onResumeWorker={(workerId) => handleResumeWorker(workerId)}
+              onCancelMission={(missionId) => void handleCancelMission(missionId)}
+              onRetryMission={(mission) => void handleRetryMission(mission)}
             />
           ) : (
             <SuperAgentOpsPanel
               overview={overview}
               assistants={assistants}
+              assistantLookup={allKnownAssistants}
+              hiddenMissionIds={hiddenMissionIds}
               rightTab={rightTab}
               onRightTabChange={setRightTab}
               busyAction={busyAction}
@@ -676,6 +818,11 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
               onApproveAll={(items) => void handleApproveAll(items)}
               onResumeWorker={(workerId, overrideEngine) => void handleResumeWorker(workerId, overrideEngine)}
+              onCancelMission={(missionId) => void handleCancelMission(missionId)}
+              onRetryMission={(mission) => void handleRetryMission(mission)}
+              onHideMission={handleHideMission}
+              onClearFailedMissions={handleClearFailedMissions}
+              onRestoreHiddenMissions={handleRestoreHiddenMissions}
               onRunPatrol={() => void handleRunPatrol()}
               onDismissAlert={(alertId, snoozeSecs) => void handleDismissAlert(alertId, snoozeSecs)}
               onSearchMemory={handleSearchMemory}

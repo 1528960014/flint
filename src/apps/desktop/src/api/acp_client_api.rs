@@ -851,6 +851,7 @@ pub async fn start_acp_dialog_turn(
         }
         let mut current_round_id: Option<String> = None;
         let mut current_round_has_tool_calls = false;
+        let mut last_round_text = String::new();
         let mut terminal = None;
         let result = service
             .prompt_agent_stream(
@@ -881,6 +882,7 @@ pub async fn start_acp_dialog_turn(
                             }
                             current_round_id = Some(round_id.clone());
                             current_round_has_tool_calls = false;
+                            last_round_text.clear();
                             app_handle
                                 .emit(
                                     "agentic://model-round-started",
@@ -907,6 +909,18 @@ pub async fn start_acp_dialog_turn(
                                     "ACP text arrived before model round start".to_string(),
                                 )
                             })?;
+                            if last_round_text.len() < 4096 {
+                                let remaining = 4096 - last_round_text.len();
+                                if text.len() <= remaining {
+                                    last_round_text.push_str(&text);
+                                } else {
+                                    let mut end = remaining;
+                                    while end > 0 && !text.is_char_boundary(end) {
+                                        end -= 1;
+                                    }
+                                    last_round_text.push_str(&text[..end]);
+                                }
+                            }
                             app_handle
                                 .emit(
                                     "agentic://text-chunk",
@@ -1056,6 +1070,9 @@ pub async fn start_acp_dialog_turn(
                             } else {
                                 "agentic://dialog-turn-completed"
                             };
+                            let final_text = (!matches!(event, AcpClientStreamEvent::Cancelled)
+                                && !last_round_text.trim().is_empty())
+                            .then(|| last_round_text.trim().to_string());
                             terminal = Some((
                                 name,
                                 serde_json::json!({
@@ -1063,6 +1080,7 @@ pub async fn start_acp_dialog_turn(
                                     "turnId": request.turn_id,
                                     "subagentParentInfo": null,
                                     "partialRecoveryReason": null,
+                                    "finalText": final_text,
                                 }),
                             ));
                         }

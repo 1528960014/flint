@@ -80,11 +80,13 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const isDelegation = defaultCallerTier === 'chief';
   const [leadAssistantId, setLeadAssistantId] = useState(defaultLeadId);
   const [targetRepoId, setTargetRepoId] = useState('');
+  const [customWorkspacePath, setCustomWorkspacePath] = useState('');
   const [mode, setMode] = useState<MissionKind>('solo');
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
   const [doneMeans, setDoneMeans] = useState('');
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>(['coder']);
+  const [delegationReadonly, setDelegationReadonly] = useState(false);
   const wasOpenRef = useRef(false);
 
   // Only reset form state when modal transitions from closed -> open
@@ -92,7 +94,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setLeadAssistantId(defaultLeadId || assistants[0]?.id || 'assistant-default');
-      setTargetRepoId(projectRepos[0]?.id ?? '');
+      setTargetRepoId(isDelegation ? '' : (projectRepos[0]?.id ?? ''));
+      setCustomWorkspacePath('');
       const initialMode = preset?.mode ?? 'solo';
       const initialTemplates = preset?.templateIds?.length
         ? preset.templateIds
@@ -101,12 +104,16 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
           : ['coder'];
       setMode(initialMode);
       setSelectedTemplates(initialTemplates);
+      setDelegationReadonly(
+        Boolean(preset?.templateIds?.length)
+        && preset!.templateIds.every((id) => id === 'researcher'),
+      );
       setTitle('');
       setSummary('');
       setDoneMeans('');
     }
     wasOpenRef.current = open;
-  }, [assistants, defaultLeadId, open, preset, projectRepos]);
+  }, [assistants, defaultLeadId, isDelegation, open, preset, projectRepos]);
 
   const leadOptions = useMemo<SelectOption[]>(() => {
     if (assistants.length === 0) {
@@ -116,14 +123,23 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   }, [assistants, t]);
 
   const repoOptions = useMemo<SelectOption[]>(() => {
+    if (isDelegation) {
+      return [
+        { value: '', label: '不绑定已开项目（直接委派或下方填路径）' },
+        ...projectRepos.map((repo) => ({ value: repo.id, label: repo.label })),
+      ];
+    }
     if (projectRepos.length === 0) {
       return [{ value: '', label: t('superAgent.mc.targetRepoNone') }];
     }
     return projectRepos.map((repo) => ({ value: repo.id, label: repo.label }));
-  }, [projectRepos, t]);
+  }, [isDelegation, projectRepos, t]);
 
   const targetRepo = projectRepos.find((repo) => repo.id === targetRepoId);
-  const missingWriteRepo = !targetRepo &&
+  // Only L1 -> L0 isolated worktree write workers require an opened Git project repo.
+  // L2 Chief -> L1 assistant delegations run directly inside the assistant workspace
+  // and work with or without a registered project repo.
+  const missingWriteRepo = !isDelegation && !targetRepo &&
     templates.some((template) => selectedTemplates.includes(template.id) && !template.readonly);
 
   const handleModeChange = useCallback((nextMode: MissionKind) => {
@@ -155,8 +171,13 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     event?.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle || !leadAssistantId || submitting || missingWriteRepo) return;
-    const effectiveKind: MissionKind =
-      mode === 'squad' || selectedTemplates.length > 1 ? 'squad' : 'solo';
+    const effectiveKind: MissionKind = isDelegation
+      ? 'solo'
+      : mode === 'squad' || selectedTemplates.length > 1 ? 'squad' : 'solo';
+    const effectiveWorkspacePath = targetRepo?.rootPath ?? (customWorkspacePath.trim() || undefined);
+    const effectiveTemplates = isDelegation
+      ? (delegationReadonly ? ['researcher'] : [])
+      : selectedTemplates;
     try {
       await onSubmit({
         callerTier: defaultCallerTier,
@@ -164,9 +185,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         title: trimmedTitle,
         summary: summary.trim() || undefined,
         kind: effectiveKind,
-        workspacePath: targetRepo?.rootPath,
+        workspacePath: effectiveWorkspacePath,
         projectWorkspaceId: targetRepo?.id,
-        templateIds: selectedTemplates,
+        templateIds: effectiveTemplates,
         doneMeans: doneMeans.trim() || undefined,
       });
       onOpenChange(false);
@@ -174,8 +195,11 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       // Error toast is already surfaced by the caller.
     }
   }, [
+    customWorkspacePath,
     defaultCallerTier,
+    delegationReadonly,
     doneMeans,
+    isDelegation,
     leadAssistantId,
     missingWriteRepo,
     mode,
@@ -227,6 +251,19 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             </div>
             {missingWriteRepo && (
               <p className="sa-agent-sub" role="status">{t('superAgent.mc.writeRepoRequired')}</p>
+            )}
+
+            {isDelegation && !targetRepo && (
+              <label className="sa-field">
+                <span className="sa-field__label">目标目录（可选，不填则直接在助理工作区推进）</span>
+                <Input
+                  size="sm"
+                  value={customWorkspacePath}
+                  placeholder="例如：E:\Desk\prototype 或 C:\path\to\repo（可留空）"
+                  onChange={(e) => setCustomWorkspacePath(e.target.value)}
+                  data-testid="sa-dispatch-path-input"
+                />
+              </label>
             )}
 
             {!isDelegation && <div className="sa-mode-pick" role="radiogroup" aria-label={t('superAgent.mc.dispatchModeLabel')}>
@@ -287,27 +324,58 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
 
             <div className="sa-field">
               <span className="sa-field__label">{isDelegation ? t('superAgent.dispatch.delegateScope') : t('superAgent.dispatch.templatesLabel')}</span>
-              <div className="sa-template-grid">
-                {templates.map((tpl) => {
-                  const selected = selectedTemplates.includes(tpl.id);
-                  const localized = localizeTemplate(tpl, t);
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      className={`sa-template-card${selected ? ' is-selected' : ''}`}
-                      onClick={() => toggleTemplate(tpl.id)}
-                      data-testid={`sa-template-${tpl.id}`}
-                    >
-                      <div className="sa-template-card__top">
-                        <span className="sa-template-card__title">{localized.label}</span>
-                        {!isDelegation && <span className="sa-pill">{localizeEngineLabel(tpl.engine, t)}</span>}
-                      </div>
-                      <span className="sa-template-card__desc">{localized.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {isDelegation ? (
+                <div className="sa-template-grid">
+                  <button
+                    type="button"
+                    className={`sa-template-card${!delegationReadonly ? ' is-selected' : ''}`}
+                    onClick={() => setDelegationReadonly(false)}
+                    data-testid="sa-delegate-scope-full"
+                  >
+                    <div className="sa-template-card__top">
+                      <span className="sa-template-card__title">完整委派（推荐）</span>
+                    </div>
+                    <span className="sa-template-card__desc">
+                      目标助理在自身会话中完整推进，支持分析、文件修改与自主调用工具，不强求已开 Git 项目
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sa-template-card${delegationReadonly ? ' is-selected' : ''}`}
+                    onClick={() => setDelegationReadonly(true)}
+                    data-testid="sa-delegate-scope-readonly"
+                  >
+                    <div className="sa-template-card__top">
+                      <span className="sa-template-card__title">仅只读调研</span>
+                    </div>
+                    <span className="sa-template-card__desc">
+                      限定助理只读排查、评审与输出方案，禁止修改任何文件或持久化状态
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="sa-template-grid">
+                  {templates.map((tpl) => {
+                    const selected = selectedTemplates.includes(tpl.id);
+                    const localized = localizeTemplate(tpl, t);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        className={`sa-template-card${selected ? ' is-selected' : ''}`}
+                        onClick={() => toggleTemplate(tpl.id)}
+                        data-testid={`sa-template-${tpl.id}`}
+                      >
+                        <div className="sa-template-card__top">
+                          <span className="sa-template-card__title">{localized.label}</span>
+                          <span className="sa-pill">{localizeEngineLabel(tpl.engine, t)}</span>
+                        </div>
+                        <span className="sa-template-card__desc">{localized.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </DialogBody>

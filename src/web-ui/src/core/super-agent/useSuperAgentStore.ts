@@ -42,6 +42,7 @@ interface SuperAgentState {
   updateVectorConfig: (config: VectorModelConfigWrite) => Promise<VectorModelConfig>;
   updateProfile: (request: UpdateAssistantProfileRequest) => Promise<AssistantProfileCard>;
   dispatchMission: (request: DispatchMissionRequest) => Promise<DispatchMissionResult>;
+  cancelMission: (missionId: string) => Promise<{ cancelledWorkerIds: string[] }>;
   reinforceSquad: (request: ReinforceSquadRequest) => Promise<WorkerRunRecord>;
   resolveApprovals: (request: ResolveApprovalsRequest) => Promise<BatchApprovalResult>;
   resumeWorker: (request: ResumeWorkerRequest) => Promise<WorkerRunRecord>;
@@ -241,6 +242,10 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
 
     dispatchMission: (request) => mutate(
       'dispatch', () => superAgentApi.dispatchMission(request), undefined, 'await',
+    ),
+
+    cancelMission: (missionId) => mutate(
+      `cancel:${missionId}`, () => superAgentApi.cancelMission(missionId), undefined, 'await',
     ),
 
     reinforceSquad: (request) => mutate(

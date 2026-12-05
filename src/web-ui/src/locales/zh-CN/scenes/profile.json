@@ -552,7 +552,8 @@
         "interrupted": "已中断",
         "completed": "已完成",
         "failed": "已失败",
-        "stopped": "已停止"
+        "stopped": "已停止",
+        "cancelled": "已取消"
       },
       "workerStatus": {
         "queued": "等待前置",

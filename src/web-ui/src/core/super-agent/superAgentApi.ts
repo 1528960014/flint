@@ -279,6 +279,35 @@ export const superAgentApi = {
     });
   },
 
+  cancelMission(missionId: string): Promise<{ cancelledWorkerIds: string[] }> {
+    return withFallback('flint_super_agent_cancel_mission', { request: { missionId } }, () => {
+      const state = readLocalOverview();
+      const now = nowIso();
+      const cancelledWorkerIds: string[] = [];
+      const workers = state.workers.map((w) => {
+        if (w.missionId === missionId && !['completed', 'merged', 'failed', 'stopped'].includes(w.status)) {
+          cancelledWorkerIds.push(w.id);
+          return { ...w, status: 'stopped' as const, updatedAt: now, finishedAt: now };
+        }
+        return w;
+      });
+      const delegations = (state.delegations ?? []).map((d) => {
+        if (d.missionId === missionId && ['starting', 'running', 'waiting', 'interrupted'].includes(d.status)) {
+          cancelledWorkerIds.push(d.delegationId);
+          return { ...d, status: 'cancelled' as const, lastReport: 'Mission cancelled', updatedAt: now };
+        }
+        return d;
+      });
+      const missions = state.missions.map((m) =>
+        m.id === missionId && !['completed', 'failed', 'cancelled'].includes(m.status)
+          ? { ...m, status: 'cancelled' as const, updatedAt: now }
+          : m,
+      );
+      writeLocalOverview({ ...state, missions, workers, delegations });
+      return { cancelledWorkerIds };
+    });
+  },
+
   reinforceSquad(request: ReinforceSquadRequest): Promise<WorkerRunRecord> {
     return withFallback('flint_super_agent_reinforce_squad', { request }, () => {
       const state = readLocalOverview();

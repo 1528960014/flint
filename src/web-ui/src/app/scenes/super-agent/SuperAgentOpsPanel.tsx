@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw, Search, X } from 'lucide-react';
+import { EyeOff, RefreshCw, RotateCcw, Search, Square, Trash2, X } from 'lucide-react';
 import { Button, Select, type SelectOption } from '@openbitfun/ui';
 import {
   ENGINE_OPTIONS,
@@ -33,6 +33,8 @@ import {
 export interface SuperAgentOpsPanelProps {
   overview: SuperAgentOverview | null;
   assistants: AssistantViewItem[];
+  assistantLookup?: AssistantViewItem[];
+  hiddenMissionIds?: string[];
   rightTab: RightOpsTab;
   onRightTabChange: (tab: RightOpsTab) => void;
   busyAction: string | null;
@@ -43,6 +45,11 @@ export interface SuperAgentOpsPanelProps {
   onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
   onApproveAll: (items: ApprovalItem[]) => void;
   onResumeWorker: (workerId: string, overrideEngine?: string) => void;
+  onCancelMission?: (missionId: string) => void;
+  onRetryMission?: (mission: MissionRecord) => void;
+  onHideMission?: (missionId: string) => void;
+  onClearFailedMissions?: (missionIds: string[]) => void;
+  onRestoreHiddenMissions?: () => void;
   onRunPatrol: () => void;
   onDismissAlert: (alertId: string, snoozeSecs?: number) => void;
   onSearchMemory: (query: string, includeSuperseded: boolean) => void;
@@ -81,6 +88,8 @@ function normalizeSelect(value: string | number | (string | number)[]): string {
 const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   overview,
   assistants,
+  assistantLookup,
+  hiddenMissionIds = [],
   rightTab,
   onRightTabChange,
   busyAction,
@@ -91,6 +100,11 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onApproveSingle,
   onApproveAll,
   onResumeWorker,
+  onCancelMission,
+  onRetryMission,
+  onHideMission,
+  onClearFailedMissions,
+  onRestoreHiddenMissions,
   onRunPatrol,
   onDismissAlert,
   onSearchMemory,
@@ -109,13 +123,16 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   const allAlerts = overview?.activeAlerts ?? [];
   const recentTimeline = overview?.recentTimeline ?? [];
 
+  const lookupPool = assistantLookup ?? assistants;
+  const hiddenSet = useMemo(() => new Set(hiddenMissionIds), [hiddenMissionIds]);
+
   const delegationsByMission = useMemo(
     () => new Map<string, DelegationRecord>((overview?.delegations ?? []).map((d) => [d.missionId, d])),
     [overview?.delegations],
   );
 
   const findAssistant = (candidateId: string): AssistantViewItem | undefined =>
-    assistants.find((a) => matchesAssistantId(candidateId, a));
+    lookupPool.find((a) => matchesAssistantId(candidateId, a));
 
   const pendingApprovals = useMemo(
     () => allApprovals.filter((a) => a.status === 'pending' || a.status === 'applying' || a.status === 'needs_review'),
@@ -134,7 +151,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     [allWorkers],
   );
 
-  const missionCards = useMemo(() => {
+  const allMissionCards = useMemo(() => {
     return allMissions
       .map((mission) => {
         const delegation = delegationsByMission.get(mission.id);
@@ -142,6 +159,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         const owner = findAssistant(mission.leadAssistantId);
         const summary = humanizeMissionSummary(mission, allWorkers, delegation);
         const latestWorker = allWorkers.find((w) => w.missionId === mission.id && !w.supersededBy);
+        const isTerminalHidden =
+          hiddenSet.has(mission.id)
+          && (effectiveStatus === 'failed' || effectiveStatus === 'cancelled' || effectiveStatus === 'completed');
         return {
           mission,
           delegation,
@@ -149,16 +169,34 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
           owner,
           summary,
           latestWorker,
+          isTerminalHidden,
         };
       })
       .sort((a, b) => Date.parse(b.mission.updatedAt) - Date.parse(a.mission.updatedAt));
-  }, [allApprovals, allMissions, allWorkers, assistants, delegationsByMission]);
+  }, [allApprovals, allMissions, allWorkers, delegationsByMission, hiddenSet, lookupPool]);
+
+  const missionCards = useMemo(
+    () => allMissionCards.filter((item) => !item.isTerminalHidden),
+    [allMissionCards],
+  );
+  const hiddenCount = allMissionCards.length - missionCards.length;
+
+  const failedMissionIds = useMemo(
+    () =>
+      missionCards
+        .filter((m) => m.effectiveStatus === 'failed' || m.effectiveStatus === 'cancelled')
+        .map((m) => m.mission.id),
+    [missionCards],
+  );
 
   const filteredMissions = useMemo(() => {
     return missionCards.filter((item) => {
       if (missionFilter === 'running') return item.effectiveStatus === 'running';
       if (missionFilter === 'approval') return item.effectiveStatus === 'needs_approval';
       if (missionFilter === 'done') return item.effectiveStatus === 'completed';
+      if (missionFilter === 'failed') {
+        return item.effectiveStatus === 'failed' || item.effectiveStatus === 'cancelled';
+      }
       return true;
     });
   }, [missionCards, missionFilter]);
@@ -167,6 +205,17 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     () => missionCards.filter((m) => m.effectiveStatus === 'running').length,
     [missionCards],
   );
+  const completedCount = useMemo(
+    () => missionCards.filter((m) => m.effectiveStatus === 'completed').length,
+    [missionCards],
+  );
+
+  const opsSummaryText = useMemo(() => {
+    if (runningCount > 0) return `${runningCount} 项进行中`;
+    if (pendingApprovals.length > 0) return `${pendingApprovals.length} 项待拍板`;
+    if (completedCount > 0) return `${completedCount} 项已完成`;
+    return `${assistants.length} 位助理待命`;
+  }, [assistants.length, completedCount, pendingApprovals.length, runningCount]);
 
   const alertBadgeCount = allAlerts.length + interruptedWorkers.length;
 
@@ -235,7 +284,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         </div>
 
         <span className="sa2-ops-summary">
-          {runningCount > 0 ? `${runningCount} 项进行中` : '全部就绪'}
+          {opsSummaryText}
         </span>
       </div>
 
@@ -390,6 +439,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                     ['running', '进行中'],
                     ['approval', '待拍板'],
                     ['done', '已完成'],
+                    ['failed', '已失败'],
                   ] as const).map(([key, label]) => (
                     <button
                       key={key}
@@ -400,6 +450,18 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                       {label}
                     </button>
                   ))}
+                  {failedMissionIds.length > 0 && onClearFailedMissions && (
+                    <button
+                      type="button"
+                      className="sa2-filter-chip sa2-filter-chip--action"
+                      data-testid="sa-clear-failed-btn"
+                      onClick={() => onClearFailedMissions(failedMissionIds)}
+                      title="隐藏全部已失败或已取消的历史记录"
+                    >
+                      <Trash2 size={11} />
+                      <span>清理失败</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -411,56 +473,112 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                       : '当前筛选条件下暂无任务。'}
                   </div>
                 ) : (
-                  filteredMissions.map(({ mission, effectiveStatus, owner, summary, latestWorker }) => (
-                    <article
-                      key={mission.id}
-                      className="sa2-card"
-                      data-testid={`sa-mission-card-${mission.id}`}
-                    >
-                      <div className="sa2-card-top">
-                        <div className="sa2-card-meta">
-                          <span className="sa2-owner-tag">
-                            <span
-                              className="sa2-mini-dot"
-                              style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
-                            />
-                            {owner?.displayLabel ?? mission.leadAssistantId}
+                  filteredMissions.map(({ mission, delegation, effectiveStatus, owner, summary, latestWorker }) => {
+                    const isRunning = effectiveStatus === 'running';
+                    const isRetryable = effectiveStatus === 'failed' || effectiveStatus === 'cancelled';
+                    return (
+                      <article
+                        key={mission.id}
+                        className={`sa2-card ${isRunning ? 'sa2-card--running' : isRetryable ? 'sa2-card--failed' : ''}`}
+                        data-testid={`sa-mission-card-${mission.id}`}
+                      >
+                        <div className="sa2-card-top">
+                          <div className="sa2-card-meta">
+                            <span className="sa2-owner-tag">
+                              <span
+                                className="sa2-mini-dot"
+                                style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
+                              />
+                              {owner?.displayLabel ?? mission.leadAssistantId}
+                            </span>
+                            <span>· {formatRelativeTime(mission.updatedAt)}</span>
+                          </div>
+                          <span className={statusPillClass(effectiveStatus)}>
+                            {localizeMissionStatus(effectiveStatus, t)}
                           </span>
-                          <span>· {formatRelativeTime(mission.updatedAt)}</span>
                         </div>
-                        <span className={statusPillClass(effectiveStatus)}>
-                          {localizeMissionStatus(effectiveStatus, t)}
-                        </span>
-                      </div>
 
-                      <h4 className="sa2-card-title">{mission.title}</h4>
-                      <p className="sa2-card-summary">{summary}</p>
+                        <h4 className="sa2-card-title">{mission.title}</h4>
+                        <p className="sa2-card-summary sa2-card-summary--clamp" title={summary}>
+                          {summary}
+                        </p>
 
-                      <div className="sa2-card-foot">
-                        <span className="sa2-card-foot-left">
-                          {owner?.engineLabel ?? (latestWorker ? shortEngineBadge(latestWorker.engine) : '')}
-                        </span>
-                        <div className="sa2-card-foot-actions">
-                          <button
-                            type="button"
-                            className="sa2-ghost-btn"
-                            onClick={() => onQuoteToChief(`任务：${mission.title}`, `${mission.title}\n${summary}`)}
-                          >
-                            引用
-                          </button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            data-testid={`sa-mission-live-${mission.id}`}
-                            onClick={() => onOpenLiveTarget({ type: 'mission', missionId: mission.id })}
-                          >
-                            看现场
-                          </Button>
+                        <div className="sa2-card-foot">
+                          <span className="sa2-card-foot-left">
+                            {owner?.engineLabel
+                              ?? (delegation?.engine ? shortEngineBadge(delegation.engine) : '')
+                              ?? (latestWorker ? shortEngineBadge(latestWorker.engine) : '')}
+                          </span>
+                          <div className="sa2-card-foot-actions">
+                            {isRunning && onCancelMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn sa2-ghost-btn--danger"
+                                data-testid={`sa-mission-cancel-${mission.id}`}
+                                disabled={busyAction === `cancel:${mission.id}`}
+                                onClick={() => onCancelMission(mission.id)}
+                                title="中止该任务"
+                              >
+                                <Square size={11} />
+                                中止
+                              </button>
+                            )}
+                            {isRetryable && onRetryMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn sa2-ghost-btn--accent"
+                                data-testid={`sa-mission-retry-${mission.id}`}
+                                disabled={busyAction === 'dispatch'}
+                                onClick={() => onRetryMission(mission)}
+                                title="使用同一目标重新派发"
+                              >
+                                <RotateCcw size={11} />
+                                重试
+                              </button>
+                            )}
+                            {isRetryable && onHideMission && (
+                              <button
+                                type="button"
+                                className="sa2-icon-btn"
+                                data-testid={`sa-mission-hide-${mission.id}`}
+                                onClick={() => onHideMission(mission.id)}
+                                title="从列表隐藏此失败记录"
+                                aria-label="从列表隐藏此失败记录"
+                              >
+                                <EyeOff size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="sa2-ghost-btn"
+                              onClick={() => onQuoteToChief(`任务：${mission.title}`, `${mission.title}\n${summary}`)}
+                            >
+                              引用
+                            </button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              data-testid={`sa-mission-live-${mission.id}`}
+                              onClick={() => onOpenLiveTarget({ type: 'mission', missionId: mission.id })}
+                            >
+                              看现场
+                            </Button>
+                          </div>
                         </div>
-                      </div>
-                    </article>
-                  ))
+                      </article>
+                    );
+                  })
+                )}
+                {hiddenCount > 0 && onRestoreHiddenMissions && (
+                  <button
+                    type="button"
+                    className="sa2-restore-bar"
+                    data-testid="sa-restore-hidden-btn"
+                    onClick={onRestoreHiddenMissions}
+                  >
+                    已隐藏 {hiddenCount} 条历史记录 · 点击恢复显示
+                  </button>
                 )}
               </div>
             </section>

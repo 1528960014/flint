@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowUp, ExternalLink, Plus, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowUp, ExternalLink, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
@@ -43,10 +43,13 @@ export interface SuperAgentLivePaneProps {
   onSteerDraftChange: (workerId: string, value: string) => void;
   onClearSteerDraft: (workerId: string, expected: string) => void;
   onBackToOps: () => void;
+  onOpenLiveTarget?: (target: LiveTarget) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onOpenFullScreenAssistant: (workspaceId: string) => void;
   onSteerWorker: (workerId: string, content: string) => Promise<boolean>;
   onResumeWorker: (workerId: string) => Promise<void>;
+  onCancelMission?: (missionId: string) => void;
+  onRetryMission?: (mission: MissionRecord) => void;
 }
 
 const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
@@ -60,14 +63,18 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   onSteerDraftChange,
   onClearSteerDraft,
   onBackToOps,
+  onOpenLiveTarget,
   onQuoteToChief,
   onOpenFullScreenAssistant,
   onSteerWorker,
   onResumeWorker,
+  onCancelMission,
+  onRetryMission,
 }) => {
   const { t } = useTranslation('scenes/profile');
   const surfaceId = getActiveSurfaceId();
   const [createdSessionByKey, setCreatedSessionByKey] = useState<Record<string, string>>({});
+  const [draftSessionByKey, setDraftSessionByKey] = useState<Record<string, string>>({});
   const [forceDraftKey, setForceDraftKey] = useState<string | null>(null);
   const [storeVersion, setStoreVersion] = useState(0);
   const sendingRef = useRef(false);
@@ -140,24 +147,54 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     return `worker:${target.workerId}`;
   }, [target]);
 
-  // Resolve real sessionId: explicit created > delegation.sessionId > latest session for assistant workspace
+  // Resolve real sessionId: explicit created > delegation.sessionId > latest session for assistant workspace > reserved workspace draft
   const resolvedSessionId = useMemo(() => {
     void storeVersion;
-    if (forceDraftKey === targetKey) return null;
+    if (forceDraftKey === targetKey) return draftSessionByKey[targetKey] ?? null;
     if (createdSessionByKey[targetKey]) return createdSessionByKey[targetKey];
     if (resolved.delegation?.sessionId) return resolved.delegation.sessionId;
     if (target.type === 'assistant' && resolved.assistant?.workspaceId) {
       const sessions = [...flowChatStore.getState().sessions.values()].filter((s) =>
-        sessionBelongsToWorkspaceNavRow(s, resolved.assistant!.workspaceId),
+        sessionBelongsToWorkspaceNavRow(s, resolved.assistant!.workspaceId)
+        && !s.isTransient
+        && s.persistedStatus !== 'archived'
+        && s.sessionKind !== 'subagent',
       );
       sessions.sort(compareSessionsForDisplay);
       if (sessions[0]) return sessions[0].sessionId;
     }
-    return null;
-  }, [createdSessionByKey, forceDraftKey, resolved.assistant, resolved.delegation?.sessionId, storeVersion, target.type, targetKey]);
+    return draftSessionByKey[targetKey] ?? null;
+  }, [createdSessionByKey, draftSessionByKey, forceDraftKey, resolved.assistant, resolved.delegation?.sessionId, storeVersion, target.type, targetKey]);
 
   const ownerWorkspaceId = resolved.delegation?.targetWorkspaceId ?? resolved.assistant?.workspaceId;
   const ownerWorkspacePath = resolved.assistant?.workspacePath;
+
+  // When opening a direct 1v1 assistant view with no existing session yet, reserve a real draft
+  // bound to that assistant's workspace so ChatInput displays the assistant's own engine & models.
+  useEffect(() => {
+    if (
+      !isActive
+      || target.type !== 'assistant'
+      || resolvedSessionId
+      || !ownerWorkspaceId
+      || !ownerWorkspacePath
+      || typeof flowChatManager.createChatDraft !== 'function'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void flowChatManager
+      .createChatDraft({ workspaceId: ownerWorkspaceId, workspacePath: ownerWorkspacePath })
+      .then((sid) => {
+        if (!cancelled && sid) {
+          setDraftSessionByKey((prev) => ({ ...prev, [targetKey]: sid }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, ownerWorkspaceId, ownerWorkspacePath, resolvedSessionId, target.type, targetKey]);
 
   // Ensure persisted session metadata & history are hydrated when inspecting a live session
   useEffect(() => {
@@ -320,6 +357,18 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
         </div>
 
         <div className="sa2-live-header__actions">
+          {resolved.mission && resolved.effectiveStatus === 'running' && onCancelMission && (
+            <button
+              type="button"
+              className="sa2-ghost-btn sa2-ghost-btn--danger"
+              disabled={busyAction === `cancel:${resolved.mission.id}`}
+              onClick={() => onCancelMission(resolved.mission!.id)}
+              title="中止当前任务"
+            >
+              <Square size={11} />
+              中止
+            </button>
+          )}
           {target.type === 'assistant' && resolvedSessionId && (
             <button
               type="button"
@@ -466,6 +515,88 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
                 </form>
               )}
             </>
+          ) : resolved.mission ? (
+            <div className="sa2-card sa2-mission-detail-card" data-testid="sa-live-mission-detail">
+              <div className="sa2-card-top">
+                <span className="sa2-card-meta">
+                  {resolved.assistant?.displayLabel ?? resolved.mission.leadAssistantId}
+                  {resolved.assistant?.engineLabel ? ` · ${resolved.assistant.engineLabel}` : ''}
+                </span>
+                {resolved.effectiveStatus && (
+                  <span
+                    className={`sa2-pill ${
+                      resolved.effectiveStatus === 'failed'
+                        ? 'sa2-pill--danger'
+                        : resolved.effectiveStatus === 'completed'
+                          ? 'sa2-pill--ok'
+                          : 'sa2-pill--muted'
+                    }`}
+                  >
+                    {localizeMissionStatus(resolved.effectiveStatus, t)}
+                  </span>
+                )}
+              </div>
+
+              <h4 className="sa2-card-title">{resolved.mission.title}</h4>
+
+              {resolved.delegation?.lastReport && (
+                <div className="sa2-detail-alert">
+                  <strong>执行反馈：</strong>
+                  <span>{resolved.delegation.lastReport}</span>
+                </div>
+              )}
+
+              {resolved.mission.workspacePath && (
+                <div className="sa2-diff-box">
+                  目标目录：{resolved.mission.workspacePath}
+                </div>
+              )}
+
+              {resolved.mission.summary && (
+                <div className="sa2-mission-detail-body">
+                  {resolved.mission.summary}
+                </div>
+              )}
+
+              <div className="sa2-worker-actions" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+                {onRetryMission && (resolved.effectiveStatus === 'failed' || resolved.effectiveStatus === 'cancelled') && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={busyAction === 'dispatch'}
+                    data-testid="sa-live-retry-btn"
+                    onClick={() => onRetryMission(resolved.mission!)}
+                  >
+                    <RotateCcw size={12} />
+                    一键重新派发
+                  </Button>
+                )}
+                {resolved.assistant?.workspaceId && onOpenLiveTarget && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: resolved.assistant!.id })}
+                  >
+                    <MessageSquare size={12} />
+                    直连 {resolved.assistant.displayLabel} 现场
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  className="sa2-ghost-btn"
+                  onClick={() =>
+                    onQuoteToChief(
+                      `排查任务：${resolved.mission!.title}`,
+                      `${resolved.mission!.title}\n${resolved.delegation?.lastReport ?? ''}\n${resolved.mission!.summary ?? ''}`,
+                    )
+                  }
+                >
+                  发给总管排查
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="sa2-empty-mini">
               该任务暂未绑定可交互对话流。

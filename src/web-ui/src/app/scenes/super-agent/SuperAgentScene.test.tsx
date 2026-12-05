@@ -88,10 +88,30 @@ const workspace = vi.hoisted(() => ({ hasProject: true }));
 
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   useWorkspaceContext: () => ({
+    openedWorkspacesList: [
+      {
+        id: 'ws-chief',
+        assistantId: 'chief-1',
+        name: '小影',
+        rootPath: '/assistants/chief',
+        workspaceKind: 'assistant',
+        tags: ['flint-chief'],
+        harnessType: 'antigravity',
+      },
+    ],
     allAssistantWorkspacesList: [
-      { id: 'ws-alpha', assistantId: 'alpha', name: 'Alpha', rootPath: '/assistants/alpha' },
-      { id: 'ws-beta-std', assistantId: 'beta-std', name: 'Beta', rootPath: '/assistants/beta-std' },
-      { id: 'ws-beta-omp', assistantId: 'beta-omp', name: 'Beta', rootPath: '/assistants/beta-omp' },
+      {
+        id: 'ws-chief',
+        assistantId: 'chief-1',
+        name: '小影',
+        rootPath: '/assistants/chief',
+        workspaceKind: 'assistant',
+        tags: ['flint-chief'],
+        harnessType: 'antigravity',
+      },
+      { id: 'ws-alpha', assistantId: 'alpha', name: 'Alpha', rootPath: '/assistants/alpha', workspaceKind: 'assistant', harnessType: 'antigravity' },
+      { id: 'ws-beta-std', assistantId: 'beta-std', name: 'Beta', rootPath: '/assistants/beta-std', workspaceKind: 'assistant', harnessType: 'builtin' },
+      { id: 'ws-beta-omp', assistantId: 'beta-omp', name: 'Beta', rootPath: '/assistants/beta-omp', workspaceKind: 'assistant', harnessType: 'omp' },
     ],
     normalWorkspacesList: workspace.hasProject ? [{ id: 'project', name: 'Project', rootPath: '/project' }] : [],
     setActiveWorkspace: vi.fn(async () => {}),
@@ -186,17 +206,21 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(container.querySelector('[data-testid="sa-ops-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-chief-empty-state"]')).not.toBeNull();
 
-    // Duplicate "Beta" names are disambiguated by engine badge
+    // Duplicate "Beta" names are disambiguated by engine badge; Chief itself & ghost profiles are excluded from peer strip
+    expect(container.querySelector('[data-testid="sa-lead-tab-chief-1"]')).toBeNull();
     expect(container.querySelector('[data-testid="sa-lead-tab-beta-std"]')?.textContent).toContain('Standard');
     expect(container.querySelector('[data-testid="sa-lead-tab-beta-omp"]')?.textContent).toContain('OMP');
 
-    // Sending a Chief discussion prompt creates a persisted Chief session and does not trigger write dispatch
+    // Sending a Chief discussion prompt creates a persisted Chief session bound to ws-chief (not a peer assistant)
     const chiefInput = container.querySelector<HTMLInputElement>('[data-testid="mock-chat-input-super-agent-chief"]')!;
     act(() => typeText(chiefInput, '汇总一下当前各助理进展'));
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="mock-chat-send-super-agent-chief"]')!.click();
     });
-    expect(flowChatManager.createChatSession).toHaveBeenCalledTimes(1);
+    expect(flowChatManager.createChatSession).toHaveBeenCalledWith({
+      workspaceId: 'ws-chief',
+      workspacePath: '/assistants/chief',
+    });
     expect(flowChatManager.sendMessage).toHaveBeenCalledWith(
       expect.stringContaining('汇总一下当前各助理进展'),
       'mock-session-1',
@@ -204,7 +228,33 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     );
     expect(dispatch).not.toHaveBeenCalled();
 
-    // Explicit dispatch modal still blocks write templates when no Git project is open, but allows readonly researcher
+    // L2 Chief delegation works immediately even when no Git project is open!
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-open-dispatch-btn"]')!.click());
+    const delegateTitle = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-title-input"]')!;
+    act(() => typeText(delegateTitle, 'Polish standalone prototype'));
+    const delegatePath = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-path-input"]')!;
+    act(() => typeText(delegatePath, 'E:\\Desk\\prototype'));
+    const delegateSubmit = document.querySelector<HTMLButtonElement>('[data-testid="sa-dispatch-submit-btn"]')!;
+    expect(delegateSubmit.disabled).toBe(false);
+    dispatch.mockResolvedValueOnce({
+      mission: {
+        id: 'msn-chief-dlg', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo',
+        status: 'running', title: 'Polish standalone prototype', summary: '', retryCount: 0, maxRetries: 2,
+        createdAt: '', updatedAt: '',
+      },
+      workers: [],
+    });
+    await act(async () => delegateSubmit.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerTier: 'chief',
+        title: 'Polish standalone prototype',
+        workspacePath: 'E:\\Desk\\prototype',
+        templateIds: [],
+      }),
+    );
+
+    // Explicit L1->L0 dispatch modal still blocks write templates when no Git project is open, but allows readonly researcher
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-lead-tab-alpha"]')!.click());
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-open-dispatch-btn"]')!.click());
     const title = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-title-input"]')!;
@@ -217,6 +267,81 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ templateIds: ['researcher'], workspacePath: undefined }),
     );
+  });
+
+  it('supports retrying, cancelling, and clearing failed missions in the ops panel', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-failed', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo',
+            status: 'failed', title: 'Failed prototype task', summary: 'Fix layout details',
+            workspacePath: 'E:\\Desk\\prototype', retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
+          },
+          {
+            id: 'msn-running', leadAssistantId: 'beta-omp', delegatedByChief: true, kind: 'solo',
+            status: 'running', title: 'Running audit', summary: 'Audit routes',
+            retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '2026-12-05T08:00:00Z',
+          },
+        ],
+        delegations: [
+          {
+            delegationId: 'dlg-failed', missionId: 'msn-failed', targetAssistantId: 'alpha',
+            status: 'failed', title: 'Failed prototype task', summary: 'Fix layout details',
+            lastReport: 'Delegation requires a registered project workspace', createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
+          },
+          {
+            delegationId: 'dlg-running', missionId: 'msn-running', targetAssistantId: 'beta-omp',
+            status: 'running', title: 'Running audit', summary: 'Audit routes',
+            createdAt: '', updatedAt: '2026-12-05T08:00:00Z',
+          },
+        ],
+      },
+    });
+
+    const cancelSpy = vi.spyOn(useSuperAgentStore.getState(), 'cancelMission').mockResolvedValueOnce({
+      cancelledWorkerIds: ['dlg-running'],
+    });
+    const dispatchSpy = vi.spyOn(useSuperAgentStore.getState(), 'dispatchMission').mockResolvedValueOnce({
+      mission: {
+        id: 'msn-retried', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo',
+        status: 'running', title: 'Failed prototype task', summary: 'Fix layout details',
+        retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '',
+      },
+      workers: [],
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Cancel running mission directly from card
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-cancel-msn-running"]')!.click();
+    });
+    expect(cancelSpy).toHaveBeenCalledWith('msn-running');
+
+    // Retry failed mission directly from card
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-retry-msn-failed"]')!.click();
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerTier: 'chief',
+        leadAssistantId: 'alpha',
+        title: 'Failed prototype task',
+        workspacePath: 'E:\\Desk\\prototype',
+      }),
+    );
+
+    // Back to ops panel, then clear failed history & restore
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-clear-failed-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-failed"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-restore-hidden-btn"]')).not.toBeNull();
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-restore-hidden-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-failed"]')).not.toBeNull();
   });
 
   it('switches right pane smoothly between OpsPanel and C-mode Live Inspection for delegation sessions', async () => {

@@ -314,6 +314,7 @@ pub(crate) async fn launch_delegation(
     delegation: &DelegationRecord,
     workspace: WorkspaceInfo,
     project: Option<WorkspaceInfo>,
+    target_path: Option<&str>,
     mandate: WorkerMandate,
 ) -> Result<(), String> {
     let store = SuperAgentStore::product().map_err(|error| error.to_string())?;
@@ -400,6 +401,9 @@ pub(crate) async fn launch_delegation(
             if !mandate.readonly {
                 content.push_str(" Perform project writes only through an assigned Flint worktree worker for this mission; do not modify the project checkout directly.");
             }
+        } else if let Some(dir) = target_path.map(str::trim).filter(|p| !p.is_empty()) {
+            use std::fmt::Write;
+            write!(content, "\n\nTarget directory: {dir}. This receiving chat is owned by your assistant workspace.").expect("write to String");
         }
         let prompt = turns::submit_with_id(app, turn_id, session_id, content, turns::Mode::Queue,
             Vec::new(), Some("flint-chief-delegation"), None).await?;
@@ -831,7 +835,13 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
         let (status, report) = match name {
             _ if worker.stop_requested => (WorkerStatus::Stopped, "Worker stopped".into()),
             "agentic://dialog-turn-completed" if event["success"].as_bool() != Some(false) => {
-                let report = final_report(app, session, turn).await;
+                let report = final_report(app, session, turn).await.or_else(|| {
+                    event["finalText"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| truncate_report(text, 600))
+                });
                 (
                     WorkerStatus::Completed,
                     report.unwrap_or_else(|| "Worker turn completed".into()),
@@ -857,6 +867,16 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
         };
         finish(app, &mut worker, status, report).await;
         return;
+    }
+}
+
+fn truncate_report(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", truncated.trim_end())
+    } else {
+        truncated
     }
 }
 

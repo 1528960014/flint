@@ -32,7 +32,7 @@ export type LiveTarget =
   | { type: 'worker'; workerId: string };
 
 export type RightOpsTab = 'board' | 'alerts' | 'memory';
-export type MissionFilter = 'all' | 'running' | 'approval' | 'done';
+export type MissionFilter = 'all' | 'running' | 'approval' | 'done' | 'failed';
 
 export interface QuoteDraft {
   id: number;
@@ -53,6 +53,7 @@ const AVATAR_PALETTE = [
 
 const CHIEF_SESSION_STORAGE_PREFIX = 'flint.superAgent.chiefSession.v2.';
 const SPLIT_RATIO_STORAGE_KEY = 'flint.superAgent.splitRatio.v2';
+const HIDDEN_MISSIONS_STORAGE_PREFIX = 'flint.superAgent.hiddenMissions.v1.';
 
 export function colorForAssistant(seed: string): string {
   let hash = 0;
@@ -65,6 +66,7 @@ export function colorForAssistant(seed: string): string {
 export function shortEngineBadge(engine?: string | null): string {
   const raw = (engine ?? '').trim();
   if (!raw || raw === 'Standard' || raw === 'builtin') return 'Standard';
+  if (raw === 'freehand' || raw === 'acp:freehand') return 'Freehand';
   if (raw === 'acp:antigravity' || raw === 'antigravity') return 'Antigravity';
   if (raw === 'acp:claude-code' || raw === 'claude-code') return 'Claude Code';
   if (raw === 'acp:codex' || raw === 'codex') return 'Codex';
@@ -84,10 +86,15 @@ export function isActiveDelegationStatus(status: DelegationRecord['status']): bo
 
 export function matchesAssistantId(
   candidateId: string | null | undefined,
-  assistant: Pick<AssistantViewItem, 'id' | 'workspaceId'>,
+  assistant: Pick<AssistantViewItem, 'id' | 'workspaceId'> & { name?: string },
 ): boolean {
   if (!candidateId) return false;
-  return candidateId === assistant.id || (assistant.workspaceId !== undefined && candidateId === assistant.workspaceId);
+  const trimmed = candidateId.trim();
+  if (!trimmed) return false;
+  if (trimmed === assistant.id) return true;
+  if (assistant.workspaceId !== undefined && trimmed === assistant.workspaceId) return true;
+  if (assistant.name && trimmed.toLowerCase() === assistant.name.trim().toLowerCase()) return true;
+  return false;
 }
 
 export function formatRelativeTime(iso?: string | null): string {
@@ -153,7 +160,15 @@ export function humanizeMissionSummary(
   delegation: DelegationRecord | undefined,
 ): string {
   const report = delegation?.lastReport?.trim();
-  if (report && report !== 'Worker turn completed') return report;
+  if (report && report !== 'Worker turn completed') {
+    if (report === 'Delegation requires a registered project workspace') {
+      return '此前因未绑定项目工作区而失败，现已支持直接重派。';
+    }
+    if (report === 'Worker turn cancelled' || report === 'Mission cancelled') {
+      return '任务已中止，可随时重新派发。';
+    }
+    return report;
+  }
 
   const latestWorker = workers.find((w) => w.missionId === mission.id && !w.supersededBy);
   const handoffSummary = latestWorker?.handoff?.summary?.trim();
@@ -161,6 +176,18 @@ export function humanizeMissionSummary(
 
   const missionSummary = mission.summary?.trim();
   if (missionSummary && missionSummary !== mission.title.trim()) return missionSummary;
+
+  if (delegation) {
+    if (delegation.status === 'completed') {
+      return '执行已完成，点击「看现场」查看完整输出。';
+    }
+    if (isActiveDelegationStatus(delegation.status)) {
+      return '正在目标助理会话中推进，点击「看现场」可实时查看或插话。';
+    }
+    if (delegation.status === 'failed') {
+      return '委派启动或执行失败，点击「重试」或「看现场」排查。';
+    }
+  }
 
   if (latestWorker) {
     if (latestWorker.status === 'completed' || latestWorker.status === 'merged') {
@@ -174,6 +201,32 @@ export function humanizeMissionSummary(
     }
   }
   return '点击「看现场」查看执行详情或继续推进。';
+}
+
+export function loadHiddenMissionIds(surfaceId: string): string[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = window.localStorage.getItem(`${HIDDEN_MISSIONS_STORAGE_PREFIX}${surfaceId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHiddenMissionIds(surfaceId: string, ids: string[]): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const key = `${HIDDEN_MISSIONS_STORAGE_PREFIX}${surfaceId}`;
+    if (ids.length === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(Array.from(new Set(ids)).slice(0, 300)));
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function loadPersistedChiefSessionId(surfaceId: string): string | null {
@@ -241,10 +294,14 @@ export function buildChiefFirstTurnPrompt(params: {
   const activeAlerts = overview?.activeAlerts.filter((a) => a.status === 'active').length ?? 0;
 
   return [
-    `[Super Agent 全局上下文 | 身份：${chiefDisplayName}]`,
+    `[Super Agent 全局上下文 | 身份：${chiefDisplayName} (L2 总管)]`,
     `当前态势：总任务 ${overview?.missions.length ?? 0}，运行中 ${runningCount}，待拍板 ${pendingApprovals}，活跃提醒 ${activeAlerts}。`,
     `可用助理团队：\n${roster}`,
-    `说明：你可以直接回答用户问题，也可以在需要跨助理分派、巡检或检索全局记忆时直接调用 super_agent_* 工具（如 super_agent_dispatch / super_agent_patrol / super_agent_chief_search）。请回复简洁清晰、避免内部术语。`,
+    `调度指引：`,
+    `- 你可以直接回答用户问题，也可以主动调用 super_agent_* 工具协同团队。`,
+    `- 需要把任务分派给某位助理时，调用 super_agent_dispatch，传 callerTier="chief"、leadAssistantId（上述 id 或名字）、title、summary（完整要求）即可直接在该助理会话中启动执行；普通目录或无项目时也可直接委派（可选传 workspacePath）；仅需只读调研时再传 templateIds=["researcher"]。`,
+    `- 需要汇报团队进度或巡检异常时，优先调用 super_agent_overview / super_agent_patrol / super_agent_chief_search 获取实时数据后再答复。`,
+    `- 回复简洁清晰、避免内部术语。`,
     ``,
     userText,
   ].join('\n');

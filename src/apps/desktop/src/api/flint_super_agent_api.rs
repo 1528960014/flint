@@ -417,14 +417,29 @@ async fn delegation_project(
                 .await
                 .map_err(|error| error.to_string())?,
         ),
-        (None, Some(path)) => Some(
-            state
-                .workspace_service
-                .resolve_legacy_workspace_reference(None, path, None, None)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("Delegation requires a registered project workspace")?,
-        ),
+        (None, Some(path)) => {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                // Best-effort match to an already-registered local project workspace.
+                // Arbitrary local directories (or unregistered repos) are passed directly
+                // as target directory context instead of failing the delegation.
+                match state
+                    .workspace_service
+                    .resolve_legacy_workspace_reference(None, trimmed, None, None)
+                    .await
+                {
+                    Ok(Some(ws))
+                        if ws.workspace_kind == WorkspaceKind::Normal
+                            && !ws.worktree.as_ref().is_some_and(|tree| !tree.is_main) =>
+                    {
+                        Some(ws)
+                    }
+                    _ => None,
+                }
+            }
+        }
         (None, None) => None,
     };
     if project.as_ref().is_some_and(|project| {
@@ -453,7 +468,15 @@ fn spawn_desktop_delegation(
                 path.as_deref(),
             )
             .await?;
-            desktop_workers::launch_delegation(&app, &delegation, assistant, project, mandate).await
+            desktop_workers::launch_delegation(
+                &app,
+                &delegation,
+                assistant,
+                project,
+                path.as_deref(),
+                mandate,
+            )
+            .await
         }
         .await;
         if let Err(error) = result {
@@ -882,7 +905,15 @@ pub async fn flint_super_agent_dispatch_mission(
 ) -> Result<DispatchMissionResult, String> {
     let coord = open_coordinator(&app, state.inner()).await?;
     if request.caller_tier == Some(AgentTier::Chief) {
-        target_assistant(state.inner(), request.lead_assistant_id.trim()).await?;
+        let assistant = target_assistant(state.inner(), request.lead_assistant_id.trim()).await?;
+        let canonical_id = assistant
+            .assistant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(assistant.id.as_str())
+            .to_string();
+        request.lead_assistant_id = canonical_id;
     }
     if request.project_workspace_id.is_some() || request.caller_tier == Some(AgentTier::Chief) {
         let project = delegation_project(

@@ -468,10 +468,14 @@
 .sa2-filter-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 3px;
 }
 
 .sa2-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 0;
   background: transparent;
   color: var(--openbitfun-color-content-muted);
@@ -491,6 +495,16 @@
     color: var(--openbitfun-color-content-primary);
     font-weight: 500;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  }
+
+  &--action {
+    color: var(--openbitfun-color-content-muted);
+    margin-left: 2px;
+
+    &:hover {
+      color: var(--openbitfun-color-status-danger, #dc2626);
+      background: color-mix(in srgb, var(--openbitfun-color-status-danger, #dc2626) 8%, transparent);
+    }
   }
 }
 
@@ -516,6 +530,14 @@
   &--approval,
   &--alert {
     border-left: 3px solid var(--openbitfun-color-status-warning, #d97706);
+  }
+
+  &--running {
+    border-left: 3px solid var(--openbitfun-color-accent-primary, #2563eb);
+  }
+
+  &--failed {
+    border-left: 3px solid color-mix(in srgb, var(--openbitfun-color-status-danger, #dc2626) 55%, transparent);
   }
 }
 
@@ -566,6 +588,13 @@
   line-height: 1.5;
   color: var(--openbitfun-color-content-secondary);
   word-break: break-word;
+
+  &--clamp {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
 }
 
 .sa2-card-foot {
@@ -617,6 +646,69 @@
     opacity: 0.45;
     cursor: default;
   }
+
+  &--accent {
+    color: var(--openbitfun-color-accent-primary, #2563eb);
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-primary, #2563eb) 10%, transparent);
+      color: var(--openbitfun-color-accent-primary, #2563eb);
+    }
+  }
+
+  &--danger {
+    color: var(--openbitfun-color-status-danger, #dc2626);
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--openbitfun-color-status-danger, #dc2626) 10%, transparent);
+      color: var(--openbitfun-color-status-danger, #dc2626);
+    }
+  }
+}
+
+.sa2-restore-bar {
+  width: 100%;
+  border: 1px dashed var(--openbitfun-color-border-subtle);
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  font-size: 11.5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+
+  &:hover {
+    border-color: var(--openbitfun-color-border-strong);
+    color: var(--openbitfun-color-content-primary);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+}
+
+.sa2-detail-alert {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--openbitfun-color-status-danger, #dc2626) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-danger, #dc2626) 22%, transparent);
+  color: var(--openbitfun-color-status-danger, #dc2626);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.sa2-mission-detail-body {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--openbitfun-color-surface-scene);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--openbitfun-color-content-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 .sa2-icon-btn {
