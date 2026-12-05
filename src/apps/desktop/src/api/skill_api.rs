@@ -2383,3 +2383,327 @@ fn limit_text_len(text: &str, max_len: usize) -> String {
     truncated.push_str("...");
     truncated
 }
+
+const VALID_SKILL_CATEGORIES: &[&str] = &[
+    "browser", "coding", "testing", "office", "design", "devops", "planning", "general",
+];
+const MAX_LOCALIZATION_BATCH: usize = 20;
+const SKILL_LOCALIZATION_TIMEOUT: Duration = Duration::from_secs(75);
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillLocalizationInput {
+    pub identity: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalizeSkillsMetadataRequest {
+    pub skills: Vec<SkillLocalizationInput>,
+    #[serde(default)]
+    pub target_locale: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillLocalizationItem {
+    pub identity: String,
+    pub display_name: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_to_use: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub example_prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalizeSkillsMetadataResponse {
+    pub items: Vec<SkillLocalizationItem>,
+    pub locale: String,
+}
+
+fn sanitize_skill_category(raw: Option<&str>) -> Option<String> {
+    let normalized = raw?.trim().to_ascii_lowercase();
+    if VALID_SKILL_CATEGORIES.contains(&normalized.as_str()) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+fn extract_json_slice(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let unwrapped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
+        after_lang.rfind("```").map(|idx| after_lang[..idx].trim()).unwrap_or(after_lang.trim())
+    } else {
+        trimmed
+    };
+
+    if unwrapped.starts_with('[') || unwrapped.starts_with('{') {
+        return Some(unwrapped);
+    }
+
+    let arr_start = unwrapped.find('[');
+    let arr_end = unwrapped.rfind(']');
+    if let (Some(start), Some(end)) = (arr_start, arr_end) {
+        if end > start {
+            return Some(&unwrapped[start..=end]);
+        }
+    }
+
+    let obj_start = unwrapped.find('{');
+    let obj_end = unwrapped.rfind('}');
+    if let (Some(start), Some(end)) = (obj_start, obj_end) {
+        if end > start {
+            return Some(&unwrapped[start..=end]);
+        }
+    }
+
+    None
+}
+
+fn parse_localized_skill_items(raw: &str) -> Result<Vec<SkillLocalizationItem>, String> {
+    let json_slice = extract_json_slice(raw)
+        .ok_or_else(|| "AI response did not contain JSON data".to_string())?;
+    let parsed: Value = serde_json::from_str(json_slice)
+        .map_err(|error| format!("Failed to parse localized skill JSON: {}", error))?;
+
+    let rows = match parsed {
+        Value::Array(items) => items,
+        Value::Object(mut map) => match map.remove("items") {
+            Some(Value::Array(items)) => items,
+            _ => return Err("Expected a JSON array or {\"items\": [...]} object".to_string()),
+        },
+        _ => return Err("Unexpected JSON shape for localized skills".to_string()),
+    };
+
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(obj) = row.as_object() else {
+            continue;
+        };
+        let identity = obj
+            .get("identity")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let display_name = obj
+            .get("displayName")
+            .or_else(|| obj.get("display_name"))
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let summary = obj
+            .get("summary")
+            .or_else(|| obj.get("description"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+
+        if identity.is_empty() || (display_name.is_empty() && summary.is_empty()) {
+            continue;
+        }
+
+        let when_to_use = obj
+            .get("whenToUse")
+            .or_else(|| obj.get("when_to_use"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+
+        let mut example_prompts = Vec::new();
+        if let Some(Value::Array(list)) = obj
+            .get("examplePrompts")
+            .or_else(|| obj.get("example_prompts"))
+        {
+            for item in list {
+                if let Some(text) = item.as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                    example_prompts.push(text.to_string());
+                }
+            }
+        } else if let Some(single) = obj
+            .get("examplePrompt")
+            .or_else(|| obj.get("example_prompt"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            example_prompts.push(single.to_string());
+        }
+        example_prompts.truncate(3);
+
+        let category = sanitize_skill_category(obj.get("category").and_then(Value::as_str));
+
+        result.push(SkillLocalizationItem {
+            identity: identity.to_string(),
+            display_name: display_name.to_string(),
+            summary: summary.to_string(),
+            when_to_use,
+            example_prompts,
+            category,
+        });
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn localize_skills_metadata(
+    state: State<'_, AppState>,
+    request: LocalizeSkillsMetadataRequest,
+) -> Result<LocalizeSkillsMetadataResponse, String> {
+    let locale = request
+        .target_locale
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("zh-CN")
+        .to_string();
+
+    let batch: Vec<&SkillLocalizationInput> = request
+        .skills
+        .iter()
+        .filter(|item| !item.identity.trim().is_empty() && !item.name.trim().is_empty())
+        .take(MAX_LOCALIZATION_BATCH)
+        .collect();
+
+    if batch.is_empty() {
+        return Ok(LocalizeSkillsMetadataResponse {
+            items: Vec::new(),
+            locale,
+        });
+    }
+
+    let client = if let Some(explicit_model) = request
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        state
+            .ai_client_factory
+            .get_client_resolved(explicit_model)
+            .await
+            .map_err(|error| format!("Failed to resolve model '{}': {}", explicit_model, error))?
+    } else {
+        match state.ai_client_factory.get_client_resolved("fast").await {
+            Ok(client) => client,
+            Err(_) => state
+                .ai_client_factory
+                .get_client_resolved("primary")
+                .await
+                .map_err(|error| {
+                    format!(
+                        "No AI model is configured for skill localization: {}",
+                        error
+                    )
+                })?,
+        }
+    };
+
+    let payload_rows: Vec<Value> = batch
+        .iter()
+        .map(|skill| {
+            serde_json::json!({
+                "identity": skill.identity.trim(),
+                "name": skill.name.trim(),
+                "description": limit_text_len(skill.description.trim(), 280),
+            })
+        })
+        .collect();
+    let input_json = serde_json::to_string_pretty(&payload_rows)
+        .map_err(|error| format!("Failed to serialize skill payload: {}", error))?;
+
+    let system_prompt = format!(
+        "You translate AI agent skill metadata into clear, everyday language for locale `{locale}`.\n\
+        Rules:\n\
+        - Return ONLY a valid JSON array (no markdown fences, no commentary).\n\
+        - Preserve each item's exact `identity` string.\n\
+        - `displayName`: concise, natural localized title (4-10 Chinese characters for zh locales; avoid raw kebab-case slugs).\n\
+        - `summary`: one plain-language sentence (<= 40 chars for zh) explaining what it helps the user do; avoid jargon dumps.\n\
+        - `whenToUse`: brief everyday scenario (<= 45 chars for zh) describing when the user or assistant uses it.\n\
+        - `examplePrompts`: array with 1 natural prompt the user can say to try this skill.\n\
+        - `category`: MUST be one of: browser, coding, testing, office, design, devops, planning, general.\n\
+        - Do not call tools."
+    );
+
+    let user_prompt = format!(
+        "Localize these skills into `{locale}`:\n{}",
+        input_json
+    );
+
+    let messages = vec![
+        openbitfun_core::util::types::message::Message::system(system_prompt),
+        openbitfun_core::util::types::message::Message::user(user_prompt),
+    ];
+
+    let response = timeout(SKILL_LOCALIZATION_TIMEOUT, client.send_message(messages, None))
+        .await
+        .map_err(|_| "Skill localization timed out. Please retry.".to_string())?
+        .map_err(|error| format!("AI skill localization failed: {}", error))?;
+
+    let items = parse_localized_skill_items(&response.text)?;
+    Ok(LocalizeSkillsMetadataResponse { items, locale })
+}
+
+#[cfg(test)]
+mod localization_tests {
+    use super::*;
+
+    #[test]
+    fn parses_fenced_json_array_with_flexible_fields() {
+        let raw = r#"```json
+        [
+          {
+            "identity": "browser use",
+            "displayName": "浏览器操控",
+            "summary": "让助理直接打开网页、点击交互和提取内容",
+            "whenToUse": "需要自动浏览动态网页或抓数据时",
+            "examplePrompt": "帮我打开这个网页提取关键信息",
+            "category": "browser"
+          },
+          {
+            "identity": "unknown cat",
+            "display_name": "自定义工具",
+            "summary": "处理杂项任务",
+            "example_prompts": ["试一下这个工具"],
+            "category": "not-a-category"
+          }
+        ]
+        ```"#;
+
+        let items = parse_localized_skill_items(raw).expect("should parse fenced JSON");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].identity, "browser use");
+        assert_eq!(items[0].display_name, "浏览器操控");
+        assert_eq!(items[0].category.as_deref(), Some("browser"));
+        assert_eq!(items[0].example_prompts, vec!["帮我打开这个网页提取关键信息"]);
+        assert_eq!(items[1].category, None);
+        assert_eq!(items[1].example_prompts, vec!["试一下这个工具"]);
+    }
+
+    #[test]
+    fn parses_wrapped_items_object() {
+        let raw = r#"Here you go: {"items":[{"identity":"sql","displayName":"SQL 调优","summary":"优化慢查询","category":"devops"}]}"#;
+        let items = parse_localized_skill_items(raw).expect("should parse object wrapper");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].display_name, "SQL 调优");
+        assert_eq!(items[0].category.as_deref(), Some("devops"));
+    }
+}

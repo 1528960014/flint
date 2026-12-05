@@ -12,6 +12,7 @@ import { applyPendingAcpPermissionForTool } from './AcpPermissionToolCardModule'
 import { normalizeParamsPartialFragment } from '../EventBatcher';
 import { effectiveToolInvocation } from '../../utils/toolInvocationIdentity';
 import { requestRuntimeProjectionRepair } from './PeerSessionRefreshModule';
+import { recordSkillUsage } from '@/features/skill-presentation';
 import type {
   CancelledToolEvent,
   CompletedToolEvent,
@@ -774,6 +775,27 @@ function handleCompleted(
   const effectiveToolName = toolEvent.effective_tool_name || toolEvent.tool_name;
   if (!options?.isSubagent && effectiveToolName === 'TodoWrite' && isTodoWriteSuccessResult(toolEvent.result)) {
     onTodoWriteResult?.(sessionId, turnId, toolEvent.result);
+  }
+  if (effectiveToolName === 'Skill' || toolEvent.tool_name === 'Skill') {
+    const resultRecord = toolEvent.result && typeof toolEvent.result === 'object'
+      ? toolEvent.result as Record<string, unknown>
+      : null;
+    const existingItem = store.findToolItem(sessionId, turnId, toolEvent.tool_id);
+    const existingTool = existingItem?.type === 'tool' ? (existingItem as FlowToolItem) : null;
+    const inputRecord = existingTool?.toolCall?.input && typeof existingTool.toolCall.input === 'object'
+      ? existingTool.toolCall.input as Record<string, unknown>
+      : null;
+    const invokedSkillName = [
+      resultRecord?.skill_name,
+      resultRecord?.skillName,
+      resultRecord?.name,
+      inputRecord?.command,
+      inputRecord?.skill,
+      inputRecord?.name,
+    ].find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0);
+    if (invokedSkillName) {
+      recordSkillUsage(invokedSkillName);
+    }
   }
   
   const updates = {

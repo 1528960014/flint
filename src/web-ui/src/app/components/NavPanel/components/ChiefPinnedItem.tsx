@@ -25,6 +25,7 @@ import {
   isWorkspaceBackedSessionGroupActive,
   isWorkspaceBackedSessionGroupSelected,
 } from '../sessionNavigationProjection';
+import { useOptimisticNavSelection } from '../optimisticNavSelection';
 import './ChiefPinnedItem.scss';
 
 const ChiefPinnedItem: React.FC = () => {
@@ -104,6 +105,7 @@ export const ChiefAssistantItem: React.FC = () => {
   const [openingChief, setOpeningChief] = useState(false);
   const autoProvisionedRef = useRef(false);
   const surfaceId = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceId, getActiveSurfaceId);
+  const optimisticNav = useOptimisticNavSelection();
   const activeWorkspace = useMemo(
     () => openedWorkspacesList.find((workspace) => workspace.id === activeWorkspaceId),
     [openedWorkspacesList, activeWorkspaceId],
@@ -146,12 +148,14 @@ export const ChiefAssistantItem: React.FC = () => {
 
   if (chiefWorkspace) {
     const isActive = isWorkspaceBackedSessionGroupActive(chiefWorkspace, activeWorkspace);
-    const isSelected = isWorkspaceBackedSessionGroupSelected(chiefWorkspace, {
-      activeTab,
-      activeWorkspaceId,
-      contentScope,
-      surfaceId,
-    });
+    const isSelected = optimisticNav.workspaceId
+      ? optimisticNav.workspaceId === chiefWorkspace.id
+      : isWorkspaceBackedSessionGroupSelected(chiefWorkspace, {
+          activeTab,
+          activeWorkspaceId,
+          contentScope,
+          surfaceId,
+        });
     return (
       <WorkspaceItem
         workspace={chiefWorkspace}

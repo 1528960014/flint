@@ -313,12 +313,13 @@ describe('WorkspaceListSection layout styles', () => {
     expect(assistant).toContain('nav-workspace-menu-manage-assistant');
     expect(source).toContain('useNurseryStore.getState().openAssistant(workspace.id)');
     expect(source).toContain("useSceneStore.getState().openScene('assistant')");
-    expect(assistant).toContain('{assistantHistoryOpen && (');
+    expect(assistant).toContain('{assistantHistoryMounted && (');
     expect(assistant).toContain('data-testid="nav-assistant-session-region"');
-    expect(assistant).toContain('hidden={!assistantHistoryOpen}');
+    expect(assistant).toContain('openbitfun-nav-panel__workspace-item-sessions--assistant');
+    expect(assistant).toContain('inert: !assistantHistoryOpen ?');
     expect(assistant).toContain('aria-expanded={assistantHistoryOpen}');
     expect(assistant).toContain('aria-controls={assistantHistoryId}');
-    expect(assistant).toContain('setAssistantHistoryOpen(open => !open)');
+    expect(assistant).toContain('onClick={toggleAssistantHistory}');
     expect(assistant).toContain('glyph={assistantHistoryOpen ? ChevronUp : History}');
     expect(assistant).not.toContain('aria-haspopup="dialog"');
     expect(assistant).not.toContain('AssistantSessionHistoryDialog');

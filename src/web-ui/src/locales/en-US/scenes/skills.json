@@ -55,7 +55,19 @@
     "user": "User-level skills from all source directories for your account.",
     "project": "Project-level skills from all source directories in the current workspace.",
     "source": "Skills from {{source}}, including user-level and current-workspace project-level skills.",
-    "groups": "Create and organize reusable groups of skills."
+    "groups": "Create and organize reusable groups of skills.",
+    "sceneLabel": "Filter by scenario",
+    "scene": {
+      "recent": "Recently used",
+      "browser": "Web & Desktop",
+      "coding": "Coding & Debug",
+      "testing": "Test & Review",
+      "office": "Docs & Office",
+      "design": "Design & Canvas",
+      "devops": "DevOps & Data",
+      "planning": "Plan & Workflow",
+      "general": "General"
+    }
   },
   "section": {
     "user": {
@@ -227,7 +239,8 @@
       "sourceWithDuplicates": "{{source}} (also in {{others}})",
       "globalEnabled": "Available to agents",
       "globalDisabled": "Globally disabled",
-      "globalToggleLabel": "Toggle global availability for {{name}}"
+      "globalToggleLabel": "Toggle global availability for {{name}}",
+      "usedCount": "Used {{count}}x"
     },
     "scanIncomplete": "Some skills could not be scanned. Available skills are still listed.",
     "unsupportedSkills": "Some skills require unsupported capabilities and were not loaded.",
@@ -268,5 +281,27 @@
     "page": "Page {{page}}",
     "range": "{{start}}–{{end}} of {{total}} skills",
     "rangeMore": "{{start}}–{{end}} · {{total}} skills loaded"
+  },
+  "localize": {
+    "action": "Translate to Chinese ({{count}})",
+    "singleAction": "AI translate summary",
+    "progress": "Translating {{completed}}/{{total}} · Cancel",
+    "success": "Generated localized descriptions for {{count}} skills",
+    "failed": "Could not translate skills: {{error}}"
+  },
+  "detail": {
+    "whenToUseLabel": "When to use",
+    "trySectionLabel": "Try it in chat",
+    "tryInChat": "Try in chat",
+    "tryUnavailable": "Open a workspace first to try this skill in chat",
+    "tryFailed": "Failed to open chat with this skill",
+    "technicalInfo": "Technical details (source & path)",
+    "editCustom": "Customize display name & note",
+    "customNameLabel": "Display name",
+    "customSummaryLabel": "Short summary",
+    "saveCustom": "Save",
+    "resetCustom": "Reset to default",
+    "customSaved": "Saved custom skill description",
+    "customReset": "Restored default skill display"
   }
 }

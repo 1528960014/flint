@@ -31,7 +31,16 @@ import {
   useSuperAgentStore,
   writeAssistantIdentityName,
 } from '@/core/super-agent';
-import { openLatestAssistantSession } from './openLatestAssistantSession';
+import {
+  cancelAssistantHoverPrewarm,
+  openLatestAssistantSession,
+  prewarmAssistantLatestSession,
+} from './openLatestAssistantSession';
+import {
+  beginOptimisticWorkspaceSelection,
+  clearOptimisticNavSelection,
+  getOptimisticNavSelectionSnapshot,
+} from '../../optimisticNavSelection';
 import { takeWorkspaceAction, usePendingWorkspaceAction } from './pendingWorkspaceAction';
 
 import { useI18n } from '@/infrastructure/i18n';
@@ -178,6 +187,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   const [localSessionsCollapsed, setSessionsCollapsed] = useState(false);
   const sessionsCollapsed = controlledSessionsCollapsed ?? localSessionsCollapsed;
   const [assistantHistoryOpen, setAssistantHistoryOpen] = useState(false);
+  const [assistantHistoryMounted, setAssistantHistoryMounted] = useState(false);
+  const toggleAssistantHistory = useCallback(() => {
+    setAssistantHistoryOpen(open => {
+      const next = !open;
+      if (next) setAssistantHistoryMounted(true);
+      return next;
+    });
+  }, []);
   // An action started on this workspace's row of another device, before the
   // device was rendered, runs here once.
   const pendingAction = usePendingWorkspaceAction(state => state.action);
@@ -185,10 +202,12 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     if (!pendingAction) return;
     const kind = takeWorkspaceAction(getActiveSurfaceId(), workspace.id);
     if (kind === 'menu') { setMenuContextPoint(null); setMenuOpen(true); }
-    if (kind === 'assistant-history') setAssistantHistoryOpen(true);
+    if (kind === 'assistant-history') {
+      setAssistantHistoryMounted(true);
+      setAssistantHistoryOpen(true);
+    }
   }, [pendingAction, workspace.id]);
   const assistantHistoryId = useId();
-  const openingAssistantRef = useRef(false);
   const collapseAllRequestId = useWorkspaceSessionViewStore(state => state.collapseAllRequestId);
   const [searchIndexModalOpen, setSearchIndexModalOpen] = useState(false);
   const [scheduledJobsModalOpen, setScheduledJobsModalOpen] = useState(false);
@@ -841,12 +860,17 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   ]);
 
   const handleOpenLatestAssistantSession = useCallback(async () => {
-    if (openingAssistantRef.current) return;
-    openingAssistantRef.current = true;
+    cancelAssistantHoverPrewarm();
+    const token = beginOptimisticWorkspaceSelection(workspace.id);
     try {
-      await openLatestAssistantSession(workspace, setActiveWorkspace, () => {
-        notificationService.info(t('nav.sessions.defaultUnavailable'));
-      });
+      await openLatestAssistantSession(
+        workspace,
+        setActiveWorkspace,
+        () => {
+          notificationService.info(t('nav.sessions.defaultUnavailable'));
+        },
+        () => getOptimisticNavSelectionSnapshot().token === token,
+      );
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(
@@ -855,7 +879,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
         );
       }
     } finally {
-      openingAssistantRef.current = false;
+      clearOptimisticNavSelection(token);
     }
   }, [setActiveWorkspace, t, workspace]);
 
@@ -949,6 +973,8 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
           draggable={draggable}
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
+          onPointerEnter={() => prewarmAssistantLatestSession(workspace)}
+          onPointerLeave={cancelAssistantHoverPrewarm}
           onClick={() => { void handleOpenLatestAssistantSession(); }}
           onContextMenu={handleContextMenu}
           style={{ cursor: 'pointer' }}
@@ -1030,7 +1056,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 data-openbitfun-product-part="action"
                 type="button"
                 className={`openbitfun-nav-panel__assistant-item-menu-trigger${assistantHistoryOpen ? ' is-open' : ''}`}
-                onClick={() => setAssistantHistoryOpen(open => !open)}
+                onClick={toggleAssistantHistory}
                 aria-label={assistantHistoryOpen ? t('nav.workspaces.collapseSessions') : t('nav.sessions.history')}
                 aria-expanded={assistantHistoryOpen}
                 aria-controls={assistantHistoryId}
@@ -1173,54 +1199,67 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
           id={assistantHistoryId}
           role="region"
           aria-label={t('nav.sessions.assistantHistory', { name: workspaceDisplayName })}
-          hidden={!assistantHistoryOpen}
-          className="openbitfun-nav-panel__workspace-item-sessions"
+          aria-hidden={!assistantHistoryOpen || undefined}
+          {...{ inert: !assistantHistoryOpen ? '' : undefined }}
+          className={`openbitfun-nav-panel__workspace-item-sessions openbitfun-nav-panel__workspace-item-sessions--assistant${assistantHistoryOpen ? '' : ' is-collapsed'}`}
           data-openbitfun-product-component="workspace-item"
           data-openbitfun-product-part="sessions"
           data-testid="nav-assistant-session-region"
           data-workspace-id={workspace.id}
         >
-          {assistantHistoryOpen && (
-            <Suspense fallback={null}>
-              <AssistantSessionHistory workspace={workspace} isActive={isActive} />
-            </Suspense>
-          )}
+          <div className="openbitfun-nav-panel__workspace-item-sessions-inner">
+            {assistantHistoryMounted && (
+              <Suspense fallback={null}>
+                <AssistantSessionHistory
+                  workspace={workspace}
+                  isActive={isActive}
+                  isVisible={assistantHistoryOpen}
+                />
+              </Suspense>
+            )}
+          </div>
         </div>
 
-        <InputDialog
-          isOpen={renameDialogOpen}
-          onClose={() => setRenameDialogOpen(false)}
-          onConfirm={(name) => { void handleRenameWorkspace(name); }}
-          title={t('nav.workspaces.renameDialog.title')}
-          description={t('nav.workspaces.renameDialog.description')}
-          placeholder={t('nav.workspaces.renameDialog.placeholder')}
-          defaultValue={workspaceDisplayName}
-          confirmText={t('actions.save')}
-          cancelText={t('actions.cancel')}
-          validator={validateWorkspaceName}
-          required={false}
-        />
-        <ConfirmDialog
-          open={deleteDialogOpen}
-          onOpenChange={() => setDeleteDialogOpen(false)}
-          onConfirm={() => { void handleConfirmDeleteAssistant(); }}
-          title={t('nav.workspaces.deleteAssistantDialog.title', { name: workspaceDisplayName })}
-          message={t('nav.workspaces.deleteAssistantDialog.message')}
-          confirmText={t('nav.workspaces.actions.deleteAssistant')}
-          cancelText={t('actions.cancel')}
-          confirmDanger
-        />
-        <ConfirmDialog
-          open={resetDialogOpen}
-          onOpenChange={() => setResetDialogOpen(false)}
-          onConfirm={() => { void handleConfirmResetWorkspace(); }}
-          title={t('nav.workspaces.resetWorkspaceDialog.title', { name: workspaceDisplayName })}
-          message={t('nav.workspaces.resetWorkspaceDialog.message')}
-          confirmText={t('nav.workspaces.actions.resetWorkspace')}
-          cancelText={t('actions.cancel')}
-          confirmDanger
-          preview={`${t('nav.workspaces.resetWorkspaceDialog.pathLabel')}\n${workspace.rootPath}`}
-        />
+        {renameDialogOpen && (
+          <InputDialog
+            isOpen={renameDialogOpen}
+            onClose={() => setRenameDialogOpen(false)}
+            onConfirm={(name) => { void handleRenameWorkspace(name); }}
+            title={t('nav.workspaces.renameDialog.title')}
+            description={t('nav.workspaces.renameDialog.description')}
+            placeholder={t('nav.workspaces.renameDialog.placeholder')}
+            defaultValue={workspaceDisplayName}
+            confirmText={t('actions.save')}
+            cancelText={t('actions.cancel')}
+            validator={validateWorkspaceName}
+            required={false}
+          />
+        )}
+        {deleteDialogOpen && (
+          <ConfirmDialog
+            open={deleteDialogOpen}
+            onOpenChange={() => setDeleteDialogOpen(false)}
+            onConfirm={() => { void handleConfirmDeleteAssistant(); }}
+            title={t('nav.workspaces.deleteAssistantDialog.title', { name: workspaceDisplayName })}
+            message={t('nav.workspaces.deleteAssistantDialog.message')}
+            confirmText={t('nav.workspaces.actions.deleteAssistant')}
+            cancelText={t('actions.cancel')}
+            confirmDanger
+          />
+        )}
+        {resetDialogOpen && (
+          <ConfirmDialog
+            open={resetDialogOpen}
+            onOpenChange={() => setResetDialogOpen(false)}
+            onConfirm={() => { void handleConfirmResetWorkspace(); }}
+            title={t('nav.workspaces.resetWorkspaceDialog.title', { name: workspaceDisplayName })}
+            message={t('nav.workspaces.resetWorkspaceDialog.message')}
+            confirmText={t('nav.workspaces.actions.resetWorkspace')}
+            cancelText={t('actions.cancel')}
+            confirmDanger
+            preview={`${t('nav.workspaces.resetWorkspaceDialog.pathLabel')}\n${workspace.rootPath}`}
+          />
+        )}
         <RetainedMountBoundary present={scheduledJobsModalOpen}>
           <Suspense fallback={null}>
             <ScheduledJobsModal
@@ -1722,19 +1761,21 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
         </div>
       </div>
 
-      <InputDialog
-        isOpen={renameDialogOpen}
-        onClose={() => setRenameDialogOpen(false)}
-        onConfirm={(name) => { void handleRenameWorkspace(name); }}
-        title={t('nav.workspaces.renameDialog.title')}
-        description={t('nav.workspaces.renameDialog.description')}
-        placeholder={t('nav.workspaces.renameDialog.placeholder')}
-        defaultValue={workspace.name}
-        confirmText={t('actions.save')}
-        cancelText={t('actions.cancel')}
-        validator={validateWorkspaceName}
-        required={false}
-      />
+      {renameDialogOpen && (
+        <InputDialog
+          isOpen={renameDialogOpen}
+          onClose={() => setRenameDialogOpen(false)}
+          onConfirm={(name) => { void handleRenameWorkspace(name); }}
+          title={t('nav.workspaces.renameDialog.title')}
+          description={t('nav.workspaces.renameDialog.description')}
+          placeholder={t('nav.workspaces.renameDialog.placeholder')}
+          defaultValue={workspace.name}
+          confirmText={t('actions.save')}
+          cancelText={t('actions.cancel')}
+          validator={validateWorkspaceName}
+          required={false}
+        />
+      )}
       <RetainedMountBoundary present={portForwardDialogOpen}>
         <Suspense fallback={null}>
           {portForwardConnectionId ? (
@@ -1776,4 +1817,4 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   );
 };
 
-export default WorkspaceItem;
+export default React.memo(WorkspaceItem);

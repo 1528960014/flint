@@ -124,6 +124,11 @@ import { useSessionRowRemovalTransition } from './sessionRowShift';
 import { SessionStatusIndicator } from './SessionStatusIndicator';
 import { createSessionsNavSelector } from './sessionsNavSelector';
 import { aiRenameSessionRow, archiveSessionRow, deleteSessionRow, duplicateSessionRow, openWorktreeWorkspaceRow, renameSessionRow } from './sessionRowActions';
+import {
+  beginOptimisticSessionSelection,
+  clearOptimisticNavSelection,
+  useOptimisticNavSelection,
+} from '../../optimisticNavSelection';
 import './SessionsSection.scss';
 
 /** A limited flat list reads each workspace's newest rows in steps of this many. */
@@ -955,6 +960,8 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   useSessionRowRemovalTransition(sessionListRef, visibleRowSignature);
 
   const activeSessionId = flowChatState.activeSessionId;
+  const optimisticNav = useOptimisticNavSelection();
+  const effectiveActiveSessionId = optimisticNav.sessionId ?? activeSessionId;
   const scheduledJobsSession = scheduledJobsSessionId
     ? flowChatState.sessions.get(scheduledJobsSessionId) ?? null
     : null;
@@ -1004,11 +1011,14 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   const handleSwitch = useCallback(
     async (sessionId: string) => {
       if (editingSessionId) return;
+      const session = flowChatStore.getState().sessions.get(sessionId);
+      const matchingScope = session && workspaceScopes?.find(scope => sessionBelongsToWorkspaceNavRow(session, scope.workspaceId));
+      const targetWorkspaceId = matchingScope?.workspaceId ?? workspaceId;
+      const optimisticToken = beginOptimisticSessionSelection(sessionId, targetWorkspaceId);
       try {
         // Opening a row explicitly acknowledges its current unread result,
         // including an already-active session or an unopened history record.
         flowChatStore.clearSessionUnreadCompletion(sessionId);
-        const session = flowChatStore.getState().sessions.get(sessionId);
         const historyOpenIntentDispatch = session
           ? dispatchHistoryOpenIntentForSession(session, 'switch')
           : 'none';
@@ -1017,8 +1027,6 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
         }
         const relationship = resolveSessionRelationship(session);
         const parentSessionId = relationship.parentSessionId;
-        const matchingScope = session && workspaceScopes?.find(scope => sessionBelongsToWorkspaceNavRow(session, scope.workspaceId));
-        const targetWorkspaceId = matchingScope?.workspaceId ?? workspaceId;
         const mustActivateWorkspace =
           Boolean(targetWorkspaceId) && targetWorkspaceId !== currentWorkspace?.id;
         const activateWorkspace = mustActivateWorkspace
@@ -1064,6 +1072,8 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
         );
       } catch (err) {
         log.error('Failed to switch session', err);
+      } finally {
+        clearOptimisticNavSelection(optimisticToken);
       }
     },
     [
@@ -1578,16 +1588,18 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
           ) : (
             sessionTitle
           );
-          const isRowActive = isSessionNavRowActive({
-            rowSessionId: session.sessionId,
-            activeTabId,
-            activeSessionId,
-            activeChildSessionId: activeBtwSessionData?.childSessionId,
-            activeChildParentSessionId: activeBtwSessionData?.parentSessionId,
-            activeChildHasVisibleRow: activeBtwSessionData?.childSessionId
-              ? visibleSessionIds.has(activeBtwSessionData.childSessionId)
-              : false,
-          });
+          const isRowActive = optimisticNav.sessionId
+            ? optimisticNav.sessionId === session.sessionId
+            : isSessionNavRowActive({
+                rowSessionId: session.sessionId,
+                activeTabId,
+                activeSessionId: effectiveActiveSessionId,
+                activeChildSessionId: activeBtwSessionData?.childSessionId,
+                activeChildParentSessionId: activeBtwSessionData?.parentSessionId,
+                activeChildHasVisibleRow: activeBtwSessionData?.childSessionId
+                  ? visibleSessionIds.has(activeBtwSessionData.childSessionId)
+                  : false,
+              });
           const showAssistantIdentity = Boolean(assistantIdentity && !isChildSession);
           const row = (
             <div
@@ -2072,4 +2084,4 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   );
 };
 
-export default SessionsSection;
+export default React.memo(SessionsSection);

@@ -64,7 +64,7 @@ const TodosScene      = lazyWithRecovery(() => import('./todos/TodosScene'));
 const MiniAppScene    = lazyWithRecovery(() => import('./sparks/MiniAppScene'));
 const PluginWorkbenchScene = lazyWithRecovery(() => import('./extensions/PluginWorkbenchScene'));
 
-const SCENE_ENTRY_DURATION_MS = 480;
+const SCENE_ENTRY_DURATION_MS = 180;
 
 /**
  * Scenes a user opens first get their code ready while the app is idle, so

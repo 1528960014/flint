@@ -14,6 +14,14 @@ import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import type { InstalledFilter } from '../skillsSceneStore';
 import { dedupeInstalledSkillsCatalog } from '../skillCatalog';
+import {
+  resolveSkillPresentation,
+  useSkillPresentationStore,
+  type ResolvedSkillPresentation,
+  type SkillCategoryId,
+} from '@/features/skill-presentation';
+
+export type SkillSceneCategoryFilter = 'all' | 'recent' | SkillCategoryId;
 
 const log = createLogger('SkillsScene:useInstalledSkills');
 const EMPTY_SKILLS: SkillInfo[] = [];
@@ -31,17 +39,24 @@ interface UseInstalledSkillsOptions {
   initialLevel?: SkillLevel;
   searchQuery: string;
   activeFilter: InstalledFilter;
+  sceneCategory?: SkillSceneCategoryFilter;
+  locale?: string;
   enabled?: boolean;
 }
 
 export function useInstalledSkills({
   searchQuery,
   activeFilter,
+  sceneCategory = 'all',
+  locale,
   enabled = true,
   workspace: targetWorkspace,
   initialLevel = 'user',
 }: UseInstalledSkillsOptions) {
-  const { t } = useTranslation('scenes/skills');
+  const { t, i18n } = useTranslation('scenes/skills');
+  const effectiveLocale = locale ?? i18n?.language;
+  const localizedByIdentity = useSkillPresentationStore((state) => state.localizedByIdentity);
+  const usageByIdentity = useSkillPresentationStore((state) => state.usageByIdentity);
   const notification = useNotification();
   const { warning: notifyScanWarning, info: notifyScanInfo } = notification;
   const current = useWorkspaceManagerSync();
@@ -461,25 +476,86 @@ export function useInstalledSkills({
   const diagnostics = catalogCurrent ? loadedDiagnostics : EMPTY_DIAGNOSTICS;
   const diagnosticsAvailable = !catalogCurrent || loadedDiagnosticsAvailable;
 
+  const presentationByKey = useMemo(() => {
+    const map = new Map<string, ResolvedSkillPresentation>();
+    for (const skill of skills) {
+      map.set(
+        skill.key,
+        resolveSkillPresentation(skill, effectiveLocale, localizedByIdentity, usageByIdentity),
+      );
+    }
+    return map;
+  }, [effectiveLocale, localizedByIdentity, skills, usageByIdentity]);
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredSkills = useMemo(() => {
-    return skills.filter((skill) => {
-      let matchesFilter = true;
+  const filterScopedSkills = useMemo(() => (
+    skills.filter((skill) => {
       if (activeFilter === 'user' || activeFilter === 'project') {
-        matchesFilter = !skill.isBuiltin && skill.level === activeFilter;
-      } else if (activeFilter !== 'all') {
-        matchesFilter = installedSkillGroup(skill) === activeFilter;
+        return !skill.isBuiltin && skill.level === activeFilter;
+      }
+      if (activeFilter !== 'all') {
+        return installedSkillGroup(skill) === activeFilter;
+      }
+      return true;
+    })
+  ), [activeFilter, skills]);
+
+  const { sceneCategoryCounts, recentCount, unlocalizedCount } = useMemo(() => {
+    const categoryCounts: Partial<Record<SkillCategoryId, number>> = {};
+    let recent = 0;
+    let unlocalized = 0;
+    for (const skill of filterScopedSkills) {
+      const presentation = presentationByKey.get(skill.key);
+      if (!presentation) continue;
+      categoryCounts[presentation.category] = (categoryCounts[presentation.category] ?? 0) + 1;
+      if (presentation.usage && presentation.usage.count > 0) {
+        recent += 1;
+      }
+      if (presentation.needsLocalization) {
+        unlocalized += 1;
+      }
+    }
+    return {
+      sceneCategoryCounts: categoryCounts,
+      recentCount: recent,
+      unlocalizedCount: unlocalized,
+    };
+  }, [filterScopedSkills, presentationByKey]);
+
+  const filteredSkills = useMemo(() => {
+    const matched = filterScopedSkills.filter((skill) => {
+      const presentation = presentationByKey.get(skill.key);
+
+      let matchesSceneCategory = true;
+      if (sceneCategory === 'recent') {
+        matchesSceneCategory = Boolean(presentation?.usage && presentation.usage.count > 0);
+      } else if (sceneCategory !== 'all') {
+        matchesSceneCategory = presentation?.category === sceneCategory;
       }
 
       const matchesQuery = !normalizedQuery || [
         skill.name,
         skill.description,
         skill.path,
+        presentation?.title,
+        presentation?.summary,
+        presentation?.whenToUse,
+        ...(presentation?.examplePrompts ?? []),
       ].some((field) => field?.toLowerCase().includes(normalizedQuery));
-      return matchesFilter && matchesQuery;
+      return matchesSceneCategory && matchesQuery;
     });
-  }, [activeFilter, normalizedQuery, skills]);
+
+    if (sceneCategory === 'recent') {
+      return [...matched].sort((left, right) => {
+        const leftUsed = presentationByKey.get(left.key)?.usage?.lastUsedAt ?? 0;
+        const rightUsed = presentationByKey.get(right.key)?.usage?.lastUsedAt ?? 0;
+        return rightUsed - leftUsed || left.name.localeCompare(right.name);
+      });
+    }
+
+    return matched;
+  }, [filterScopedSkills, normalizedQuery, presentationByKey, sceneCategory]);
 
   const { counts, sourceGroups } = useMemo(() => {
     const counts: Record<InstalledFilter, number> = {
@@ -505,6 +581,10 @@ export function useInstalledSkills({
     catalogContextKey: capabilityKey,
     catalogReady: enabled && loadedContextKey === capabilityKey && !loading && !error,
     skills,
+    presentationByKey,
+    sceneCategoryCounts,
+    recentCount,
+    unlocalizedCount,
     duplicateSourcesByKey,
     diagnostics,
     diagnosticsAvailable,

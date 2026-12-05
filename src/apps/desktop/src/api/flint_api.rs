@@ -1,6 +1,7 @@
 //! Tauri projection of Flint's local item and orchestration services.
 
 mod attachments;
+pub(crate) mod jobs;
 pub(crate) mod mcp;
 pub(crate) mod turns;
 pub(crate) mod workers;

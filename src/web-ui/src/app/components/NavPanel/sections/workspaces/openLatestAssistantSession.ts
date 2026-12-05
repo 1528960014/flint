@@ -2,37 +2,129 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { openMainSession } from '@/flow_chat/services/sessionActivation';
+import {
+  dispatchHistorySessionOpenIntent,
+  shouldShowHistorySessionOpenIntent,
+} from '@/flow_chat/services/sessionOpenIntent';
+import { sessionNavStatusService } from '@/flow_chat/services/sessionNavStatusService';
+import { resolveSessionTitle } from '@/flow_chat/utils/sessionTitle';
+import { i18nService } from '@/infrastructure/i18n';
 import { sessionBelongsToWorkspaceNavRow } from '@/flow_chat/utils/sessionOrdering';
 import { resolveSessionRelationship } from '@/flow_chat/utils/sessionMetadata';
 import { flowChatSessionConfigForWorkspace } from '@/app/utils/projectSessionWorkspace';
 import type { Session } from '@/flow_chat/types/flow-chat';
 import type { WorkspaceInfo } from '@/shared/types';
-import { readAssistantDefaultSession } from './assistantSessionPreferences';
+import * as assistantSessionPreferences from './assistantSessionPreferences';
+
+function isAssistantMainSession(session: Session, workspaceId: string): boolean {
+  return (
+    sessionBelongsToWorkspaceNavRow(session, workspaceId)
+    && !session.isTransient
+    && session.persistedStatus !== 'archived'
+    && session.sessionKind !== 'subagent'
+    && !resolveSessionRelationship(session).parentSessionId
+  );
+}
+
+function findLatestInMemoryAssistantSession(workspaceId: string): Session | undefined {
+  return Array.from(flowChatStore.getState().sessions.values())
+    .filter(session => isAssistantMainSession(session, workspaceId))
+    .sort((a, b) => (
+      Math.max(b.lastActiveAt ?? b.createdAt, 0) - Math.max(a.lastActiveAt ?? a.createdAt, 0)
+      || b.createdAt - a.createdAt
+    ))[0];
+}
+
+function triggerOpenIntentIfHistorical(session: Session | undefined): void {
+  if (!session || !Array.isArray(session.dialogTurns)) return;
+  const activeSessionId = flowChatStore.getState().activeSessionId;
+  if (session.sessionId === activeSessionId) return;
+  const isRunning = sessionNavStatusService?.isRunning?.(session.sessionId) ?? false;
+  if (!shouldShowHistorySessionOpenIntent(session, { isRunning })) return;
+  const title = resolveSessionTitle(session, (key, options) => i18nService.t(key, options));
+  dispatchHistorySessionOpenIntent(session.sessionId, title);
+  flowChatManager.preloadHistoricalSessionForOpen?.(session.sessionId);
+}
+
+const ASSISTANT_HOVER_PREWARM_MS = 100;
+let assistantHoverPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Speculatively warm assistant default preference and latest historical session
+ * while the pointer rests on an assistant row so clicking opens immediately.
+ */
+export function prewarmAssistantLatestSession(workspace: WorkspaceInfo): void {
+  if (assistantHoverPrewarmTimer !== null) {
+    clearTimeout(assistantHoverPrewarmTimer);
+  }
+  assistantHoverPrewarmTimer = setTimeout(() => {
+    assistantHoverPrewarmTimer = null;
+    if ('prefetchAssistantDefaultSession' in assistantSessionPreferences) {
+      assistantSessionPreferences.prefetchAssistantDefaultSession();
+    }
+    const cachedPref = 'peekAssistantDefaultSession' in assistantSessionPreferences
+      ? assistantSessionPreferences.peekAssistantDefaultSession(workspace.id)
+      : null;
+    const targetSession = cachedPref?.sessionId
+      ? flowChatStore.getState().sessions.get(cachedPref.sessionId)
+      : findLatestInMemoryAssistantSession(workspace.id);
+    if (
+      targetSession
+      && targetSession.sessionId !== flowChatStore.getState().activeSessionId
+    ) {
+      flowChatManager.prewarmHistoricalSession?.(targetSession.sessionId);
+    }
+  }, ASSISTANT_HOVER_PREWARM_MS);
+}
+
+export function cancelAssistantHoverPrewarm(): void {
+  if (assistantHoverPrewarmTimer !== null) {
+    clearTimeout(assistantHoverPrewarmTimer);
+    assistantHoverPrewarmTimer = null;
+  }
+}
 
 /** Read the owning host before choosing a session, including after a cold start. */
 export async function openLatestAssistantSession(
   workspace: WorkspaceInfo,
   activateWorkspace: (workspaceId: string) => void | Promise<unknown>,
   onDefaultUnavailable?: () => void,
+  isStillCurrent?: () => boolean,
 ): Promise<void> {
   const scope = getActiveSurfaceScope();
-  const isMainSession = (session: Session) => (
-    sessionBelongsToWorkspaceNavRow(session, workspace.id)
-    && !session.isTransient
-    && session.persistedStatus !== 'archived'
-    && session.sessionKind !== 'subagent'
-    && !resolveSessionRelationship(session).parentSessionId
-  );
-  const preference = await readAssistantDefaultSession(workspace.id);
-  scope.assertCurrent('read assistant entry session');
+  const isCurrent = () => scope.isCurrent() && (isStillCurrent?.() ?? true);
+  const isMainSession = (session: Session) => isAssistantMainSession(session, workspace.id);
+
+  // Use warm per-surface preference cache when available to eliminate a blocking
+  // config IPC round-trip on every assistant click, and refresh in background.
+  const cachedPreference = 'peekAssistantDefaultSession' in assistantSessionPreferences
+    ? assistantSessionPreferences.peekAssistantDefaultSession(workspace.id)
+    : null;
+  let preference: { supported: boolean; sessionId: string | null };
+  if (cachedPreference !== null) {
+    preference = cachedPreference;
+    if ('prefetchAssistantDefaultSession' in assistantSessionPreferences) {
+      assistantSessionPreferences.prefetchAssistantDefaultSession();
+    }
+  } else {
+    preference = await assistantSessionPreferences.readAssistantDefaultSession(workspace.id);
+    scope.assertCurrent('read assistant entry session');
+  }
+  if (!isCurrent()) return;
+
   if (preference.sessionId) {
-    const loaded = await flowChatStore.ensurePersistedSessionMetadata(preference.sessionId, workspace.id);
+    const existingPreferred = flowChatStore.getState().sessions.get(preference.sessionId);
+    const loaded = existingPreferred && isMainSession(existingPreferred)
+      ? true
+      : await flowChatStore.ensurePersistedSessionMetadata(preference.sessionId, workspace.id);
     scope.assertCurrent('load assistant default session');
+    if (!isCurrent()) return;
     const preferred = flowChatStore.getState().sessions.get(preference.sessionId);
     if (loaded && preferred && isMainSession(preferred)) {
       flowChatStore.clearSessionUnreadCompletion(preferred.sessionId);
+      triggerOpenIntentIfHistorical(preferred);
       await openMainSession(preferred.sessionId, {
-        workspaceId: workspace.id, activateWorkspace, isCurrent: scope.isCurrent,
+        workspaceId: workspace.id, activateWorkspace, isCurrent,
       });
       return;
     }
@@ -46,6 +138,7 @@ export async function openLatestAssistantSession(
       workspace.id, 1, cursor, 'assistant_nav_latest',
     );
     scope.assertCurrent('openLatestAssistantSession');
+    if (!isCurrent()) return;
     for (const metadata of page.sessions) {
       persistedActivity.set(metadata.sessionId, metadata.lastActiveAt);
     }
@@ -68,10 +161,12 @@ export async function openLatestAssistantSession(
     flowChatSessionConfigForWorkspace(workspace), 'Claw',
   );
   scope.assertCurrent('openLatestAssistantSession');
+  if (!isCurrent()) return;
   flowChatStore.clearSessionUnreadCompletion(sessionId);
+  triggerOpenIntentIfHistorical(flowChatStore.getState().sessions.get(sessionId));
   await openMainSession(sessionId, {
     workspaceId: workspace.id,
     activateWorkspace,
-    isCurrent: scope.isCurrent,
+    isCurrent,
   });
 }

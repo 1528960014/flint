@@ -1499,6 +1499,32 @@ class WorkspaceManager {
 
   private activeWorkspaceSwitchSequence = 0;
 
+  private areWorkspaceListsEquivalent(
+    left: readonly WorkspaceInfo[],
+    right: readonly WorkspaceInfo[],
+  ): boolean {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      const a = left[i];
+      const b = right[i];
+      if (
+        a.id !== b.id
+        || a.name !== b.name
+        || a.rootPath !== b.rootPath
+        || a.workspaceKind !== b.workspaceKind
+        || a.harnessType !== b.harnessType
+        || a.harnessModelId !== b.harnessModelId
+        || a.identity?.name !== b.identity?.name
+        || a.identity?.avatar !== b.identity?.avatar
+        || a.identity?.emoji !== b.identity?.emoji
+        || (a.relatedPaths?.length ?? 0) !== (b.relatedPaths?.length ?? 0)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public async setActiveWorkspace(workspaceId: string): Promise<WorkspaceInfo> {
     const surface = this.captureSurface();
     try {
@@ -1510,10 +1536,18 @@ class WorkspaceManager {
         return currentWorkspace;
       }
 
-      this.setLoading(true);
-      this.setError(null);
+      const alreadyOpened = this.state.openedWorkspaces.has(workspaceId);
+      // Switching among already-opened workspaces/assistants must not flip global
+      // `loading: true` and broadcast a redundant full-app context rerender before
+      // the host switch settles.
+      if (!alreadyOpened) {
+        this.setLoading(true);
+      }
+      if (this.state.error !== null) {
+        this.setError(null);
+      }
 
-      const isClosedAssistant = !this.state.openedWorkspaces.has(workspaceId)
+      const isClosedAssistant = !alreadyOpened
         && this.state.assistantWorkspaces?.some(workspace => workspace.id === workspaceId);
       const workspace = isClosedAssistant
         ? await globalStateAPI.openWorkspaceById(workspaceId)
@@ -1542,6 +1576,13 @@ class WorkspaceManager {
       ]).then(([recentWorkspaces, openedWorkspaces]) => {
         // A newer switch (or another device) owns the state by now.
         if (!this.isSurfaceUnchanged(surface) || switchSequence !== this.activeWorkspaceSwitchSequence) return;
+        // Skip redundant full-context broadcasts when the host lists match what is already rendered.
+        if (
+          this.areWorkspaceListsEquivalent(this.state.recentWorkspaces, recentWorkspaces)
+          && this.areWorkspaceListsEquivalent(this.getOpenedWorkspacesList(), openedWorkspaces)
+        ) {
+          return;
+        }
         this.updateWorkspaceState(
           this.state.currentWorkspace,
           recentWorkspaces,

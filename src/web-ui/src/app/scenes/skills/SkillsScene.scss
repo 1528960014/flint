@@ -78,6 +78,64 @@
   min-inline-size: 0;
 }
 
+.skills-scene-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  margin-block-start: calc(-1 * var(--openbitfun-space-2));
+}
+
+.skills-scene-strip__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  min-inline-size: 0;
+}
+
+.skills-scene-strip__localize {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.skills-scene-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-meta-font-size);
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+    border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+    color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-active {
+    border-color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    color: var(--openbitfun-color-content-primary);
+    font-weight: 500;
+  }
+
+  &__count {
+    opacity: 0.7;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 .skills-page,
 .skills-installed,
 .skills-main {
@@ -327,6 +385,168 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: var(--openbitfun-space-5);
+
+  &__title-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__slug {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: 400;
+    font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, monospace);
+  }
+
+  &__original-desc {
+    margin: var(--openbitfun-space-2) 0 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+    overflow-wrap: anywhere;
+  }
+
+  &__guide {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-3);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-subtle);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+  }
+
+  &__guide-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__guide-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: 500;
+  }
+
+  &__guide-text {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  &__examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__example-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 10px;
+    border: 1px solid var(--openbitfun-color-border-default);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-primary);
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--openbitfun-motion-duration-fast) ease, background-color var(--openbitfun-motion-duration-fast) ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--openbitfun-color-accent-default);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+
+  &__try-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    margin-block-start: var(--openbitfun-space-1);
+  }
+
+  &__editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-3);
+    border-radius: var(--openbitfun-radius-base);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+
+  &__editor-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    font-size: var(--openbitfun-type-meta-font-size);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__input,
+  &__textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border: 1px solid var(--openbitfun-color-border-default);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-primary);
+    color: var(--openbitfun-color-content-primary);
+    font-family: inherit;
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+    resize: vertical;
+
+    &:focus {
+      outline: none;
+      border-color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__editor-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__technical {
+    border-block-start: 1px solid var(--openbitfun-color-border-subtle);
+    padding-block-start: var(--openbitfun-space-3);
+
+    > summary {
+      cursor: pointer;
+      color: var(--openbitfun-color-content-muted);
+      font-size: var(--openbitfun-type-meta-font-size);
+      user-select: none;
+
+      &:hover {
+        color: var(--openbitfun-color-content-secondary);
+      }
+    }
+  }
+
+  &__technical-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+    margin-block-start: var(--openbitfun-space-3);
+  }
 
   &__availability {
     display: flex;

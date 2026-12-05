@@ -234,6 +234,11 @@ import {
   isSlashAddressableSkillName,
   replaceLeadingSlashCommandWithSkillToken,
 } from '../utils/skillPromptReference';
+import {
+  isChineseLocale,
+  resolveSkillPresentation,
+  useSkillPresentationStore,
+} from '@/features/skill-presentation';
 import { contextPickerOwnsKey } from '../utils/chatInputKeyOwnership';
 import {
   toSlashExternalPromptCommands,
@@ -417,7 +422,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const deviceSurfaceScope = getActiveSurfaceScope();
   const deviceDirectory = useDeviceDirectory();
-  const { t } = useTranslation('flow-chat');
+  const { t, i18n } = useTranslation('flow-chat');
+  const localizedByIdentity = useSkillPresentationStore((state) => state.localizedByIdentity);
+  const usageByIdentity = useSkillPresentationStore((state) => state.usageByIdentity);
+  const chatLocale = i18n?.language;
   const canLaunchReview = isTauriRuntime();
   
   const [inputState, dispatchLocalInput] = useReducer(inputReducer, initialInputState);
@@ -3251,24 +3259,37 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           return false;
         }
 
+        const presentation = isChineseLocale(chatLocale)
+          ? resolveSkillPresentation(skill, chatLocale, localizedByIdentity, usageByIdentity)
+          : null;
         const matches =
           !q ||
           normalizedNameKey.includes(q) ||
-          skill.description.toLowerCase().includes(q);
+          skill.description.toLowerCase().includes(q) ||
+          Boolean(presentation?.title.toLowerCase().includes(q)) ||
+          Boolean(presentation?.summary.toLowerCase().includes(q));
         if (matches) {
           seenKeys.add(skill.key);
         }
         return matches;
       })
-      .map(skill => ({
-        kind: 'skill' as const,
-        id: skill.key,
-        command: `/${skill.name}`,
-        label: [skill.argumentHint?.trim(), skill.description || skill.name]
-          .filter(Boolean)
-          .join(' — '),
-        skillName: skill.name,
-      }))
+      .map(skill => {
+        const presentation = isChineseLocale(chatLocale)
+          ? resolveSkillPresentation(skill, chatLocale, localizedByIdentity, usageByIdentity)
+          : null;
+        const localizedLabel = presentation?.isLocalized
+          ? [presentation.title, presentation.summary].filter(Boolean).join(' · ')
+          : [skill.argumentHint?.trim(), skill.description || skill.name]
+              .filter(Boolean)
+              .join(' — ');
+        return {
+          kind: 'skill' as const,
+          id: skill.key,
+          command: `/${skill.name}`,
+          label: localizedLabel,
+          skillName: skill.name,
+        };
+      })
       .sort((a, b) => {
         const aName = a.skillName.toLowerCase();
         const bName = b.skillName.toLowerCase();
@@ -3276,7 +3297,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const bExact = bName === q ? 0 : bName.startsWith(q) ? 1 : 2;
         return aExact - bExact || aName.localeCompare(bName);
       });
-  }, [canUseSkillsForTarget, slashCommandState.query, userInvocableSkills]);
+  }, [canUseSkillsForTarget, chatLocale, localizedByIdentity, slashCommandState.query, usageByIdentity, userInvocableSkills]);
 
   const resolveTypedMcpPromptCommand = useCallback((text: string): SlashMcpPromptItem | null => {
     const trimmed = text.trim();

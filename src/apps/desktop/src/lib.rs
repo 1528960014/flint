@@ -1682,6 +1682,7 @@ pub async fn run() {
             validate_skill_path,
             add_skill,
             delete_skill,
+            localize_skills_metadata,
             git_is_repository,
             git_get_repository_trust,
             git_trust_repository,

@@ -1,0 +1,337 @@
+import type { SkillCategoryId } from './skillCategories';
+
+export interface CuratedSkillLocalization {
+  displayName: string;
+  summary: string;
+  whenToUse: string;
+  examplePrompts: string[];
+  category: SkillCategoryId;
+}
+
+/**
+ * Curated plain-language Chinese descriptions for Flint built-in skills,
+ * bundled Slipwing skills, and widely installed ecosystem skills.
+ * Keys match normalized skill identities (lowercase, separators collapsed to space).
+ */
+export const CURATED_ZH_SKILL_CATALOG: Readonly<Record<string, CuratedSkillLocalization>> = {
+  // ── Flint built-in skills ──
+  'commit push pr': {
+    displayName: '代码提交与提 PR',
+    summary: '按规范整理改动、提交代码、推送分支并创建 Pull Request',
+    whenToUse: '当你明确要求提交代码、推送远程或发起 PR 时使用',
+    examplePrompts: ['帮我检查当前改动并规范提交代码', '把这批修改提交并创建一个 PR'],
+    category: 'coding',
+  },
+  'plan work': {
+    displayName: '任务拆解与规划',
+    summary: '动工前先梳理目标、边界和分步计划，避免盲目修改',
+    whenToUse: '面对复杂需求、架构改造或多文件改动，想先定方案再执行时',
+    examplePrompts: ['先别改代码，帮我把这项改造拆成清晰的步骤计划'],
+    category: 'planning',
+  },
+  'spark dev': {
+    displayName: 'Spark 应用开发',
+    summary: '从零设计、开发、预览并打包 Flint 内置的 Spark 小应用',
+    whenToUse: '当你想做一个交互式工具卡片、仪表盘或桌面小应用时',
+    examplePrompts: ['帮我做一个能记录每日待办和番茄钟的 Spark 小应用'],
+    category: 'coding',
+  },
+  'systematic debugging': {
+    displayName: '系统化排错',
+    summary: '先复现定位根因再修复，拒绝盲猜和打补丁式改代码',
+    whenToUse: '遇到报错、测试失败、偶发 Bug 或功能异常需要追根溯源时',
+    examplePrompts: ['这个接口偶尔报 500，帮我按步骤定位真正原因'],
+    category: 'coding',
+  },
+  'test and review': {
+    displayName: '测试与代码评审',
+    summary: '审查代码质量、补齐关键单元测试并排查潜在回归风险',
+    whenToUse: '写完新功能或修完 Bug，想做一轮全面审查和测试加固时',
+    examplePrompts: ['帮我评审刚才的改动，顺便补上边界条件的单元测试'],
+    category: 'testing',
+  },
+  'verify before completion': {
+    displayName: '交付前真实验证',
+    summary: '在宣称完成前用真实构建、测试和运行结果做最终核验',
+    whenToUse: '准备收尾、合代码或发布前，确保不是“口头完成”而是实测通过',
+    examplePrompts: ['交付前帮我跑一遍完整校验，确认构建和测试都通过'],
+    category: 'testing',
+  },
+  'writing skills': {
+    displayName: '编写自定义技能',
+    summary: '教你把常用工作流整理成规范的 SKILL.md，让助理反复复用',
+    whenToUse: '想沉淀一套团队规范或个人固定流程成为可复用技能时',
+    examplePrompts: ['帮我把“周报整理流程”写成一个可复用的技能'],
+    category: 'planning',
+  },
+
+  // ── Slipwing / Browser / Desktop automation ──
+  'slipwing': {
+    displayName: '网页与桌面自动化',
+    summary: '后台或可视化操控浏览器与桌面软件，串联多步重复操作',
+    whenToUse: '需要自动打开网页、填表抓取、或操作本地桌面应用时',
+    examplePrompts: ['帮我打开这个网页并把里面的关键信息整理成表格'],
+    category: 'browser',
+  },
+  'browser use': {
+    displayName: '浏览器操控',
+    summary: '通过浏览器协议直接访问网页、点击交互和提取页面内容',
+    whenToUse: '需要助理代替你浏览动态网页、登录操作或抓取数据时',
+    examplePrompts: ['帮我打开这个链接，提取页面里的主要参数和价格'],
+    category: 'browser',
+  },
+  'agent browser': {
+    displayName: '智能浏览器代理',
+    summary: '在独立浏览器会话中自动完成网页导航、填表和信息采集',
+    whenToUse: '需要多步网页交互或验证线上页面表现时',
+    examplePrompts: ['用浏览器打开测试页，检查登录流程是否正常'],
+    category: 'browser',
+  },
+  'chrome devtools': {
+    displayName: 'Chrome 开发者工具操控',
+    summary: '连接 Chrome 调试页面结构、抓网络请求和排查前端报错',
+    whenToUse: '想直接复用当前 Chrome 登录态，或调试网页控制台与网络请求时',
+    examplePrompts: ['连上我的 Chrome，看看当前页面控制台有什么报错'],
+    category: 'browser',
+  },
+  'dogfood': {
+    displayName: '应用实测走查',
+    summary: '像真实用户一样点击体验界面流程，提前发现交互和视觉问题',
+    whenToUse: '页面做完后想让助理自己点一遍，找出卡点或布局异常时',
+    examplePrompts: ['帮我走查一遍刚做好的设置页，看看有没有交互或样式问题'],
+    category: 'testing',
+  },
+
+  // ── Common ecosystem skills (including screenshot & popular packs) ──
+  'code review testing': {
+    displayName: '代码评审与测试指导',
+    summary: '提供测试用例编写规范、覆盖率建议与代码审查检查清单',
+    whenToUse: '需要补写高质量测试或按标准做代码评审时',
+    examplePrompts: ['帮我看看这个模块该补哪些核心测试用例'],
+    category: 'testing',
+  },
+  'color system': {
+    displayName: '色彩系统设计',
+    summary: '规划品牌主色、中性色阶、语义色与明暗主题配色方案',
+    whenToUse: '做界面改版、统一设计规范或调优暗黑模式对比度时',
+    examplePrompts: ['帮我为这款产品设计一套清爽克制的明暗双色系方案'],
+    category: 'design',
+  },
+  'data sql optimization': {
+    displayName: 'SQL 性能调优',
+    summary: '诊断慢查询、分析执行计划并给出索引与语句改写建议',
+    whenToUse: '数据库查询变慢、想优化复杂 SQL 或排查索引失效时',
+    examplePrompts: ['帮我分析这条 SQL 为什么慢，怎么加索引最合适'],
+    category: 'devops',
+  },
+  'database': {
+    displayName: '数据库设计与运维',
+    summary: '协助表结构建模、迁移脚本编写、索引设计与日常排障',
+    whenToUse: '设计新表结构、做字段迁移或排查数据库锁与性能问题时',
+    examplePrompts: ['帮我设计一套支持多租户的订单表结构'],
+    category: 'devops',
+  },
+  'devops cicd': {
+    displayName: 'CI/CD 流水线搭建',
+    summary: '编写和优化自动构建、测试、打包与持续发布流水线',
+    whenToUse: '配置 GitHub Actions、GitLab CI 或自动发布流程时',
+    examplePrompts: ['帮我写一个推送标签后自动打包并发布 Release 的工作流'],
+    category: 'devops',
+  },
+  'devops engineer': {
+    displayName: 'DevOps 运维工程',
+    summary: '编写 Dockerfile、部署脚本与服务监控，搞定环境与上线流程',
+    whenToUse: '需要容器化部署、配置反向代理或搭建自动化运维方案时',
+    examplePrompts: ['帮我给这个项目写一份精简的多阶段 Dockerfile'],
+    category: 'devops',
+  },
+  'devops iac engineer': {
+    displayName: '基础设施即代码 (IaC)',
+    summary: '用 Terraform 等代码化方式管理云资源、网络和环境配置',
+    whenToUse: '需要可复现地编排服务器、云资源或环境配置时',
+    examplePrompts: ['帮我用 Terraform 写一份标准的测试环境部署模板'],
+    category: 'devops',
+  },
+  'frontend design': {
+    displayName: '前端视觉与界面设计',
+    summary: '打造高质感、有设计感的网页界面，摆脱千篇一律的模板风',
+    whenToUse: '新建页面、改版 UI 或想让界面看起来更精致专业时',
+    examplePrompts: ['帮我把这个列表页重构成更现代、层次更清晰的布局'],
+    category: 'design',
+  },
+  'canvas design': {
+    displayName: '海报与视觉画布设计',
+    summary: '生成排版讲究、视觉统一的宣传图、海报与信息卡片',
+    whenToUse: '需要制作分享图、封面图或视觉展示画布时',
+    examplePrompts: ['帮我设计一张新版本发布的极简风介绍卡片'],
+    category: 'design',
+  },
+  'flint skin designer': {
+    displayName: 'Flint 主题皮肤设计',
+    summary: '定制 Flint 桌面端的配色、质感与界面皮肤主题',
+    whenToUse: '想给 Flint 换一套专属外观主题或微调视觉风格时',
+    examplePrompts: ['帮我定制一套低饱和度护眼暖灰风格的 Flint 皮肤'],
+    category: 'design',
+  },
+  'visualize': {
+    displayName: '图表与数据可视化',
+    summary: '把抽象数据、流程或架构转化成直观易懂的交互式图表',
+    whenToUse: '需要画架构图、趋势图、对比图表来辅助理解时',
+    examplePrompts: ['把这份月度开销数据画成清晰的可视化图表'],
+    category: 'design',
+  },
+  'docx': {
+    displayName: 'Word 文档处理',
+    summary: '创建、排版、批注和修改规范的 Word（.docx）文档',
+    whenToUse: '需要输出正式方案、报告、合同或修改现有 Word 文件时',
+    examplePrompts: ['把这份大纲整理成排版规范的 Word 文档'],
+    category: 'office',
+  },
+  'pdf': {
+    displayName: 'PDF 阅读与处理',
+    summary: '提取 PDF 文字表格、合并拆分页面或生成排版整洁的 PDF',
+    whenToUse: '需要解析 PDF 资料、导出文档或批量处理 PDF 文件时',
+    examplePrompts: ['帮我提取这份 PDF 里的核心结论和数据表格'],
+    category: 'office',
+  },
+  'pptx': {
+    displayName: 'PPT 演示文稿制作',
+    summary: '梳理汇报结构并生成版式干净、重点突出的幻灯片',
+    whenToUse: '准备项目汇报、分享演讲或把文档转成 PPT 时',
+    examplePrompts: ['根据这份总结帮我生成一份 8 页的汇报 PPT'],
+    category: 'office',
+  },
+  'xlsx': {
+    displayName: 'Excel 表格处理',
+    summary: '清洗数据、编写公式、做统计汇总并输出格式化的表格文件',
+    whenToUse: '需要处理财务/业务报表、汇总数据或做图表分析时',
+    examplePrompts: ['帮我清洗这张 Excel 表，并按月份汇总统计'],
+    category: 'office',
+  },
+  'deep research': {
+    displayName: '深度调研报告',
+    summary: '多信源交叉查证并沉淀有理有据的结构化调研报告',
+    whenToUse: '想系统了解一个陌生领域、做竞品对比或技术选型时',
+    examplePrompts: ['帮我深度调研几个主流桌面端 Agent 工具的差异'],
+    category: 'office',
+  },
+  'mcp builder': {
+    displayName: 'MCP 工具开发',
+    summary: '设计和实现标准 MCP 服务，让助理能接入外部系统与数据',
+    whenToUse: '想给助理扩展新的外部工具、接口或私有数据源时',
+    examplePrompts: ['帮我写一个查询内部文档的 MCP 工具服务'],
+    category: 'coding',
+  },
+  'skill creator': {
+    displayName: '技能生成器',
+    summary: '引导并生成结构规范、触发精准的新技能文件',
+    whenToUse: '想快速创建一个新技能或优化现有技能的触发效果时',
+    examplePrompts: ['帮我创建一个专门用于整理会议纪要的技能'],
+    category: 'planning',
+  },
+  'modern web guidance': {
+    displayName: '现代 Web 开发指南',
+    summary: '遵循现代前端最佳实践，兼顾性能、可访问性与响应式布局',
+    whenToUse: '搭建或优化 Web 应用页面和交互体验时',
+    examplePrompts: ['帮我按现代前端最佳实践检查这个页面的性能和兼容性'],
+    category: 'coding',
+  },
+  'electron': {
+    displayName: 'Electron 桌面应用调试',
+    summary: '连接和调试 Electron 桌面应用界面与运行状态',
+    whenToUse: '需要自动化测试或排查 Electron 桌面软件问题时',
+    examplePrompts: ['帮我检查这个 Electron 应用的窗口加载状态'],
+    category: 'browser',
+  },
+  'slack': {
+    displayName: 'Slack 协作集成',
+    summary: '辅助查看、整理和同步 Slack 频道消息与工作流',
+    whenToUse: '需要处理 Slack 消息汇总或团队通知自动化时',
+    examplePrompts: ['帮我梳理这个 Slack 频道里今天的重要讨论'],
+    category: 'browser',
+  },
+  'vercel': {
+    displayName: 'Vercel 部署管理',
+    summary: '协助前端项目部署到 Vercel、检查构建日志和环境变量',
+    whenToUse: '需要上线、回滚或排查 Vercel 部署报错时',
+    examplePrompts: ['帮我检查这个项目部署到 Vercel 需要哪些配置'],
+    category: 'devops',
+  },
+  'vercel sandbox': {
+    displayName: '云端沙箱运行',
+    summary: '在隔离的云端沙箱环境中安全执行代码和验证项目',
+    whenToUse: '想在干净隔离的环境中跑脚本或预览效果时',
+    examplePrompts: ['在沙箱里帮我跑一下这个项目的构建验证'],
+    category: 'devops',
+  },
+  'code review': {
+    displayName: '代码审查',
+    summary: '从正确性、可读性、性能和安全性维度全面审查代码变更',
+    whenToUse: '合并前想让助理当评审员帮忙挑刺找隐患时',
+    examplePrompts: ['帮我审查一下最近这次提交有没有隐藏 Bug'],
+    category: 'testing',
+  },
+  'brainstorming': {
+    displayName: '头脑风暴与方案发散',
+    summary: '先聊清想法与约束，再给出多套备选设计思路做取舍',
+    whenToUse: '需求还比较模糊、想一起碰撞思路定方向时',
+    examplePrompts: ['我想优化这个功能体验，先帮我头脑风暴几个方向'],
+    category: 'planning',
+  },
+  'writing plans': {
+    displayName: '实施方案编写',
+    summary: '把确定的设计拆解为可直接落地的分步开发与验收清单',
+    whenToUse: '方向已确定，准备生成详细执行计划时',
+    examplePrompts: ['把我们刚定的方案写成一份分步实施计划'],
+    category: 'planning',
+  },
+  'executing plans': {
+    displayName: '按计划稳步执行',
+    summary: '严格按步骤清单逐项推进开发，并在关键节点反馈进度',
+    whenToUse: '已有明确计划文档，希望助理按部就班落地时',
+    examplePrompts: ['按这份计划从第一步开始逐项落实'],
+    category: 'planning',
+  },
+  'subagent driven development': {
+    displayName: '子代理并行协作开发',
+    summary: '把大任务拆给多个专注子代理分头完成并逐项验收',
+    whenToUse: '有多个独立子任务可以并行推进时',
+    examplePrompts: ['把这几个独立模块拆开并行开发并分别验证'],
+    category: 'planning',
+  },
+  'test driven development': {
+    displayName: '测试驱动开发 (TDD)',
+    summary: '先写失败测试明确预期，再写最小实现让测试变绿',
+    whenToUse: '开发核心业务逻辑或修复杂 Bug，追求高可靠性时',
+    examplePrompts: ['用先写测试再实现的方式完成这个解析函数'],
+    category: 'testing',
+  },
+  'using git worktrees': {
+    displayName: 'Git 隔离工作树',
+    summary: '用独立 worktree 开发新分支，不打乱当前工作区状态',
+    whenToUse: '想同时开发多个任务或干净隔离实验性改动时',
+    examplePrompts: ['帮我新建一个隔离工作树来开发这个特性'],
+    category: 'coding',
+  },
+  'finishing a development branch': {
+    displayName: '开发分支收尾交付',
+    summary: '验证测试、整理提交记录并引导合并或清理开发分支',
+    whenToUse: '一个功能分支开发完毕准备合入主分支时',
+    examplePrompts: ['这个分支开发完了，帮我做收尾检查并准备合并'],
+    category: 'coding',
+  },
+  'requesting code review': {
+    displayName: '发起代码评审',
+    summary: '整理变更背景、影响范围和重点核查项，方便高效评审',
+    whenToUse: '改完一块代码准备提交评审前',
+    examplePrompts: ['帮我把这批改动整理成一份清晰的评审说明'],
+    category: 'testing',
+  },
+  'receiving code review': {
+    displayName: '处理代码评审意见',
+    summary: '理性评估每条评审建议、验证后再修改，避免盲目迎合改坏逻辑',
+    whenToUse: '收到同事或机器人的 PR 评论需要逐条核对落实修改时',
+    examplePrompts: ['帮我逐条核对这几条评审意见并修复合理的问题'],
+    category: 'testing',
+  },
+};

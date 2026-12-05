@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon, IconButton, OverflowText } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
+import { SKILL_CATEGORIES, type SkillCategoryId } from '@/features/skill-presentation/skillCategories';
 import './SkillCard.scss';
 
 interface SkillCardAction {
@@ -14,7 +15,10 @@ interface SkillCardAction {
 
 interface SkillCardProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
   name: string;
+  subtitleSlug?: string;
   description?: string;
+  category?: SkillCategoryId;
+  usageBadge?: string;
   ariaLabel?: string;
   iconKind?: 'skill' | 'market';
   level?: 'user' | 'project';
@@ -26,10 +30,11 @@ interface SkillCardProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'chi
 }
 
 const SkillCard: React.FC<SkillCardProps> = ({
-  name, description, ariaLabel, iconKind = 'skill', level, shadowed, builtin, globallyDisabled,
+  name, subtitleSlug, description, category, usageBadge, ariaLabel, iconKind = 'skill', level, shadowed, builtin, globallyDisabled,
   action, onOpenDetails, className, ...rootProps
 }) => {
   const { t } = useI18n('scenes/skills');
+  const categoryDef = category ? SKILL_CATEGORIES[category] : null;
   return (
     <div
       {...rootProps}
@@ -52,14 +57,34 @@ const SkillCard: React.FC<SkillCardProps> = ({
           data-openbitfun-component="skill-card"
           data-openbitfun-part="open"
         />
-        <div className="skills-card__icon" aria-hidden="true" data-openbitfun-component="skill-card" data-openbitfun-part="icon">
-          <Icon name="book-open" size="sm" />
+        <div
+          className="skills-card__icon"
+          aria-hidden="true"
+          data-openbitfun-component="skill-card"
+          data-openbitfun-part="icon"
+          data-skill-category={category}
+        >
+          {categoryDef ? (
+            <Icon glyph={categoryDef.icon} size="sm" />
+          ) : (
+            <Icon name="book-open" size="sm" />
+          )}
         </div>
         <div className="skills-card__info" data-openbitfun-component="skill-card" data-openbitfun-part="body">
           <div className="skills-card__title-row" data-openbitfun-component="skill-card" data-openbitfun-part="titleRow">
             <span className="skills-card__name" data-testid="skill-list-item-title" data-openbitfun-component="skill-card" data-openbitfun-part="name">
               <OverflowText behavior="marquee" title="">{name}</OverflowText>
             </span>
+            {subtitleSlug ? (
+              <span className="skills-card__slug" title={subtitleSlug}>
+                {subtitleSlug}
+              </span>
+            ) : null}
+            {usageBadge ? (
+              <span className="skills-card__usage-badge">
+                {usageBadge}
+              </span>
+            ) : null}
           </div>
           <OverflowText title="" className="skills-card__desc" data-testid="skill-list-item-description" data-openbitfun-component="skill-card" data-openbitfun-part="description">
             {description?.trim() || t('market.item.noDescription')}

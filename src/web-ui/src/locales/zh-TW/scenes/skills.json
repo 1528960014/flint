@@ -55,7 +55,19 @@
     "user": "目前帳戶各來源目錄中的用戶級技能。",
     "project": "目前工作區各來源目錄中的項目級技能。",
     "source": "來自 {{source}} 的技能，包含用戶級及目前工作區的項目級技能。",
-    "groups": "建立和整理可重複使用的技能分組。"
+    "groups": "建立和整理可重複使用的技能分組。",
+    "sceneLabel": "按使用場景篩選",
+    "scene": {
+      "recent": "最近用過",
+      "browser": "網頁與桌面",
+      "coding": "程式與除錯",
+      "testing": "測試與評審",
+      "office": "辦公與文件",
+      "design": "設計與畫布",
+      "devops": "維運與資料庫",
+      "planning": "規劃與協作",
+      "general": "通用能力"
+    }
   },
   "section": {
     "user": {
@@ -227,7 +239,8 @@
       "sourceWithDuplicates": "{{source}}（同時存在於 {{others}}）",
       "globalEnabled": "智能體可用",
       "globalDisabled": "已全域停用",
-      "globalToggleLabel": "切換 {{name}} 的全域可用狀態"
+      "globalToggleLabel": "切換 {{name}} 的全域可用狀態",
+      "usedCount": "用過 {{count}} 次"
     },
     "scanIncomplete": "部分技能掃描失敗，已成功讀取的技能仍可使用。",
     "unsupportedSkills": "部分技能依賴暫不支援的能力，未載入。",
@@ -268,5 +281,27 @@
     "page": "第 {{page}} 頁",
     "range": "第 {{start}}–{{end}} 項，共 {{total}} 個技能",
     "rangeMore": "第 {{start}}–{{end}} 項 · 已載入 {{total}} 項"
+  },
+  "localize": {
+    "action": "一鍵譯成中文（{{count}}）",
+    "singleAction": "AI 譯成中文說明",
+    "progress": "正在產生中文說明 {{completed}}/{{total}} · 取消",
+    "success": "已為 {{count}} 個技能產生中文說明",
+    "failed": "產生中文說明失敗：{{error}}"
+  },
+  "detail": {
+    "whenToUseLabel": "什麼時候會用到",
+    "trySectionLabel": "試試這樣用",
+    "tryInChat": "去對話裡試一下",
+    "tryUnavailable": "請先開啟一個對話工作區再試用技能",
+    "tryFailed": "開啟對話失敗，請稍後重試",
+    "technicalInfo": "技術資訊（來源與路徑）",
+    "editCustom": "自訂中文名與說明",
+    "customNameLabel": "自訂名稱",
+    "customSummaryLabel": "一句話說明",
+    "saveCustom": "儲存",
+    "resetCustom": "恢復預設",
+    "customSaved": "已儲存自訂技能說明",
+    "customReset": "已恢復預設顯示"
   }
 }

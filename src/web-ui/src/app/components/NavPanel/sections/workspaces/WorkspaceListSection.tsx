@@ -26,6 +26,7 @@ import {
   type WorkspaceBackedSessionGroup,
 } from '../../sessionNavigationProjection';
 import { isChiefAssistantWorkspace } from '@/core/super-agent/chiefWorkspace';
+import { useOptimisticNavSelection } from '../../optimisticNavSelection';
 import './WorkspaceListSection.scss';
 
 interface WorkspaceListSectionProps {
@@ -97,18 +98,21 @@ function revealWorkspaceRow(row: HTMLElement, scrollRoot?: HTMLElement | null): 
 const ProjectWorkspaceItem: React.FC<React.ComponentProps<typeof WorkspaceItem> & {
   surfaceId: string;
   isProject: boolean;
-}> = ({ surfaceId, isProject, ...props }) => {
+}> = React.memo(({ surfaceId, isProject, ...props }) => {
   const collapsed = useWorkspaceSessionsCollapsed(surfaceId, props.workspace.id);
+  const workspaceId = props.workspace.id;
+  const handleCollapsedChange = useCallback(
+    (value: boolean) => setWorkspaceSessionsCollapsed(surfaceId, workspaceId, value),
+    [surfaceId, workspaceId],
+  );
   return (
     <WorkspaceItem
       {...props}
       sessionsCollapsed={isProject ? collapsed : undefined}
-      onSessionsCollapsedChange={isProject
-        ? value => setWorkspaceSessionsCollapsed(surfaceId, props.workspace.id, value)
-        : undefined}
+      onSessionsCollapsedChange={isProject ? handleCollapsedChange : undefined}
     />
   );
-};
+});
 
 const WorkspaceListSection: React.FC<WorkspaceListSectionProps> = ({ variant, scrollRootRef, limitFlatRows = false }) => {
   const { t } = useI18n('common');
@@ -132,6 +136,7 @@ const WorkspaceListSection: React.FC<WorkspaceListSectionProps> = ({ variant, sc
     activeTab?.contentId ? state.resources[activeTab.contentId]?.scope : undefined
   ));
   const surfaceId = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceId, getActiveSurfaceId);
+  const optimisticNav = useOptimisticNavSelection();
   const revealRevision = useSyncExternalStore(
     subscribeWorkspaceRevealState,
     getWorkspaceRevealRevision,
@@ -463,9 +468,11 @@ const WorkspaceListSection: React.FC<WorkspaceListSectionProps> = ({ variant, sc
   const renderGroupRow = (group: WorkspaceBackedSessionGroup, pinned: boolean) => {
     const workspace = group.workspace;
     const isActive = isWorkspaceBackedSessionGroupActive(workspace, activeWorkspace);
-    const isSelected = isWorkspaceBackedSessionGroupSelected(workspace, {
-      activeTab, contentScope, surfaceId, activeWorkspaceId,
-    });
+    const isSelected = optimisticNav.workspaceId
+      ? optimisticNav.workspaceId === workspace.id
+      : isWorkspaceBackedSessionGroupSelected(workspace, {
+          activeTab, contentScope, surfaceId, activeWorkspaceId,
+        });
     const draggable = !pinned && canReorderGroups;
     return (
       <div

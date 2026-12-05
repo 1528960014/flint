@@ -8,7 +8,7 @@ import {
 } from '@/infrastructure/peer-device/deviceSurface';
 
 export type PendingLargePasteMap = Record<string, string>;
-type ComposerPrefillSource = 'skin-design' | 'assistant-bootstrap';
+type ComposerPrefillSource = 'skin-design' | 'assistant-bootstrap' | 'skill-try';
 
 export interface SessionComposerDraft {
   value: string;

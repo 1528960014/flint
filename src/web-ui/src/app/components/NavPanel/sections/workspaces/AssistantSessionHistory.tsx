@@ -15,9 +15,10 @@ import './AssistantSessionHistory.scss';
 interface Props {
   workspace: WorkspaceInfo;
   isActive: boolean;
+  isVisible?: boolean;
 }
 
-export default function AssistantSessionHistory({ workspace, isActive }: Props) {
+export default function AssistantSessionHistory({ workspace, isActive, isVisible = true }: Props) {
   const { t } = useI18n('common');
   const [preference, setPreference] = useState<{ supported: boolean; sessionId: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,6 +83,7 @@ export default function AssistantSessionHistory({ workspace, isActive }: Props) 
         workspaceId={workspace.id}
         workspacePath={workspace.rootPath}
         isActiveWorkspace={isActive}
+        isVisible={isVisible}
         useWorkspaceViewPreferences
         defaultSessionAction={{
           sessionId: preference?.sessionId ?? null,

@@ -162,16 +162,18 @@
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item,
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn,
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card {
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__assistant-item-card {
   transition:
     background-color var(--prism-dur-fast) var(--prism-ease-out),
     border-color var(--prism-dur-fast) var(--prism-ease-out),
     color var(--prism-dur-fast) var(--prism-ease-out),
-    box-shadow var(--prism-dur-mid) var(--prism-ease-spring);
+    transform var(--prism-dur-fast) var(--prism-ease-out);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item.is-active,
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn.is-active {
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn.is-active,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__assistant-item.is-active:not(:has(.openbitfun-nav-panel__workspace-item-sessions .openbitfun-nav-panel__inline-item.is-active)) .openbitfun-nav-panel__assistant-item-card {
   background: var(--prism-glass-sidebar-active);
   box-shadow:
     var(--prism-specular-soft),
@@ -183,6 +185,20 @@
   width: 2.5px;
   background: linear-gradient(180deg, var(--prism-stop-1), var(--prism-stop-2));
   box-shadow: 0 0 8px color-mix(in srgb, var(--prism-stop-1) 52%, transparent);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__assistant-item.is-active:not(:has(.openbitfun-nav-panel__workspace-item-sessions .openbitfun-nav-panel__inline-item.is-active)) .openbitfun-nav-panel__assistant-item-card::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 5px;
+  width: 2.5px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--prism-stop-1), var(--prism-stop-2));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--prism-stop-1) 52%, transparent);
+  transform-origin: center;
+  animation: flint-indicator-pop 180ms var(--prism-ease-spring) both;
+  pointer-events: none;
 }
 
 /* ==================== Attached Document Scene Tabs ==================== */
@@ -435,10 +451,23 @@
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+  :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
     -webkit-backdrop-filter: blur(16px) saturate(145%);
     backdrop-filter: blur(16px) saturate(145%);
   }
+}
+
+/* Without an active wallpaper, full-shell/topbar backdrop-filter blurs a solid
+ * canvas on every scroll & hover frame in WebView2 with zero visual gain. Keep
+ * floating menus/popovers frosted while lifting shell chrome off offscreen blur. */
+:root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-workspace-body__material,
+:root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-scene-top-bar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-workspace-body__material {
+  background: var(--openbitfun-color-surface-chrome);
 }
 
 /* ==================== Reduced Transparency & Motion Safeguards ==================== */
@@ -672,7 +701,12 @@
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn,
-  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card {
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__workspace-item-card,
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__assistant-item-card {
     transition: none;
+  }
+
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__assistant-item.is-active .openbitfun-nav-panel__assistant-item-card::before {
+    animation: none;
   }
 }

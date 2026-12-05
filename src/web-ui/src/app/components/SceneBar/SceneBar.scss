@@ -198,6 +198,25 @@
     inline-size: 16px;
     block-size: 16px;
     margin-inline-end: 6px;
+    overflow: visible;
+  }
+
+  // Crisp micro-accent along the bottom edge beneath the avatar for attention/error
+  // (tight radius avoids washing out or fogging the tab surface).
+  &__tabs [role='tab']:has(.openbitfun-scene-bar__session-badge.is-attention) {
+    background-image: radial-gradient(
+      ellipse 34px 12px at 21px 100%,
+      color-mix(in srgb, var(--openbitfun-color-status-warning-emphasis, #f59e0b) 10%, transparent) 0%,
+      transparent 68%
+    );
+  }
+
+  &__tabs [role='tab']:has(.openbitfun-scene-bar__session-badge.is-error) {
+    background-image: radial-gradient(
+      ellipse 32px 11px at 21px 100%,
+      color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis, #ef4444) 8%, transparent) 0%,
+      transparent 68%
+    );
   }
 
   &__tabs [data-openbitfun-part='label'] {
@@ -219,38 +238,231 @@
     opacity: 0;
   }
 
+  // ==================== Crisp Optical Ambient Underglow (Plan C) ====================
+  // Integer-pixel razor-sharp LED bar + restrained upward glow wash.
+  // Avatar artwork stays pixel-locked (no filter / sub-pixel transform blur).
   &__session-badge {
+    --_ug-color: transparent;
+    --_ug-bar-core: var(--_ug-color);
+    --_ug-wash-peak: 20%;
+    --_ug-halo: 34%;
+
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 16px;
-    height: 16px;
+    width: var(--flint-badge-size, 16px);
+    height: var(--flint-badge-size, 16px);
     flex-shrink: 0;
-  }
-
-  &__session-dot {
-    position: absolute;
-    right: -2px;
-    bottom: -2px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    box-shadow: 0 0 0 1.5px var(--openbitfun-color-surface-scene);
-    pointer-events: none;
+    overflow: visible;
+    isolation: isolate;
 
     &.is-running {
-      background: var(--openbitfun-color-status-success-emphasis, #16a34a);
-      animation: openbitfun-scene-dot-breathe 1.7s ease-in-out infinite;
+      --_ug-color: var(--openbitfun-color-status-success-emphasis, #10b981);
     }
 
     &.is-attention {
-      background: var(--openbitfun-color-status-warning-emphasis, #d97706);
-      animation: openbitfun-scene-dot-breathe 1.7s ease-in-out infinite;
+      --_ug-color: var(--openbitfun-color-status-warning-emphasis, #f59e0b);
+    }
+
+    &.is-unread {
+      --_ug-color: var(--openbitfun-color-accent-default, #3b82f6);
+    }
+
+    &.is-queued {
+      --_ug-color: var(--openbitfun-color-status-info-emphasis, #0ea5e9);
     }
 
     &.is-error {
-      background: var(--openbitfun-color-status-danger-emphasis, #dc2626);
+      --_ug-color: var(--openbitfun-color-status-danger-emphasis, #ef4444);
+    }
+
+    &.is-paused {
+      --_ug-color: color-mix(
+        in srgb,
+        var(--openbitfun-color-status-warning-emphasis, #d97706) 48%,
+        var(--openbitfun-color-content-muted, #8a94a6)
+      );
+    }
+  }
+
+  // Keep avatar artwork strictly on the integer pixel grid (no filter/transform blur).
+  &__badge-art {
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+  }
+
+  // Layer 1: Tight, clean upward glow right above the bar (never fogs the face).
+  &__underglow-wash {
+    position: absolute;
+    left: 50%;
+    bottom: -5px;
+    z-index: 1;
+    width: 18px;
+    height: 10px;
+    border-radius: 50%;
+    pointer-events: none;
+    background: radial-gradient(
+      ellipse 88% 80% at 50% 90%,
+      color-mix(in srgb, var(--_ug-color) var(--_ug-wash-peak), transparent) 0%,
+      transparent 66%
+    );
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scale(0.8);
+    transform-origin: center bottom;
+    transition:
+      opacity 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  // Layer 2: Solid, crisp 2px integer-aligned LED light bar beneath the avatar.
+  &__underglow-bar {
+    position: absolute;
+    left: 50%;
+    bottom: -4px;
+    z-index: 3;
+    width: 14px;
+    height: 2px;
+    border-radius: 999px;
+    pointer-events: none;
+    overflow: hidden;
+    background: var(--_ug-bar-core);
+    box-shadow: 0 0 3px color-mix(in srgb, var(--_ug-color) var(--_ug-halo), transparent);
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scaleX(0.4);
+    transform-origin: center center;
+    transition:
+      opacity 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow 200ms ease;
+  }
+
+  // Layer 3: Subtle center specular sheen (and crisp glider bar in queued state).
+  &__underglow-core {
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    width: 44%;
+    border-radius: 999px;
+    transform: translate3d(-50%, 0, 0);
+    background: color-mix(in srgb, #ffffff 36%, transparent);
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
+  // Promote only the bar/wash layers while actively animating (never the avatar).
+  &__session-badge:is(.is-running, .is-attention, .is-unread, .is-queued, .is-error) {
+    .openbitfun-scene-bar__underglow-bar,
+    .openbitfun-scene-bar__underglow-wash,
+    .openbitfun-scene-bar__underglow-core {
+      will-change: transform, opacity;
+    }
+  }
+
+  // ---- State choreography (peak scaleX <= 1.0 to keep bar edges razor-sharp) ----
+
+  // 1. Running: smooth organic breathing light bar.
+  &__session-badge.is-running {
+    .openbitfun-scene-bar__underglow-bar {
+      animation: openbitfun-underglow-bar-breathe 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95)
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      animation: openbitfun-underglow-wash-breathe 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95)
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+  }
+
+  // 2. Attention (approval / input): crisp warm double-beat heartbeat pulse.
+  &__session-badge.is-attention {
+    .openbitfun-scene-bar__underglow-bar {
+      width: 16px;
+      animation: openbitfun-underglow-bar-attention 1.65s ease-in-out
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      width: 20px;
+      animation: openbitfun-underglow-wash-attention 1.65s ease-in-out
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+  }
+
+  // 3. Unread completion: serene near-steady blue bar waiting to be inspected.
+  &__session-badge.is-unread {
+    .openbitfun-scene-bar__underglow-bar {
+      width: 11px;
+      animation: openbitfun-underglow-bar-unread 3.6s ease-in-out
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      opacity: 0.55;
+      transform: translate3d(-50%, 0, 0) scale(0.92);
+    }
+  }
+
+  // 4. Queued / syncing: crisp track + sharp sliding light segment.
+  &__session-badge.is-queued {
+    .openbitfun-scene-bar__underglow-bar {
+      width: 14px;
+      opacity: 1;
+      transform: translate3d(-50%, 0, 0) scaleX(1);
+      background: color-mix(in srgb, var(--_ug-color) 24%, transparent);
+      box-shadow: none;
+    }
+
+    .openbitfun-scene-bar__underglow-core {
+      left: 0;
+      width: 44%;
+      opacity: 1;
+      background: var(--_ug-bar-core);
+      animation: openbitfun-underglow-queued-scan 1.85s ease-in-out
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      opacity: 0.35;
+      transform: translate3d(-50%, 0, 0) scale(0.88);
+    }
+  }
+
+  // 5. Error: grounded crimson bar with calm slow glow.
+  &__session-badge.is-error {
+    .openbitfun-scene-bar__underglow-bar {
+      width: 14px;
+      animation: openbitfun-underglow-bar-error 3.2s ease-in-out
+        var(--flint-underglow-delay, 0ms) infinite;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      opacity: 0.65;
+      transform: translate3d(-50%, 0, 0) scale(0.96);
+    }
+  }
+
+  // 6. Paused / stopped: quiet steady dim bar (zero animation).
+  &__session-badge.is-paused {
+    .openbitfun-scene-bar__underglow-bar {
+      width: 9px;
+      opacity: 0.82;
+      transform: translate3d(-50%, 0, 0) scaleX(1);
+      box-shadow: none;
+    }
+
+    .openbitfun-scene-bar__underglow-core {
+      opacity: 0.25;
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      opacity: 0.22;
+      transform: translate3d(-50%, 0, 0) scale(0.84);
     }
   }
 
@@ -384,21 +596,144 @@
   to { opacity: 1; transform: none; }
 }
 
-@keyframes openbitfun-scene-dot-breathe {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.22); opacity: 0.68; }
+// Mode-calibrated optical tuning: sharp solid bar on light surfaces, clean luminous edge on dark.
+:root[data-openbitfun-appearance-mode='light'] .openbitfun-scene-bar__session-badge {
+  --_ug-bar-core: color-mix(in srgb, var(--_ug-color) 94%, #000000 6%);
+  --_ug-wash-peak: 18%;
+  --_ug-halo: 30%;
+}
+
+:root[data-openbitfun-appearance-mode='dark'] .openbitfun-scene-bar__session-badge {
+  --_ug-bar-core: color-mix(in srgb, var(--_ug-color) 84%, #ffffff 16%);
+  --_ug-wash-peak: 30%;
+  --_ug-halo: 54%;
+}
+
+@keyframes openbitfun-underglow-bar-breathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: translate3d(-50%, 0, 0) scaleX(0.72);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
+}
+
+@keyframes openbitfun-underglow-wash-breathe {
+  0%, 100% {
+    opacity: 0.18;
+    transform: translate3d(-50%, 0, 0) scale(0.84);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+
+@keyframes openbitfun-underglow-bar-attention {
+  0%, 100% {
+    opacity: 0.44;
+    transform: translate3d(-50%, 0, 0) scaleX(0.74);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
+  38% {
+    opacity: 0.58;
+    transform: translate3d(-50%, 0, 0) scaleX(0.84);
+  }
+  58% {
+    opacity: 0.98;
+    transform: translate3d(-50%, 0, 0) scaleX(0.98);
+  }
+  80% {
+    opacity: 0.46;
+    transform: translate3d(-50%, 0, 0) scaleX(0.75);
+  }
+}
+
+@keyframes openbitfun-underglow-wash-attention {
+  0%, 100% {
+    opacity: 0.2;
+    transform: translate3d(-50%, 0, 0) scale(0.85);
+  }
+  20%, 58% {
+    opacity: 0.96;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  38% {
+    opacity: 0.4;
+    transform: translate3d(-50%, 0, 0) scale(0.92);
+  }
+}
+
+@keyframes openbitfun-underglow-bar-unread {
+  0%, 100% {
+    opacity: 0.72;
+    transform: translate3d(-50%, 0, 0) scaleX(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
+}
+
+@keyframes openbitfun-underglow-queued-scan {
+  0%, 100% {
+    transform: translate3d(-6%, 0, 0);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(132%, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes openbitfun-underglow-bar-error {
+  0%, 100% {
+    opacity: 0.76;
+    transform: translate3d(-50%, 0, 0) scaleX(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-scene-bar__item,
   .openbitfun-scene-bar__drop-hint,
-  .openbitfun-scene-bar__archive-count {
+  .openbitfun-scene-bar__archive-count,
+  .openbitfun-scene-bar__underglow-bar,
+  .openbitfun-scene-bar__underglow-wash {
     transition: none;
   }
 
   .openbitfun-scene-bar__item[data-pending] [role='tab'],
   .openbitfun-scene-bar__device-group,
-  .openbitfun-scene-bar__session-dot {
+  .openbitfun-scene-bar__underglow-bar,
+  .openbitfun-scene-bar__underglow-core,
+  .openbitfun-scene-bar__underglow-wash {
     animation: none;
+  }
+
+  // Keep every active status clearly readable as a crisp static light bar.
+  .openbitfun-scene-bar__session-badge:not([data-session-status='idle']) {
+    .openbitfun-scene-bar__underglow-bar {
+      opacity: 0.94;
+      transform: translate3d(-50%, 0, 0) scaleX(1);
+    }
+
+    .openbitfun-scene-bar__underglow-wash {
+      opacity: 0.5;
+      transform: translate3d(-50%, 0, 0) scale(0.96);
+    }
+  }
+
+  .openbitfun-scene-bar__session-badge.is-queued .openbitfun-scene-bar__underglow-core {
+    left: 50%;
+    transform: translate3d(-50%, 0, 0);
   }
 }

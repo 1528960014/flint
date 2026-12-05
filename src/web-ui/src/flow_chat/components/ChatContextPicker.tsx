@@ -46,6 +46,12 @@ import {
 import type { SkillScanDiagnostic } from '@/infrastructure/config/types';
 import type { ChatMcpCatalog } from '@/infrastructure/api/service-api/ChatMcpAPI';
 import { chatMcpItems, type ContextPickerMcpItem } from './chatMcpItems';
+import {
+  isChineseLocale,
+  resolveSkillPresentation,
+  SKILL_CATEGORIES,
+  useSkillPresentationStore,
+} from '@/features/skill-presentation';
 import './ChatContextPicker.scss';
 
 const log = createLogger('ChatContextPicker');
@@ -163,7 +169,10 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
   onSelectMcp,
   onAddImage,
 }) => {
-  const { t } = useTranslation('flow-chat');
+  const { t, i18n } = useTranslation('flow-chat');
+  const localizedByIdentity = useSkillPresentationStore((state) => state.localizedByIdentity);
+  const usageByIdentity = useSkillPresentationStore((state) => state.usageByIdentity);
+  const pickerLocale = i18n?.language;
   const surfaceScope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope);
   const peer = usePeerDeviceModeOptional();
   const canBrowseSessions = isLocalSurface(surfaceScope.surfaceId)
@@ -478,7 +487,16 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
         if (skill.selectedForRuntime === false || !normalizedName || seenNames.has(skill.name)) return false;
         seenNames.add(skill.name);
         if (!normalizedSearchQuery) return true;
-        return [skill.name, skill.description, skill.argumentHint]
+        const presentation = isChineseLocale(pickerLocale)
+          ? resolveSkillPresentation(skill, pickerLocale, localizedByIdentity, usageByIdentity)
+          : null;
+        return [
+          skill.name,
+          skill.description,
+          skill.argumentHint,
+          presentation?.title,
+          presentation?.summary,
+        ]
           .filter((value): value is string => Boolean(value?.trim()))
           .some(value => value.toLocaleLowerCase().includes(normalizedSearchQuery));
       })
@@ -493,7 +511,7 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
           : bName.startsWith(normalizedSearchQuery) ? 1 : 2;
         return aRank - bRank || aName.localeCompare(bName);
       });
-  }, [normalizedSearchQuery, skills]);
+  }, [localizedByIdentity, normalizedSearchQuery, pickerLocale, skills, usageByIdentity]);
   const sourceItems = useMemo<ContextPickerItem[]>(() => [
     { kind: 'source', id: 'files' },
     ...(onSelectSkill ? [{ kind: 'source' as const, id: 'skills' as const }] : []),
@@ -908,14 +926,25 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
                       : mcp
                         ? mcp.key
                       : `file-${file?.referenceStableKey || file?.path}`;
+              const skillPresentation = skill && isChineseLocale(pickerLocale)
+                ? resolveSkillPresentation(skill, pickerLocale, localizedByIdentity, usageByIdentity)
+                : null;
               const label = selection.kind === 'source'
                 ? t(SOURCE_LABELS[selection.id])
                 : selection.kind === 'action'
                   ? t(selection.id === 'add-image'
                     ? 'input.addImage'
                     : 'chatInput.boostSkillsLoadFailed')
-                  : session?.sessionName ?? skill?.name ?? mcp?.label ?? file?.name;
-              const skillDescription = skill?.description?.trim() || undefined;
+                  : session?.sessionName
+                    ?? (skillPresentation?.isLocalized && skillPresentation.subtitleSlug
+                      ? `${skillPresentation.title} (${skillPresentation.subtitleSlug})`
+                      : skillPresentation?.title ?? skill?.name)
+                    ?? mcp?.label
+                    ?? file?.name;
+              const skillDescription = (skillPresentation?.summary ?? skill?.description)?.trim() || undefined;
+              const skillCategoryIcon = skillPresentation
+                ? SKILL_CATEGORIES[skillPresentation.category].icon
+                : null;
               const isEnterableDirectory = Boolean(file?.isDirectory) && !isSearchMode;
               return (
                 <ListboxOption data-overflow-trigger
@@ -946,7 +975,9 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
                         ? <Icon name="image" size="lg" aria-hidden="true" />
                         : <RotateCcw aria-hidden="true" />
                       : skill
-                        ? <Icon name="book-open" size="lg" aria-hidden="true" />
+                        ? skillCategoryIcon
+                          ? <Icon glyph={skillCategoryIcon} size="lg" aria-hidden="true" />
+                          : <Icon name="book-open" size="lg" aria-hidden="true" />
                         : mcp
                           ? <Plug aria-hidden="true" />
                         : isSession

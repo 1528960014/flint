@@ -56,6 +56,7 @@
   flex-shrink: 0;
   inline-size: var(--openbitfun-space-8);
   block-size: var(--openbitfun-space-8);
+  border-radius: var(--openbitfun-radius-base);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -65,6 +66,53 @@
     inline-size: 100%;
     block-size: 100%;
   }
+
+  &[data-skill-category] {
+    > [data-openbitfun-component='icon'] {
+      inline-size: 18px;
+      block-size: 18px;
+    }
+  }
+
+  &[data-skill-category='browser'] {
+    background: color-mix(in srgb, #2563eb 11%, transparent);
+    color: #2563eb;
+  }
+
+  &[data-skill-category='coding'] {
+    background: color-mix(in srgb, #7c3aed 11%, transparent);
+    color: #7c3aed;
+  }
+
+  &[data-skill-category='testing'] {
+    background: color-mix(in srgb, #059669 11%, transparent);
+    color: #059669;
+  }
+
+  &[data-skill-category='office'] {
+    background: color-mix(in srgb, #d97706 11%, transparent);
+    color: #d97706;
+  }
+
+  &[data-skill-category='design'] {
+    background: color-mix(in srgb, #db2777 11%, transparent);
+    color: #db2777;
+  }
+
+  &[data-skill-category='devops'] {
+    background: color-mix(in srgb, #0891b2 11%, transparent);
+    color: #0891b2;
+  }
+
+  &[data-skill-category='planning'] {
+    background: color-mix(in srgb, #4f46e5 11%, transparent);
+    color: #4f46e5;
+  }
+
+  &[data-skill-category='general'] {
+    background: var(--openbitfun-color-action-quiet-hover);
+    color: var(--openbitfun-color-content-secondary);
+  }
 }
 
 .skills-card__info {
@@ -72,12 +120,12 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--openbitfun-space-2);
+  gap: var(--openbitfun-space-1);
 }
 
 .skills-card__title-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--openbitfun-space-2);
   min-width: 0;
 }
@@ -91,6 +139,29 @@
   font-weight: var(--openbitfun-type-heading-card-font-weight);
   line-height: var(--openbitfun-type-heading-card-line-height);
   letter-spacing: var(--openbitfun-type-heading-card-letter-spacing);
+}
+
+.skills-card__slug {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-meta-font-size);
+  line-height: var(--openbitfun-type-meta-line-height);
+  opacity: 0.78;
+}
+
+.skills-card__usage-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--openbitfun-color-action-quiet-hover);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .skills-card__desc {

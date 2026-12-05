@@ -96,6 +96,32 @@ export interface DownloadSkillMarketParams {
   workspaceId?: string;
 }
 
+export interface LocalizeSkillInput {
+  identity: string;
+  name: string;
+  description: string;
+}
+
+export interface LocalizeSkillsMetadataParams {
+  skills: LocalizeSkillInput[];
+  targetLocale?: string;
+  modelId?: string;
+}
+
+export interface LocalizedSkillMetadataItem {
+  identity: string;
+  displayName: string;
+  summary: string;
+  whenToUse?: string;
+  examplePrompts?: string[];
+  category?: string;
+}
+
+export interface LocalizeSkillsMetadataResult {
+  items: LocalizedSkillMetadataItem[];
+  locale: string;
+}
+
 const SKILL_CONFIG_REQUEST_TIMEOUT_MS = 60_000;
 
 function isMissingConfigPath(error: unknown, path: string): boolean {
@@ -616,6 +642,31 @@ export class ConfigAPI {
         package: packageId,
         level,
         workspaceId,
+      });
+    }
+  }
+
+  async localizeSkillsMetadata({
+    skills,
+    targetLocale,
+    modelId,
+  }: LocalizeSkillsMetadataParams): Promise<LocalizeSkillsMetadataResult> {
+    try {
+      return await api.invoke<LocalizeSkillsMetadataResult>(
+        'localize_skills_metadata',
+        {
+          request: {
+            skills,
+            targetLocale,
+            modelId,
+          },
+        },
+        { timeout: 80_000, retries: 0 },
+      );
+    } catch (error) {
+      throw createTauriCommandError('localize_skills_metadata', error, {
+        count: skills.length,
+        targetLocale,
       });
     }
   }

@@ -538,6 +538,7 @@ fn should_fanout_peer_ui_event(event: &str) -> bool {
             | "permission://event"
             | "flint://item-updated"
             | "flint://worker-updated"
+            | "flint://bg-job-updated"
             | "flint://turn-queue-updated"
             | "flint://super-agent-updated"
             | "flint://chief-alert"

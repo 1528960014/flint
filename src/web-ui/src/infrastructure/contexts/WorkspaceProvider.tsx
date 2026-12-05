@@ -415,55 +415,85 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
     return await workspaceManager.removeWorkspaceFromRecent(workspaceId);
   }, []);
 
-  const contextValue = useMemo<WorkspaceContextValue>(() => {
-    const activeWorkspace = state.currentWorkspace
-      ? attachAvailability(state.currentWorkspace, unavailableWorkspaceIds)
-      : null;
-    const openedWorkspacesList = Array.from(state.openedWorkspaces.values()).map((workspace) =>
+  const openedWorkspacesList = useMemo(
+    () => Array.from(state.openedWorkspaces.values()).map((workspace) =>
       attachAvailability(workspace, unavailableWorkspaceIds),
-    );
-    const recentWorkspaces = state.recentWorkspaces.map((workspace) =>
-      attachAvailability(workspace, unavailableWorkspaceIds),
-    );
+    ),
+    [state.openedWorkspaces, unavailableWorkspaceIds],
+  );
 
-    return {
-      ...state,
-      recentWorkspaces,
-      activeWorkspace,
-      openedWorkspacesList,
-      allAssistantWorkspacesList: (state.assistantWorkspaces ?? openedWorkspacesList.filter(
-        workspace => workspace.workspaceKind === WorkspaceKind.Assistant
-      )).map((workspace) => attachAvailability(workspace, unavailableWorkspaceIds)),
-      normalWorkspacesList: openedWorkspacesList.filter(
-        (workspace) => workspace.workspaceKind !== WorkspaceKind.Assistant
-      ),
-      assistantWorkspacesList: openedWorkspacesList.filter(
-        (workspace) => workspace.workspaceKind === WorkspaceKind.Assistant
-      ),
-      openWorkspace,
-      createAssistantWorkspace,
-      setPrimaryAssistantWorkspace,
-      closeWorkspace,
-      closeWorkspaceById,
-      deleteAssistantWorkspace,
-      resetAssistantWorkspace,
-      switchWorkspace,
-      setActiveWorkspace,
-      reorderOpenedWorkspacesInSection,
-      updateWorkspaceInfo,
-      updateWorkspaceRelatedPaths,
-      renameWorkspace,
-      scanWorkspaceInfo,
-      refreshRecentWorkspaces,
-      removeWorkspaceFromRecent,
-      unavailableWorkspaceIds,
-      refreshWorkspaceAvailability,
-      hasWorkspace: !!activeWorkspace,
-      workspaceName: getWorkspaceDisplayName(activeWorkspace),
-      workspacePath: activeWorkspace?.rootPath || '',
-    };
-  }, [
+  const recentWorkspaces = useMemo(
+    () => state.recentWorkspaces.map((workspace) =>
+      attachAvailability(workspace, unavailableWorkspaceIds),
+    ),
+    [state.recentWorkspaces, unavailableWorkspaceIds],
+  );
+
+  const allAssistantWorkspacesList = useMemo(
+    () => (state.assistantWorkspaces ?? openedWorkspacesList.filter(
+      workspace => workspace.workspaceKind === WorkspaceKind.Assistant
+    )).map((workspace) => attachAvailability(workspace, unavailableWorkspaceIds)),
+    [state.assistantWorkspaces, openedWorkspacesList, unavailableWorkspaceIds],
+  );
+
+  const normalWorkspacesList = useMemo(
+    () => openedWorkspacesList.filter(
+      (workspace) => workspace.workspaceKind !== WorkspaceKind.Assistant
+    ),
+    [openedWorkspacesList],
+  );
+
+  const assistantWorkspacesList = useMemo(
+    () => openedWorkspacesList.filter(
+      (workspace) => workspace.workspaceKind === WorkspaceKind.Assistant
+    ),
+    [openedWorkspacesList],
+  );
+
+  const activeWorkspace = useMemo(
+    () => (state.currentWorkspace
+      ? attachAvailability(state.currentWorkspace, unavailableWorkspaceIds)
+      : null),
+    [state.currentWorkspace, unavailableWorkspaceIds],
+  );
+
+  const contextValue = useMemo<WorkspaceContextValue>(() => ({
+    ...state,
+    recentWorkspaces,
+    activeWorkspace,
+    openedWorkspacesList,
+    allAssistantWorkspacesList,
+    normalWorkspacesList,
+    assistantWorkspacesList,
+    openWorkspace,
+    createAssistantWorkspace,
+    setPrimaryAssistantWorkspace,
+    closeWorkspace,
+    closeWorkspaceById,
+    deleteAssistantWorkspace,
+    resetAssistantWorkspace,
+    switchWorkspace,
+    setActiveWorkspace,
+    reorderOpenedWorkspacesInSection,
+    updateWorkspaceInfo,
+    updateWorkspaceRelatedPaths,
+    renameWorkspace,
+    scanWorkspaceInfo,
+    refreshRecentWorkspaces,
+    removeWorkspaceFromRecent,
+    unavailableWorkspaceIds,
+    refreshWorkspaceAvailability,
+    hasWorkspace: !!activeWorkspace,
+    workspaceName: getWorkspaceDisplayName(activeWorkspace),
+    workspacePath: activeWorkspace?.rootPath || '',
+  }), [
     state,
+    recentWorkspaces,
+    activeWorkspace,
+    openedWorkspacesList,
+    allAssistantWorkspacesList,
+    normalWorkspacesList,
+    assistantWorkspacesList,
     unavailableWorkspaceIds,
     refreshWorkspaceAvailability,
     openWorkspace,
