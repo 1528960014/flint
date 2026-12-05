@@ -7,6 +7,7 @@ import {
   subscribeSubmittedMessageScrollIntent, type SubmittedMessageScrollIntent,
 } from '../../services/submittedMessageScrollIntent';
 import { getMotionAwareScrollBehavior } from '../../utils/motionPreference';
+import { recordDiagnosticAction } from '@/infrastructure/diagnostics';
 import type { FlowChatViewportOwnerApi } from './useFlowChatViewportOwner';
 import { easeFollowOffset, resolveAnimatedJumpBehavior } from './flowChatTailFollow';
 import { SCROLL_PIN_RELEASE_PX } from './scrollPinLatch';
@@ -98,8 +99,11 @@ export function useFlowChatFollowOutput(options: Options) {
     if (unbound) finishSubmittedMessageScrollIntent(unbound);
     if (discarded) o.cancelPendingPlacement();
   }, []);
-  const exitFollowOutput = useCallback((_reason: FollowOutputExitReason) => {
+  const exitFollowOutput = useCallback((reason: FollowOutputExitReason) => {
     const o = current.current;
+    if (following.current) {
+      recordDiagnosticAction('scroll', 'follow_exit', reason);
+    }
     setFollowing(false);
     phase.current = 'reading';
     downward.current = null;

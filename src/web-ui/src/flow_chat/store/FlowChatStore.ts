@@ -31,6 +31,7 @@ import {
   TokenUsage,
 } from '../types/flow-chat';
 import { createLogger } from '@/shared/utils/logger';
+import { recordHistogramSample, recordStoreWrite } from '@/infrastructure/diagnostics';
 import { optimisticTurnAdoptionKey } from '../utils/optimisticTurnAdoption';
 import { finishSubmittedMessagePreview } from '../services/submittedMessagePresentation';
 import {
@@ -2615,6 +2616,8 @@ export class FlowChatStore {
     this.scheduleHistoryBudget();
     
     if (!this.silentMode) {
+      recordStoreWrite('FlowChatStore');
+      const notifyStartedAt = nowMs();
       // Notify plain listeners (backward compat)
       this.listeners.forEach(listener => {
         try {
@@ -2637,6 +2640,7 @@ export class FlowChatStore {
           console.error('[FlowChatStore] Selector listener threw an error, skipping:', error);
         }
       });
+      recordHistogramSample('flowChat.store.notifyMs', elapsedMs(notifyStartedAt));
     }
   }
 

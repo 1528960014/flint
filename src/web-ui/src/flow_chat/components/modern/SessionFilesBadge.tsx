@@ -322,7 +322,16 @@ export const SessionFilesBadge: React.FC<SessionFilesBadgeProps> = ({
     };
 
     syncLatestTurn();
-    const unsubscribe = flowChatStore.subscribe(syncLatestTurn);
+    // Use selector subscription so streaming text deltas inside a turn do not
+    // invoke SessionFilesBadge on every EventBatcher flush.
+    const unsubscribe = flowChatStore.subscribeSelector(
+      (state) => {
+        const session = state.sessions.get(sessionId);
+        const latest = session?.dialogTurns[session.dialogTurns.length - 1];
+        return latest ? `${latest.id}:${latest.status}` : '';
+      },
+      syncLatestTurn,
+    );
     return unsubscribe;
   }, [sessionId]);
 

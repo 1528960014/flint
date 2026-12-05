@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { memo, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { flowChatStore } from '../store/FlowChatStore';
@@ -12,35 +12,37 @@ interface CurrentSessionTitleProps {
   onCreateSession?: () => void;
 }
 
+function selectActiveSessionTitle(state: FlowChatState, fallbackLabel: string): string {
+  const activeSession: Session | undefined = state.activeSessionId
+    ? state.sessions.get(state.activeSessionId)
+    : undefined;
+  if (!activeSession) {
+    return fallbackLabel;
+  }
+  return resolveSessionTitle(activeSession, (key, options) => i18nService.t(key, options));
+}
+
 /**
  * Current session title component.
  * Renders the active session name in the header.
  */
-const CurrentSessionTitle: React.FC<CurrentSessionTitleProps> = ({ onCreateSession }) => {
+const CurrentSessionTitle: React.FC<CurrentSessionTitleProps> = memo(({ onCreateSession }) => {
   const { t } = useTranslation('flow-chat');
-  const [flowChatState, setFlowChatState] = useState<FlowChatState>(() => 
-    flowChatStore.getState()
+  const noSessionLabel = t('session.noSession');
+  const [title, setTitle] = useState<string>(() =>
+    selectActiveSessionTitle(flowChatStore.getState(), noSessionLabel),
   );
-  // Subscribe to FlowChatStore updates to keep the title in sync.
+
+  // Selector subscription avoids re-rendering the header on every streaming token chunk.
   useEffect(() => {
-    const unsubscribe = flowChatStore.subscribe((state) => {
-      setFlowChatState(state);
-    });
+    const sync = (nextTitle: string) => setTitle(nextTitle);
+    const unsubscribe = flowChatStore.subscribeSelector(
+      (state) => selectActiveSessionTitle(state, noSessionLabel),
+      sync,
+    );
+    setTitle(selectActiveSessionTitle(flowChatStore.getState(), noSessionLabel));
     return () => unsubscribe();
-  }, []);
-
-  const activeSession: Session | undefined = flowChatState.activeSessionId 
-    ? flowChatState.sessions.get(flowChatState.activeSessionId)
-    : undefined;
-
-  const getSessionTitle = (session: Session | undefined): string => {
-    if (!session) {
-      return t('session.noSession');
-    }
-    return resolveSessionTitle(session, (key, options) => i18nService.t(key, options));
-  };
-
-  const title = getSessionTitle(activeSession);
+  }, [noSessionLabel]);
 
   const handleCreateSession = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -67,7 +69,9 @@ const CurrentSessionTitle: React.FC<CurrentSessionTitleProps> = ({ onCreateSessi
       </Tooltip>
     </div>
   );
-};
+});
+
+CurrentSessionTitle.displayName = 'CurrentSessionTitle';
 
 export default CurrentSessionTitle;
 export { CurrentSessionTitle };

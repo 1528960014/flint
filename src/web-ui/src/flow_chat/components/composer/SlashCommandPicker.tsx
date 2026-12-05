@@ -3,8 +3,9 @@
  * Selection handlers stay in the composer: picking an item inserts its text
  * or token into the input for review; nothing here sends a turn.
  */
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { OverflowText } from '@openbitfun/ui';
+import { getFlowChatRenderingPolicy } from '../../services/streamScheduler';
 import type { SlashActionItem, SlashPickerItem } from './slashPickerItems';
 
 export interface SlashCommandPickerProps {
@@ -38,10 +39,10 @@ function selectItemKind(item: SlashPickerItem): string {
 }
 
 /** One shared row renderer keeps the three palette variants consistent. */
-function PickerRow({ item, index, selectedIndex, onSelect, onHover, t }: {
+const PickerRow = memo(function PickerRow({ item, index, isSelected, onSelect, onHover, t }: {
   item: SlashPickerItem;
   index: number;
-  selectedIndex: number;
+  isSelected: boolean;
   onSelect: (item: SlashPickerItem) => void;
   onHover: (index: number) => void;
   t: (key: string) => string;
@@ -57,8 +58,8 @@ function PickerRow({ item, index, selectedIndex, onSelect, onHover, t }: {
       data-openbitfun-component="chat-input"
       data-openbitfun-part="commandItem"
       data-openbitfun-command-item-kind={selectItemKind(item)}
-      data-openbitfun-state={index === selectedIndex ? 'selected' : undefined}
-      className={`openbitfun-chat-input__slash-command-item ${index === selectedIndex ? 'openbitfun-chat-input__slash-command-item--selected' : ''}`}
+      data-openbitfun-state={isSelected ? 'selected' : undefined}
+      className={`openbitfun-chat-input__slash-command-item ${isSelected ? 'openbitfun-chat-input__slash-command-item--selected' : ''}`}
       title={`${commandText}\n${labelText}`}
       onClick={() => onSelect(item)}
       onMouseEnter={() => onHover(index)}
@@ -87,7 +88,7 @@ function PickerRow({ item, index, selectedIndex, onSelect, onHover, t }: {
       ) : null}
     </div>
   );
-}
+});
 
 function EmptyState({ children, onRetry, asButton }: {
   children: React.ReactNode;
@@ -194,7 +195,7 @@ export function SlashCommandPicker({
               <span className="openbitfun-chat-input__slash-command-section-line" aria-hidden />
             </div>
           )}
-          <PickerRow item={item} index={index} selectedIndex={selectedIndex}
+          <PickerRow item={item} index={index} isSelected={index === selectedIndex}
             onSelect={onSelectItem} onHover={onSelectIndex} t={t} />
         </React.Fragment>
       ))
@@ -202,6 +203,23 @@ export function SlashCommandPicker({
       <EmptyState>{emptyText}</EmptyState>
     );
   }
+
+  // Arc Round 6 (`useResetInsteadOfDiffingForSuggestions`): short suggestion lists
+  // change almost completely per keystroke; resetting the list subtree avoids
+  // wasted keyed-reconciliation overhead while keeping selection highlights fast.
+  const listResetKey = useMemo(() => {
+    if (!getFlowChatRenderingPolicy().useResetInsteadOfDiffingForSuggestions) {
+      return 'diff';
+    }
+    if (kind === 'actions') {
+      const firstId = actions[0]?.id ?? '';
+      const lastId = actions[actions.length - 1]?.id ?? '';
+      return `actions:${actions.length}:${firstId}:${lastId}`;
+    }
+    const firstId = items[0]?.id ?? '';
+    const lastId = items[items.length - 1]?.id ?? '';
+    return `${kind}:${items.length}:${firstId}:${lastId}`;
+  }, [kind, actions, items]);
 
   return (
     <div
@@ -218,11 +236,16 @@ export function SlashCommandPicker({
         <span>{headerLabel}</span>
         <span className="openbitfun-chat-input__slash-command-hint">{t('chatInput.selectHint')}</span>
       </div>
-      <div className="openbitfun-chat-input__slash-command-list" data-openbitfun-component="chat-input" data-openbitfun-part="commandList">
+      <div
+        key={listResetKey}
+        className="openbitfun-chat-input__slash-command-list"
+        data-openbitfun-component="chat-input"
+        data-openbitfun-part="commandList"
+      >
         {body}
       </div>
     </div>
   );
 }
 
-export default SlashCommandPicker;
+export default memo(SlashCommandPicker);

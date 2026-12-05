@@ -15,7 +15,7 @@ import type {
 } from '@/shared/types/session-history';
 import type { AiErrorDetail } from '@/shared/ai-errors/aiErrorPresenter';
 import type { ReviewTargetEvidence, ReviewTeamRunManifest } from '@/shared/services/reviewTeamService';
-import type { ContextItem } from '@/shared/types/context';
+import type { QueuedComposerDraft } from '@/shared/types/composerDraft';
 import type { ExternalSessionEcosystem } from '@/shared/types/external-session';
 
 export type ModelRoundAttemptDiagnostic = import('@/shared/types/session-history').ModelRoundAttemptDiagnostic;
@@ -264,6 +264,12 @@ export interface TokenUsage {
   outputTokens?: number;
   /** Cache-read tokens; absent when any request in the turn did not report them. */
   cachedTokens?: number;
+  /** First-class measured prompt-cache read tokens (Anthropic/provider reported). */
+  cacheReadInputTokens?: number;
+  /** First-class measured prompt-cache creation tokens (Anthropic/provider reported). */
+  cacheCreationInputTokens?: number;
+  /** Measured fraction of context window consumed (0..1), when backend/model window is known. */
+  fractionOfContextUsed?: number;
   totalTokens: number;
   timestamp: number;
   /** Persisted source turn used to invalidate usage after history rewrites. */
@@ -740,14 +746,7 @@ export interface SessionConfig {
  * once the session returns to IDLE; users may also "send now" to inject the item
  * mid-turn (Codex-style steering) via the new `steer_dialog_turn` Tauri command.
  */
-export interface QueuedComposerDraft {
-  /** Original editor value before transport-specific prompt expansion. */
-  value: string;
-  /** Composer-owned context chips, including the original image attachments. */
-  contexts: ContextItem[];
-  /** Large-paste substitutions needed to expand placeholders on resubmission. */
-  pendingLargePastes: Record<string, string>;
-}
+export type { QueuedComposerDraft };
 
 export interface QueuedMessage {
   /** Reserved execution identity; absent in older persisted queues. */

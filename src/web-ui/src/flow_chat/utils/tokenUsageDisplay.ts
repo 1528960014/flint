@@ -9,11 +9,49 @@ export const DEFAULT_MAX_CONTEXT_TOKENS = 128128;
 
 export type ContextUsageSource = 'agent_prompt' | 'acp_context';
 
+/** Arc Round 6: distinguish input context overflow from max_tokens output truncation. */
+export type TokenLimitOverflowKind = 'tooManyInputTokens' | 'tooManyOutputTokens';
+
 export interface ContextUsageDisplay {
   current: number;
   max: number;
   source: ContextUsageSource;
   estimated?: boolean;
+  /** First-class measured prompt-cache read tokens (only set when reported). */
+  cacheReadInputTokens?: number;
+  /** First-class measured prompt-cache creation tokens (only set when reported). */
+  cacheCreationInputTokens?: number;
+  /** Measured fraction of context window consumed (0..1). */
+  fractionOfContextUsed?: number;
+}
+
+/**
+ * Classifies a provider/runtime error message into input vs output token overflow
+ * so the UI can guide the user accurately (compact history vs raise max_tokens).
+ */
+export function classifyTokenLimitOverflow(
+  errorMessage: string | undefined | null,
+): TokenLimitOverflowKind | null {
+  if (!errorMessage) return null;
+  const text = errorMessage.toLowerCase();
+
+  if (
+    /too\s*many\s*output\s*tokens|max[_\s-]*output[_\s-]*tokens|max[_\s-]*tokens\s*(reached|exceeded|limit)|output\s*token\s*limit|finish[_\s-]*reason.*length/.test(
+      text,
+    )
+  ) {
+    return 'tooManyOutputTokens';
+  }
+
+  if (
+    /too\s*many\s*input\s*tokens|prompt\s*is\s*too\s*long|context\s*(length|window)\s*(exceeded|overflow|limit)|maximum\s*context\s*length|input\s*tokens.*exceed/.test(
+      text,
+    )
+  ) {
+    return 'tooManyInputTokens';
+  }
+
+  return null;
 }
 
 export interface EstimatedSessionContextBreakdown {
@@ -328,12 +366,22 @@ export function getSessionContextUsageDisplay(session?: Session): ContextUsageDi
     };
   }
 
-  const nativeTokens = session.currentTokenUsage?.inputTokens || 0;
+  const nativeUsage = session.currentTokenUsage;
+  const nativeTokens = nativeUsage?.inputTokens || 0;
   if (nativeTokens > 0) {
+    const cacheReadInputTokens = nativeUsage?.cacheReadInputTokens;
+    const cacheCreationInputTokens = nativeUsage?.cacheCreationInputTokens;
+    const fractionOfContextUsed =
+      typeof nativeUsage?.fractionOfContextUsed === 'number'
+        ? Math.min(1, Math.max(0, nativeUsage.fractionOfContextUsed))
+        : undefined;
     return {
       current: nativeTokens,
       max: inferredMax,
       source: 'agent_prompt',
+      ...(typeof cacheReadInputTokens === 'number' ? { cacheReadInputTokens } : {}),
+      ...(typeof cacheCreationInputTokens === 'number' ? { cacheCreationInputTokens } : {}),
+      ...(typeof fractionOfContextUsed === 'number' ? { fractionOfContextUsed } : {}),
     };
   }
 
@@ -355,6 +403,43 @@ export function getSessionContextUsageDisplay(session?: Session): ContextUsageDi
     current: 0,
     max: inferredMax,
     source: isAcp ? 'acp_context' : 'agent_prompt',
+  };
+}
+
+export interface MeasuredContextMetrics {
+  fractionOfContextUsed: number | null;
+  cacheReadInputTokens: number | null;
+  cacheCreationInputTokens: number | null;
+}
+
+/**
+ * Returns only provider-measured prompt cache & context fraction metrics without
+ * fabricating unmeasured breakdowns.
+ */
+export function getMeasuredContextMetrics(session?: Session): MeasuredContextMetrics {
+  const display = getSessionContextUsageDisplay(session);
+  const usage = session?.currentTokenUsage;
+  const cacheReadInputTokens =
+    typeof usage?.cacheReadInputTokens === 'number'
+      ? usage.cacheReadInputTokens
+      : typeof usage?.cachedTokens === 'number'
+        ? usage.cachedTokens
+        : null;
+  const cacheCreationInputTokens =
+    typeof usage?.cacheCreationInputTokens === 'number'
+      ? usage.cacheCreationInputTokens
+      : null;
+  const fractionOfContextUsed =
+    typeof usage?.fractionOfContextUsed === 'number'
+      ? Math.min(1, Math.max(0, usage.fractionOfContextUsed))
+      : !display.estimated && display.current > 0 && display.max > 0
+        ? Math.min(1, Math.max(0, display.current / display.max))
+        : null;
+
+  return {
+    fractionOfContextUsed,
+    cacheReadInputTokens,
+    cacheCreationInputTokens,
   };
 }
 

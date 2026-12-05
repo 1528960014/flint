@@ -10,6 +10,8 @@
  */
 
 import { areSensitiveDiagnosticsEnabled, createLogger, logger, LogLevel } from '@/shared/utils/logger';
+import { recordHistogramSample } from '@/infrastructure/diagnostics';
+import { getFlowChatRenderingPolicy } from './streamScheduler';
 import { elapsedMs, nowMs } from '@/shared/utils/timing';
 
 const log = createLogger('EventBatcher');
@@ -38,6 +40,12 @@ export interface BatchedEvent<T = any> {
 
 export interface EventBatcherAddOptions {
   maxLatencyMs?: number;
+  /**
+   * Arc Round 6 (`streamAfterEveryNTokens`): flush immediately once a single
+   * accumulated key reaches this many merged chunks. Pass `true` to use the
+   * active rendering policy's `streamAfterEveryNTokens`.
+   */
+  flushAfterCount?: number | boolean;
 }
 
 export interface EventBatcherOptions {
@@ -160,6 +168,21 @@ export class EventBatcher {
       });
     }
 
+    const flushThreshold =
+      options?.flushAfterCount === true
+        ? getFlowChatRenderingPolicy().streamAfterEveryNTokens
+        : typeof options?.flushAfterCount === 'number' && options.flushAfterCount > 0
+          ? options.flushAfterCount
+          : null;
+
+    if (flushThreshold !== null) {
+      const current = this.buffer.get(key);
+      if (current && current.sourceCount >= flushThreshold) {
+        this.flushNow();
+        return;
+      }
+    }
+
     this.scheduleFlush();
   }
 
@@ -248,6 +271,7 @@ export class EventBatcher {
     this.onFlush(events);
 
     const durationMs = elapsedMs(startTime);
+    recordHistogramSample('flowChat.eventBatcher.flushMs', durationMs);
     if (durationMs > 10) {
       log.warn('Event batch processing took longer than expected', {
         rawEventCount,

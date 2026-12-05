@@ -4,7 +4,8 @@ import { subscribeOverlayInteraction, createOverlayPortal, Disclosure } from '@o
  * The source level exposes files, sessions, skills, MCP, and images; typing searches providers together.
  */
 
-import React, { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { memo, useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { getFlowChatRenderingPolicy } from '../services/streamScheduler';
 import {
   Icon,
   IconButton,
@@ -863,6 +864,11 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
       </div>
       <div data-openbitfun-component="chat-context-picker" data-openbitfun-part="content" className="chat-context-picker__content">
         <Listbox
+          key={
+            getFlowChatRenderingPolicy().useResetInsteadOfDiffingForSuggestions
+              ? `${view}:${isSearchMode ? 's' : 'b'}:${displayItems.length}:${searchQuery}`
+              : 'diff'
+          }
           aria-label={isSearchMode
             ? t('contextPicker.searchResults')
             : currentViewLabel}
@@ -1034,4 +1040,4 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
   return isOverlay ? createOverlayPortal(picker, getAppearanceOverlayHost()) : picker;
 };
 
-export default ChatContextPicker;
+export default memo(ChatContextPicker);

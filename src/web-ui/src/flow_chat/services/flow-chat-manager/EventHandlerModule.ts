@@ -2363,7 +2363,7 @@ function handleTextChunk(context: FlowChatContext, event: any): void {
       text: existing.text + incoming.text,
       isThinkingEnd: existing.isThinkingEnd || incoming.isThinkingEnd
     }),
-    { maxLatencyMs: TEXT_CHUNK_MAX_LATENCY_MS }
+    { maxLatencyMs: TEXT_CHUNK_MAX_LATENCY_MS, flushAfterCount: true }
   );
 }
 

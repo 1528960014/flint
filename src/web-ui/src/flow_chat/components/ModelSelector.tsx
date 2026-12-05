@@ -585,16 +585,30 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [resolvedExpandSide, setResolvedExpandSide] = useState<ModelSelectorDropdownExpandSide>('right');
   const primaryMenuHorizontalBoundsRef = useRef<{ left: number; right: number } | null>(null);
   const activeSession = sessionId ? FlowChatStore.getInstance().getState().sessions.get(sessionId) : undefined;
+  // Single selector subscription replaces 5 bare FlowChatStore.subscribe() listeners
+  // so streaming text chunks never trigger 5 redundant snapshot checks per flush.
+  const subscribeSessionConfig = useCallback(
+    (callback: () => void) =>
+      FlowChatStore.getInstance().subscribeSelector(
+        (state) => {
+          if (!sessionId) return '';
+          const s = state.sessions.get(sessionId);
+          if (!s) return 'missing';
+          const binding = s.config.modelPoolBinding;
+          const bindingKey = binding ? `${binding.poolId}:${binding.memberId ?? ''}` : '';
+          return `${s.draft ? '1' : '0'}|${s.config.reasoningPreset ?? ''}|${s.config.modelName ?? ''}|${s.config.modelPoolId ?? ''}|${bindingKey}`;
+        },
+        callback,
+      ),
+    [sessionId],
+  );
   const sessionDraft = useSyncExternalStore(
-    useCallback(callback => FlowChatStore.getInstance().subscribe(callback), []),
+    subscribeSessionConfig,
     () => sessionId ? FlowChatStore.getInstance().getState().sessions.get(sessionId)?.draft : undefined,
     () => undefined,
   );
   const sessionReasoningPreset = useSyncExternalStore(
-    useCallback(
-      (callback) => FlowChatStore.getInstance().subscribe(() => callback()),
-      [],
-    ),
+    subscribeSessionConfig,
     useCallback(
       () => sessionId
         ? FlowChatStore.getInstance().getState().sessions.get(sessionId)?.config.reasoningPreset
@@ -608,10 +622,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   // not persist the shared mode default) could otherwise keep showing its
   // previous model after a successful switch.
   const sessionModelName = useSyncExternalStore(
-    useCallback(
-      (callback) => FlowChatStore.getInstance().subscribe(() => callback()),
-      [],
-    ),
+    subscribeSessionConfig,
     useCallback(
       () => sessionId
         ? FlowChatStore.getInstance().getState().sessions.get(sessionId)?.config.modelName ?? ''
@@ -636,7 +647,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const targetIsSubagent = isSubagentSession || activeSession?.sessionKind === 'subagent';
 
   const sessionPoolId = useSyncExternalStore(
-    useCallback(callback => FlowChatStore.getInstance().subscribe(callback), []),
+    subscribeSessionConfig,
     useCallback(() => sessionId ? FlowChatStore.getInstance().getState().sessions.get(sessionId)?.config.modelPoolId : undefined, [sessionId]),
     () => undefined,
   );
@@ -644,7 +655,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const poolId = externalSelection || isAcpSession ? undefined
     : sessionId ? sessionPoolId : configEpoch === deviceSurfaceScope.epoch ? defaultPoolId : undefined;
   const poolBinding = useSyncExternalStore(
-    useCallback(callback => FlowChatStore.getInstance().subscribe(callback), []),
+    subscribeSessionConfig,
     useCallback(() => sessionId ? FlowChatStore.getInstance().getState().sessions.get(sessionId)?.config.modelPoolBinding : undefined, [sessionId]),
     () => undefined,
   );
