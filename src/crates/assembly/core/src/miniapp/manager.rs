@@ -620,6 +620,19 @@ impl MiniAppManager {
             .map_err(map_miniapp_port_error)
     }
 
+    /// Set (or clear with `None`) the user display-name override.
+    /// Metadata-only: never recompiles, snapshots a version, or stops a worker.
+    pub async fn set_display_name(
+        &self,
+        app_id: &str,
+        display_name: Option<String>,
+    ) -> OpenBitFunResult<MiniApp> {
+        self.runtime_facade()
+            .set_display_name(app_id.to_string(), display_name)
+            .await
+            .map_err(map_miniapp_port_error)
+    }
+
     pub async fn clear_worker_restart_required(&self, app_id: &str) -> OpenBitFunResult<MiniApp> {
         self.runtime_facade()
             .clear_worker_restart_required(app_id.to_string())
@@ -914,6 +927,7 @@ mod tests {
             runtime: Default::default(),
             runtime_profile: Default::default(),
             i18n: None,
+            display_name: None,
         };
         tokio::fs::write(
             root.join(META_JSON),

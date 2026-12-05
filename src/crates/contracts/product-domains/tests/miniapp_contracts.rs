@@ -2331,6 +2331,7 @@ fn sample_miniapp_for_lifecycle(source: MiniAppSource) -> MiniApp {
         runtime: MiniAppRuntimeState::default(),
         runtime_profile: Default::default(),
         i18n: None,
+        display_name: None,
     }
 }
 

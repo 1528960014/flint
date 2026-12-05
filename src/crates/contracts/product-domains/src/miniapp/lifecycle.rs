@@ -153,6 +153,7 @@ pub fn build_created_app(
         runtime,
         runtime_profile: Default::default(),
         i18n: None,
+        display_name: None,
     };
     refresh_content_hash(&mut app);
     app
@@ -337,6 +338,8 @@ pub fn clear_worker_restart_required_state(app: &mut MiniApp) -> bool {
 }
 
 pub fn prepare_rollback_app(current: &MiniApp, mut target: MiniApp, now: i64) -> MiniApp {
+    // The display name is a user personalization, not versioned content.
+    target.display_name = current.display_name.clone();
     target.version = current.version + 1;
     target.updated_at = now;
     target.runtime = build_runtime_state(
@@ -448,6 +451,37 @@ pub fn worker_restart_reason(deps_installed: bool) -> &'static str {
     }
 }
 
+/// Maximum length (in chars) of a user-chosen MiniApp display name.
+pub const MINIAPP_DISPLAY_NAME_MAX_CHARS: usize = 64;
+
+/// Normalize a user-chosen display name.
+///
+/// Collapses internal whitespace runs (incl. newlines) to single spaces, trims,
+/// and truncates to [`MINIAPP_DISPLAY_NAME_MAX_CHARS`]. Empty input clears the
+/// override (`None`), which restores the author / localized name.
+pub fn normalize_display_name(input: Option<&str>) -> Option<String> {
+    let collapsed = input?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(MINIAPP_DISPLAY_NAME_MAX_CHARS).collect())
+}
+
+/// Apply a display-name override without touching version, content hash, or
+/// runtime state, so renaming never recompiles or restarts a running worker.
+/// Returns whether the stored value changed.
+pub fn apply_display_name(app: &mut MiniApp, input: Option<&str>) -> bool {
+    let next = normalize_display_name(input);
+    if app.display_name == next {
+        return false;
+    }
+    app.display_name = next;
+    true
+}
+
 pub fn miniapp_runtime_event_payload(app: &MiniApp, reason: &str) -> Value {
     json!({
         "id": app.id,
@@ -492,6 +526,7 @@ mod tests {
             runtime: Default::default(),
             runtime_profile: Default::default(),
             i18n: None,
+            display_name: None,
         };
 
         prepare_imported_meta(&mut meta, "new-id", 1234);
@@ -560,5 +595,84 @@ mod tests {
         assert!(should_emit_worker_restarted(true, false, true));
         assert_eq!(worker_restart_reason(true), "deps-installed");
         assert_eq!(worker_restart_reason(false), "runtime-restart");
+    }
+
+    fn sample_app() -> MiniApp {
+        build_created_app(
+            "app-1".to_string(),
+            MiniAppCreateInput {
+                chrome: None,
+                name: "App".to_string(),
+                description: "Desc".to_string(),
+                icon: "box".to_string(),
+                category: "utility".to_string(),
+                tags: vec![],
+                source: MiniAppSource::default(),
+                permissions: MiniAppPermissions::default(),
+                ai_context: None,
+            },
+            "<html></html>".to_string(),
+            123,
+        )
+    }
+
+    #[test]
+    fn normalize_display_name_trims_collapses_and_caps_length() {
+        assert_eq!(normalize_display_name(None), None);
+        assert_eq!(normalize_display_name(Some("   \n\t ")), None);
+        assert_eq!(
+            normalize_display_name(Some("  我的\n  番茄钟  ")),
+            Some("我的 番茄钟".to_string())
+        );
+        let long = "星".repeat(MINIAPP_DISPLAY_NAME_MAX_CHARS + 10);
+        assert_eq!(
+            normalize_display_name(Some(&long)).map(|name| name.chars().count()),
+            Some(MINIAPP_DISPLAY_NAME_MAX_CHARS)
+        );
+    }
+
+    #[test]
+    fn apply_display_name_is_a_pure_personalization_change() {
+        let mut app = sample_app();
+        let before_version = app.version;
+        let before_hash = app.runtime.content_hash.clone();
+        let before_revision = app.runtime.source_revision.clone();
+        let before_updated = app.updated_at;
+
+        assert!(apply_display_name(&mut app, Some(" 专注 ")));
+        assert_eq!(app.display_name.as_deref(), Some("专注"));
+        assert_eq!(app.version, before_version);
+        assert_eq!(app.updated_at, before_updated);
+        assert_eq!(app.runtime.content_hash, before_hash);
+        assert_eq!(app.runtime.source_revision, before_revision);
+        assert_eq!(miniapp_content_hash(&app), before_hash);
+
+        assert!(!apply_display_name(&mut app, Some("专注")));
+        assert!(apply_display_name(&mut app, Some("  ")));
+        assert_eq!(app.display_name, None);
+    }
+
+    #[test]
+    fn rollback_keeps_the_current_display_name() {
+        let mut current = sample_app();
+        let target = current.clone();
+        current.version = 3;
+        apply_display_name(&mut current, Some("改过的名字"));
+
+        let rolled_back = prepare_rollback_app(&current, target, 999);
+        assert_eq!(rolled_back.display_name.as_deref(), Some("改过的名字"));
+        assert_eq!(rolled_back.version, 4);
+    }
+
+    #[test]
+    fn meta_round_trips_display_name_and_omits_it_when_absent() {
+        let mut app = sample_app();
+        let plain = serde_json::to_value(MiniAppMeta::from(&app)).unwrap();
+        assert!(plain.get("display_name").is_none());
+
+        apply_display_name(&mut app, Some("别名"));
+        let json = serde_json::to_string(&MiniAppMeta::from(&app)).unwrap();
+        let parsed: MiniAppMeta = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.display_name.as_deref(), Some("别名"));
     }
 }

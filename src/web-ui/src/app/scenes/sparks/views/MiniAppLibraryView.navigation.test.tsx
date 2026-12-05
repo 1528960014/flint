@@ -9,7 +9,7 @@ import MiniAppLibraryView from './MiniAppLibraryView';
 
 const mocks = vi.hoisted(() => ({
   remote: false,
-  openApp: vi.fn(), deleteMiniApp: vi.fn(), error: vi.fn(), success: vi.fn(),
+  openApp: vi.fn(), deleteMiniApp: vi.fn(), renameMiniApp: vi.fn(), error: vi.fn(), success: vi.fn(),
   systemInstall: vi.fn(), progress: vi.fn(),
   listMiniApps: vi.fn(), workerListRunning: vi.fn(),
   refetch: undefined as undefined | (() => Promise<void>),
@@ -56,6 +56,11 @@ beforeEach(() => {
   useMiniAppNavigationStore.setState({ pinnedAppIdsBySurface: {} });
   mocks.remote = false;
   mocks.deleteMiniApp.mockReset().mockResolvedValue(undefined);
+  mocks.renameMiniApp.mockReset().mockImplementation(async (appId: string, displayName: string | null) => ({
+    ...app,
+    id: appId,
+    display_name: displayName ?? undefined,
+  }));
   mocks.listMiniApps.mockResolvedValue([app]);
   mocks.workerListRunning.mockResolvedValue([]);
   mocks.systemInstall.mockResolvedValue({ path: '/Applications/Notes.app' });
@@ -143,7 +148,7 @@ describe('MiniApp detail page navigation', () => {
     });
     const scrollArea = container.querySelector<HTMLElement>('.gallery-layout__body')!;
     scrollArea.scrollTop = 180;
-    const trigger = container.querySelector<HTMLButtonElement>('.miniapp-installed-card__content')!;
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="library.viewDetails"]')!;
     trigger.focus();
     await act(async () => trigger.click());
     expect(page()?.querySelector('h1')?.textContent).toBe('Notes');
@@ -170,15 +175,14 @@ describe('MiniApp detail page navigation', () => {
       await act(async () => button('card.delete', menu).click());
     };
     expect(card.querySelectorAll('[data-openbitfun-part="actions"] button')).toHaveLength(3);
-    expect(launch.className).toContain('miniapp-installed-card__chip--launch');
-    expect(card.querySelector('.miniapp-installed-card__footer')).not.toBeNull();
-    await act(async () => card.querySelector<HTMLButtonElement>('.miniapp-installed-card__content')!.click());
+    expect(launch.className).toContain('miniapp-installed-card__primary');
+    await act(async () => card.querySelector<HTMLButtonElement>('[aria-label="library.viewDetails"]')!.click());
     expect(page()?.querySelector('h1')?.textContent).toBe('Notes');
     await act(async () => button('navigation.add').click());
     expect(useMiniAppNavigationStore.getState().pinnedAppIdsBySurface.local).toEqual(['notes']);
     expect(mocks.openApp).not.toHaveBeenCalled();
     await act(async () => button('detail.back').click());
-    expect(container.querySelector('[data-testid="spark-pinned-section"] .miniapp-installed-card')).not.toBeNull();
+    expect(container.querySelector('[data-testid="spark-pinned-section"] .spark-dock__item')).not.toBeNull();
     await act(async () => currentCard().querySelector<HTMLButtonElement>('[aria-label="card.start"]')!.click());
     expect(mocks.openApp).toHaveBeenCalledWith('notes', 'tab', 'box', expect.objectContaining({ element: expect.any(HTMLButtonElement) }));
     expect(page()).toBeNull();
@@ -295,5 +299,48 @@ describe('MiniApp detail page navigation', () => {
     await act(async () => entertainmentPill.click());
     expect(container.querySelectorAll('.miniapp-installed-card')).toHaveLength(1);
     expect(container.querySelector('.miniapp-installed-card')?.textContent).toContain('Gomoku');
+  });
+
+  it('renames a Spark inline from the card menu and resets to the default localized name', async () => {
+    const localizedApp: MiniAppMeta = {
+      ...app,
+      i18n: { locales: { 'en-US': { name: 'Localized Notes' } } },
+    };
+    useMiniAppStore.setState({ apps: [localizedApp] });
+    mocks.renameMiniApp.mockImplementation(async (_appId: string, displayName: string | null) => ({
+      ...localizedApp,
+      display_name: displayName ?? undefined,
+    }));
+    await render();
+    expect(container.querySelector('.miniapp-installed-card__name')?.textContent).toBe('Localized Notes');
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="presentation.moreActions"]')!.click());
+    let menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="presentation.moreActions"]')!;
+    await act(async () => button('card.rename', menu).click());
+
+    const input = container.querySelector<HTMLInputElement>('.miniapp-installed-card__rename-input')!;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'My Daily Notes');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(mocks.renameMiniApp).toHaveBeenCalledWith('notes', 'My Daily Notes');
+    expect(container.querySelector('.miniapp-installed-card__name')?.textContent).toBe('My Daily Notes');
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="presentation.moreActions"]')!.click());
+    menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="presentation.moreActions"]')!;
+    await act(async () => button('card.resetName', menu).click());
+    expect(mocks.renameMiniApp).toHaveBeenCalledWith('notes', null);
+    expect(container.querySelector('.miniapp-installed-card__name')?.textContent).toBe('Localized Notes');
+  });
+
+  it('toggles between grid and list view modes', async () => {
+    await render();
+    expect(container.querySelector('.miniapp-gallery__list--list')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="library.viewList"]')!.click());
+    expect(container.querySelector('.miniapp-gallery__list--list')).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="library.viewGrid"]')!.click());
+    expect(container.querySelector('.miniapp-gallery__list--list')).toBeNull();
   });
 });

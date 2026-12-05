@@ -168,6 +168,13 @@ pub fn preserved_builtin_created_at(existing_meta_json: Option<&str>) -> Option<
         .map(|meta| meta.created_at)
 }
 
+/// The user's display-name override must survive builtin reseeds/upgrades.
+pub fn preserved_builtin_display_name(existing_meta_json: Option<&str>) -> Option<String> {
+    existing_meta_json
+        .and_then(|existing| serde_json::from_str::<MiniAppMeta>(existing).ok())
+        .and_then(|meta| meta.display_name)
+}
+
 pub fn build_builtin_seed_meta(
     app: &BuiltinMiniAppBundle,
     preserved_created_at: Option<i64>,

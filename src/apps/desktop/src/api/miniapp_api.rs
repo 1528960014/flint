@@ -476,6 +476,34 @@ pub async fn update_miniapp(
     Ok(app)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameMiniAppRequest {
+    pub app_id: String,
+    /// New display name; `None` / blank restores the author or localized name.
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// Rename a Spark for this user without touching its content or runtime.
+#[tauri::command]
+pub async fn miniapp_rename(
+    state: State<'_, AppState>,
+    request: RenameMiniAppRequest,
+) -> Result<MiniAppMeta, String> {
+    let app = state
+        .miniapp_manager
+        .set_display_name(&request.app_id, request.display_name)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_miniapp_event(
+        "miniapp-updated",
+        miniapp_runtime_event_payload(&app, "rename"),
+    )
+    .await;
+    Ok(MiniAppMeta::from(&app))
+}
+
 #[tauri::command]
 pub async fn delete_miniapp(state: State<'_, AppState>, app_id: String) -> Result<(), String> {
     if let Some(ref pool) = state.js_worker_pool {

@@ -257,6 +257,12 @@ pub struct MiniApp {
     pub i18n: Option<MiniAppI18n>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<crate::miniapp::chrome::MiniAppChrome>,
+    /// User-chosen display name. Wins over `name` and every `i18n` locale name.
+    ///
+    /// Personalization only: excluded from the content hash, never bumps the
+    /// version, and survives builtin reseeds and rollbacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// MiniApp metadata only (for list views; no source/compiled_html).
@@ -285,6 +291,9 @@ pub struct MiniAppMeta {
     pub i18n: Option<MiniAppI18n>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<crate::miniapp::chrome::MiniAppChrome>,
+    /// User-chosen display name (see [`MiniApp::display_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 impl From<&MiniApp> for MiniAppMeta {
@@ -305,6 +314,7 @@ impl From<&MiniApp> for MiniAppMeta {
             runtime_profile: app.runtime_profile,
             i18n: app.i18n.clone(),
             chrome: app.chrome.clone(),
+            display_name: app.display_name.clone(),
         }
     }
 }

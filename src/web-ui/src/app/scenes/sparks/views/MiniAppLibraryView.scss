@@ -6,10 +6,16 @@
   --spark-surface-card: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
   --spark-surface-subtle: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
 
+  background-image: radial-gradient(
+    900px 360px at 20% -80px,
+    color-mix(in srgb, var(--spark-accent) 7%, transparent),
+    transparent 70%
+  );
+
   &__frame {
-    width: min(100%, 1060px);
+    width: min(100%, 1440px);
     margin: 0 auto;
-    padding: 28px clamp(20px, 3vw, 32px) 64px;
+    padding: 26px clamp(20px, 3.2vw, 40px) 64px;
     box-sizing: border-box;
   }
 
@@ -17,7 +23,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px 20px;
     flex-wrap: wrap;
     margin-bottom: 18px;
   }
@@ -25,27 +31,24 @@
   &__brand {
     display: flex;
     align-items: center;
-    gap: 13px;
+    gap: 12px;
     min-width: 0;
   }
 
   &__emblem {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
     border-radius: 11px;
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    background: var(--spark-accent-soft);
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--spark-accent) 18%, transparent),
+      color-mix(in srgb, var(--spark-accent) 6%, transparent)
+    );
     border: 1px solid var(--spark-accent-border);
     color: var(--spark-accent);
-  }
-
-  &__identity {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
   }
 
   &__title-row {
@@ -80,18 +83,11 @@
     font-variant-numeric: tabular-nums;
   }
 
-  &__subtitle {
-    margin: 0;
-    font-size: 12.5px;
-    line-height: 1.4;
-    color: var(--openbitfun-color-content-muted);
-  }
-
   &__running-stat {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: 999px;
     background: rgba(16, 185, 129, 0.11);
     color: #059669;
@@ -111,7 +107,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
   }
 
   &__btn {
@@ -175,17 +172,17 @@
   &__content {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 22px;
   }
 
   &__toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px 16px;
+    gap: 10px 16px;
     flex-wrap: wrap;
-    padding: 0 0 14px;
-    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    padding: 0 0 13px;
+    border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 80%, transparent);
   }
 
   &__category-pills {
@@ -237,10 +234,87 @@
     font-variant-numeric: tabular-nums;
   }
 
+  &__view-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  &__sort-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  &__sort-icon {
+    position: absolute;
+    left: 9px;
+    color: var(--openbitfun-color-content-muted);
+    pointer-events: none;
+  }
+
+  &__sort-select {
+    height: 30px;
+    padding: 0 10px 0 26px;
+    border-radius: 8px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--spark-surface-card);
+    color: var(--openbitfun-color-content-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    outline: none;
+
+    &:hover {
+      border-color: var(--openbitfun-color-border-default);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline-offset: 1px;
+    }
+  }
+
+  &__view-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--spark-surface-subtle);
+  }
+
+  &__view-btn {
+    width: 26px;
+    height: 24px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background-color 120ms ease, color 120ms ease;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-active {
+      background: var(--spark-surface-card);
+      color: var(--openbitfun-color-content-primary);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+  }
+
   &__search-box {
     position: relative;
-    flex: 0 1 256px;
-    min-width: 196px;
+    width: 232px;
+    min-width: 170px;
   }
 
   &__search-icon {
@@ -254,9 +328,9 @@
 
   &__search-input {
     width: 100%;
-    height: 32px;
+    height: 34px;
     padding: 0 32px 0 31px;
-    border-radius: 8px;
+    border-radius: 9px;
     border: 1px solid var(--openbitfun-color-border-subtle);
     background: var(--spark-surface-card);
     color: var(--openbitfun-color-content-primary);
@@ -336,13 +410,9 @@
     align-items: center;
     gap: 6px;
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: 620;
     letter-spacing: 0.01em;
     color: var(--openbitfun-color-content-secondary);
-  }
-
-  &__section-icon {
-    color: var(--spark-accent);
   }
 
   &__section-hint {
@@ -353,6 +423,12 @@
 }
 
 :root[data-openbitfun-appearance-mode='dark'] .spark-home {
+  background-image: radial-gradient(
+    900px 360px at 20% -80px,
+    color-mix(in srgb, var(--spark-accent) 11%, transparent),
+    transparent 70%
+  );
+
   .spark-home__running-stat {
     color: #34d399;
     background: rgba(52, 211, 153, 0.12);
@@ -366,21 +442,26 @@
 
   &__list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 12px;
     min-width: 0;
   }
 
   &__list--installed {
-    grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 12px;
 
     &.gallery-grid--skeleton .gallery-skeleton-card {
-      height: 126px;
+      height: 118px;
       aspect-ratio: auto;
       padding: 0;
-      border-radius: 14px;
+      border-radius: 15px;
     }
+  }
+
+  &__list--list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 }
 
@@ -392,7 +473,7 @@
 
   .spark-home__search-box {
     flex: 1 1 100%;
-    max-width: none;
+    width: 100%;
   }
 }
 

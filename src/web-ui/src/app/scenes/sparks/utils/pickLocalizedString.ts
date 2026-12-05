@@ -2,6 +2,7 @@
  * Pick the best-matching localized string for a MiniApp meta field.
  *
  * Resolution order:
+ *   0. `meta.display_name` (user rename override, `name` only)
  *   1. `meta.i18n.locales[currentLanguage].<field>` (exact match)
  *   2. Chinese variants fall back to `zh-CN`
  *   3. `meta.i18n.locales['en-US'].<field>`         (universal fallback)
@@ -20,10 +21,14 @@ function getFallbackChain(currentLanguage: string): string[] {
 type LocalizableStringField = 'name' | 'description';
 
 export function pickLocalizedString(
-  meta: Pick<MiniAppMeta, LocalizableStringField | 'i18n'>,
+  meta: Pick<MiniAppMeta, LocalizableStringField | 'i18n'> & Partial<Pick<MiniAppMeta, 'display_name'>>,
   currentLanguage: string,
   field: LocalizableStringField,
 ): string {
+  if (field === 'name') {
+    const override = meta.display_name?.trim();
+    if (override) return override;
+  }
   const fromCurrent = meta.i18n?.locales?.[currentLanguage]?.[field];
   if (fromCurrent) return fromCurrent;
 
@@ -34,6 +39,14 @@ export function pickLocalizedString(
   }
 
   return meta[field] ?? '';
+}
+
+/** The author / localized name, ignoring any user rename override. */
+export function pickDefaultMiniAppName(
+  meta: Pick<MiniAppMeta, 'name' | 'description' | 'i18n'>,
+  currentLanguage: string,
+): string {
+  return pickLocalizedString({ ...meta, display_name: undefined }, currentLanguage, 'name');
 }
 
 export function pickLocalizedTags(

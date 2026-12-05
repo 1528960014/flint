@@ -8,17 +8,19 @@ import {
 } from '@openbitfun/ui';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
+  ArrowUpDown,
   ChevronDown,
   Download,
   FolderPlus,
+  LayoutGrid,
+  List,
   PackageCheck,
-  Pin,
   Plus,
   Search,
   Sparkles,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import {
   GalleryEmpty,
@@ -36,7 +38,7 @@ import {
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useI18n } from '@/infrastructure/i18n';
-import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useNotification } from '@/shared/notification-system';
 import { isRemoteWorkspace } from '@/shared/types';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
@@ -52,14 +54,21 @@ import MiniAppInstalledCard, { type MiniAppLibraryStatus } from '../components/M
 import { SparkBundleImportDialog } from '../components/SparkBundleImportDialog';
 import { MiniAppLaunchActions } from '../components/MiniAppLaunchActions';
 import { MiniAppSystemAppActions } from '../components/MiniAppSystemAppActions';
+import { SparkPinnedDock } from '../components/SparkPinnedDock';
+import { SparkRecentStrip } from '../components/SparkRecentStrip';
 import { useMiniAppActivity } from '../hooks/useMiniAppActivity';
 import { useMiniAppCreation } from '../hooks/useMiniAppCreation';
 import { useMiniAppLaunch } from '../hooks/useMiniAppLaunch';
+import { useMiniAppRename } from '../hooks/useMiniAppRename';
 import { useMiniAppSystemInstallation } from '../hooks/useMiniAppSystemInstallation';
 import { getMiniAppSceneId, stopMiniAppActivity } from '../miniAppActivity';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
 import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import { useMiniAppStore } from '../miniAppStore';
+import {
+  useSparkLibraryPrefsStore,
+  type SparkSortMode,
+} from '../sparkLibraryPrefsStore';
 import {
   normalizeSparkCategory,
   SPARK_CATEGORIES,
@@ -71,6 +80,8 @@ import './MiniAppLibraryView.scss';
 const log = createLogger('MiniAppLibraryView');
 type MiniAppCategory = SparkCategory;
 type Translate = (key: string, params?: Record<string, unknown>) => string;
+const EMPTY_OPENED: Record<string, number> = {};
+const MAX_CONTINUE_APPS = 4;
 
 interface MiniAppLibraryViewProps {
   initialDetailApp?: MiniAppMeta;
@@ -92,7 +103,17 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const setLoading = useMiniAppStore((state) => state.setLoading);
   const setRunningWorkerIds = useMiniAppStore((state) => state.setRunningWorkerIds);
   const markWorkerStopped = useMiniAppStore((state) => state.markWorkerStopped);
-  const pinnedIds = useMiniAppNavigationStore(state => state.pinnedAppIdsBySurface[surfaceScope.surfaceId]);
+  const pinnedIds = useMiniAppNavigationStore((state) => state.pinnedAppIdsBySurface[surfaceScope.surfaceId]);
+  const lastOpenedMap = useSparkLibraryPrefsStore(
+    (state) => state.lastOpenedAtBySurface[surfaceScope.surfaceId] ?? EMPTY_OPENED,
+  );
+  const sortBy = useSparkLibraryPrefsStore((state) => state.sortBy);
+  const viewMode = useSparkLibraryPrefsStore((state) => state.viewMode);
+  const recentCollapsed = useSparkLibraryPrefsStore((state) => state.recentCollapsed);
+  const setSortBy = useSparkLibraryPrefsStore((state) => state.setSortBy);
+  const setViewMode = useSparkLibraryPrefsStore((state) => state.setViewMode);
+  const setRecentCollapsed = useSparkLibraryPrefsStore((state) => state.setRecentCollapsed);
+
   const { workspace, workspacePath } = useCurrentWorkspace();
   const notification = useNotification();
   const { closeScene, openTabs } = useSceneManager();
@@ -100,18 +121,22 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const miniAppActivities = useMiniAppActivity();
   const launch = useMiniAppLaunch();
   const systemInstallation = useMiniAppSystemInstallation(launch.supported);
-  const presentationSnapshot = useMiniAppPresentationStore(state => state.snapshot);
+  const presentationSnapshot = useMiniAppPresentationStore((state) => state.snapshot);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<MiniAppCategory>('all');
   const [deleteAnchor, setDeleteAnchor] = useState<ReturnType<typeof captureConfirmationAnchor>>(undefined);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [selectedApp, setSelectedApp] = useState<MiniAppMeta | null>(initialDetailApp ?? null);
-  const selectedInstance = presentationSnapshot?.instances.find(instance => instance.appId === selectedApp?.id);
+  const selectedInstance = presentationSnapshot?.instances.find((instance) => instance.appId === selectedApp?.id);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [importInspection, setImportInspection] = useState<SparkBundleInspectResponse | null>(null);
   const [importingBundle, setImportingBundle] = useState(false);
   const { creating, createMiniApp } = useMiniAppCreation();
+  const { renameApp } = useMiniAppRename(useCallback((updated: MiniAppMeta) => {
+    setSelectedApp((current) => (current?.id === updated.id ? updated : current));
+  }, []));
+
   const importTriggerRef = useRef<HTMLButtonElement>(null);
   const importMenuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -213,19 +238,19 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   );
   const activeIdSet = useMemo(() => new Set([
     ...activityById.keys(),
-    ...(hasLocalMiniAppPresentation() ? presentationSnapshot?.instances.map(instance => instance.appId) ?? [] : []),
+    ...(hasLocalMiniAppPresentation() ? presentationSnapshot?.instances.map((instance) => instance.appId) ?? [] : []),
   ]), [activityById, presentationSnapshot]);
   const customizingIdSet = useMemo(() => new Set(customizingAppIds), [customizingAppIds]);
 
   const handleOpenApp = (appId: string, kind: 'tab' | 'window' = 'tab', trigger?: HTMLElement) => {
-    const icon = useMiniAppStore.getState().apps.find(app => app.id === appId)?.icon
+    const icon = useMiniAppStore.getState().apps.find((app) => app.id === appId)?.icon
       ?? (selectedApp?.id === appId ? selectedApp.icon : undefined);
     void launch.openApp(appId, kind, icon, captureConfirmationAnchor(trigger));
   };
 
   const handleAddToSystem = async (app: MiniAppMeta) => {
     if (!launch.supported || !surfaceScope.isCurrent()) return;
-    const instance = useMiniAppPresentationStore.getState().snapshot?.instances.find(item => item.appId === app.id);
+    const instance = useMiniAppPresentationStore.getState().snapshot?.instances.find((item) => item.appId === app.id);
     await systemInstallation.install(app, instance ? instance.workspacePath : workspacePath);
   };
 
@@ -235,15 +260,13 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       disabled={disabled}
       busy={launch.busyAppIds.includes(appId)}
       windowSupported={launch.supported}
-      onOpenTab={trigger => handleOpenApp(appId, 'tab', trigger)}
-      onOpenWindow={trigger => handleOpenApp(appId, 'window', trigger)}
+      onOpenTab={(trigger) => handleOpenApp(appId, 'tab', trigger)}
+      onOpenWindow={(trigger) => handleOpenApp(appId, 'window', trigger)}
     />
   );
 
   const refetchMiniAppLibrary = useCallback(async () => {
     if (!surfaceScope.isCurrent()) return;
-    // The startup catalog owner manages initial loading. A return refresh must
-    // neither replace a valid empty view nor clear another owner's pending load.
     try {
       const [refreshed, running] = await Promise.all([
         miniAppAPI.listMiniApps(),
@@ -257,8 +280,6 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     }
   }, [setApps, setRunningWorkerIds, surfaceScope]);
 
-  // Ensure first entry into Spark gallery never flashes an empty catalog if
-  // startup catalog sync has not populated this surface yet.
   useEffect(() => {
     if (catalogSurfaceId === surfaceScope.surfaceId || useMiniAppStore.getState().loading) return;
     let cancelled = false;
@@ -299,26 +320,51 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
 
   const visibleCategoryPills = useMemo(
     () => SPARK_CATEGORIES.filter(
-      value => value === 'all' || value === category || (categoryCounts[value] ?? 0) > 0,
+      (value) => value === 'all' || value === category || (categoryCounts[value] ?? 0) > 0,
     ),
     [category, categoryCounts],
   );
 
-  const visibleApps = useMemo(
+  const filteredApps = useMemo(
     () => apps
       .filter((app) => category === 'all' || normalizeSparkCategory(app.category) === category)
       .filter((app) => matchesQuery(app, query, currentLanguage)),
     [apps, category, currentLanguage, query],
   );
 
+  const sortedApps = useMemo(
+    () => sortApps(filteredApps, sortBy, lastOpenedMap, currentLanguage),
+    [filteredApps, sortBy, lastOpenedMap, currentLanguage],
+  );
+
+  const pinnedApps = useMemo(() => {
+    if (!pinnedIds?.length) return [];
+    const byId = new Map(apps.map((app) => [app.id, app]));
+    return pinnedIds
+      .map((id) => byId.get(id))
+      .filter((app): app is MiniAppMeta => Boolean(app));
+  }, [apps, pinnedIds]);
+
+  const continueApps = useMemo(() => {
+    const running = apps.filter((app) => activeIdSet.has(app.id));
+    const recent = apps
+      .filter((app) => !activeIdSet.has(app.id) && (lastOpenedMap[app.id] ?? 0) > 0)
+      .sort((a, b) => (lastOpenedMap[b.id] ?? 0) - (lastOpenedMap[a.id] ?? 0));
+    return [...running, ...recent].slice(0, MAX_CONTINUE_APPS);
+  }, [activeIdSet, apps, lastOpenedMap]);
+
   const runningCount = useMemo(
     () => apps.filter((app) => activeIdSet.has(app.id)).length,
     [activeIdSet, apps],
   );
 
+  const isFiltered = Boolean(query.trim()) || category !== 'all';
+
   const handleStopRunning = useCallback(async (appId: string) => {
     const activity = activityById.get(appId);
-    const instance = hasLocalMiniAppPresentation() ? useMiniAppPresentationStore.getState().snapshot?.instances.find(instance => instance.appId === appId) : undefined;
+    const instance = hasLocalMiniAppPresentation()
+      ? useMiniAppPresentationStore.getState().snapshot?.instances.find((item) => item.appId === appId)
+      : undefined;
     if (!activity && !instance) return;
 
     try {
@@ -410,7 +456,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     try {
       const result = await sparkRuntimeApi.importBundle(
         reviewId,
-        review.permissions.map(permission => permission.permission),
+        review.permissions.map((permission) => permission.permission),
       );
       setImportInspection(null);
       if (!surfaceScope.isCurrent()) return;
@@ -420,10 +466,9 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       }));
       await refetchMiniAppLibrary();
       if (!surfaceScope.isCurrent()) return;
-      const imported = useMiniAppStore.getState().apps.find(app => app.id === result.sparkId);
+      const imported = useMiniAppStore.getState().apps.find((app) => app.id === result.sparkId);
       if (imported) setSelectedApp(imported);
     } catch (error) {
-      // The backend consumes the review id, so a retry needs a fresh inspection.
       setImportInspection(null);
       log.error('Import Spark bundle failed', error);
       notification.error(t('bundleImport.importFailed', { error: String(error) }));
@@ -437,10 +482,12 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     return createMiniApp();
   }, [closeImportMenu, createMiniApp]);
 
-  const pinnedApps = visibleApps.filter(app => Boolean(pinnedIds?.includes(app.id)));
-  const unpinnedApps = visibleApps.filter(app => !pinnedIds?.includes(app.id));
+  const pendingDeleteApp = pendingDeleteId ? apps.find((app) => app.id === pendingDeleteId) : undefined;
+  const pendingDeleteName = pendingDeleteApp
+    ? pickLocalizedString(pendingDeleteApp, currentLanguage, 'name')
+    : pendingDeleteId ?? '';
 
-  const renderLibrary = (entries: MiniAppMeta[], isPinnedSection = false) => {
+  const renderLibrary = (entries: MiniAppMeta[]) => {
     const initialLoading = loading && entries.length === 0;
     if (initialLoading) {
       return (
@@ -462,7 +509,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
 
     return (
       <div
-        className={`miniapp-gallery__list miniapp-gallery__list--installed${isPinnedSection ? ' miniapp-gallery__list--pinned' : ''}`}
+        className={`miniapp-gallery__list miniapp-gallery__list--installed${viewMode === 'list' ? ' miniapp-gallery__list--list' : ''}`}
         role="list"
         aria-busy={loading || undefined}
       >
@@ -476,15 +523,16 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
               key={app.id}
               itemKey={app.id}
               app={app}
-              isPinnedCard={isPinnedSection}
+              viewMode={viewMode}
+              lastOpenedAt={lastOpenedMap[app.id]}
               isRunning={isRunning}
-              categoryLabel={categoryLabel(normalizeSparkCategory(app.category), t)}
               statuses={libraryStatuses(app, activeIdSet, customizingIdSet, workspaceUnsupported, t)}
               onOpenDetails={() => openInstalledDetail(app)}
-              onLaunch={trigger => handleOpenApp(app.id, 'tab', trigger)}
-              onLaunchWindow={trigger => handleOpenApp(app.id, 'window', trigger)}
+              onLaunch={(trigger) => handleOpenApp(app.id, 'tab', trigger)}
+              onLaunchWindow={(trigger) => handleOpenApp(app.id, 'window', trigger)}
+              onRename={async (nextName) => { await renameApp(app.id, nextName); }}
               onAddToSystem={() => handleAddToSystem(app)}
-              onDelete={trigger => {
+              onDelete={(trigger) => {
                 setDeleteAnchor(captureConfirmationAnchor(trigger));
                 setPendingDeleteId(app.id);
               }}
@@ -514,24 +562,50 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
         <header className="spark-home__hero">
           <div className="spark-home__brand">
             <div className="spark-home__emblem" aria-hidden="true">
-              <Sparkles size={18} strokeWidth={1.85} />
+              <Sparkles size={18} strokeWidth={1.9} />
             </div>
-            <div className="spark-home__identity">
-              <div className="spark-home__title-row">
-                <h1 className="spark-home__title">{t('title')}</h1>
-                <span className="spark-home__count-badge">{apps.length}</span>
-                {runningCount > 0 ? (
-                  <span className="spark-home__running-stat">
-                    <span className="spark-home__running-dot" aria-hidden="true" />
-                    <span>{t('library.runningCount', { count: runningCount })}</span>
-                  </span>
-                ) : null}
-              </div>
-              <p className="spark-home__subtitle">{t('subtitle')}</p>
+            <div className="spark-home__title-row">
+              <h1 className="spark-home__title">{t('title')}</h1>
+              <span className="spark-home__count-badge">{apps.length}</span>
+              {runningCount > 0 ? (
+                <span className="spark-home__running-stat">
+                  <span className="spark-home__running-dot" aria-hidden="true" />
+                  <span>{t('library.runningCount', { count: runningCount })}</span>
+                </span>
+              ) : null}
             </div>
           </div>
 
           <div className="spark-home__header-actions">
+            <div className="spark-home__search-box">
+              <Search size={14} strokeWidth={1.9} className="spark-home__search-icon" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                className="spark-home__search-input"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onInput={(event) => setQuery((event.target as HTMLInputElement).value)}
+                placeholder={t('searchPlaceholder')}
+                aria-label={t('searchPlaceholder')}
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="spark-home__search-clear"
+                  onClick={() => {
+                    setQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="Clear search"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : (
+                <span className="spark-home__kbd-hint" aria-hidden="true">/</span>
+              )}
+            </div>
+
             <span className="miniapp-gallery__import-anchor">
               <button
                 ref={importTriggerRef}
@@ -608,7 +682,13 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
           data-openbitfun-part="content"
           className="spark-home__content"
         >
-          <section className="spark-home__toolbar" aria-label={t('allApps')} data-openbitfun-reading-surface="before" data-openbitfun-component="miniapp-gallery-view" data-openbitfun-part="tools">
+          <section
+            className="spark-home__toolbar"
+            aria-label={t('allApps')}
+            data-openbitfun-reading-surface="before"
+            data-openbitfun-component="miniapp-gallery-view"
+            data-openbitfun-part="tools"
+          >
             <div
               className="spark-home__category-pills"
               role="group"
@@ -633,68 +713,81 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
               })}
             </div>
 
-            <div className="spark-home__search-box">
-              <Search size={14} strokeWidth={1.9} className="spark-home__search-icon" aria-hidden="true" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                className="spark-home__search-input"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onInput={(event) => setQuery((event.target as HTMLInputElement).value)}
-                placeholder={t('searchPlaceholder')}
-                aria-label={t('searchPlaceholder')}
-              />
-              {query ? (
+            <div className="spark-home__view-controls">
+              <label className="spark-home__sort-wrap">
+                <ArrowUpDown size={12} strokeWidth={2} className="spark-home__sort-icon" aria-hidden="true" />
+                <select
+                  className="spark-home__sort-select"
+                  value={sortBy}
+                  aria-label={t('library.sortLabel')}
+                  onChange={(event) => setSortBy(event.target.value as SparkSortMode)}
+                >
+                  <option value="recent">{t('library.sortRecent')}</option>
+                  <option value="name">{t('library.sortName')}</option>
+                  <option value="installed">{t('library.sortInstalled')}</option>
+                </select>
+              </label>
+
+              <div className="spark-home__view-switch" role="group" aria-label={`${t('library.viewGrid')} / ${t('library.viewList')}`}>
                 <button
                   type="button"
-                  className="spark-home__search-clear"
-                  onClick={() => {
-                    setQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  aria-label="Clear search"
+                  className={`spark-home__view-btn${viewMode === 'grid' ? ' is-active' : ''}`}
+                  aria-label={t('library.viewGrid')}
+                  aria-pressed={viewMode === 'grid'}
+                  title={t('library.viewGrid')}
+                  onClick={() => setViewMode('grid')}
                 >
-                  <X size={12} aria-hidden="true" />
+                  <LayoutGrid size={14} aria-hidden="true" />
                 </button>
-              ) : (
-                <span className="spark-home__kbd-hint" aria-hidden="true">/</span>
-              )}
+                <button
+                  type="button"
+                  className={`spark-home__view-btn${viewMode === 'list' ? ' is-active' : ''}`}
+                  aria-label={t('library.viewList')}
+                  aria-pressed={viewMode === 'list'}
+                  title={t('library.viewList')}
+                  onClick={() => setViewMode('list')}
+                >
+                  <List size={14} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </section>
 
-          {pinnedApps.length > 0 && (
-            <section
-              className="spark-home__section"
-              aria-label={t('navigation.pinned')}
-              data-testid="spark-pinned-section"
-            >
-              <div className="spark-home__section-head">
-                <h2 className="spark-home__section-title">
-                  <Pin size={13} strokeWidth={2} className="spark-home__section-icon" aria-hidden="true" />
-                  <span>{t('navigation.pinned')}</span>
-                </h2>
-                <span className="spark-home__section-hint">{t('library.pinnedHint')}</span>
-              </div>
-              {renderLibrary(pinnedApps, true)}
-            </section>
+          {!isFiltered && apps.length > 0 && (
+            <SparkPinnedDock
+              apps={pinnedApps}
+              activeIdSet={activeIdSet}
+              busyAppIds={launch.busyAppIds}
+              onLaunch={(appId, trigger) => handleOpenApp(appId, 'tab', trigger)}
+              onUnpin={(appId) => useMiniAppNavigationStore.getState().setPinned(surfaceScope.surfaceId, appId, false)}
+              onReorder={(fromId, toId) => useMiniAppNavigationStore.getState().reorderPinned(surfaceScope.surfaceId, fromId, toId)}
+            />
           )}
 
-          {(unpinnedApps.length > 0 || pinnedApps.length === 0) && (
-            <section className="spark-home__section" aria-label={t('allApps')}>
-              <div className="spark-home__section-head">
-                <h2 className="spark-home__section-title">
-                  {pinnedApps.length > 0 ? t('library.moreApps') : t('allApps')}
-                </h2>
-                {unpinnedApps.length > 0 ? (
-                  <span className="spark-home__section-hint">
-                    {t('count', { count: unpinnedApps.length })}
-                  </span>
-                ) : null}
-              </div>
-              {renderLibrary(unpinnedApps, false)}
-            </section>
+          {!isFiltered && continueApps.length > 0 && (
+            <SparkRecentStrip
+              apps={continueApps}
+              activeIdSet={activeIdSet}
+              lastOpenedMap={lastOpenedMap}
+              busyAppIds={launch.busyAppIds}
+              collapsed={recentCollapsed}
+              onToggleCollapse={() => setRecentCollapsed(!recentCollapsed)}
+              onLaunch={(appId, trigger) => handleOpenApp(appId, 'tab', trigger)}
+              onStop={handleStopRunning}
+            />
           )}
+
+          <section className="spark-home__section" aria-label={t('allApps')}>
+            <div className="spark-home__section-head">
+              <h2 className="spark-home__section-title">{t('allApps')}</h2>
+              {sortedApps.length > 0 ? (
+                <span className="spark-home__section-hint">
+                  {t('count', { count: sortedApps.length })}
+                </span>
+              ) : null}
+            </div>
+            {renderLibrary(sortedApps)}
+          </section>
         </div>
       </div>
 
@@ -713,6 +806,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
           setPendingDeleteId(id);
         }}
         onStop={handleStopRunning}
+        onRename={(id, nextName) => { void renameApp(id, nextName); }}
       />
 
       <SparkBundleImportDialog
@@ -725,11 +819,11 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       <ConfirmDialog
         open={pendingDeleteId !== null}
         anchor={deleteAnchor}
-        title={t('confirmDelete.title', { name: apps.find(app => app.id === pendingDeleteId)?.name ?? pendingDeleteId ?? '' })}
+        title={t('confirmDelete.title', { name: pendingDeleteName })}
         message={t('confirmDelete.message')}
         confirmText={t('confirmDelete.confirm')}
         cancelText={t('confirmDelete.cancel')}
-        onOpenChange={open => { if (!open) setPendingDeleteId(null); }}
+        onOpenChange={(open) => { if (!open) setPendingDeleteId(null); }}
         onConfirm={() => void handleDeleteConfirm()}
       />
 
@@ -740,12 +834,39 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
         message={t('presentation.transferWarning')}
         confirmText={t('presentation.transferConfirm')}
         cancelText={t('confirmDelete.cancel')}
-        onOpenChange={open => { if (!open) launch.cancelTransfer(); }}
+        onOpenChange={(open) => { if (!open) launch.cancelTransfer(); }}
         onConfirm={() => void launch.confirmTransfer()}
       />
     </GalleryLayout>
   );
 };
+
+function sortApps(
+  entries: MiniAppMeta[],
+  mode: SparkSortMode,
+  lastOpenedMap: Record<string, number>,
+  language: string,
+): MiniAppMeta[] {
+  const list = [...entries];
+  if (mode === 'name') {
+    list.sort((a, b) => pickLocalizedString(a, language, 'name').localeCompare(
+      pickLocalizedString(b, language, 'name'),
+      language,
+    ));
+    return list;
+  }
+  if (mode === 'installed') {
+    list.sort((a, b) => (b.updated_at ?? b.created_at ?? 0) - (a.updated_at ?? a.created_at ?? 0));
+    return list;
+  }
+  list.sort((a, b) => {
+    const timeA = lastOpenedMap[a.id] ?? 0;
+    const timeB = lastOpenedMap[b.id] ?? 0;
+    if (timeA !== timeB) return timeB - timeA;
+    return (b.updated_at ?? b.created_at ?? 0) - (a.updated_at ?? a.created_at ?? 0);
+  });
+  return list;
+}
 
 function libraryStatuses(
   app: MiniAppMeta,
@@ -775,6 +896,7 @@ function matchesQuery(app: MiniAppMeta, query: string, language: string): boolea
     localizedName,
     localizedDescription,
     app.name,
+    app.display_name ?? '',
     app.description,
     ...(app.tags ?? []),
   ].some((value) => value.toLowerCase().includes(keyword));
@@ -802,9 +924,8 @@ function categoryLabel(category: string, t: Translate): string {
   }
 }
 
-const MiniAppLibraryView: React.FC<MiniAppLibraryViewProps> = (props) => {
-  const epoch = useSyncExternalStore(onSurfaceActivated, () => getActiveSurfaceScope().epoch);
-  return <MiniAppLibraryContent key={epoch} {...props} />;
-};
+export const MiniAppLibraryView: React.FC<MiniAppLibraryViewProps> = (props) => (
+  <MiniAppLibraryContent {...props} />
+);
 
 export default MiniAppLibraryView;

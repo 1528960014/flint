@@ -491,6 +491,7 @@ impl MiniAppStorage {
             runtime: meta.runtime,
             runtime_profile: meta.runtime_profile,
             i18n: meta.i18n,
+            display_name: meta.display_name,
         })
     }
 
@@ -752,6 +753,7 @@ impl MiniAppStorage {
             runtime: meta.runtime,
             runtime_profile: meta.runtime_profile,
             i18n: meta.i18n,
+            display_name: meta.display_name,
         })
     }
 
@@ -1717,6 +1719,7 @@ mod tests {
             runtime: Default::default(),
             runtime_profile: Default::default(),
             i18n: None,
+            display_name: None,
         }
     }
 }

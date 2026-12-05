@@ -213,6 +213,8 @@ export interface MiniAppMeta {
   runtime_profile?: MiniAppRuntimeProfile;
   /** Optional per-locale overrides for `name` / `description` / `tags`. */
   i18n?: MiniAppI18n;
+  /** User rename override; wins over `name` and every locale name. */
+  display_name?: string;
 }
 
 export interface MiniApp extends MiniAppMeta {
@@ -358,6 +360,18 @@ export class MiniAppAPI {
       return await api.invoke('update_miniapp', { appId, request: { ...req, workspacePath } });
     } catch (error) {
       throw createTauriCommandError('update_miniapp', error, { appId, workspacePath });
+    }
+  }
+
+  /**
+   * Rename a Spark for this user. Metadata-only: no recompile, no version
+   * snapshot, no worker restart. `null` / blank restores the default name.
+   */
+  async renameMiniApp(appId: string, displayName: string | null): Promise<MiniAppMeta> {
+    try {
+      return await api.invoke('miniapp_rename', { request: { appId, displayName } });
+    } catch (error) {
+      throw createTauriCommandError('miniapp_rename', error, { appId });
     }
   }
 

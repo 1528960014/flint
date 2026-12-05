@@ -3,6 +3,7 @@ import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { useMiniAppStore } from '@/app/scenes/sparks/miniAppStore';
 import { useMiniAppActivity } from '@/app/scenes/sparks/hooks/useMiniAppActivity';
 import { renderMiniAppIcon, getMiniAppIconGradient } from '@/app/scenes/sparks/utils/miniAppIcons';
+import { pickLocalizedString } from '@/app/scenes/sparks/utils/pickLocalizedString';
 import { Icon, IconButton, NavigationPanelItem, Tooltip } from '@openbitfun/ui';
 
 const MAX_VISIBLE_ACTIVE_APPS = 3;
@@ -20,7 +21,7 @@ const MiniAppEntry: React.FC<MiniAppEntryProps> = ({
   onOpenMiniApps,
   onOpenMiniApp,
 }) => {
-  const { t } = useI18n('common');
+  const { t, currentLanguage } = useI18n('common');
   const activities = useMiniAppActivity();
   const customizingAppIds = useMiniAppStore((state) => state.customizingAppIds);
   const customizingIdSet = useMemo(() => new Set(customizingAppIds), [customizingAppIds]);
@@ -68,8 +69,9 @@ const MiniAppEntry: React.FC<MiniAppEntryProps> = ({
               <>
                 {visibleApps.map((app) => {
                   const isAppActive = app.id === activeMiniAppId;
+                  const displayName = pickLocalizedString(app, currentLanguage, 'name');
                   return (
-                    <Tooltip key={app.id} content={app.name} placement="right">
+                    <Tooltip key={app.id} content={displayName} placement="right">
                       <IconButton
                         className={[
                           'openbitfun-nav-panel__miniapp-bubble',
@@ -78,7 +80,7 @@ const MiniAppEntry: React.FC<MiniAppEntryProps> = ({
                         ].filter(Boolean).join(' ')}
                         style={{ background: getMiniAppIconGradient(app.icon || 'box') }}
                         onClick={() => onOpenMiniApp(app.id)}
-                        aria-label={app.name}
+                        aria-label={displayName}
                         data-testid="nav-miniapp-activity-item"
                         data-miniapp-id={app.id}
                         icon={renderMiniAppIcon(app.icon || 'box', 'sm')}

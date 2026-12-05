@@ -564,6 +564,7 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("miniapp_permission_diff_for_draft",                          Unaudited,   Proxied,          CLI_NOT_IMPLEMENTED),
     op("miniapp_presentation",                                      LocalOnly,   ControllerLocal,  REFUSED),
     op("miniapp_recompile",                                          Unaudited,   Proxied,          CLI_NOT_IMPLEMENTED),
+    op("miniapp_rename",                                             Agnostic,    Proxied,          CLI_NOT_IMPLEMENTED),
     op("miniapp_render_slide_page",                                  Unaudited,   Proxied,          CLI_NOT_IMPLEMENTED),
     op("miniapp_runtime_status",                                     Unaudited,   Proxied,          CLI_NOT_IMPLEMENTED),
     op("miniapp_set_draft_permissions",                              Unaudited,   Proxied,          CLI_NOT_IMPLEMENTED),

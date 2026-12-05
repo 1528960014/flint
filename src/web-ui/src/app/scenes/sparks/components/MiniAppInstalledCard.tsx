@@ -1,11 +1,18 @@
-import { Icon, MenuPopover, OverflowText, StatusPill, type StatusPillTone } from '@openbitfun/ui';
-import { ExternalLink, MonitorDown, MoreHorizontal, Pin, Play } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { Icon, MenuPopover, StatusPill, type StatusPillTone } from '@openbitfun/ui';
+import { ExternalLink, Info, MonitorDown, MoreHorizontal, Pencil, Pin, RotateCcw } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { useI18n } from '@/infrastructure/i18n';
-import { normalizeSparkCategory, renderMiniAppIcon } from '../utils/miniAppIcons';
+import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
+import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
+import {
+  formatSparkRelativeTime,
+  isSparkEmojiIcon,
+  resolveSparkIconPalette,
+} from '../utils/sparkCardVisuals';
 import { useSparkLibraryPin } from '../useSparkLibraryPin';
+import type { SparkViewMode } from '../sparkLibraryPrefsStore';
 import './MiniAppInstalledCard.scss';
 
 export interface MiniAppLibraryStatus {
@@ -13,41 +20,18 @@ export interface MiniAppLibraryStatus {
   tone: StatusPillTone;
 }
 
-type CardIconPalette = 'rose' | 'sky' | 'indigo' | 'emerald' | 'amber' | 'violet' | 'slate';
-
-const CATEGORY_PALETTE_MAP: Record<string, CardIconPalette> = {
-  productivity: 'rose',
-  utilities: 'sky',
-  developer: 'indigo',
-  data: 'emerald',
-  creative: 'violet',
-  education: 'amber',
-  entertainment: 'slate',
-};
-
-const FALLBACK_PALETTES: CardIconPalette[] = ['indigo', 'sky', 'emerald', 'amber', 'violet', 'rose'];
-
-function resolveCardPalette(app: MiniAppMeta): CardIconPalette {
-  const normalized = normalizeSparkCategory(app.category);
-  const mapped = CATEGORY_PALETTE_MAP[normalized];
-  if (mapped) return mapped;
-  let hash = 0;
-  for (let index = 0; index < app.id.length; index += 1) {
-    hash = ((hash << 5) - hash + app.id.charCodeAt(index)) | 0;
-  }
-  return FALLBACK_PALETTES[Math.abs(hash) % FALLBACK_PALETTES.length];
-}
-
 interface MiniAppInstalledCardProps {
   app: MiniAppMeta;
   itemKey: string;
   statuses: MiniAppLibraryStatus[];
-  categoryLabel?: string;
+  viewMode?: SparkViewMode;
+  lastOpenedAt?: number;
   isPinnedCard?: boolean;
   isRunning?: boolean;
   onOpenDetails: () => void;
   onLaunch: (trigger?: HTMLElement) => void;
   onLaunchWindow?: (trigger?: HTMLElement) => void;
+  onRename?: (nextName: string | null) => Promise<void> | void;
   onAddToSystem: () => Promise<void>;
   onDelete: (trigger?: HTMLElement) => void;
   systemAppSupported: boolean;
@@ -60,12 +44,14 @@ export default function MiniAppInstalledCard({
   app,
   itemKey,
   statuses,
-  categoryLabel,
+  viewMode = 'grid',
+  lastOpenedAt,
   isPinnedCard,
   isRunning,
   onOpenDetails,
   onLaunch,
   onLaunchWindow,
+  onRename,
   onAddToSystem,
   onDelete,
   systemAppSupported,
@@ -77,17 +63,58 @@ export default function MiniAppInstalledCard({
   const { pinned, toggle } = useSparkLibraryPin(app.id);
   const menuId = useId();
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [addingToSystem, setAddingToSystem] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState('');
   const addingToSystemRef = useRef(false);
+  const renamingCommittedRef = useRef(false);
+
   const actionsDisabled = Boolean(busy || addingToSystem);
   const name = pickLocalizedString(app, currentLanguage, 'name');
   const description = pickLocalizedString(app, currentLanguage, 'description');
-  const activityStatuses = statuses.filter(
-    status => status.tone === 'info' || status.tone === 'accent' || status.tone === 'warning',
+  const hasCustomName = Boolean(app.display_name?.trim());
+  const nonRunningStatuses = statuses.filter(
+    (status) =>
+      (status.tone === 'info' || status.tone === 'accent' || status.tone === 'warning')
+      && !(isRunning && status.tone === 'info'),
   );
-  const nonRunningStatuses = activityStatuses.filter(status => !(isRunning && status.tone === 'info'));
-  const palette = resolveCardPalette(app);
+  const palette = resolveSparkIconPalette(app);
+  const iconKind = isSparkEmojiIcon(app.icon) ? 'emoji' : 'glyph';
+  const metaLabel = lastOpenedAt
+    ? formatSparkRelativeTime(lastOpenedAt, currentLanguage)
+    : `v${app.version ?? 1}`;
+
+  useEffect(() => {
+    if (editingName) {
+      renamingCommittedRef.current = false;
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
+    }
+  }, [editingName]);
+
+  const startRename = () => {
+    if (!onRename || actionsDisabled) return;
+    setDraftName(name);
+    setEditingName(true);
+  };
+
+  const cancelRename = () => {
+    renamingCommittedRef.current = true;
+    setEditingName(false);
+  };
+
+  const commitRename = () => {
+    if (renamingCommittedRef.current) return;
+    renamingCommittedRef.current = true;
+    const trimmed = draftName.trim();
+    setEditingName(false);
+    if (!onRename || !trimmed || trimmed === name) return;
+    void onRename(trimmed);
+  };
 
   const addToSystem = async () => {
     if (!systemAppSupported || busy || addingToSystemRef.current) return;
@@ -101,106 +128,164 @@ export default function MiniAppInstalledCard({
     }
   };
 
+  const handleCardKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (editingName || isImeOwnedKeyboardEvent(event)) return;
+    if (event.key === 'F2' && onRename && !actionsDisabled) {
+      event.preventDefault();
+      event.stopPropagation();
+      startRename();
+    }
+  };
+
+  const cardClasses = [
+    'miniapp-installed-card',
+    viewMode === 'list' && 'miniapp-installed-card--list',
+    isPinnedCard && 'miniapp-installed-card--pinned',
+    isRunning && 'is-running',
+    menuOpen && 'is-menu-open',
+    editingName && 'is-editing',
+  ].filter(Boolean).join(' ');
+
   return (
     <article
-      className={`miniapp-installed-card${isPinnedCard ? ' miniapp-installed-card--pinned' : ''}${menuOpen ? ' is-menu-open' : ''}`}
+      className={cardClasses}
       role="listitem"
       data-market-key={itemKey}
       data-openbitfun-component="miniapp-gallery-view"
       data-openbitfun-part="item"
+      onKeyDown={handleCardKeyDown}
     >
       <div className="miniapp-installed-card__surface">
         <button
           type="button"
-          className="miniapp-installed-card__content"
-          aria-label={t('library.viewDetails', { name })}
-          onClick={onOpenDetails}
+          className="miniapp-installed-card__primary"
+          aria-label={t('card.start')}
+          title={launchDisabledReason}
+          disabled={launchDisabled || actionsDisabled || editingName}
+          onClick={(event) => onLaunch(event.currentTarget)}
         >
           <span
             className="miniapp-installed-card__icon-tile"
             data-palette={palette}
+            data-icon-kind={iconKind}
             aria-hidden="true"
           >
-            {renderMiniAppIcon(app.icon || 'box', 22)}
+            {renderMiniAppIcon(app.icon || 'box', viewMode === 'list' ? 20 : 22)}
           </span>
+
           <span
             className="miniapp-installed-card__copy"
             data-openbitfun-component="miniapp-gallery-view"
             data-openbitfun-part="summary"
           >
             <span
-              className="miniapp-installed-card__title"
+              className="miniapp-installed-card__title-row"
               data-openbitfun-component="miniapp-gallery-view"
               data-openbitfun-part="title"
             >
-              <OverflowText behavior="marquee">{name}</OverflowText>
+              <span className="miniapp-installed-card__name">{name}</span>
               {isRunning ? (
-                <span className="miniapp-installed-card__running-pill">
-                  <span className="miniapp-installed-card__running-dot" aria-hidden="true" />
-                  <span>{t('running')}</span>
-                </span>
+                <span
+                  className="miniapp-installed-card__running-dot"
+                  aria-label={t('running')}
+                  title={t('running')}
+                />
               ) : null}
-              {nonRunningStatuses.map(status => (
+            </span>
+
+            {description ? (
+              <span className="miniapp-installed-card__description">
+                {description}
+              </span>
+            ) : null}
+
+            <span className="miniapp-installed-card__meta">
+              <span className="miniapp-installed-card__meta-text">{metaLabel}</span>
+              {nonRunningStatuses.map((status) => (
                 <StatusPill key={`${status.tone}:${status.label}`} tone={status.tone}>
                   {status.label}
                 </StatusPill>
               ))}
             </span>
-            <OverflowText className="miniapp-installed-card__description" lines={2}>
-              {description}
-            </OverflowText>
           </span>
         </button>
 
-        <div className="miniapp-installed-card__footer">
-          {categoryLabel ? (
-            <span className="miniapp-installed-card__cat-tag">{categoryLabel}</span>
-          ) : (
-            <span />
-          )}
-
-          <div className="miniapp-installed-card__actions" data-openbitfun-part="actions">
-            <button
-              type="button"
-              className="miniapp-installed-card__chip miniapp-installed-card__chip--launch"
-              aria-label={t('card.start')}
-              title={launchDisabledReason ?? t('card.start')}
-              disabled={launchDisabled || actionsDisabled}
-              onClick={event => onLaunch(event.currentTarget)}
-            >
-              <Play size={11} className="miniapp-installed-card__launch-icon" fill="currentColor" aria-hidden="true" />
-              <span>{isRunning ? t('library.switchToApp') : t('card.start')}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`miniapp-installed-card__chip miniapp-installed-card__chip--icon${pinned ? ' is-pinned' : ''}`}
-              aria-label={t(pinned ? 'navigation.remove' : 'navigation.add')}
-              aria-pressed={pinned}
-              title={t(pinned ? 'navigation.remove' : 'navigation.add')}
-              disabled={actionsDisabled}
-              onClick={toggle}
-            >
-              <Pin size={13} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="miniapp-installed-card__chip miniapp-installed-card__chip--icon"
-              aria-label={t('presentation.moreActions')}
-              title={t('presentation.moreActions')}
-              disabled={actionsDisabled}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-controls={menuOpen ? menuId : undefined}
-              onClick={(event) => {
-                moreTriggerRef.current = event.currentTarget;
-                setMenuOpen((open) => !open);
+        {editingName ? (
+          <div className="miniapp-installed-card__rename-overlay">
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="miniapp-installed-card__rename-input"
+              value={draftName}
+              maxLength={64}
+              placeholder={t('card.renamePlaceholder')}
+              aria-label={t('card.rename')}
+              onChange={(event) => setDraftName(event.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(event) => {
+                if (isImeOwnedKeyboardEvent(event)) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitRename();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelRename();
+                }
               }}
-            >
-              <MoreHorizontal size={14} aria-hidden="true" />
-            </button>
+            />
           </div>
+        ) : null}
+
+        <div
+          className="miniapp-installed-card__float-actions"
+          data-openbitfun-part="actions"
+        >
+          <button
+            type="button"
+            className={`miniapp-installed-card__icon-btn${pinned ? ' is-pinned' : ''}`}
+            aria-label={t(pinned ? 'navigation.remove' : 'navigation.add')}
+            aria-pressed={pinned}
+            title={t(pinned ? 'navigation.remove' : 'navigation.add')}
+            disabled={actionsDisabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggle();
+            }}
+          >
+            <Pin size={13} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="miniapp-installed-card__icon-btn"
+            aria-label={t('library.viewDetails', { name })}
+            title={t('card.details')}
+            disabled={actionsDisabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenDetails();
+            }}
+          >
+            <Info size={13} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="miniapp-installed-card__icon-btn"
+            aria-label={t('presentation.moreActions')}
+            title={t('presentation.moreActions')}
+            disabled={actionsDisabled}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? menuId : undefined}
+            onClick={(event) => {
+              event.stopPropagation();
+              moreTriggerRef.current = event.currentTarget;
+              setMenuOpen((open) => !open);
+            }}
+          >
+            <MoreHorizontal size={14} aria-hidden="true" />
+          </button>
         </div>
       </div>
 
@@ -219,6 +304,26 @@ export default function MiniAppInstalledCard({
             icon: <Icon glyph={ExternalLink} size="sm" />,
             disabled: launchDisabled || actionsDisabled,
             onSelect: () => onLaunchWindow(moreTriggerRef.current ?? undefined),
+          }] : []),
+          {
+            id: 'details',
+            label: t('card.details'),
+            icon: <Icon glyph={Info} size="sm" />,
+            onSelect: onOpenDetails,
+          },
+          ...(onRename ? [{
+            id: 'rename',
+            label: t('card.rename'),
+            icon: <Icon glyph={Pencil} size="sm" />,
+            disabled: actionsDisabled,
+            onSelect: startRename,
+          }] : []),
+          ...(onRename && hasCustomName ? [{
+            id: 'reset-name',
+            label: t('card.resetName'),
+            icon: <Icon glyph={RotateCcw} size="sm" />,
+            disabled: actionsDisabled,
+            onSelect: () => void onRename(null),
           }] : []),
           {
             id: 'navigation',

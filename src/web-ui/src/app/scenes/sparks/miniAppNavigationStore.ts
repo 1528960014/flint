@@ -7,6 +7,7 @@ interface MiniAppNavigationState {
   /** Controller presentation preferences, isolated by the device owning each app. */
   pinnedAppIdsBySurface: Record<string, string[]>;
   setPinned: (surfaceId: string, appId: string, pinned: boolean) => void;
+  reorderPinned: (surfaceId: string, fromAppId: string, toAppId: string) => void;
 }
 
 const EMPTY_IDS: string[] = [];
@@ -31,6 +32,22 @@ export const useMiniAppNavigationStore = create<MiniAppNavigationState>()(persis
         pinnedAppIdsBySurface: {
           ...state.pinnedAppIdsBySurface,
           [surfaceId]: pinned ? [...ids, appId] : ids.filter(id => id !== appId),
+        },
+      };
+    }),
+    reorderPinned: (surfaceId, fromAppId, toAppId) => set(state => {
+      if (fromAppId === toAppId) return state;
+      const ids = state.pinnedAppIdsBySurface[surfaceId] ?? EMPTY_IDS;
+      const fromIndex = ids.indexOf(fromAppId);
+      const toIndex = ids.indexOf(toAppId);
+      if (fromIndex < 0 || toIndex < 0) return state;
+      const next = [...ids];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return {
+        pinnedAppIdsBySurface: {
+          ...state.pinnedAppIdsBySurface,
+          [surfaceId]: next,
         },
       };
     }),

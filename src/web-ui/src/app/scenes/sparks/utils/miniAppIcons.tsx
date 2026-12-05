@@ -142,7 +142,7 @@ export function getMiniAppShowcaseAsset(id: string): string | undefined {
   return BUILTIN_MINI_APP_SHOWCASE_ASSETS[id];
 }
 
-function isEmojiIcon(raw: string): boolean {
+export function isEmojiIcon(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 10) return false;
   return !/^[a-zA-Z0-9_-]+$/.test(trimmed);

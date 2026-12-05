@@ -25,8 +25,8 @@ describe('Mini App card presentation', () => {
     const library = readRelative('../views/MiniAppLibraryView.tsx');
     const scene = readRelative('../MiniAppGalleryScene.tsx');
 
-    expect(library).toContain('className="miniapp-gallery__filters"');
-    expect(library).toContain('className="miniapp-gallery__categories"');
+    expect(library).toContain('className="spark-home__toolbar"');
+    expect(library).toContain('className="spark-home__category-pills"');
     expect(library).not.toContain('<SegmentedControl');
     expect(library).not.toContain('MiniAppLibraryRow');
     expect(library).not.toContain('marketOrigins');
@@ -43,7 +43,7 @@ describe('Mini App card presentation', () => {
     const sceneStyles = readRelative('../MiniAppGalleryScene.scss');
     const gallery = readRelative('../views/MiniAppLibraryView.tsx');
 
-    expect(gallery).toContain('className="miniapp-gallery-pane miniapp-gallery"');
+    expect(gallery).toContain('className="miniapp-gallery-pane miniapp-gallery spark-home"');
     expect(sceneStyles).toContain("@use '@/infrastructure/config/components/common/config-page-layout.tokens' as configLayout;");
     expect(sceneStyles).not.toContain('880px');
     expect(sceneStyles).not.toContain('width: calc(');
@@ -71,43 +71,41 @@ describe('Mini App card presentation', () => {
     expect(stylesheet).toMatch(/&__footer \{[\s\S]*?margin-top: auto;/);
   });
 
-  it('matches the home device grid and keeps preview-card skeletons aligned', () => {
+  it('uses an adaptive Spark home grid and keeps installed skeletons aligned', () => {
     const source = readRelative('../views/MiniAppLibraryView.tsx');
     const stylesheet = readRelative('../views/MiniAppLibraryView.scss');
     const sceneStyles = readRelative('../MiniAppGalleryScene.scss');
 
     expect(source).toContain('className="miniapp-gallery__list miniapp-gallery__list--installed"');
     expect(source).not.toContain('<MarketList');
-    expect(stylesheet).toMatch(/&__list \{[\s\S]*?grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);[\s\S]*?gap: var\(--openbitfun-space-4\);/);
+    expect(stylesheet).toMatch(/&__list \{[\s\S]*?grid-template-columns: repeat\(auto-fill, minmax\(260px, 1fr\)\);/);
     expect(stylesheet).toMatch(
-      /&__list\.gallery-grid--skeleton \{[\s\S]*?height: auto;[\s\S]*?aspect-ratio: 16 \/ 9;/,
+      /&__list--installed \{[\s\S]*?&\.gallery-grid--skeleton \.gallery-skeleton-card \{[\s\S]*?height: 118px;/,
     );
     expect(sceneStyles).toContain('container-name: miniapp-gallery-scene;');
-    expect(sceneStyles).toMatch(
-      /\.gallery-page-header \{[\s\S]*?flex-direction: column;/,
-    );
     expect(stylesheet).toMatch(
-      /@container miniapp-gallery-scene \(max-width: 600px\) \{\s*\.miniapp-gallery__list \{\s*grid-template-columns: minmax\(0, 1fr\);/,
+      /@container miniapp-gallery-scene \(max-width: 680px\) \{\s*\.miniapp-gallery__list,\s*\.miniapp-gallery__list--installed \{\s*grid-template-columns: minmax\(0, 1fr\);/,
     );
-    expect(stylesheet).toContain('border-radius: var(--openbitfun-layout-card-radius-lg);');
+    expect(stylesheet).toContain('&__list--list');
     expect(stylesheet).not.toContain('grid-template-columns: minmax(0, 224px) minmax(0, 1fr);');
   });
 
-  it('groups catalog controls below the page header without repeating the heading', () => {
+  it('places search and actions in the hero header and category/sort/view controls in the toolbar', () => {
     const source = readRelative('../views/MiniAppLibraryView.tsx');
-    const headerStart = source.indexOf('<GalleryPageHeader');
-    const headerEnd = source.indexOf('/>', headerStart);
-    const allAppsStart = source.indexOf('<section className="gallery-zone"', headerEnd);
-    const allAppsEnd = source.indexOf('</section>', allAppsStart);
-    const pageHeader = source.slice(headerStart, headerEnd);
-    const allAppsZone = source.slice(allAppsStart, allAppsEnd);
+    const heroStart = source.indexOf('<header className="spark-home__hero">');
+    const heroEnd = source.indexOf('</header>', heroStart);
+    const toolbarStart = source.indexOf('<section\n            className="spark-home__toolbar"', heroEnd);
+    const toolbarEnd = source.indexOf('</section>', toolbarStart);
+    const heroHeader = source.slice(heroStart, heroEnd);
+    const toolbarZone = source.slice(toolbarStart, toolbarEnd);
 
-    expect(pageHeader).not.toContain('<SearchField');
-    expect(allAppsZone).toContain("aria-label={t('allApps')}");
-    expect(allAppsZone).toMatch(
-      /miniapp-gallery__filters[\s\S]*?<SearchField[\s\S]*?miniapp-gallery__categories/,
+    expect(heroHeader).toContain('spark-home__search-input');
+    expect(heroHeader).toContain('miniapp-import-action');
+    expect(heroHeader).toContain('miniapp-create-action');
+    expect(toolbarZone).toContain("aria-label={t('allApps')}");
+    expect(toolbarZone).toMatch(
+      /spark-home__category-pills[\s\S]*?spark-home__sort-select[\s\S]*?spark-home__view-switch/,
     );
-    expect(allAppsZone).not.toContain('miniapp-gallery__sort');
   });
   it('reports remote, running, and customizing status tags', () => {
     const source = readRelative('../views/MiniAppLibraryView.tsx');

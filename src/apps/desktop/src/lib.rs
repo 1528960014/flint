@@ -2013,6 +2013,7 @@ pub async fn run() {
             api::miniapp_api::get_miniapp,
             api::miniapp_api::create_miniapp,
             api::miniapp_api::update_miniapp,
+            api::miniapp_api::miniapp_rename,
             api::miniapp_api::delete_miniapp,
             api::miniapp_api::get_miniapp_versions,
             api::miniapp_api::rollback_miniapp,

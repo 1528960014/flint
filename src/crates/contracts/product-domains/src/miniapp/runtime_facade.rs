@@ -14,7 +14,8 @@ use crate::miniapp::draft::{
     build_draft_manifest, build_draft_response, MiniAppDraft, MiniAppDraftManifest,
 };
 use crate::miniapp::lifecycle::{
-    apply_draft_permission_update_result, apply_draft_source_sync_result, apply_draft_to_active,
+    apply_display_name, apply_draft_permission_update_result, apply_draft_source_sync_result,
+    apply_draft_to_active,
     apply_import_runtime_state, apply_recompile_result, apply_sync_from_fs_result,
     apply_update_patch, build_created_app, clear_worker_restart_required_state,
     ensure_runtime_state, mark_deps_installed_state, prepare_draft_app, prepare_rollback_app,
@@ -292,6 +293,20 @@ impl<'a> MiniAppRuntimeFacade<'a> {
         let mut app = self.storage.load(app_id).await?;
         mark_deps_installed_state(&mut app);
         self.storage.save(app.clone()).await?;
+        Ok(app)
+    }
+
+    /// Set or clear the user display-name override. Metadata-only: no compile,
+    /// no version snapshot, no worker restart. Skips the write when unchanged.
+    pub async fn set_display_name(
+        &self,
+        app_id: String,
+        display_name: Option<String>,
+    ) -> MiniAppPortResult<MiniApp> {
+        let mut app = self.storage.load(app_id).await?;
+        if apply_display_name(&mut app, display_name.as_deref()) {
+            self.storage.save(app.clone()).await?;
+        }
         Ok(app)
     }
 
@@ -665,6 +680,7 @@ mod tests {
             runtime: MiniAppRuntimeState::default(),
             runtime_profile: Default::default(),
             i18n: None,
+            display_name: None,
         }
     }
 

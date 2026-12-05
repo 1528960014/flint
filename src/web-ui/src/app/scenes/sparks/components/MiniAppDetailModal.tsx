@@ -11,10 +11,11 @@ import { OverflowText,
   DialogHeading,
   DialogTitle,
 } from '@openbitfun/ui';
-import React, { useMemo, useRef } from 'react';
-import { Bot, Cpu, Database, FolderKanban, Play, ShieldCheck, Square } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Cpu, Database, FolderKanban, Pencil, Play, RotateCcw, ShieldCheck, Square } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { getMiniAppShowcaseAsset, renderMiniAppIcon } from '../utils/miniAppIcons';
 import { MiniAppDetailPage } from './MiniAppDetailPage';
 import { MiniAppNavigationAction } from './MiniAppNavigationAction';
@@ -39,6 +40,7 @@ interface MiniAppDetailModalProps {
   systemAppActions?: React.ReactNode;
   onDelete: (appId: string, trigger?: HTMLElement) => void;
   onStop?: (appId: string) => void | Promise<void>;
+  onRename?: (appId: string, nextName: string | null) => void | Promise<void>;
 }
 
 interface DetailSnapshot {
@@ -151,9 +153,26 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
   systemAppActions,
   onDelete,
   onStop,
+  onRename,
 }) => {
   const { t, currentLanguage } = useI18n('scenes/spark');
   const snapshotRef = useRef<DetailSnapshot | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleRenameCommittedRef = useRef(false);
+
+  useEffect(() => {
+    setEditingTitle(false);
+  }, [app?.id]);
+
+  useEffect(() => {
+    if (editingTitle) {
+      titleRenameCommittedRef.current = false;
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    }
+  }, [editingTitle]);
 
   if (app) {
     snapshotRef.current = {
@@ -189,9 +208,73 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
   if (presentation === 'page') {
     if (!app) return null;
     const showcase = getMiniAppShowcaseAsset(displayedApp.id);
+    const hasCustomName = Boolean(displayedApp.display_name?.trim());
+    const cancelTitleRename = () => {
+      titleRenameCommittedRef.current = true;
+      setEditingTitle(false);
+    };
+    const commitTitleRename = () => {
+      if (titleRenameCommittedRef.current) return;
+      titleRenameCommittedRef.current = true;
+      const trimmed = draftTitle.trim();
+      setEditingTitle(false);
+      if (!onRename || !trimmed || trimmed === localizedName) return;
+      void onRename(displayedApp.id, trimmed);
+    };
+    const titleSlot = onRename ? (
+      <div className="miniapp-detail-page__title-editable">
+        {editingTitle ? (
+          <input
+            ref={titleInputRef}
+            type="text"
+            className="miniapp-detail-page__title-input"
+            value={draftTitle}
+            maxLength={64}
+            placeholder={t('card.renamePlaceholder')}
+            aria-label={t('card.rename')}
+            onChange={(event) => setDraftTitle(event.target.value)}
+            onBlur={commitTitleRename}
+            onKeyDown={(event) => {
+              if (isImeOwnedKeyboardEvent(event)) return;
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitTitleRename();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelTitleRename();
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="miniapp-detail-page__title-trigger"
+            title={t('card.rename')}
+            onClick={() => {
+              setDraftTitle(localizedName);
+              setEditingTitle(true);
+            }}
+          >
+            <h1 className="miniapp-detail-page__title">{localizedName}</h1>
+            <Pencil size={14} className="miniapp-detail-page__title-edit-icon" aria-hidden="true" />
+          </button>
+        )}
+        {hasCustomName && !editingTitle ? (
+          <button
+            type="button"
+            className="miniapp-detail-page__title-reset"
+            onClick={() => void onRename(displayedApp.id, null)}
+          >
+            <RotateCcw size={11} aria-hidden="true" />
+            <span>{t('card.resetName')}</span>
+          </button>
+        ) : null}
+      </div>
+    ) : undefined;
     return (
       <MiniAppDetailPage
         title={localizedName}
+        titleSlot={titleSlot}
         description={localizedDescription}
         icon={renderMiniAppIcon(displayedApp.icon || 'box', 40)}
         badges={<>

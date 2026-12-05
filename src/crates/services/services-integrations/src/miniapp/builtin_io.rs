@@ -2,7 +2,8 @@
 
 use openbitfun_product_domains::miniapp::builtin::{
     build_builtin_package_json, build_builtin_seed_meta, builtin_source_files,
-    parse_builtin_install_marker, preserved_builtin_created_at, serialize_builtin_install_marker,
+    parse_builtin_install_marker, preserved_builtin_created_at, preserved_builtin_display_name,
+    serialize_builtin_install_marker,
     BuiltinInstallMarker, BuiltinMiniAppBundle, BUILTIN_INSTALL_MARKER,
     BUILTIN_PLACEHOLDER_COMPILED_HTML,
 };
@@ -109,12 +110,13 @@ pub async fn prepare_builtin_seed_bundle_files(
 
     let meta_path = app_dir.join("meta.json");
     let existing_meta_json = tokio::fs::read_to_string(&meta_path).await.ok();
-    let meta = build_builtin_seed_meta(
+    let mut meta = build_builtin_seed_meta(
         app,
         preserved_builtin_created_at(existing_meta_json.as_deref()),
         now,
     )
     .map_err(MiniAppBuiltinIoError::InvalidBundledMeta)?;
+    meta.display_name = preserved_builtin_display_name(existing_meta_json.as_deref());
     let meta_json =
         serde_json::to_string_pretty(&meta).map_err(MiniAppBuiltinIoError::MetaSerialization)?;
     write_text_file(&meta_path, &meta_json).await?;

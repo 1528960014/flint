@@ -10,6 +10,7 @@ import { isRemoteWorkspace } from '@/shared/types';
 import { getMiniAppSceneId } from '../miniAppActivity';
 import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import { isMiniAppClosing } from '../miniAppLifecycle';
+import { useSparkLibraryPrefsStore } from '../sparkLibraryPrefsStore';
 import { renderMiniAppSystemIcon } from '../utils/miniAppSystemIcon';
 
 interface Transfer {
@@ -48,6 +49,7 @@ export function useMiniAppLaunch() {
   const launch = async (request: Transfer) => {
     const ticket = await miniAppPresentationAPI.open(request.appId, request.kind, request.workspacePath, request.iconSvg);
     if (!scope.isCurrent()) return;
+    useSparkLibraryPrefsStore.getState().recordOpened(scope.surfaceId, request.appId);
     if (request.kind === 'tab') {
       useMiniAppPresentationStore.getState().bind(ticket);
       useSceneStore.getState().openScene(getMiniAppSceneId(request.appId));
@@ -61,6 +63,7 @@ export function useMiniAppLaunch() {
         return;
       }
       // Preserve the existing embedded path on browser and remote surfaces.
+      useSparkLibraryPrefsStore.getState().recordOpened(scope.surfaceId, appId);
       useSceneStore.getState().openScene(getMiniAppSceneId(appId));
       return;
     }

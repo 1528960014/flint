@@ -5,6 +5,7 @@ import './MiniAppDetailPage.scss';
 
 interface MiniAppDetailPageProps {
   title: string;
+  titleSlot?: React.ReactNode;
   description?: string;
   icon: React.ReactNode;
   badges?: React.ReactNode;
@@ -26,7 +27,7 @@ export function MiniAppDetailBackButton({ onBack, label }: { onBack: () => void;
 
 /** Shared in-scene detail frame for installed and marketplace MiniApps. */
 export function MiniAppDetailPage({
-  title, description, icon, badges, meta, actions, preview, loading, children,
+  title, titleSlot, description, icon, badges, meta, actions, preview, loading, children,
 }: MiniAppDetailPageProps) {
   const pageRef = useRef<HTMLElement>(null);
 
@@ -49,7 +50,7 @@ export function MiniAppDetailPage({
         <div className="miniapp-detail-page__icon" aria-hidden="true">{icon}</div>
         <div className="miniapp-detail-page__identity">
           <div className="miniapp-detail-page__title-row">
-            <h1 className="miniapp-detail-page__title">{title}</h1>
+            {titleSlot ?? <h1 className="miniapp-detail-page__title">{title}</h1>}
             {actions && <div className="miniapp-detail-page__actions">{actions}</div>}
           </div>
           {description?.trim() && <p className="miniapp-detail-page__description">{description.trim()}</p>}
