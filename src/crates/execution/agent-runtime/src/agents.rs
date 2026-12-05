@@ -183,7 +183,7 @@ pub fn builtin_agent_definition_specs() -> Vec<BuiltinAgentDefinitionSpec> {
 pub fn default_model_id_for_builtin_agent(agent_type: &str) -> &'static str {
     match agent_type {
         "OpenBitFun" | "Standard" | "DeepResearch" | "PaperWriting" | "MemoryPhase2"
-        | "ComputerUse" => "primary",
+        | "ComputerUse" | "Explore" => "primary",
         "ResearchSpecialist"
         | "DeepReview"
         | "ReviewWorker"

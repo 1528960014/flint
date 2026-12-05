@@ -52,6 +52,7 @@ pub(super) fn ai_config_from_installer_model(m: &ModelConfig) -> Result<AIConfig
         custom_headers: m.custom_headers.clone(),
         custom_headers_mode: m.custom_headers_mode.clone(),
         skip_ssl_verify: m.skip_ssl_verify.unwrap_or(false),
+        reasoning_off_strategy: None,
         custom_request_body,
         custom_request_body_mode: None,
         responses: None,

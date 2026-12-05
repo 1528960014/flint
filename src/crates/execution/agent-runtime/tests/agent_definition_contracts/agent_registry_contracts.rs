@@ -33,9 +33,7 @@ fn visibility_policy_supports_public_restricted_hidden_and_denied_parents() {
 
 #[test]
 fn swarm_agent_type_contract_is_closed() {
-    for parent in ["Ultimate", "SwarmPlanner"] {
-        assert!(is_swarm_planner_agent_type(parent));
-    }
+    assert!(is_swarm_planner_agent_type("SwarmPlanner"));
     assert!(!is_swarm_planner_agent_type("GeneralPurpose"));
 
     for delegate in ["SwarmPlanner", "SwarmWorker", "SwarmReviewer"] {
@@ -54,7 +52,7 @@ fn ultimate_defaults_to_swarm_roles_but_explicit_override_can_enable_other_agent
     assert!(!resolve_subagent_default_enabled(
         SubagentSourceKind::Builtin,
         &explore.visibility_policy,
-        Some("Ultimate")
+        Some("SwarmPlanner")
     ));
     let enabled = resolve_subagent_availability(
         SubagentSourceKind::Builtin,
@@ -148,7 +146,14 @@ fn shared_coding_modes_resolve_to_the_same_config_profile() {
         );
     }
 
-    assert_eq!(resolve_mode_config_profile_id("Cowork").as_ref(), "Cowork");
+    assert_eq!(
+        resolve_mode_config_profile_id("Cowork").as_ref(),
+        STANDARD_HARNESS_CONFIG_ID
+    );
+    assert_eq!(
+        resolve_mode_config_profile_id("DeepResearch").as_ref(),
+        "DeepResearch"
+    );
     assert_eq!(
         mode_config_profile_member_mode_ids(STANDARD_HARNESS_CONFIG_ID),
         STANDARD_HARNESS_CONFIG_MEMBERS
@@ -201,9 +206,7 @@ fn subagent_source_contract_preserves_runtime_kind_and_presentation_order() {
 #[test]
 fn mode_presentation_and_shared_context_policy_match_existing_mode_contract() {
     assert_eq!(mode_presentation_rank("Standard"), 0);
-    assert_eq!(mode_presentation_rank("Cowork"), 1);
-    assert_eq!(mode_presentation_rank("Ultimate"), 3);
-    assert_eq!(mode_presentation_rank("Creative"), 4);
+    assert_eq!(mode_presentation_rank("DeepResearch"), 99);
     assert_eq!(mode_presentation_rank("unknown"), 99);
 
     assert_eq!(
@@ -219,18 +222,12 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
     assert_eq!(
         ids,
         vec![
-            "Minimal",
             "Standard",
-            "Cowork",
-            "Creative",
-            "Claw",
             "DeepResearch",
             "PaperWriting",
-            "Ultimate",
             "SwarmPlanner",
             "SwarmWorker",
             "SwarmReviewer",
-            "ComputerUse",
             "Explore",
             "GeneralPurpose",
             "ResearchSpecialist",
@@ -239,6 +236,7 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
             "ReviewFixer",
             "CodeReview",
             "DeepReview",
+            "ComputerUse",
             "OpenBitFun",
             "MemoryPhase2",
         ]
@@ -267,8 +265,13 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
         .can_access_from_parent(Some("Standard")));
     assert!(!code_review.visibility_policy.show_in_global_registry);
     assert_eq!(default_model_id_for_builtin_agent("Standard"), "primary");
+    let explore = specs
+        .iter()
+        .find(|spec| spec.id == "Explore")
+        .expect("Explore spec should exist");
+    assert_eq!(explore.default_model_id, "primary");
+    assert_eq!(default_model_id_for_builtin_agent("Explore"), "primary");
     for id in [
-        "Explore",
         "GeneralPurpose",
         "SwarmPlanner",
         "SwarmWorker",
@@ -303,17 +306,31 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
     );
     assert_eq!(default_model_id_for_builtin_agent("ReviewGeneral"), "fast");
     assert_eq!(default_model_id_for_builtin_agent("ReviewWorker"), "fast");
-    assert_eq!(default_model_id_for_builtin_agent("Ultimate"), "primary");
     assert_eq!(default_model_id_for_builtin_agent("SwarmReviewer"), "fast");
 
-    for swarm_id in ["SwarmPlanner", "SwarmWorker", "SwarmReviewer"] {
+    let swarm_planner = specs
+        .iter()
+        .find(|spec| spec.id == "SwarmPlanner")
+        .expect("SwarmPlanner should be registered");
+    assert_eq!(
+        swarm_planner.visibility_policy.summary().exposure,
+        BuiltinSubagentExposure::Public
+    );
+    assert!(swarm_planner
+        .visibility_policy
+        .can_access_from_parent(Some("Standard")));
+    assert!(!swarm_planner
+        .visibility_policy
+        .can_access_from_parent(Some("SwarmWorker")));
+    assert!(!swarm_planner
+        .visibility_policy
+        .can_access_from_parent(Some("SwarmReviewer")));
+
+    for swarm_id in ["SwarmWorker", "SwarmReviewer"] {
         let swarm = specs
             .iter()
             .find(|spec| spec.id == swarm_id)
             .expect("Swarm agent should be registered");
-        assert!(swarm
-            .visibility_policy
-            .can_access_from_parent(Some("Ultimate")));
         assert!(swarm
             .visibility_policy
             .can_access_from_parent(Some("SwarmPlanner")));
@@ -324,11 +341,7 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
         );
         for parent in [
             None,
-            Some("Minimal"),
             Some("Standard"),
-            Some("Cowork"),
-            Some("Creative"),
-            Some("Claw"),
             Some("DeepResearch"),
             Some("PaperWriting"),
             Some("SwarmWorker"),
@@ -342,16 +355,8 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
         .iter()
         .find(|spec| spec.id == "ComputerUse")
         .expect("ComputerUse spec should exist");
-    assert_eq!(
-        computer_use.visibility_policy.summary().exposure,
-        BuiltinSubagentExposure::Restricted
-    );
-    assert!(computer_use
-        .visibility_policy
-        .can_access_from_parent(Some("Claw")));
-    assert!(!computer_use
-        .visibility_policy
-        .can_access_from_parent(Some("Standard")));
+    assert_eq!(computer_use.category, BuiltinAgentCategory::Hidden);
+    assert_eq!(computer_use.default_model_id, "primary");
 
     let research_specialist = specs
         .iter()

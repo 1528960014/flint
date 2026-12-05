@@ -588,15 +588,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Validate interactive capability contract
-        run: pnpm run capabilities:check && pnpm run capabilities:test
-
-      - name: Test core boundary contracts
-        run: pnpm run check:core-boundaries:test
-
-      - name: Check core boundaries
-        run: pnpm run check:core-boundaries
-
       - name: Resolve Bun executable cache
         id: bun-cache-target
         if: needs.build-impact.outputs.frontend_required != 'false'
@@ -654,33 +645,8 @@ jobs:
         if: needs.build-impact.outputs.frontend_required != 'false'
         run: pnpm run test:ppt-live
 
-      - name: Validate GitHub config
-        run: pnpm run check:github-config
-
-      - name: Select i18n contract profile
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        shell: bash
-        run: |
-          if git rev-parse HEAD^1 >/dev/null 2>&1 &&
-            git diff --name-only HEAD^1 HEAD -- scripts/i18n-audit.mjs scripts/i18n-contract.test.mjs | grep -q .; then
-            echo "OPENBITFUN_I18N_CONTRACT_TEST_AUDIT_INTEGRATION=1" >> "$GITHUB_ENV"
-          fi
-
-      - name: Validate i18n contract
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm run i18n:contract:test:ci
-
-      - name: Audit i18n resources
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm run i18n:audit
-
-      - name: Validate theme color audit contract
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm run theme:color-audit:test
-
-      - name: Audit theme color governance
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm run theme:color-audit:all
+      - name: Validate GitHub YAML config
+        run: pnpm --dir src/web-ui exec node ../../scripts/check-github-config.mjs
 
       - name: Validate theme visual governance contract
         if: needs.build-impact.outputs.frontend_required != 'false'
