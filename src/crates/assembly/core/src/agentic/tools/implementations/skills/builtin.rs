@@ -448,7 +448,7 @@ mod tests {
             let text = embedded_skill_text(&format!("{name}/SKILL.md"));
             let lower = text.to_ascii_lowercase();
             assert!(
-                !lower.contains("openbitfun") && !lower.contains("bitfun-ai"),
+                !lower.contains("openbitfun") && !lower.contains(concat!("bit", "fun-ai")),
                 "built-in skill {name} must not contain upstream brand residue"
             );
             let parsed = SkillData::from_markdown(
