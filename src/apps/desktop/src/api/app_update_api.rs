@@ -217,7 +217,8 @@ fn read_installed_version_info(
     let mut frontend_revision = None;
 
     if let Ok(raw) = fs::read_to_string(&version_path) {
-        if let Ok(parsed) = serde_json::from_str::<InstalledVersionJson>(&raw) {
+        let trimmed = raw.trim_start_matches('\u{feff}');
+        if let Ok(parsed) = serde_json::from_str::<InstalledVersionJson>(trimmed) {
             version = parsed.version;
             release_tag = parsed.release_tag;
             git_head = parsed.git_head;
@@ -232,7 +233,8 @@ fn read_installed_version_info(
     if frontend_revision.is_none() {
         let rev_path = install_dir.join("frontend").join("dist").join("frontend-revision.json");
         if let Ok(raw) = fs::read_to_string(rev_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let trimmed = raw.trim_start_matches('\u{feff}');
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
                 frontend_revision = val
                     .get("revision")
                     .and_then(|r| r.as_str())
@@ -303,7 +305,7 @@ fn validate_staged_dir(stage_dir: &Path) -> Result<StagedUpdateInfo, String> {
 
     let raw_guard = fs::read_to_string(&guard_path)
         .map_err(|e| format!("Failed to read product guard manifest: {e}"))?;
-    let guard: ProductGuardManifest = serde_json::from_str(&raw_guard)
+    let guard: ProductGuardManifest = serde_json::from_str(raw_guard.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Invalid flint-product-guard.json: {e}"))?;
 
     if guard.product_id != FLINT_PRODUCT_ID
@@ -981,7 +983,8 @@ try {
     if ($guard.binarySha256) { $versionObj["exeSha256"] = $guard.binarySha256 }
     if ($guard.frontendRevision) { $versionObj["frontendRevision"] = $guard.frontendRevision }
     $versionObj["updatedAtUtc"] = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    ($versionObj | ConvertTo-Json -Depth 6) | Set-Content -Path $versionPath -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($versionPath, (($versionObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
 
     Write-Log "Cleaning _staged-update..."
     Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1188,5 +1191,19 @@ mod tests {
             selected.checksums_url.as_deref(),
             Some("https://example.com/SHA256SUMS.txt")
         );
+    }
+
+    #[test]
+    fn reads_installed_version_json_with_utf8_bom() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            tmp.path().join("version.json"),
+            "\u{feff}{\"version\":\"1.0.12\",\"releaseTag\":\"v1.0.12-preview.20261205-2\",\"gitHead\":\"f729ce831\"}\n",
+        )
+        .unwrap();
+        let (ver, tag, head, _) = read_installed_version_info(tmp.path());
+        assert_eq!(ver.as_deref(), Some("1.0.12"));
+        assert_eq!(tag.as_deref(), Some("v1.0.12-preview.20261205-2"));
+        assert_eq!(head.as_deref(), Some("f729ce831"));
     }
 }
