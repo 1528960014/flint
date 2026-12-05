@@ -7,53 +7,70 @@
   --spark-surface-subtle: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
 
   background-image: radial-gradient(
-    900px 360px at 20% -80px,
+    760px 300px at 50% -90px,
     color-mix(in srgb, var(--spark-accent) 7%, transparent),
-    transparent 70%
+    transparent 72%
   );
 
   &__frame {
     width: min(100%, 1440px);
     margin: 0 auto;
-    padding: 26px clamp(20px, 3.2vw, 40px) 64px;
+    padding: 28px clamp(20px, 3.2vw, 40px) 64px;
     box-sizing: border-box;
   }
 
   &__hero {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    gap: 14px 20px;
-    flex-wrap: wrap;
-    margin-bottom: 18px;
+    gap: 16px;
+    margin-bottom: 24px;
   }
 
   &__brand {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
+    width: 100%;
     min-width: 0;
   }
 
-  &__emblem {
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--spark-accent) 18%, transparent),
-      color-mix(in srgb, var(--spark-accent) 6%, transparent)
-    );
-    border: 1px solid var(--spark-accent-border);
-    color: var(--spark-accent);
-  }
-
-  &__title-row {
+  &__wordmark {
     display: flex;
     align-items: center;
+    justify-content: center;
+    gap: 18px;
+    width: min(100%, 420px);
+  }
+
+  &__hairline {
+    flex: 1 1 64px;
+    height: 1px;
+    max-width: 128px;
+    opacity: 0.72;
+
+    &--left {
+      background: linear-gradient(
+        to left,
+        color-mix(in srgb, var(--openbitfun-color-border-default) 85%, transparent),
+        transparent
+      );
+    }
+
+    &--right {
+      background: linear-gradient(
+        to right,
+        color-mix(in srgb, var(--openbitfun-color-border-default) 85%, transparent),
+        transparent
+      );
+    }
+  }
+
+  &__meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     flex-wrap: wrap;
     gap: 8px;
   }
@@ -61,10 +78,11 @@
   &__title {
     margin: 0;
     font-family: var(--openbitfun-type-heading-page-font-family);
-    font-size: 21px;
-    font-weight: 680;
-    letter-spacing: -0.02em;
-    line-height: 1.25;
+    font-size: 30px;
+    font-weight: 660;
+    letter-spacing: 0.04em;
+    line-height: 1.15;
+    text-align: center;
     color: var(--openbitfun-color-content-primary);
   }
 
@@ -72,14 +90,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 20px;
-    min-width: 22px;
-    padding: 0 7px;
+    height: 21px;
+    padding: 0 9px;
     border-radius: 999px;
     background: var(--spark-surface-subtle);
     color: var(--openbitfun-color-content-secondary);
     font-size: 11.5px;
-    font-weight: 600;
+    font-weight: 560;
+    letter-spacing: 0.01em;
     font-variant-numeric: tabular-nums;
   }
 
@@ -106,8 +124,9 @@
   &__header-actions {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 8px;
-    flex: 0 1 auto;
+    width: 100%;
     flex-wrap: wrap;
   }
 
@@ -313,8 +332,8 @@
 
   &__search-box {
     position: relative;
-    width: 232px;
-    min-width: 170px;
+    width: min(360px, 100%);
+    min-width: 200px;
   }
 
   &__search-icon {
@@ -424,9 +443,9 @@
 
 :root[data-openbitfun-appearance-mode='dark'] .spark-home {
   background-image: radial-gradient(
-    900px 360px at 20% -80px,
+    760px 300px at 50% -90px,
     color-mix(in srgb, var(--spark-accent) 11%, transparent),
-    transparent 70%
+    transparent 72%
   );
 
   .spark-home__running-stat {

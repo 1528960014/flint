@@ -1049,6 +1049,10 @@
       "feedbackUnavailable": "用户反馈尚未配置。",
       "feedbackOpenFailed": "无法打开用户反馈。",
       "openSettings": "$t(shared:features.settings)",
+      "checkForUpdates": "检查更新",
+      "checkingUpdates": "正在检查更新...",
+      "updateAvailableBadge": "有更新",
+      "stagedUpdateBadge": "待重启",
       "about": "关于"
     },
     "customization": {

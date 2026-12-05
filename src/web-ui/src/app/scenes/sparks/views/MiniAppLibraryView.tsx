@@ -17,7 +17,6 @@ import {
   PackageCheck,
   Plus,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -561,12 +560,13 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       <div ref={catalogContentRef} hidden={showingDetail} className="spark-home__frame">
         <header className="spark-home__hero">
           <div className="spark-home__brand">
-            <div className="spark-home__emblem" aria-hidden="true">
-              <Sparkles size={18} strokeWidth={1.9} />
-            </div>
-            <div className="spark-home__title-row">
+            <div className="spark-home__wordmark">
+              <span className="spark-home__hairline spark-home__hairline--left" aria-hidden="true" />
               <h1 className="spark-home__title">{t('title')}</h1>
-              <span className="spark-home__count-badge">{apps.length}</span>
+              <span className="spark-home__hairline spark-home__hairline--right" aria-hidden="true" />
+            </div>
+            <div className="spark-home__meta-row">
+              <span className="spark-home__count-badge">{t('count', { count: apps.length })}</span>
               {runningCount > 0 ? (
                 <span className="spark-home__running-stat">
                   <span className="spark-home__running-dot" aria-hidden="true" />

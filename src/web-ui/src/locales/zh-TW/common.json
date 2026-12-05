@@ -1043,6 +1043,10 @@
       "feedbackUnavailable": "使用者回饋尚未設定。",
       "feedbackOpenFailed": "無法開啟使用者回饋。",
       "openSettings": "開啟設定",
+      "checkForUpdates": "檢查更新",
+      "checkingUpdates": "正在檢查更新...",
+      "updateAvailableBadge": "有更新",
+      "stagedUpdateBadge": "待重啟",
       "about": "關於"
     },
     "customization": {

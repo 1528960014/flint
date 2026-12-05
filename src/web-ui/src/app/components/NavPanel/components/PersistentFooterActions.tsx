@@ -1,4 +1,5 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { LoaderCircle, RefreshCw } from 'lucide-react';
 
 import {
   createOverlayPortal,
@@ -10,6 +11,7 @@ import {
   Tooltip,
 } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
+import { i18nService } from '@/infrastructure/i18n/core/I18nService';
 import { activateProductAction } from '@/app/global-search/productActionActivator';
 import { useToolbarModeContext } from '@/flow_chat/components/toolbar-mode/ToolbarModeContext';
 import NotificationButton from '../../TitleBar/NotificationButton';
@@ -17,6 +19,8 @@ import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/Ap
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { buildPublicFeedbackFormUrl } from '@/infrastructure/feedback/publicFeedbackForm';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
+import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
+import { isTauriRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import { getVersionInfo } from '@/shared/utils/version';
 import { moduleRegistry, SETTINGS_MODULE_ID } from '@/app/scenes/modules';
@@ -29,8 +33,11 @@ const PersistentFooterActions: React.FC = () => {
   const { enableToolbarMode } = useToolbarModeContext();
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuPopoverRef = useRef<HTMLDivElement>(null);
+  const isDesktopRuntime = isTauriRuntime();
   const menuLayout = useAnchoredPopoverPosition({
     open: menuOpen,
     anchorRef: menuTriggerRef,
@@ -39,6 +46,22 @@ const PersistentFooterActions: React.FC = () => {
     alignment: 'end',
     gap: 6,
   });
+
+  useEffect(() => {
+    if (!menuOpen || !isDesktopRuntime) return;
+    let cancelled = false;
+    void appUpdateAPI
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setUpdateStatus(status);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, isDesktopRuntime]);
 
   const closeMenu = useCallback(() => {
     setMenuClosing(true);
@@ -60,6 +83,118 @@ const PersistentFooterActions: React.FC = () => {
     closeMenu();
     void activateProductAction('settings.open');
   }, [closeMenu]);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    closeMenu();
+    if (!isDesktopRuntime || checkingUpdates) {
+      return;
+    }
+    setCheckingUpdates(true);
+    try {
+      const checked = await appUpdateAPI.checkForUpdates();
+      setUpdateStatus(checked);
+
+      if (checked.staged) {
+        notificationService.info(
+          i18nService.t('settings/application:updates.messages.stagedReady'),
+          {
+            title: i18nService.t('settings/application:updates.title'),
+            duration: 12000,
+            actions: [
+              {
+                label: i18nService.t('settings/application:updates.actions.restartAndApply'),
+                variant: 'primary',
+                onClick: () => {
+                  void appUpdateAPI.applyStagedAndRestart().catch((error) => {
+                    notificationService.error(
+                      i18nService.t('settings/application:updates.messages.applyFailed', {
+                        detail: error instanceof Error ? error.message : String(error),
+                      }),
+                    );
+                  });
+                },
+              },
+            ],
+          },
+        );
+        return;
+      }
+
+      if (checked.updateAvailable && checked.latestRelease) {
+        const releaseTag = checked.latestRelease.tagName;
+        const sizeMb = Math.max(1, Math.round(checked.latestRelease.assetSize / (1024 * 1024)));
+        notificationService.info(
+          i18nService.t('settings/application:updates.messages.updateFound', { tag: releaseTag }),
+          {
+            title: i18nService.t('settings/application:updates.title'),
+            duration: 12000,
+            actions: checked.canSelfUpdate
+              ? [
+                  {
+                    label: i18nService.t('settings/application:updates.actions.download', {
+                      size: `${sizeMb} MB`,
+                    }),
+                    variant: 'primary',
+                    onClick: () => {
+                      void appUpdateAPI
+                        .downloadUpdate(releaseTag)
+                        .then((downloaded) => {
+                          setUpdateStatus(downloaded);
+                          notificationService.success(
+                            i18nService.t('settings/application:updates.messages.downloadComplete'),
+                            {
+                              title: i18nService.t('settings/application:updates.title'),
+                              duration: 0,
+                              actions: [
+                                {
+                                  label: i18nService.t(
+                                    'settings/application:updates.actions.restartAndApply',
+                                  ),
+                                  variant: 'primary',
+                                  onClick: () => {
+                                    void appUpdateAPI.applyStagedAndRestart();
+                                  },
+                                },
+                              ],
+                            },
+                          );
+                        })
+                        .catch((error) => {
+                          notificationService.error(
+                            i18nService.t('settings/application:updates.messages.downloadFailed', {
+                              detail: error instanceof Error ? error.message : String(error),
+                            }),
+                          );
+                        });
+                    },
+                  },
+                ]
+              : undefined,
+          },
+        );
+        return;
+      }
+
+      notificationService.success(
+        i18nService.t('settings/application:updates.messages.upToDate'),
+        {
+          title: i18nService.t('settings/application:updates.title'),
+          duration: 4000,
+        },
+      );
+    } catch (error) {
+      notificationService.error(
+        i18nService.t('settings/application:updates.messages.checkFailed', {
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+        {
+          title: i18nService.t('settings/application:updates.title'),
+        },
+      );
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, [checkingUpdates, closeMenu, isDesktopRuntime]);
 
   const handleShowAbout = () => {
     closeMenu();
@@ -87,6 +222,11 @@ const PersistentFooterActions: React.FC = () => {
   };
 
   const versionLabel = `v${getVersionInfo().version}`;
+  const updateBadgeLabel = updateStatus?.staged
+    ? t('nav.settingsMenu.stagedUpdateBadge')
+    : updateStatus?.updateAvailable
+      ? t('nav.settingsMenu.updateAvailableBadge')
+      : null;
 
   return (
     <div className="openbitfun-nav-panel__footer" data-openbitfun-component="nav-panel" data-openbitfun-part="footer">
@@ -170,6 +310,25 @@ const PersistentFooterActions: React.FC = () => {
                 >
                   {t('nav.settingsMenu.openSettings')}
                 </MenuItem>
+                {isDesktopRuntime && (
+                  <MenuItem
+                    leading={checkingUpdates ? (
+                      <Icon glyph={LoaderCircle} size="sm" className="openbitfun-notification-btn__spinner" aria-hidden="true" />
+                    ) : (
+                      <Icon glyph={RefreshCw} size="sm" aria-hidden="true" />
+                    )}
+                    metadata={updateBadgeLabel ? (
+                      <span className="openbitfun-notification-btn__menu-count">{updateBadgeLabel}</span>
+                    ) : undefined}
+                    disabled={checkingUpdates}
+                    onClick={() => void handleCheckForUpdates()}
+                    data-testid="nav-settings-check-updates-item"
+                  >
+                    {checkingUpdates
+                      ? t('nav.settingsMenu.checkingUpdates')
+                      : t('nav.settingsMenu.checkForUpdates')}
+                  </MenuItem>
+                )}
                 <MenuItem
                   leading={<Icon name="info" size="sm" aria-hidden="true" />}
                   onClick={handleShowAbout}

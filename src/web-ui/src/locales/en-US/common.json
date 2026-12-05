@@ -1049,6 +1049,10 @@
       "feedbackUnavailable": "User feedback is not configured.",
       "feedbackOpenFailed": "Could not open user feedback.",
       "openSettings": "$t(shared:features.settings)",
+      "checkForUpdates": "Check for Updates",
+      "checkingUpdates": "Checking for updates...",
+      "updateAvailableBadge": "Update",
+      "stagedUpdateBadge": "Restart",
       "about": "About Flint"
     },
     "customization": {
