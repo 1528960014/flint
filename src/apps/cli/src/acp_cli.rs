@@ -69,6 +69,7 @@ impl ExternalAcpClient {
             args: args.into_iter().map(ToString::to_string).collect(),
             env: HashMap::new(),
             gemini_dir: None,
+            default_model: None,
             enabled: true,
             readonly: false,
             subagent: Default::default(),

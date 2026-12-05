@@ -387,14 +387,15 @@ async fn client_list_exposes_all_builtins_alongside_custom_config() -> OpenBitFu
             "cursor",
             "custom",
             "dsh",
+            "freehand",
             "omp",
             "opencode"
         ]
     );
     assert_eq!(clients[4].command, "custom-agent");
     assert_eq!(clients[5].command, "dsh");
-    assert_eq!(clients[6].command, "custom-omp");
-    assert!(!clients[6].enabled);
+    assert_eq!(clients[7].command, "custom-omp");
+    assert!(!clients[7].enabled);
     Ok(())
 }
 
@@ -512,19 +513,24 @@ async fn a_failed_restore_keeps_the_original_session_for_retry() -> OpenBitFunRe
             }))
             .await?;
         let mut agent = session.connect(None).await;
-        let method = if stop_unconfirmed {
-            "session/load"
-        } else {
-            "session/resume"
-        };
-        let (failed, request) = tokio::join!(
-            session.prompt("first"),
-            agent.reply(
-                method,
-                json!({"error": {"code": -32603, "message": "offline"}}),
-            )
-        );
-        assert_eq!(request["sessionId"], "original");
+        let (failed, ()) = tokio::join!(session.prompt("first"), async {
+            if !stop_unconfirmed {
+                let resume = agent
+                    .reply(
+                        "session/resume",
+                        json!({"error": {"code": -32603, "message": "offline"}}),
+                    )
+                    .await;
+                assert_eq!(resume["sessionId"], "original");
+            }
+            let load = agent
+                .reply(
+                    "session/load",
+                    json!({"error": {"code": -32603, "message": "offline"}}),
+                )
+                .await;
+            assert_eq!(load["sessionId"], "original");
+        });
         assert!(failed.unwrap_err().to_string().contains("offline"));
         let binding = || {
             session

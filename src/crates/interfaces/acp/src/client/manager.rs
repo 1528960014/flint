@@ -3114,8 +3114,8 @@ impl AcpClientService {
                     OpenBitFunError::service(format!("ACP session setup task failed: {error}"))
                 })?,
                 () = stopped(&mut cancel) => {
-                    setup.abort();
                     if resolved.client.child.lock().await.is_some() {
+                        setup.abort();
                         self.retire_session_owned_connection(&resolved.client, "setup_cancelled")
                             .await;
                     }
@@ -3550,7 +3550,9 @@ impl AcpClientService {
         if self.executions.cancel_pending(openbitfun_session_id, None) {
             return Ok(true);
         }
-        if !self.executions.is_running(openbitfun_session_id) {
+        if self.executions.has_session(openbitfun_session_id)
+            && !self.executions.is_running(openbitfun_session_id)
+        {
             return Ok(false);
         }
         let session_key_prefix = format!("{}:", openbitfun_session_id);
@@ -4253,7 +4255,8 @@ impl AcpClientService {
             }
         }
         if let Some(session_storage_path) = session_storage_path {
-            self.session_persistence
+            if let Err(error) = self
+                .session_persistence
                 .update_remote_session_state(
                     session_storage_path,
                     openbitfun_session_id,
@@ -4264,7 +4267,16 @@ impl AcpClientService {
                     seed_history_context_pending.then_some(true),
                     require_restore,
                 )
-                .await?;
+                .await
+            {
+                session.active = None;
+                client.cancel_handles.remove(session_key);
+                self.openbitfun_to_remote_session_id
+                    .remove(openbitfun_session_id);
+                self.session_permission_modes.remove(&remote_session_id);
+                session.publish_metadata();
+                return Err(error);
+            }
         }
         if strategy == AcpRemoteSessionStrategy::New {
             let preferred_reasoning = self

@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn omp_default_thinking_reports_the_lowest_advertised_effort() {
+    fn omp_default_thinking_prefers_auto_then_lowest_advertised_effort() {
         let wire: Vec<SessionConfigOption> = serde_json::from_value(json!([{
             "id": "thinking",
             "name": "Thinking",
@@ -307,6 +307,26 @@ mod tests {
         let mut options = session_options_from_state(None, &wire, None);
         normalize_options(&mut options);
         let AcpSessionConfigKind::Select { current_value, .. } = &options.config_options[0].kind
+        else {
+            panic!("expected a thinking selector");
+        };
+        assert_eq!(current_value, "auto");
+
+        let wire_without_auto: Vec<SessionConfigOption> = serde_json::from_value(json!([{
+            "id": "thinking",
+            "name": "Thinking",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "default",
+            "options": [
+                {"value": "off", "name": "Off"},
+                {"value": "high", "name": "High"}
+            ]
+        }]))
+        .unwrap();
+        let mut fallback = session_options_from_state(None, &wire_without_auto, None);
+        normalize_options(&mut fallback);
+        let AcpSessionConfigKind::Select { current_value, .. } = &fallback.config_options[0].kind
         else {
             panic!("expected a thinking selector");
         };
