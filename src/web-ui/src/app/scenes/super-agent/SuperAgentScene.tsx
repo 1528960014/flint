@@ -29,6 +29,7 @@ import { resolveAssistantName } from '@/shared/utils/assistantName';
 import { notificationService } from '@/shared/notification-system';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useNurseryStore } from '@/app/scenes/profile/nurseryStore';
+import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import DispatchMissionModal, {
   type AssistantDispatchOption,
   type ProjectRepoOption,
@@ -177,6 +178,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       id: string;
       name: string;
       engine: string;
+      avatarPresetId?: string;
+      avatarEmoji?: string;
       workspaceId?: string;
       workspacePath?: string;
       profile?: NonNullable<typeof overview>['profiles'][number];
@@ -200,6 +203,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         id,
         name,
         engine,
+        avatarPresetId: ws.identity?.avatar,
+        avatarEmoji: ws.identity?.emoji,
         workspaceId: ws.id,
         workspacePath: ws.rootPath,
         profile,
@@ -273,6 +278,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           engine: item.engine,
           engineLabel,
           color: colorForAssistant(item.id),
+          avatarPresetId: item.avatarPresetId,
+          avatarEmoji: item.avatarEmoji,
           workspaceId: item.workspaceId,
           workspacePath: item.workspacePath,
           specialty,
@@ -373,14 +380,6 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   }, []);
 
   // Handlers
-  const handleToggleAssistantLive = useCallback((assistantId: string) => {
-    setLiveTarget((prev) =>
-      prev?.type === 'assistant' && prev.assistantId === assistantId
-        ? null
-        : { type: 'assistant', assistantId },
-    );
-  }, []);
-
   const handleQuoteToChief = useCallback((label: string, text?: string) => {
     setQuoteDraft({
       id: Date.now(),
@@ -649,36 +648,25 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
             }}
             title="返回指挥面板"
           >
-            <span className="sa2-brand__icon">
-              <Radar size={13} />
-            </span>
+            {chiefWorkspace ? (
+              <span className="sa2-brand__avatar" aria-hidden="true">
+                <AssistantAvatar
+                  size={22}
+                  presetId={chiefWorkspace.identity?.avatar}
+                  emoji={chiefWorkspace.identity?.emoji}
+                  stableKey={chiefWorkspace.assistantId || chiefWorkspace.id}
+                  name={chiefDisplayName}
+                />
+              </span>
+            ) : (
+              <span className="sa2-brand__icon">
+                <Radar size={13} />
+              </span>
+            )}
             <span>{chiefDisplayName}</span>
           </button>
 
           <span className="sa2-engine-chip">{chiefEngineBadge}</span>
-          <span className="sa2-divider-v" />
-
-          <nav className="sa2-team-strip" aria-label="助理团队快切">
-            {assistants.map((assistant) => {
-              const isSelected = activeLiveAssistantId === assistant.id;
-              return (
-                <button
-                  key={assistant.id}
-                  type="button"
-                  className={`sa2-member-pill ${isSelected ? 'is-active' : ''}`}
-                  data-testid={`sa-lead-tab-${assistant.id}`}
-                  onClick={() => handleToggleAssistantLive(assistant.id)}
-                  title={`${assistant.displayLabel}${assistant.specialty ? ` · ${assistant.specialty}` : ''}（点击在右侧看实时现场）`}
-                >
-                  <span className={`sa2-dot sa2-dot--${assistant.status}`} />
-                  <span>{assistant.name}</span>
-                  {assistant.disambig && (
-                    <span className="sa2-member-pill__sub">{assistant.disambig}</span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
         </div>
 
         <div className="sa2-topbar__actions">

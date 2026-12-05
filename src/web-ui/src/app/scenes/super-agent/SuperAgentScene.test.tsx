@@ -122,6 +122,14 @@ vi.mock('@/flow_chat/services/openBackgroundWorkerSession', () => ({
   openBackgroundWorkerSession: vi.fn(async () => {}),
 }));
 
+vi.mock('@/app/components/AssistantAvatar', () => ({
+  AssistantAvatar: ({ name, presetId, stableKey }: { name?: string; presetId?: string; stableKey?: string }) => (
+    <span data-testid={`mock-assistant-avatar-${stableKey ?? ''}`} data-preset={presetId ?? ''}>
+      {name ?? ''}
+    </span>
+  ),
+}));
+
 vi.mock('@/shared/notification-system', () => ({
   notificationService: {
     success: vi.fn(),
@@ -206,10 +214,11 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(container.querySelector('[data-testid="sa-ops-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-chief-empty-state"]')).not.toBeNull();
 
-    // Duplicate "Beta" names are disambiguated by engine badge; Chief itself & ghost profiles are excluded from peer strip
+    // Topbar no longer renders duplicate peer member strip; right-side team list disambiguates duplicate names & excludes Chief
     expect(container.querySelector('[data-testid="sa-lead-tab-chief-1"]')).toBeNull();
-    expect(container.querySelector('[data-testid="sa-lead-tab-beta-std"]')?.textContent).toContain('Standard');
-    expect(container.querySelector('[data-testid="sa-lead-tab-beta-omp"]')?.textContent).toContain('OMP');
+    expect(container.querySelector('[data-testid="sa-team-row-chief-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-team-row-beta-std"]')?.textContent).toContain('Standard');
+    expect(container.querySelector('[data-testid="sa-team-row-beta-omp"]')?.textContent).toContain('OMP');
 
     // Sending a Chief discussion prompt creates a persisted Chief session bound to ws-chief (not a peer assistant)
     const chiefInput = container.querySelector<HTMLInputElement>('[data-testid="mock-chat-input-super-agent-chief"]')!;
@@ -255,7 +264,8 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     );
 
     // Explicit L1->L0 dispatch modal still blocks write templates when no Git project is open, but allows readonly researcher
-    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-lead-tab-alpha"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')?.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-row-alpha"]')!.click());
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-open-dispatch-btn"]')!.click());
     const title = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-title-input"]')!;
     act(() => typeText(title, 'Review the architecture'));

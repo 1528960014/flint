@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { EyeOff, RefreshCw, RotateCcw, Search, Square, Trash2, X } from 'lucide-react';
+import { RefreshCw, RotateCcw, Search, Square, Trash2, X, EyeOff } from 'lucide-react';
 import { Button, Select, type SelectOption } from '@openbitfun/ui';
+import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import {
   ENGINE_OPTIONS,
   localizeAlertKind,
@@ -328,10 +329,20 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                         <div className="sa2-card-top">
                           <div className="sa2-card-meta">
                             <span className="sa2-owner-tag">
-                              <span
-                                className="sa2-mini-dot"
-                                style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
-                              />
+                              {owner ? (
+                                <AssistantAvatar
+                                  size={18}
+                                  presetId={owner.avatarPresetId}
+                                  emoji={owner.avatarEmoji}
+                                  stableKey={owner.id}
+                                  name={owner.name}
+                                />
+                              ) : (
+                                <span
+                                  className="sa2-mini-dot"
+                                  style={{ background: 'var(--openbitfun-color-accent-primary)' }}
+                                />
+                              )}
                               {owner?.displayLabel ?? item.leadAssistantId}
                             </span>
                             <span>· {localizeApprovalKind(item.kind, t)}</span>
@@ -485,10 +496,20 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                         <div className="sa2-card-top">
                           <div className="sa2-card-meta">
                             <span className="sa2-owner-tag">
-                              <span
-                                className="sa2-mini-dot"
-                                style={{ background: owner?.color ?? 'var(--openbitfun-color-accent-primary)' }}
-                              />
+                              {owner ? (
+                                <AssistantAvatar
+                                  size={18}
+                                  presetId={owner.avatarPresetId}
+                                  emoji={owner.avatarEmoji}
+                                  stableKey={owner.id}
+                                  name={owner.name}
+                                />
+                              ) : (
+                                <span
+                                  className="sa2-mini-dot"
+                                  style={{ background: 'var(--openbitfun-color-accent-primary)' }}
+                                />
+                              )}
                               {owner?.displayLabel ?? mission.leadAssistantId}
                             </span>
                             <span>· {formatRelativeTime(mission.updatedAt)}</span>
@@ -601,8 +622,21 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                       onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: assistant.id })}
                     >
                       <div className="sa2-team-row__left">
-                        <span className="sa2-avatar" style={{ background: assistant.color }}>
-                          {assistant.name.slice(0, 1)}
+                        <span className="sa2-team-row__avatar" aria-hidden="true">
+                          <AssistantAvatar
+                            size={28}
+                            presetId={assistant.avatarPresetId}
+                            emoji={assistant.avatarEmoji}
+                            stableKey={assistant.id}
+                            name={assistant.name}
+                            status={
+                              assistant.status === 'running'
+                                ? 'running'
+                                : assistant.status === 'warn'
+                                  ? 'attention'
+                                  : 'idle'
+                            }
+                          />
                         </span>
                         <div className="sa2-team-row__info">
                           <div className="sa2-team-row__name">

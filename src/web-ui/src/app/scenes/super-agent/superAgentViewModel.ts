@@ -16,6 +16,8 @@ export interface AssistantViewItem {
   engine: string;
   engineLabel: string;
   color: string;
+  avatarPresetId?: string;
+  avatarEmoji?: string;
   workspaceId?: string;
   workspacePath?: string;
   specialty: string;

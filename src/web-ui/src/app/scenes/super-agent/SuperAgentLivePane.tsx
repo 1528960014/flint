@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ArrowUp, ExternalLink, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
+import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
@@ -343,8 +344,21 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
           </Button>
 
           {resolved.assistant && (
-            <span className="sa2-avatar sa2-avatar--sm" style={{ background: resolved.assistant.color }}>
-              {resolved.assistant.name.slice(0, 1)}
+            <span className="sa2-live-avatar" aria-hidden="true">
+              <AssistantAvatar
+                size={22}
+                presetId={resolved.assistant.avatarPresetId}
+                emoji={resolved.assistant.avatarEmoji}
+                stableKey={resolved.assistant.id}
+                name={resolved.assistant.name}
+                status={
+                  resolved.assistant.status === 'running'
+                    ? 'running'
+                    : resolved.assistant.status === 'warn'
+                      ? 'attention'
+                      : 'idle'
+                }
+              />
             </span>
           )}
           <span className="sa2-live-title" title={titleLabel}>{titleLabel}</span>

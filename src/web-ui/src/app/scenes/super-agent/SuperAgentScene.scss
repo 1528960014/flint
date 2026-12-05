@@ -77,6 +77,16 @@
   color: var(--openbitfun-color-accent-primary, #2563eb);
 }
 
+.sa2-brand__avatar,
+.sa2-team-row__avatar,
+.sa2-live-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+
 .sa2-engine-chip {
   font-size: 11px;
   font-weight: 500;
