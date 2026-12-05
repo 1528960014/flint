@@ -20,6 +20,7 @@ pub mod calltrace;
 pub mod compaction;
 pub mod config;
 pub mod hooks;
+pub mod image_budget;
 pub mod mcp_bridge;
 pub mod mcp_cli;
 pub mod pricing;

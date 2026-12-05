@@ -585,3 +585,159 @@ async fn agent_submission_create_session_rejects_invalid_requested_session_id() 
     );
     assert!(error.message.starts_with("Validation error:"));
 }
+
+#[tokio::test]
+async fn concurrent_blank_session_reuse_claims_cold_session_atomically_without_collision() {
+    let (coordinator, session_manager) = test_persistent_coordinator();
+    let workspace_path = std::env::temp_dir().join(format!(
+        "openbitfun-blank-reuse-concurrent-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&workspace_path).expect("workspace dir should exist");
+    let workspace_record =
+        crate::service::workspace::legacy_compat::register_local_fixture_blocking(&workspace_path);
+    let workspace = workspace_path.to_string_lossy().into_owned();
+
+    let base_config = SessionConfig {
+        workspace_path: Some(workspace.clone()),
+        workspace_id: Some(workspace_record.id.clone()),
+        ..Default::default()
+    };
+
+    // Create one blank session, then evict it from memory so it becomes a cold persisted blank session.
+    let initial = coordinator
+        .create_session_with_workspace(
+            None,
+            "Cold blank".to_string(),
+            "Standard".to_string(),
+            base_config.clone(),
+            workspace.clone(),
+        )
+        .await
+        .expect("initial blank session should be created");
+    let cold_id = initial.session_id.clone();
+    let storage_path = session_manager
+        .effective_session_storage_path(&cold_id)
+        .await
+        .expect("storage path should exist");
+    session_manager.evict_loaded_session_for_test(&cold_id);
+    assert!(session_manager.get_session(&cold_id).is_none());
+
+    // Two concurrent callers race to reuse or create a blank session in the same workspace.
+    let (first, second) = tokio::join!(
+        coordinator.reuse_or_create_session_with_workspace(
+            "Caller A".to_string(),
+            "Standard".to_string(),
+            base_config.clone(),
+            workspace.clone(),
+        ),
+        coordinator.reuse_or_create_session_with_workspace(
+            "Caller B".to_string(),
+            "Standard".to_string(),
+            base_config.clone(),
+            workspace.clone(),
+        ),
+    );
+    let (session_a, reused_a) = first.expect("caller A should succeed");
+    let (session_b, reused_b) = second.expect("caller B should succeed");
+
+    assert_ne!(
+        session_a.session_id, session_b.session_id,
+        "concurrent callers must never claim the same blank session ID"
+    );
+    assert_eq!(
+        usize::from(reused_a) + usize::from(reused_b),
+        1,
+        "exactly one caller should reuse the single cold blank session"
+    );
+    let reused_session = if reused_a { &session_a } else { &session_b };
+    assert_eq!(reused_session.session_id, cold_id);
+
+    // Deleting the claimed session succeeds cleanly without collision.
+    coordinator
+        .delete_session(&workspace_path, &session_a.session_id)
+        .await
+        .expect("deleting caller A session should succeed");
+    coordinator
+        .delete_session(&workspace_path, &session_b.session_id)
+        .await
+        .expect("deleting caller B session should succeed");
+
+    let _ = std::fs::remove_dir_all(storage_path);
+    let _ = std::fs::remove_dir_all(workspace_path);
+}
+
+#[tokio::test]
+async fn blank_session_claim_skips_writer_locked_session_and_claims_next_available() {
+    use openbitfun_services_core::session::SessionWriteLock;
+
+    let (coordinator, session_manager) = test_persistent_coordinator();
+    let workspace_path = std::env::temp_dir().join(format!(
+        "openbitfun-blank-reuse-writelock-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&workspace_path).expect("workspace dir should exist");
+    let workspace_record =
+        crate::service::workspace::legacy_compat::register_local_fixture_blocking(&workspace_path);
+    let workspace = workspace_path.to_string_lossy().into_owned();
+
+    let base_config = SessionConfig {
+        workspace_path: Some(workspace.clone()),
+        workspace_id: Some(workspace_record.id.clone()),
+        ..Default::default()
+    };
+
+    let first = coordinator
+        .create_session_with_workspace(
+            None,
+            "Blank 1".to_string(),
+            "Standard".to_string(),
+            base_config.clone(),
+            workspace.clone(),
+        )
+        .await
+        .expect("first blank session should be created");
+    let second = coordinator
+        .create_session_with_workspace(
+            None,
+            "Blank 2".to_string(),
+            "Standard".to_string(),
+            base_config.clone(),
+            workspace.clone(),
+        )
+        .await
+        .expect("second blank session should be created");
+
+    let storage_path = session_manager
+        .effective_session_storage_path(&first.session_id)
+        .await
+        .expect("storage path should exist");
+    let sessions_dir = session_manager
+        .path_manager()
+        .project_sessions_dir(&storage_path);
+
+    session_manager.evict_loaded_session_for_test(&first.session_id);
+    session_manager.evict_loaded_session_for_test(&second.session_id);
+
+    // Simulate another window/process holding the exclusive SessionWriteLock on `second`.
+    let external_lock = SessionWriteLock::try_acquire(&sessions_dir, &second.session_id)
+        .expect("external writer lock should be acquired");
+
+    let claimed = coordinator
+        .claim_reusable_blank_session(&workspace, "Standard", &base_config)
+        .await
+        .expect("claim should succeed by skipping locked candidate")
+        .expect("unlocked cold blank session should be claimed");
+    assert_eq!(claimed.session_id, first.session_id);
+
+    // Second claim must see `first` as already loaded and `second` as writer-locked => None.
+    let none = coordinator
+        .claim_reusable_blank_session(&workspace, "Standard", &base_config)
+        .await
+        .expect("second claim should cleanly return None");
+    assert!(none.is_none());
+
+    drop(external_lock);
+    let _ = std::fs::remove_dir_all(storage_path);
+    let _ = std::fs::remove_dir_all(workspace_path);
+}

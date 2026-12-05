@@ -3,7 +3,8 @@
 use super::model_routing::{apply_primary_agent_model_default, snapshot_normal_session_model};
 use super::{resolve_loaded_session_storage_by_id, ConversationCoordinator};
 use crate::agentic::core::{
-    Message, Session, SessionConfig, SessionContinuationPolicy, SessionKind, SessionSummary,
+    Message, Session, SessionConfig, SessionContinuationPolicy, SessionKind, SessionState,
+    SessionSummary,
 };
 use crate::agentic::events::AgenticEvent;
 use crate::agentic::session::session_store_port::CoreSessionStorePort;
@@ -11,7 +12,8 @@ use crate::agentic::workspace::WorkspaceServices;
 use crate::agentic::WorkspaceBinding;
 use crate::native_hooks::{self, NativeHookSessionFacts};
 use crate::service::session::{
-    SessionMemoryMode, SESSION_PROVIDER_ACP, SESSION_PROVIDER_METADATA_KEY,
+    SessionMemoryMode, SessionMetadata, SessionStatus, SESSION_PROVIDER_ACP,
+    SESSION_PROVIDER_METADATA_KEY,
 };
 use crate::service::workspace::WorkspaceActivityMode;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
@@ -107,6 +109,144 @@ impl ConversationCoordinator {
             None,
         )
         .await
+    }
+
+    fn is_reusable_cold_blank_metadata(
+        metadata: &SessionMetadata,
+        normalized_agent_type: &str,
+    ) -> bool {
+        if metadata.status != SessionStatus::Active {
+            return false;
+        }
+        if metadata.should_hide_from_user_lists() {
+            return false;
+        }
+        if metadata.turn_count > 0 || metadata.message_count > 0 || metadata.last_turn.is_some() {
+            return false;
+        }
+        let is_acp = metadata
+            .custom_metadata
+            .as_ref()
+            .and_then(|custom| custom.get(SESSION_PROVIDER_METADATA_KEY))
+            .and_then(serde_json::Value::as_str)
+            == Some(SESSION_PROVIDER_ACP);
+        if is_acp {
+            return false;
+        }
+        Self::normalize_agent_type(&metadata.agent_type) == normalized_agent_type
+    }
+
+    /// Atomically find and claim an unclaimed cold blank persisted session for the
+    /// given workspace and agent type, or return `None` if none is available.
+    ///
+    /// Serializes claims per effective storage root and establishes exclusive
+    /// session writer/runtime ownership via `restore_session_from_storage_path`
+    /// before returning, so two concurrent callers or windows can never receive
+    /// the same blank session ID or collide on deletion.
+    pub async fn claim_reusable_blank_session(
+        &self,
+        workspace_path: &str,
+        agent_type: &str,
+        config: &SessionConfig,
+    ) -> OpenBitFunResult<Option<Session>> {
+        let mut normalized = config.clone();
+        normalized.workspace_path = Some(workspace_path.to_string());
+        crate::agentic::workspace::normalize_session_workspace(&mut normalized).await?;
+        self.ensure_runtime_ownership(
+            Path::new(workspace_path),
+            normalized.remote_connection_id.as_deref(),
+            normalized.remote_ssh_host.as_deref(),
+        )?;
+        normalized.workspace_id = Self::resolve_workspace_id_for_config(&normalized).await;
+
+        let storage_path = self
+            .session_storage_for_reference(
+                normalized.workspace_id.as_deref(),
+                normalized
+                    .project_workspace_path
+                    .as_deref()
+                    .unwrap_or(workspace_path),
+                normalized.remote_connection_id.as_deref(),
+                normalized.remote_ssh_host.as_deref(),
+            )
+            .await?;
+
+        let storage_key = storage_path.to_string_lossy().into_owned();
+        let _claim_guard = self.blank_session_claim_locks.lock(&storage_key).await;
+
+        let normalized_agent_type = Self::normalize_agent_type(agent_type);
+        let mut candidates = self
+            .session_manager
+            .persistence_manager()
+            .list_session_metadata(&storage_path)
+            .await?;
+        candidates.sort_by(|a, b| {
+            b.last_active_at
+                .cmp(&a.last_active_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+
+        for candidate in candidates {
+            if !Self::is_reusable_cold_blank_metadata(&candidate, &normalized_agent_type) {
+                continue;
+            }
+            if self
+                .session_manager
+                .get_session(&candidate.session_id)
+                .is_some()
+            {
+                continue;
+            }
+            match self
+                .restore_session_from_storage_path(&storage_path, &candidate.session_id)
+                .await
+            {
+                Ok(session) => {
+                    if !session.dialog_turn_ids.is_empty()
+                        || !matches!(session.state, SessionState::Idle)
+                    {
+                        continue;
+                    }
+                    debug!(
+                        "Atomically claimed reusable cold blank session: session_id={}, workspace_path={}",
+                        session.session_id, workspace_path
+                    );
+                    return Ok(Some(session));
+                }
+                Err(OpenBitFunError::SessionInUse { .. }) | Err(OpenBitFunError::NotFound(_)) => {
+                    debug!(
+                        "Skipping unavailable blank session candidate: session_id={}",
+                        candidate.session_id
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Reuse an unclaimed cold blank session matching `(workspace_path, agent_type)` if one
+    /// is available, or create a brand-new session. Returns `(session, reused)`.
+    pub async fn reuse_or_create_session_with_workspace(
+        &self,
+        session_name: String,
+        agent_type: String,
+        config: SessionConfig,
+        workspace_path: String,
+    ) -> OpenBitFunResult<(Session, bool)> {
+        if let Some(reused) = self
+            .claim_reusable_blank_session(&workspace_path, &agent_type, &config)
+            .await?
+        {
+            return Ok((reused, true));
+        }
+        let created = self
+            .create_session_with_workspace(None, session_name, agent_type, config, workspace_path)
+            .await?;
+        Ok((created, false))
     }
 
     /// Re-enable (or disable) the tool loop of an already persisted session.

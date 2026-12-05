@@ -115,6 +115,9 @@ pub struct ConversationCoordinator {
     interrupted_turn_intents: Arc<DashMap<String, InterruptedTurnIntentState>>,
     thread_goal_runtimes: dashmap::DashMap<String, Arc<ThreadGoalRuntime>>,
     thread_goal_operations: crate::agentic::keyed_lock::KeyedAsyncLock,
+    /// Serializes cold blank-session reuse claims per effective storage path so
+    /// concurrent callers never claim or collide on the same blank session ID.
+    blank_session_claim_locks: crate::agentic::keyed_lock::KeyedAsyncLock,
     terminal_port: OnceLock<Arc<dyn TerminalPort>>,
     remote_exec_port: OnceLock<Arc<dyn RemoteExecPort>>,
     hook_registry: openbitfun_agent_runtime::native_hooks::RuntimeHookRegistry,
@@ -181,6 +184,7 @@ impl ConversationCoordinator {
             interrupted_turn_intents: Arc::new(DashMap::new()),
             thread_goal_runtimes: dashmap::DashMap::new(),
             thread_goal_operations: crate::agentic::keyed_lock::KeyedAsyncLock::default(),
+            blank_session_claim_locks: crate::agentic::keyed_lock::KeyedAsyncLock::default(),
             terminal_port: OnceLock::new(),
             remote_exec_port: OnceLock::new(),
             hook_registry: crate::native_hooks::new_runtime_hook_registry(),

@@ -2383,3 +2383,136 @@ async fn antigravity_automatic_permissions_wait_for_interactions_and_forms() -> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn initial_session_new_failure_retires_session_owned_acp_connection() -> OpenBitFunResult<()>
+{
+    let session = TestSession::new().await?;
+    let mut agent = session.connect(None).await;
+    let key = session_client_connection_id("opencode", CHAT);
+    let client = session.service.clients.get(&key).unwrap().clone();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    *client.shutdown_tx.lock().await = Some(shutdown_tx);
+
+    let (failed, _) = tokio::join!(
+        session.prompt("hello"),
+        agent.reply(
+            "session/new",
+            json!({"error": {"code": -32603, "message": "init crashed"}}),
+        )
+    );
+    assert!(failed
+        .expect_err("session/new failure should propagate")
+        .to_string()
+        .contains("init crashed"));
+    assert!(
+        !session.service.clients.contains_key(&key),
+        "failed initial session setup must immediately retire the session-owned ACP process"
+    );
+    assert!(client.detached_after_stop.load(Ordering::Acquire));
+    assert_eq!(*client.status.read().await, AcpClientStatus::Stopped);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), shutdown_rx)
+            .await
+            .is_ok(),
+        "retired connection should trigger transport shutdown"
+    );
+
+    // Subsequent turn attaches cleanly on a fresh ACP connection.
+    let mut fresh_agent = session.connect(None).await;
+    let (reply, ()) = tokio::join!(session.prompt("retry cleanly"), async {
+        fresh_agent
+            .reply("session/new", json!({"result": {"sessionId": "fresh-1"}}))
+            .await;
+        let prompt = fresh_agent.finish_with_text("ready", "end_turn").await;
+        assert_eq!(prompt["sessionId"], "fresh-1");
+        assert_eq!(prompt["prompt"][0]["text"], "retry cleanly");
+    });
+    assert_eq!(reply?, "ready");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_prompt_retires_session_owned_acp_connection_for_clean_next_turn(
+) -> OpenBitFunResult<()> {
+    let session = TestSession::new().await?;
+    session.save_history(json!({"provider": "acp"})).await?;
+    let path = session.root.path();
+    session.admit("turn-1", "long task").await?;
+    let mut first_agent = session.connect(None).await;
+    let key = session_client_connection_id("opencode", CHAT);
+    let first_client = session.service.clients.get(&key).unwrap().clone();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    *first_client.shutdown_tx.lock().await = Some(shutdown_tx);
+
+    let mut cancelled = false;
+    let (stream_res, ()) = tokio::join!(
+        session.stream("turn-1", "long task", None, |event| {
+            cancelled |= matches!(event, AcpClientStreamEvent::Cancelled);
+            Ok(())
+        }),
+        async {
+            first_agent
+                .reply("session/new", json!({"result": {"sessionId": "remote-1"}}))
+                .await;
+            let prompt = first_agent.request().await;
+            assert_eq!(prompt["method"], "session/prompt");
+            session
+                .service
+                .cancel_agent_session(
+                    "opencode",
+                    Some(path.display().to_string()),
+                    CHAT.into(),
+                    Some("turn-1"),
+                )
+                .await
+                .unwrap();
+            let cancel_note = first_agent.request().await;
+            assert_eq!(cancel_note["method"], "session/cancel");
+            first_agent
+                .send(json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": {"stopReason": "cancelled"}
+                }))
+                .await;
+        }
+    );
+    stream_res?;
+    assert!(cancelled);
+    assert!(
+        !session.service.clients.contains_key(&key),
+        "cancelled prompt must immediately retire the session-owned ACP process"
+    );
+    assert!(first_client.detached_after_stop.load(Ordering::Acquire));
+    assert_eq!(*first_client.status.read().await, AcpClientStatus::Stopped);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), shutdown_rx)
+            .await
+            .is_ok(),
+        "retired connection should trigger transport shutdown"
+    );
+
+    let mut terminal = json!({"sessionId": CHAT, "turnId": "turn-1"});
+    session
+        .service
+        .finish_dialog_turn(
+            CHAT,
+            Some(path),
+            "agentic://dialog-turn-cancelled",
+            &mut terminal,
+        )
+        .await?;
+
+    // Subsequent turn starts cleanly on a fresh connection and resumes the saved session.
+    let mut fresh_agent = session.connect(None).await;
+    let (reply, ()) = tokio::join!(session.prompt("follow up"), async {
+        let resume = fresh_agent.reply("session/resume", json!({"result": {}})).await;
+        assert_eq!(resume["sessionId"], "remote-1");
+        let prompt = fresh_agent.finish_with_text("clean reply", "end_turn").await;
+        assert_eq!(prompt["sessionId"], "remote-1");
+        assert_eq!(prompt["prompt"][0]["text"], "follow up");
+    });
+    assert_eq!(reply?, "clean reply");
+    Ok(())
+}

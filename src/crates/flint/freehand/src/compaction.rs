@@ -97,18 +97,19 @@ pub fn extract_text(content: Option<&Value>) -> String {
     }
 }
 
-/// Rough token estimate (~4 chars/token, 1200 tokens per image, skipping opaque signatures).
+/// Rough token estimate (~4 chars/token, dynamic dimension-aware tokens per image, skipping opaque signatures).
 pub fn estimate_tokens(value: &Value) -> u64 {
     fn chars(v: &Value) -> u64 {
         match v {
             Value::String(s) => s.chars().count() as u64,
             Value::Array(arr) => arr.iter().map(chars).sum(),
             Value::Object(map) => {
-                if matches!(
-                    map.get("type").and_then(Value::as_str),
-                    Some("image" | "input_image" | "image_url")
-                ) {
-                    return 4_800;
+                if crate::image_budget::is_image_part(v) {
+                    return crate::image_budget::estimate_image_part_tokens(
+                        v,
+                        ProviderKind::OpenAiResponses,
+                    )
+                    .saturating_mul(4);
                 }
                 map.iter()
                     .filter(|(k, _)| {
@@ -163,9 +164,11 @@ pub fn estimate_context_tokens(
             return cp.tokens + estimate_tokens(&Value::Array(items[cp.count..].to_vec()));
         }
     }
+    let mut wire_items = items.to_vec();
+    crate::image_budget::downgrade_historical_images(&mut wire_items, cfg.provider);
     estimate_tokens(&json!(prompt))
         + estimate_tokens(&Value::Array(tools.to_vec()))
-        + estimate_tokens(&Value::Array(items.to_vec()))
+        + estimate_tokens(&Value::Array(wire_items))
 }
 
 fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {

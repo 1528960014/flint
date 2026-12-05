@@ -244,6 +244,15 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
         wire_items.push(it.clone());
     }
 
+    let image_budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(ctx.cfg);
+    crate::image_budget::project_wire_images(
+        &mut wire_items,
+        crate::config::ProviderKind::OpenAiResponses,
+        ctx.prompt,
+        ctx.tools,
+        &image_budget,
+    );
+
     let effort = ctx
         .cfg
         .reasoning_effort

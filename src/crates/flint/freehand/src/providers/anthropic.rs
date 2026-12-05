@@ -570,7 +570,20 @@ pub fn build_request_params(ctx: &SendContext<'_>) -> Value {
         .max_output_tokens
         .unwrap_or(if legacy { MAX_TOKENS_LEGACY } else { MAX_TOKENS_MODERN });
 
-    let mut messages = materialize_images(&sendable_messages(ctx.items), &ctx.cfg.workdir);
+    let mut messages = sendable_messages(ctx.items);
+    crate::image_budget::downgrade_historical_images(
+        &mut messages,
+        crate::config::ProviderKind::Anthropic,
+    );
+    let mut messages = materialize_images(&messages, &ctx.cfg.workdir);
+    let image_budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(ctx.cfg);
+    crate::image_budget::enforce_image_budget(
+        &mut messages,
+        crate::config::ProviderKind::Anthropic,
+        ctx.prompt,
+        ctx.tools,
+        &image_budget,
+    );
     let supports_sys = takes_mid_conversation_system(model);
     let msg_len = messages.len();
     for i in 0..msg_len {

@@ -28,6 +28,7 @@ struct AcpWorkspaceScope {
     owning_workspace_path: PathBuf,
     workspace_kind: openbitfun_core::service::workspace::WorkspaceKind,
     assistant_id: Option<String>,
+    tags: Vec<String>,
     remote_connection_id: Option<String>,
     remote_ssh_host: Option<String>,
     session_storage_path: PathBuf,
@@ -56,6 +57,7 @@ impl AcpWorkspaceScope {
             owning_workspace_path,
             workspace_kind: workspace.workspace_kind,
             assistant_id: workspace.assistant_id,
+            tags: workspace.tags,
             workspace_id: workspace.id,
             session_storage_path,
             harness_profile_dir: workspace.harness_profile_dir,
@@ -595,6 +597,7 @@ async fn build_acp_first_turn_context(
     scope: &AcpWorkspaceScope,
     session_id: &str,
     user_input: &str,
+    is_worker_session: bool,
 ) -> Option<String> {
     if scope.remote_connection_id.is_some()
         || scope.workspace_kind == openbitfun_core::service::workspace::WorkspaceKind::Remote
@@ -604,6 +607,10 @@ async fn build_acp_first_turn_context(
 
     let is_assistant =
         scope.workspace_kind == openbitfun_core::service::workspace::WorkspaceKind::Assistant;
+    let is_chief = scope
+        .tags
+        .iter()
+        .any(|tag| tag == openbitfun_core::flint_super_agent::DEFAULT_CHIEF_ID);
     let mut sections = Vec::new();
 
     if is_assistant {
@@ -628,6 +635,20 @@ async fn build_acp_first_turn_context(
                     error
                 );
             }
+        }
+
+        if !is_chief && !is_worker_session {
+            let lead_assistant_id = scope
+                .assistant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(scope.workspace_id.as_str());
+            sections.push(
+                openbitfun_core::flint_super_agent::build_l1_subagent_delegation_prompt(Some(
+                    lead_assistant_id,
+                )),
+            );
         }
     }
 
@@ -825,6 +846,8 @@ pub async fn start_acp_dialog_turn(
             }
         }
     }
+    let is_worker_session =
+        super::flint_api::workers::is_background_worker_session(&app_handle, &session_id).await;
     let app_handle = AcpEventEmitter::new(app_handle, service.clone());
     app_handle
         .publish("agentic://dialog-turn-started", start)
@@ -836,8 +859,13 @@ pub async fn start_acp_dialog_turn(
         if is_first_turn || pending_history_seed.is_some() {
             let mut prefix_blocks = Vec::new();
             if let Some(scope) = scope.as_ref() {
-                if let Some(context_block) =
-                    build_acp_first_turn_context(scope, &session_id, &user_input).await
+                if let Some(context_block) = build_acp_first_turn_context(
+                    scope,
+                    &session_id,
+                    &user_input,
+                    is_worker_session,
+                )
+                .await
                 {
                     prefix_blocks.push(context_block);
                 }

@@ -634,8 +634,18 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
         host.ends_with("mistral.ai") || MISTRAL_PREFIXES.iter().any(|p| slug.starts_with(p));
     let mut id_map = HashMap::new();
 
+    let mut normalized_items = normalize_images(ctx.items);
+    let image_budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(ctx.cfg);
+    crate::image_budget::project_wire_images(
+        &mut normalized_items,
+        crate::config::ProviderKind::OpenAiChat,
+        ctx.prompt,
+        ctx.tools,
+        &image_budget,
+    );
+
     let mut messages = vec![json!({ "role": "system", "content": ctx.prompt })];
-    for it in normalize_images(ctx.items) {
+    for it in normalized_items {
         let role = it.get("role").and_then(Value::as_str).unwrap_or("");
         if role == "assistant" {
             let Some(mut m) = it.as_object().cloned() else {

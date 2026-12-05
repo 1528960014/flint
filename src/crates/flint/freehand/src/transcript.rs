@@ -229,9 +229,13 @@ pub fn estimate_tokens_after_edit(
     if t0 == 0 || b_chars == 0 {
         return (None, bi, ai);
     }
-    let text_tokens = t0.saturating_sub((bi as u64) * IMAGE_TOKENS_EST) as f64;
+    let before_img_tokens =
+        crate::image_budget::estimate_images_tokens(before, ProviderKind::OpenAiResponses);
+    let after_img_tokens =
+        crate::image_budget::estimate_images_tokens(after, ProviderKind::OpenAiResponses);
+    let text_tokens = t0.saturating_sub(before_img_tokens) as f64;
     let scaled = (text_tokens * (a_chars as f64) / (b_chars as f64)
-        + ((ai as u64) * IMAGE_TOKENS_EST) as f64)
+        + after_img_tokens as f64)
         .round() as u64;
     (Some(scaled), bi, ai)
 }
