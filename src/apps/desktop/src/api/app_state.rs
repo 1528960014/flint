@@ -536,10 +536,25 @@ impl AppState {
         }
     }
 
-    /// Check if currently in a remote workspace
+    /// Check if the currently active foreground workspace is a remote workspace.
+    ///
+    /// Uses `workspace_service.get_current_workspace()` rather than the legacy
+    /// `self.remote_workspace` slot, which is populated at startup whenever any
+    /// persisted SSH workspace exists and updated whenever background SSH
+    /// auto-reconnect calls `remote_open_workspace`, even while the foreground
+    /// workspace is a local project or assistant.
     pub async fn is_remote_workspace(&self) -> bool {
-        self.remote_workspace.read().await.is_some()
+        is_active_workspace_remote(
+            self.workspace_service
+                .get_current_workspace()
+                .await
+                .map(|ws| ws.workspace_kind),
+        )
     }
+}
+
+fn is_active_workspace_remote(active_kind: Option<workspace::WorkspaceKind>) -> bool {
+    matches!(active_kind, Some(workspace::WorkspaceKind::Remote))
 }
 
 /// Try every layout we know about for `worker_host.js`, dev or bundled:
@@ -591,4 +606,18 @@ fn resolve_worker_host_path() -> Option<std::path::PathBuf> {
     }
 
     candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_active_workspace_remote;
+    use openbitfun_core::service::workspace::WorkspaceKind;
+
+    #[test]
+    fn active_workspace_remote_only_when_foreground_kind_is_remote() {
+        assert!(!is_active_workspace_remote(None));
+        assert!(!is_active_workspace_remote(Some(WorkspaceKind::Normal)));
+        assert!(!is_active_workspace_remote(Some(WorkspaceKind::Assistant)));
+        assert!(is_active_workspace_remote(Some(WorkspaceKind::Remote)));
+    }
 }
