@@ -37,7 +37,7 @@ pub struct PlaybookParam {
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
-    pub default: Option<String>,
+    pub default: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,26 +102,33 @@ impl PlaybookTool {
     /// Resolve template variables `{{var}}` in a JSON value.
     ///
     /// When a string value is *exactly* `"{{var}}"` (no surrounding text),
-    /// the replacement attempts to preserve the variable's native type
-    /// (integer, float, boolean) instead of always producing a string.
-    fn resolve_templates(value: &Value, vars: &HashMap<String, String>) -> Value {
+    /// non-string variable values (arrays, objects, numbers, booleans) are
+    /// preserved natively and string values still attempt typed parsing
+    /// (integer, float, boolean) for backward compatibility.
+    fn resolve_templates(value: &Value, vars: &HashMap<String, Value>) -> Value {
         match value {
             Value::String(s) => {
                 let trimmed = s.trim();
-                // Fast path: entire value is a single `{{var}}` — try typed replacement
+                // Fast path: entire value is a single `{{var}}` — preserve native JSON type
                 if trimmed.starts_with("{{")
                     && trimmed.ends_with("}}")
                     && trimmed.matches("{{").count() == 1
                 {
                     let key = &trimmed[2..trimmed.len() - 2];
                     if let Some(val) = vars.get(key) {
-                        return Self::parse_typed_value(val);
+                        return match val {
+                            Value::String(raw) => Self::parse_typed_value(raw),
+                            other => other.clone(),
+                        };
                     }
                 }
                 // General path: replace all occurrences, result is always a string
                 let mut result = s.clone();
                 for (key, val) in vars {
-                    result = result.replace(&format!("{{{{{}}}}}", key), val);
+                    result = result.replace(
+                        &format!("{{{{{}}}}}", key),
+                        &Self::value_to_template_string(val),
+                    );
                 }
                 Value::String(result)
             }
@@ -138,6 +145,24 @@ impl PlaybookTool {
                     .collect(),
             ),
             other => other.clone(),
+        }
+    }
+
+    fn value_to_template_string(value: &Value) -> String {
+        match value {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        }
+    }
+
+    fn is_value_provided(value: &Value) -> bool {
+        match value {
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(arr) => !arr.is_empty(),
+            Value::Object(map) => !map.is_empty(),
+            _ => true,
         }
     }
 
@@ -167,7 +192,7 @@ impl PlaybookTool {
     /// - `"param_name is not value"` → true when `vars[param_name] != value`
     /// - `"param_name is provided"` → true when `vars[param_name]` exists and is non-empty
     /// - `None` / empty → always true (unconditional step)
-    fn evaluate_condition(condition: &Option<String>, vars: &HashMap<String, String>) -> bool {
+    fn evaluate_condition(condition: &Option<String>, vars: &HashMap<String, Value>) -> bool {
         let cond = match condition {
             Some(c) if !c.trim().is_empty() => c.trim(),
             _ => return true,
@@ -176,23 +201,30 @@ impl PlaybookTool {
         // "X is provided"
         if let Some(param) = cond.strip_suffix(" is provided") {
             let param = param.trim();
-            return vars.get(param).map(|v| !v.is_empty()).unwrap_or(false);
+            return vars
+                .get(param)
+                .map(Self::is_value_provided)
+                .unwrap_or(false);
         }
 
         // "X is not Y"
-        if let Some(rest) = cond.strip_prefix("") {
-            if let Some(pos) = rest.find(" is not ") {
-                let param = rest[..pos].trim();
-                let expected = rest[pos + 8..].trim();
-                return vars.get(param).map(|v| v != expected).unwrap_or(true);
-            }
+        if let Some(pos) = cond.find(" is not ") {
+            let param = cond[..pos].trim();
+            let expected = cond[pos + 8..].trim();
+            return vars
+                .get(param)
+                .map(|v| Self::value_to_template_string(v) != expected)
+                .unwrap_or(true);
         }
 
         // "X is Y"
         if let Some(pos) = cond.find(" is ") {
             let param = cond[..pos].trim();
             let expected = cond[pos + 4..].trim();
-            return vars.get(param).map(|v| v == expected).unwrap_or(false);
+            return vars
+                .get(param)
+                .map(|v| Self::value_to_template_string(v) == expected)
+                .unwrap_or(false);
         }
 
         // Unknown syntax — include step (let agent handle it)
@@ -430,7 +462,7 @@ Use this tool when you recognize a common task pattern — it saves planning tim
                 })?;
 
                 // Build variable map from params + defaults
-                let mut vars: HashMap<String, String> = HashMap::new();
+                let mut vars: HashMap<String, Value> = HashMap::new();
                 for param in &pb.parameters {
                     if let Some(default) = &param.default {
                         vars.insert(param.name.clone(), default.clone());
@@ -438,11 +470,7 @@ Use this tool when you recognize a common task pattern — it saves planning tim
                 }
                 if let Some(params_obj) = input.get("params").and_then(|v| v.as_object()) {
                     for (k, v) in params_obj {
-                        let val = v
-                            .as_str()
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| v.to_string());
-                        vars.insert(k.clone(), val);
+                        vars.insert(k.clone(), v.clone());
                     }
                 }
 
@@ -536,5 +564,91 @@ mod tests {
                 assert!(waits.is_empty(), "{data}");
             }
         }
+    }
+
+    #[test]
+    fn all_builtin_playbooks_parse_cleanly() {
+        let yaml_count = BUILTIN_PLAYBOOKS_DIR
+            .files()
+            .filter(|entry| {
+                matches!(
+                    entry.path().extension().and_then(|ext| ext.to_str()),
+                    Some("yaml" | "yml")
+                )
+            })
+            .count();
+        let tool = PlaybookTool::new();
+        assert_eq!(tool.playbooks.len(), yaml_count);
+        assert!(
+            tool.find_playbook("im_send_message").is_some(),
+            "expected builtin playbook im_send_message to load"
+        );
+    }
+
+    #[tokio::test]
+    async fn im_send_message_preserves_array_defaults_and_overrides() {
+        let tool = PlaybookTool::new();
+        let context = ToolUseContext::for_tool_listing(None, None);
+
+        let default_res = tool
+            .call_impl(
+                &json!({
+                    "action": "run",
+                    "name": "im_send_message",
+                    "params": {
+                        "app_name": "WeChat",
+                        "contact": "Alice",
+                        "message": "Hello"
+                    }
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        let default_data = default_res[0].content();
+        let default_steps = default_data["steps"].as_array().unwrap();
+        let search_step = default_steps
+            .iter()
+            .find(|s| s["action"] == "key_chord" && s["params"]["keys"] != json!(["escape"]))
+            .unwrap();
+        assert_eq!(search_step["params"]["keys"], json!(["command", "f"]));
+        let send_step = default_steps
+            .iter()
+            .find(|s| s["action"] == "paste" && s["params"].get("submit_keys").is_some())
+            .unwrap();
+        assert_eq!(send_step["params"]["submit_keys"], json!(["return"]));
+
+        let custom_res = tool
+            .call_impl(
+                &json!({
+                    "action": "run",
+                    "name": "im_send_message",
+                    "params": {
+                        "app_name": "Slack",
+                        "contact": "Bob",
+                        "message": "Hi",
+                        "search_chord": ["control", "k"],
+                        "send_keys": ["control", "return"]
+                    }
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        let custom_data = custom_res[0].content();
+        let custom_steps = custom_data["steps"].as_array().unwrap();
+        let custom_search = custom_steps
+            .iter()
+            .find(|s| s["action"] == "key_chord" && s["params"]["keys"] != json!(["escape"]))
+            .unwrap();
+        assert_eq!(custom_search["params"]["keys"], json!(["control", "k"]));
+        let custom_send = custom_steps
+            .iter()
+            .find(|s| s["action"] == "paste" && s["params"].get("submit_keys").is_some())
+            .unwrap();
+        assert_eq!(
+            custom_send["params"]["submit_keys"],
+            json!(["control", "return"])
+        );
     }
 }
