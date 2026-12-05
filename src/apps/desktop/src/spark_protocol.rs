@@ -305,7 +305,10 @@ fn server_error(message: &str) -> SparkProtocolResponse {
 }
 
 #[cfg(not(windows))]
-pub fn register(builder: tauri::Builder<tauri::Wry>, spark: SparkProtocol) -> tauri::Builder<tauri::Wry> {
+pub fn register(
+    builder: tauri::Builder<tauri::Wry>,
+    spark: SparkProtocol,
+) -> tauri::Builder<tauri::Wry> {
     builder.register_asynchronous_uri_scheme_protocol(
         SPARK_PROTOCOL_SCHEME,
         move |_context, request, responder| {
@@ -349,9 +352,18 @@ pub mod windows {
     use super::SparkProtocol;
     use ::windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
     use ::windows::Win32::Foundation::{E_OUTOFMEMORY, E_POINTER};
+    use ::windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use ::windows::Win32::UI::Shell::SHCreateMemStream;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::*;
+
+    pub(super) fn ensure_sta_com() -> webview2_com::Result<()> {
+        // S_OK and S_FALSE both satisfy `.ok()`; a conflicting apartment
+        // (RPC_E_CHANGED_MODE) surfaces as an error instead of failing later.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .map_err(Into::into)
+    }
 
     /// Create a WebView2 environment with `spark://` registered as a native
     /// authority-bearing, secure custom scheme so every `spark://<id>.localhost/`
@@ -359,6 +371,12 @@ pub mod windows {
     pub fn create_environment(
         data_directory: Option<&Path>,
     ) -> webview2_com::Result<ICoreWebView2Environment> {
+        // Ensure STA COM is initialized on the UI thread before invoking WebView2
+        // APIs, because `create_environment` runs before `WebviewWindowBuilder::build()`
+        // where wry calls `CoInitializeEx(None, COINIT_APARTMENTTHREADED)`.
+        // Do not call `CoUninitialize` here: the returned `ICoreWebView2Environment`
+        // remains bound to this STA UI thread for the lifetime of the WebView.
+        ensure_sta_com()?;
         let ui_scheme = crate::frontend_workbench::FRONTEND_PROTOCOL_SCHEME;
         let scheme = CoreWebView2CustomSchemeRegistration::new("spark".into());
         let options = CoreWebView2EnvironmentOptions::default();
@@ -546,5 +564,23 @@ mod tests {
                 .status,
             405
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn ensure_sta_com_initializes_and_is_idempotent_on_fresh_thread() {
+        use ::windows::Win32::System::Com::CoUninitialize;
+
+        let handle = std::thread::spawn(|| {
+            windows::ensure_sta_com().expect("first STA COM init should succeed (S_OK)");
+            windows::ensure_sta_com().expect("second STA COM init should succeed (S_FALSE)");
+            unsafe {
+                CoUninitialize();
+                CoUninitialize();
+            }
+        });
+        handle
+            .join()
+            .expect("COM init test thread should not panic");
     }
 }
