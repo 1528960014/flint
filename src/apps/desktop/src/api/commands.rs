@@ -2142,6 +2142,7 @@ pub async fn get_recent_workspaces(
 
 async fn collect_workspace_state_snapshot(state: &State<'_, AppState>) -> WorkspaceStateSnapshot {
     let workspace_service = &state.workspace_service;
+    workspace_service.refresh_local_workspace_availability().await;
     let current_workspace = workspace_service
         .get_current_workspace()
         .await
@@ -2385,6 +2386,7 @@ pub async fn get_opened_workspaces(
 ) -> Result<Vec<WorkspaceInfoDto>, String> {
     let trace_started = Instant::now();
     let workspace_service = &state.workspace_service;
+    workspace_service.refresh_local_workspace_availability().await;
     let result = Ok(workspace_service
         .get_opened_workspaces()
         .await

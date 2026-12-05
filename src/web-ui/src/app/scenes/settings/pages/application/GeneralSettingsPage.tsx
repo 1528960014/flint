@@ -9,6 +9,7 @@ import { Button, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SettingsPage } from '../shared/SettingsPage';
+import AppUpdateSettingsSection from './AppUpdateSettingsSection';
 import DesktopCardsSettingsSection from './DesktopCardsSettingsSection';
 import { LanguageSettingsSection } from './LanguageSettingsSection';
 const log = createLogger('GeneralSettingsPage');
@@ -428,6 +429,7 @@ const GeneralSettingsPage: React.FC = () => {
         <WindowBehaviorSetting />
         <NotificationSettings />
       </ConfigPageSection>
+      {isTauri && <AppUpdateSettingsSection />}
     </SettingsPage>
   );
 };

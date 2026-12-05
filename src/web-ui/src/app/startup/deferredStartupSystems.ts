@@ -26,6 +26,7 @@ export interface DeferredStartupSystemsDependencies {
   initializeMcpServers?: () => Promise<void>;
   initializeAcpClients?: () => Promise<void>;
   preloadDeferredRenderers?: () => Promise<void>;
+  checkAppUpdates?: () => Promise<void>;
 }
 
 async function initializeIdeControlDefault(): Promise<void> {
@@ -58,6 +59,105 @@ async function preloadDeferredRenderersDefault(): Promise<void> {
   ]);
 }
 
+async function checkAppUpdatesDefault(): Promise<void> {
+  const { isTauriRuntime } = await import('@/infrastructure/runtime');
+  if (!isTauriRuntime()) {
+    return;
+  }
+  const [{ appUpdateAPI }, { notificationService }, { i18nService }] = await Promise.all([
+    import('@/infrastructure/api/service-api/AppUpdateAPI'),
+    import('@/shared/notification-system'),
+    import('@/infrastructure/i18n/core/I18nService'),
+  ]);
+
+  const status = await appUpdateAPI.getStatus();
+  if (status.staged) {
+    notificationService.info(
+      i18nService.t('settings/application:updates.messages.stagedReady'),
+      {
+        title: i18nService.t('settings/application:updates.title'),
+        duration: 12000,
+        actions: [
+          {
+            label: i18nService.t('settings/application:updates.actions.restartAndApply'),
+            variant: 'primary',
+            onClick: () => {
+              void appUpdateAPI.applyStagedAndRestart().catch(error => {
+                notificationService.error(
+                  i18nService.t('settings/application:updates.messages.applyFailed', {
+                    detail: error instanceof Error ? error.message : String(error),
+                  })
+                );
+              });
+            },
+          },
+        ],
+      }
+    );
+    return;
+  }
+
+  let checked;
+  try {
+    checked = await appUpdateAPI.checkForUpdates();
+  } catch {
+    // Offline or GitHub API unreachable: stay completely silent on background startup check.
+    return;
+  }
+
+  if (checked.updateAvailable && checked.latestRelease) {
+    const releaseTag = checked.latestRelease.tagName;
+    notificationService.info(
+      i18nService.t('settings/application:updates.messages.updateFound', { tag: releaseTag }),
+      {
+        title: i18nService.t('settings/application:updates.title'),
+        duration: 12000,
+        actions: checked.canSelfUpdate
+          ? [
+              {
+                label: i18nService.t('settings/application:updates.actions.download', {
+                  size: `${Math.max(1, Math.round(checked.latestRelease.assetSize / (1024 * 1024)))} MB`,
+                }),
+                variant: 'primary',
+                onClick: () => {
+                  void appUpdateAPI
+                    .downloadUpdate(releaseTag)
+                    .then(() => {
+                      notificationService.success(
+                        i18nService.t('settings/application:updates.messages.downloadComplete'),
+                        {
+                          title: i18nService.t('settings/application:updates.title'),
+                          duration: 0,
+                          actions: [
+                            {
+                              label: i18nService.t(
+                                'settings/application:updates.actions.restartAndApply'
+                              ),
+                              variant: 'primary',
+                              onClick: () => {
+                                void appUpdateAPI.applyStagedAndRestart();
+                              },
+                            },
+                          ],
+                        }
+                      );
+                    })
+                    .catch(error => {
+                      notificationService.error(
+                        i18nService.t('settings/application:updates.messages.downloadFailed', {
+                          detail: error instanceof Error ? error.message : String(error),
+                        })
+                      );
+                    });
+                },
+              },
+            ]
+          : undefined,
+      }
+    );
+  }
+}
+
 export function scheduleDeferredStartupSystems(
   dependencies: DeferredStartupSystemsDependencies = {}
 ): BackgroundTaskHandle<void> {
@@ -68,6 +168,7 @@ export function scheduleDeferredStartupSystems(
   const initializeMcpServers = dependencies.initializeMcpServers ?? initializeMcpServersDefault;
   const initializeAcpClients = dependencies.initializeAcpClients ?? initializeAcpClientsDefault;
   const preloadDeferredRenderers = dependencies.preloadDeferredRenderers ?? preloadDeferredRenderersDefault;
+  const checkAppUpdates = dependencies.checkAppUpdates ?? checkAppUpdatesDefault;
 
   return scheduler.schedule(async signal => {
     if (signal.aborted) {
@@ -92,6 +193,7 @@ export function scheduleDeferredStartupSystems(
     await runStep('mcp_servers', initializeMcpServers);
     await runStep('acp_clients', initializeAcpClients);
     await runStep('renderer_preloads', preloadDeferredRenderers);
+    await runStep('app_updates', checkAppUpdates);
 
     if (!signal.aborted) {
       trace.markPhase('deferred_startup_systems_end');

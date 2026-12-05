@@ -292,5 +292,40 @@
       "saveSuccess": "Notification settings saved",
       "saveFailed": "Failed to save notification settings"
     }
+  },
+  "updates": {
+    "title": "App Updates",
+    "description": "Check local staged builds and GitHub Releases ({{repo}}) with SHA-256 verification and one-click restart",
+    "currentVersionLabel": "Current version",
+    "loading": "Checking update status…",
+    "actions": {
+      "check": "Check for updates",
+      "download": "Download update ({{size}})",
+      "openRelease": "View on GitHub",
+      "restartAndApply": "Restart & apply update",
+      "discard": "Discard staged"
+    },
+    "staged": {
+      "localTitle": "Local staged update ready",
+      "githubTitle": "Update {{tag}} downloaded and ready to apply",
+      "revision": "Build revision"
+    },
+    "phases": {
+      "downloading": "Downloading update archive…",
+      "verifying": "Verifying SHA-256 checksum…",
+      "extracting": "Extracting and verifying bundle…"
+    },
+    "messages": {
+      "stagedReady": "A staged update is ready. Click Restart & apply update to install.",
+      "updateFound": "New release available: {{tag}}",
+      "upToDate": "Flint is up to date",
+      "checkFailed": "Update check failed: {{detail}}",
+      "downloadComplete": "Update verified and staged. Click Restart & apply update to finish.",
+      "downloadFailed": "Failed to download or verify update: {{detail}}",
+      "restarting": "Launching updater and restarting Flint…",
+      "applyFailed": "Failed to apply update: {{detail}}",
+      "stagedDiscarded": "Staged update removed",
+      "discardFailed": "Failed to discard staged update: {{detail}}"
+    }
   }
 }
