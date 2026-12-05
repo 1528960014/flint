@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import { orchestrationApi } from '@/core/orchestration/orchestrationApi';
-import { getActiveSurfaceScope, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import {
+  getActiveSurfaceScope,
+  isLocalSurface,
+  type SurfaceScope,
+} from '@/infrastructure/peer-device/deviceSurface';
+import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
+import { isRemoteWorkspace } from '@/shared/types/global-state';
 import { createLogger } from '@/shared/utils/logger';
 import { superAgentApi } from './superAgentApi';
 import type {
@@ -23,6 +29,14 @@ import type {
 } from './types';
 
 const log = createLogger('useSuperAgentStore');
+
+export const SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR =
+  'Flint Super-Agent orchestration is unsupported for remote workspaces';
+
+function isLocalSurfaceOnRemoteWorkspace(scope: SurfaceScope): boolean {
+  if (!isLocalSurface(scope.surfaceId)) return false;
+  return isRemoteWorkspace(workspaceManager.getState().currentWorkspace);
+}
 
 interface SuperAgentState {
   overview: SuperAgentOverview | null;
@@ -63,6 +77,7 @@ let activeSubscribers = 0;
 let unlistenUpdated: (() => void) | null = null;
 let unlistenAlert: (() => void) | null = null;
 let unlistenWorker: (() => void) | null = null;
+let unlistenWorkspace: (() => void) | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 const emptyProjection = {
@@ -90,6 +105,15 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
     const isCurrent = () => refreshFlight === flight && flight.scope.isCurrent();
     while (isCurrent()) {
       flight.dirty = false;
+      if (isLocalSurfaceOnRemoteWorkspace(flight.scope)) {
+        refreshFlight = null;
+        set({
+          overview: null,
+          loading: false,
+          error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+        });
+        return null;
+      }
       let overview: SuperAgentOverview;
       try {
         overview = await superAgentApi.overview();
@@ -163,6 +187,16 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
 
     refresh: () => {
       const scope = getActiveSurfaceScope();
+      if (isLocalSurfaceOnRemoteWorkspace(scope)) {
+        cancelScheduledRefresh();
+        refreshFlight = null;
+        set({
+          overview: null,
+          loading: false,
+          error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+        });
+        return Promise.resolve(null);
+      }
       if (refreshFlight?.scope === scope) {
         refreshFlight.dirty = true;
         return refreshFlight.promise;
@@ -183,6 +217,16 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       if (activeSubscribers === 1) {
         const scheduleRefresh = () => {
           const scope = getActiveSurfaceScope();
+          if (isLocalSurfaceOnRemoteWorkspace(scope)) {
+            cancelScheduledRefresh();
+            refreshFlight = null;
+            set({
+              overview: null,
+              loading: false,
+              error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+            });
+            return;
+          }
           if (refreshFlight?.scope === scope) {
             refreshFlight.dirty = true;
             return;
@@ -193,6 +237,25 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             if (scope.isCurrent()) void get().refresh();
           }, 120);
         };
+        let lastKnownRemote = isLocalSurfaceOnRemoteWorkspace(getActiveSurfaceScope());
+        unlistenWorkspace = workspaceManager.addEventListener(() => {
+          const scope = getActiveSurfaceScope();
+          if (!isLocalSurface(scope.surfaceId)) return;
+          const nowRemote = isLocalSurfaceOnRemoteWorkspace(scope);
+          if (nowRemote === lastKnownRemote) return;
+          lastKnownRemote = nowRemote;
+          if (nowRemote) {
+            cancelScheduledRefresh();
+            refreshFlight = null;
+            set({
+              overview: null,
+              loading: false,
+              error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+            });
+          } else {
+            void get().refresh();
+          }
+        });
         unlistenUpdated = superAgentApi.listenUpdated(scheduleRefresh);
         unlistenAlert = superAgentApi.listenChiefAlert(scheduleRefresh);
         unlistenWorker = orchestrationApi.listenWorkerUpdated(scheduleRefresh);
@@ -205,9 +268,11 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
           unlistenUpdated?.();
           unlistenAlert?.();
           unlistenWorker?.();
+          unlistenWorkspace?.();
           unlistenUpdated = null;
           unlistenAlert = null;
           unlistenWorker = null;
+          unlistenWorkspace = null;
           cancelScheduledRefresh();
           set({ subscribed: false });
         }
