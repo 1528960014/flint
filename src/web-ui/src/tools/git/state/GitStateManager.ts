@@ -1016,6 +1016,8 @@ export class GitStateManager {
         layers: ['basic', 'status'],
         reason: 'window-focus',
         silent: true,
+      }).catch(() => {
+        // doRefresh records error state, notifies subscribers, and schedules retry backoff.
       });
     }
   };
@@ -1035,6 +1037,8 @@ export class GitStateManager {
       layers: ['basic', 'status'],
       reason: 'operation',
       force: true,
+    }).catch(() => {
+      // doRefresh records error state and notifies subscribers.
     });
   };
 
@@ -1098,6 +1102,8 @@ export class GitStateManager {
       layers: ['basic', 'status', 'detailed'],
       reason: 'operation',
       force: true,
+    }).catch(() => {
+      // doRefresh records error state and notifies subscribers.
     });
   };
 

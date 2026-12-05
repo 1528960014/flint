@@ -436,7 +436,7 @@ export const BranchQuickSwitch: React.FC<BranchQuickSwitchProps> = ({
           silent: true,
           reason: 'operation',
           source: 'branch_commit_and_switch',
-        });
+        }).catch(() => undefined);
       }
     }
   }, [
