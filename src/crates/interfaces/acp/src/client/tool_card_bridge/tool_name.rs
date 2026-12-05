@@ -91,6 +91,13 @@ fn normalize_tool_name(
         return normalized_candidate;
     }
 
+    // Preserve MCP / Flint orchestration tool identities before keyword heuristics
+    // (e.g. `worker_read`, `worker_list`, `super_agent_dispatch`, `worker_start`)
+    // so they are never misclassified as generic Read/LS/Grep/ExecCommand cards.
+    if let Some(preserved) = preserved_mcp_or_orchestration_tool_name(candidate, title) {
+        return preserved;
+    }
+
     let title_lower = title.trim().to_ascii_lowercase();
     let candidate_lower = candidate.to_ascii_lowercase();
     let haystack = format!("{} {}", candidate_lower, title_lower);
@@ -280,4 +287,89 @@ fn contains_any(value: &str, needles: &[&str]) -> bool {
 
 fn has_any_key(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> bool {
     keys.iter().any(|key| object.contains_key(*key))
+}
+
+fn preserved_mcp_or_orchestration_tool_name(candidate: &str, title: &str) -> Option<String> {
+    const ORCHESTRATION_TOOLS: &[&str] = &[
+        "super_agent_dispatch",
+        "super_agent_reinforce",
+        "super_agent_handoff",
+        "super_agent_overview",
+        "super_agent_chief_search",
+        "super_agent_distill_cooldown",
+        "super_agent_patrol",
+        "worker_start",
+        "worker_send",
+        "worker_list",
+        "worker_read",
+        "worker_stop",
+    ];
+
+    for raw in [candidate.trim(), title.trim()] {
+        if raw.is_empty() {
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if lower.starts_with("mcp__") || lower.starts_with("mcp_") {
+            return Some(raw.to_string());
+        }
+        if ORCHESTRATION_TOOLS.iter().any(|tool| {
+            lower == *tool
+                || lower.ends_with(&format!("__{tool}"))
+                || lower.ends_with(&format!("_{tool}"))
+                || lower.ends_with(&format!(":{tool}"))
+                || lower.ends_with(&format!("/{tool}"))
+        }) {
+            return Some(raw.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acp_tool_name;
+    use agent_client_protocol::schema::ToolKind;
+
+    #[test]
+    fn preserves_flint_orchestration_and_mcp_tool_names() {
+        let dispatch_input = serde_json::json!({
+            "callerTier": "assistant",
+            "leadAssistantId": "hakimi",
+            "title": "Audit codebase",
+            "templateIds": ["researcher"],
+        });
+        assert_eq!(
+            acp_tool_name(
+                "mcp_flint-orchestration_super_agent_dispatch",
+                Some(&dispatch_input),
+                Some(&ToolKind::Execute),
+            ),
+            "mcp_flint-orchestration_super_agent_dispatch"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "mcp__flint-orchestration__worker_start",
+                Some(&serde_json::json!({ "prompt": "Run tests" })),
+                Some(&ToolKind::Other),
+            ),
+            "mcp__flint-orchestration__worker_start"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "flint-orchestration:super_agent_reinforce",
+                Some(&serde_json::json!({ "missionId": "msn_1", "templateId": "verifier" })),
+                Some(&ToolKind::Other),
+            ),
+            "flint-orchestration:super_agent_reinforce"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "worker_read",
+                Some(&serde_json::json!({ "workerId": "wrk_1" })),
+                Some(&ToolKind::Read),
+            ),
+            "worker_read"
+        );
+    }
 }

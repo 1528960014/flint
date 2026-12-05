@@ -18,6 +18,7 @@ import { OpenBitFunControlToolCard } from './OpenBitFunControlToolCard';
 import { DefaultToolCard } from './DefaultToolCard';
 import { compatibilityToolPresentationOwners, genericToolNames } from '@openbitfun/flow-chat-presentation/registry';
 import { GenerateImageToolCard } from './GenerateImageToolCard';
+import { OrchestrationWorkerToolCard } from './OrchestrationWorkerToolCard';
 
 // These cards remain available for rendering historical or explicitly
 // configured tool calls, but are no longer part of the current presentation
@@ -160,5 +161,19 @@ describe('tool card registry', () => {
   it('does not classify MCP tools as default-card explore tools', () => {
     expect(usesDefaultToolCard('mcp__server__tool')).toBe(false);
     expect(isCollapsibleTool('mcp__server__tool')).toBe(false);
+  });
+
+  it.each([
+    'mcp__flint-orchestration__super_agent_dispatch',
+    'mcp__flint-orchestration__super_agent_reinforce',
+    'mcp__flint-orchestration__worker_start',
+    'mcp_flint-orchestration_super_agent_dispatch',
+    'mcp_flint-orchestration_worker_start',
+    'super_agent_dispatch',
+    'worker_start',
+  ])('routes orchestration worker tool %s to OrchestrationWorkerToolCard', (toolName) => {
+    expect(getToolCardComponent(toolName)).toBe(OrchestrationWorkerToolCard);
+    expect(usesDefaultToolCard(toolName)).toBe(false);
+    expect(isCollapsibleTool(toolName)).toBe(false);
   });
 });

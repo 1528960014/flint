@@ -15,6 +15,44 @@ pub const DEFAULT_MAX_RETRY_ROUNDS: u32 = 2;
 pub const DEFAULT_PATROL_COOLDOWN_SECS: i64 = 900;
 pub const DEFAULT_STALL_THRESHOLD_SECS: i64 = 1800;
 
+/// Builds the proactive L1 -> L0 thin-subagent delegation policy injected into
+/// L1 assistant sessions (both ACP harnesses and Flint's built-in engine).
+///
+/// Never inject this into L2 Chief sessions (which delegate L2 -> L1) or L0
+/// worker sessions (which are leaf executors and must not spawn child agents).
+pub fn build_l1_subagent_delegation_prompt(lead_assistant_id: Option<&str>) -> String {
+    let lead_hint = lead_assistant_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("`leadAssistantId=\"{id}\"`"))
+        .unwrap_or_else(|| "your own `leadAssistantId` (assistant ID or display name)".to_string());
+
+    format!(
+        "## Thin Subagent Delegation (L0 Workers)\n\n\
+         You are an L1 assistant with access to Flint's `flint-orchestration` MCP tools for dispatching \
+         stateless L0 thin subagent workers (`super_agent_dispatch`, `super_agent_reinforce`, `worker_start`).\n\n\
+         ### When to dispatch proactively (without waiting to be asked)\n\
+         - **Parallel or broad read-only research / codebase audits**: call `super_agent_dispatch` with \
+         `callerTier=\"assistant\"`, {lead_hint}, `templateIds=[\"researcher\"]` (zero worktree required; \
+         works on non-Git directories too) so exploration does not bloat your main context.\n\
+         - **Parallel or isolated coding / UI / verification subtasks in a Git repo**: call `super_agent_dispatch` \
+         with `callerTier=\"assistant\"`, {lead_hint}, `workspacePath=\"<git-repo>\"`, `kind=\"solo\"` or `\"squad\"`, \
+         and `templateIds` chosen from `[\"coder\", \"frontend\", \"verifier\", \"researcher\"]` (write templates run in \
+         isolated Git worktrees). Use `super_agent_reinforce` to add an extra template to an active squad, or \
+         `worker_start` for a single focused background worker.\n\
+         - **Independent verification**: spawn a `verifier` worker to run tests/regressions while you prepare \
+         another part of the task.\n\n\
+         ### When to handle directly (do NOT over-delegate)\n\
+         - Everyday chat, quick Q&A, 1-3 targeted file reads/edits, or any task faster to complete directly \
+         than to brief a worker.\n\n\
+         ### Delegation discipline\n\
+         - Always pass `callerTier=\"assistant\"` and {lead_hint}. Never call with `callerTier=\"chief\"` \
+         and never delegate directly to another L1 assistant (L1->L1 is forbidden by topology).\n\
+         - Provide a concrete `title`, `summary`, and `doneMeans` (plus `allowedPaths`/`forbiddenPaths` for \
+         scoped edits) so the stateless L0 worker finishes cleanly in one pass."
+    )
+}
+
 pub const SUPER_AGENT_UPDATED_EVENT: &str = "flint://super-agent-updated";
 pub const CHIEF_ALERT_EVENT: &str = "flint://chief-alert";
 

@@ -13,6 +13,7 @@
 .openbitfun-global-page-header {
   display: flex;
   align-items: center;
+  flex: 1 1 auto;
   gap: var(--openbitfun-space-2, 8px);
   min-width: 0;
   height: 100%;
@@ -22,14 +23,16 @@
     align-items: center;
     gap: 6px;
     height: 26px;
-    padding: 0 10px;
+    max-width: 260px;
+    padding: 0 10px 0 8px;
     border-radius: var(--openbitfun-radius-md, 7px);
     border: var(--openbitfun-border-width-default, 1px) solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
     background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
     color: var(--openbitfun-color-content-primary);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
+    flex-shrink: 0;
     transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
 
     &:hover {
@@ -38,20 +41,45 @@
     }
   }
 
+  &__hint {
+    font-weight: 400;
+    color: var(--openbitfun-color-content-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   &__meta {
     font-size: 11px;
     font-weight: 500;
     color: var(--openbitfun-color-content-muted);
+    white-space: nowrap;
   }
 
   &__sep {
     width: 1px;
     height: 14px;
     background: var(--openbitfun-color-border-default);
+    flex-shrink: 0;
+  }
+
+  &__identity {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  &__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--openbitfun-color-accent-default);
+    flex-shrink: 0;
   }
 
   &__title {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--openbitfun-color-content-primary);
     overflow: hidden;

@@ -420,7 +420,7 @@ describe('SceneBar overflow navigation', () => {
     }
   });
 
-  it('exposes overflow controls and translates a vertical wheel into horizontal movement', () => {
+  it('replaces scroll arrows with the archive drawer trigger while keeping vertical wheel horizontal translation', () => {
     renderSceneBar();
     const region = container.querySelector<HTMLElement>('[data-openbitfun-component="scene-bar"][data-openbitfun-part="tabs"]')!;
     const tabs = container.querySelector<HTMLElement>('[data-scene-bar-part="tabs"]')!;
@@ -429,8 +429,9 @@ describe('SceneBar overflow navigation', () => {
     act(() => tabs.dispatchEvent(new Event('scroll')));
 
     expect(region.dataset.overflow).toBe('true');
-    expect(container.querySelector('[data-openbitfun-part="scrollPrevious"]')).not.toBeNull();
-    expect(container.querySelector('[data-openbitfun-part="scrollNext"]')).not.toBeNull();
+    expect(container.querySelector('[data-openbitfun-part="scrollPrevious"]')).toBeNull();
+    expect(container.querySelector('[data-openbitfun-part="scrollNext"]')).toBeNull();
+    expect(container.querySelector('[data-testid="scene-bar-archive-trigger"]')).not.toBeNull();
 
     act(() => {
       tabs.dispatchEvent(new WheelEvent('wheel', {
@@ -441,14 +442,34 @@ describe('SceneBar overflow navigation', () => {
     });
 
     expect(tabs.scrollLeft).toBe(72);
-    expect(container.querySelector<HTMLButtonElement>('[data-openbitfun-part="scrollPrevious"]')?.disabled).toBe(false);
   });
 
-  it('removes unavailable edge controls from layout and paints the overflow fade directly', () => {
-    expect(sceneBarStyles).toMatch(/&:disabled\s*\{\s*display:\s*none;/);
-    expect(sceneBarStyles).toContain('background: linear-gradient(');
+  it('uses elastic compression, compressed hover accordion, and non-jitter close overlay styles', () => {
+    expect(sceneBarStyles).toContain("flex: 1 1 188px;");
+    expect(sceneBarStyles).toContain("&[data-compressed='true']");
+    expect(sceneBarStyles).toContain("padding-inline-end: 0;");
     expect(sceneBarStyles).not.toContain('mask-image: linear-gradient(');
     expect(sceneBarStyles).not.toContain('backdrop-filter: var(--openbitfun-effect-blur-subtle)');
+  });
+
+  it('opens the archive drawer, restores archived tabs, and supports clear-idle with undo', () => {
+    useSceneStore.getState().openScene('terminal');
+    useSceneStore.getState().openScene('git');
+    useSceneStore.getState().archiveSceneTabs(['terminal'], 'auto', { terminal: 'Terminal' });
+
+    renderSceneBar();
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="scene-bar-archive-trigger"]')!;
+    expect(container.querySelector('[data-testid="scene-bar-archive-count"]')?.textContent).toBe('1');
+
+    act(() => trigger.click());
+    const drawer = document.body.querySelector('[data-testid="scene-bar-archive-drawer"]');
+    expect(drawer).not.toBeNull();
+
+    const archivedRow = document.body.querySelector<HTMLButtonElement>('[data-testid="scene-archive-row-terminal"]')!;
+    expect(archivedRow).not.toBeNull();
+    act(() => archivedRow.click());
+    expect(useSceneStore.getState().archivedTabs).toHaveLength(0);
+    expect(useSceneStore.getState().openTabs.some(tab => tab.id === 'terminal')).toBe(true);
   });
 
   it('scrolls a newly active off-screen tab into view', () => {

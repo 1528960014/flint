@@ -124,6 +124,25 @@ pub async fn flint_worker_list(app: AppHandle) -> Vec<FlintBackgroundWorker> {
     views
 }
 
+/// Returns `true` when `session_id` belongs to a dispatched L0 / background
+/// worker (excluding `dlg_` Chief->L1 assistant delegations, whose receiving
+/// L1 assistant is still permitted to spawn L0 workers).
+pub(crate) async fn is_background_worker_session(app: &AppHandle, session_id: &str) -> bool {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return false;
+    }
+    for worker in workers(app).await {
+        let guard = worker.lock().await;
+        if !guard.view.id.starts_with("dlg_")
+            && guard.view.session_id.as_deref() == Some(target)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[tauri::command]
 pub async fn flint_worker_dispatch(
     app: AppHandle,

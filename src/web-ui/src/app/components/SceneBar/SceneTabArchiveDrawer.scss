@@ -1,0 +1,285 @@
+.openbitfun-scene-archive-drawer {
+  position: fixed;
+  z-index: 1200;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+  background: var(--openbitfun-color-surface-elevated, var(--openbitfun-color-surface-scene));
+  box-shadow: var(--flint-shadow-floating, 0 18px 44px rgba(15, 23, 42, 0.16));
+  color: var(--openbitfun-color-content-primary);
+  animation: openbitfun-scene-archive-drop 160ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  }
+
+  &__search-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  &__search-icon {
+    position: absolute;
+    inset-inline-start: 8px;
+    color: var(--openbitfun-color-content-muted);
+    pointer-events: none;
+  }
+
+  &__search {
+    width: 100%;
+    height: 28px;
+    padding: 0 24px 0 26px;
+    border-radius: var(--openbitfun-radius-md, 7px);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-sunken, var(--openbitfun-color-surface-scene));
+    color: var(--openbitfun-color-content-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 120ms ease, background-color 120ms ease;
+
+    &::placeholder {
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    &:focus {
+      border-color: var(--openbitfun-color-accent-default);
+      background: var(--openbitfun-color-surface-scene);
+    }
+  }
+
+  &__search-clear {
+    position: absolute;
+    inset-inline-end: 5px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: var(--openbitfun-radius-sm, 4px);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+  }
+
+  &__clear-idle {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: var(--openbitfun-radius-md, 7px);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-surface-scene);
+    color: var(--openbitfun-color-content-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+
+    &:hover:not(:disabled) {
+      color: var(--openbitfun-color-status-danger-emphasis);
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 35%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 8%, transparent);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  &__body {
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 6px;
+  }
+
+  &__section + &__section {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  }
+
+  &__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 8px 3px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__row {
+    width: 100%;
+    border: none;
+    background: transparent;
+    text-align: start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: var(--openbitfun-overlay-menu-item-radius, 8px);
+    color: var(--openbitfun-color-content-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background-color 100ms ease;
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &.is-active {
+      background: var(--openbitfun-color-selection-surface);
+    }
+  }
+
+  &__row-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__row-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  &__row-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--openbitfun-color-content-primary);
+    font-weight: 500;
+  }
+
+  &__row-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__pin {
+    flex: 0 0 auto;
+    color: var(--openbitfun-color-content-muted);
+    opacity: 0.75;
+  }
+
+  &__empty {
+    padding: 18px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--openbitfun-color-content-muted);
+  }
+}
+
+.openbitfun-scene-archive-undo {
+  position: fixed;
+  right: 22px;
+  bottom: 24px;
+  z-index: 1250;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 13px;
+  border-radius: var(--openbitfun-radius-pill, 999px);
+  border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
+  background: var(--openbitfun-color-surface-elevated, var(--openbitfun-color-surface-scene));
+  color: var(--openbitfun-color-content-primary);
+  box-shadow: var(--flint-shadow-floating, 0 10px 26px rgba(15, 23, 42, 0.18));
+  font-size: 12.5px;
+  animation: openbitfun-scene-archive-undo-in 180ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+
+  &__btn {
+    border: none;
+    border-radius: var(--openbitfun-radius-pill, 999px);
+    padding: 3px 10px;
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
+    }
+  }
+
+  &__dismiss {
+    border: none;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: var(--openbitfun-radius-pill, 999px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+  }
+}
+
+@keyframes openbitfun-scene-archive-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes openbitfun-scene-archive-undo-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-scene-archive-drawer,
+  .openbitfun-scene-archive-undo {
+    animation: none;
+  }
+}

@@ -5,6 +5,7 @@
 
 import { createLogger } from '@/shared/utils/logger';
 import { isMcpToolName } from '@/infrastructure/mcp/toolName';
+import { isOrchestrationWorkerToolName } from './orchestrationWorkerTool';
 import type { ToolNameForOwner } from '@openbitfun/flow-chat-presentation/registry';
 import type { JSXElementConstructor } from 'react';
 import type { ToolCardProps } from '../types/flow-chat';
@@ -47,6 +48,7 @@ import { GlobSearchDisplay } from './GlobSearchDisplay';
 import { LSDisplay } from './LSDisplay';
 import { TodoWriteDisplay } from './TodoWriteDisplay';
 import { TaskToolDisplay } from './TaskToolDisplay';
+import { OrchestrationWorkerToolCard } from './OrchestrationWorkerToolCard';
 import { AgentControlToolCard } from './AgentControlToolCard';
 import { AgentInteractionToolCard } from './AgentInteractionToolCard';
 import { AgentDeleteToolCard } from './AgentDeleteToolCard';
@@ -197,6 +199,12 @@ const warnedUnknownTools = new Set<string>();
  * Get tool card component.
  */
 export function getToolCardComponent(toolName: string) {
+  // Route Flint orchestration worker dispatch tools (across MCP/ACP naming variants)
+  // to the dedicated SubagentElementDealStrip-backed worker card.
+  if (isOrchestrationWorkerToolName(toolName)) {
+    return OrchestrationWorkerToolCard;
+  }
+
   // Check MCP tools (prefix: mcp__).
   if (isMcpToolName(toolName)) {
     return MCPToolDisplay;
@@ -215,3 +223,5 @@ export function getToolCardComponent(toolName: string) {
 
 export { PlanDisplay } from './CreatePlanDisplay';
 export type { PlanDisplayProps } from './CreatePlanDisplay';
+export { OrchestrationWorkerToolCard } from './OrchestrationWorkerToolCard';
+export { isOrchestrationWorkerToolName, matchOrchestrationWorkerTool } from './orchestrationWorkerTool';

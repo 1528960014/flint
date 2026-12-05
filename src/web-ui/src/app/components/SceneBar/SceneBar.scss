@@ -1,6 +1,7 @@
 /**
  * Scene-level tabs. Tab anatomy and visual states come from @openbitfun/ui;
- * SceneBar owns product-shell layout, overflow, label truncation, and close-action emphasis.
+ * SceneBar owns product-shell layout, elastic compression, hover accordion
+ * expansion, cross-assistant badges, and the archive drawer trigger.
  */
 
 .openbitfun-scene-bar {
@@ -17,8 +18,21 @@
   &__item {
     position: relative;
     display: flex;
-    flex: 0 0 auto;
-    min-width: 0;
+    flex: 1 1 188px;
+    max-width: 196px;
+    min-width: 84px;
+    min-block-size: 0;
+    transition:
+      flex-basis 240ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      max-width 240ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      min-width 240ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+
+    // Pinned tabs stay compact yet legible and immune to auto-archiving.
+    &[data-pinned='true'] {
+      flex: 0 1 124px;
+      max-width: 132px;
+      min-width: 92px;
+    }
 
     // The tab is chosen while its scene is still being prepared: it breathes
     // until the scene shows, starting only once the wait is noticeable.
@@ -147,110 +161,105 @@
     &::-webkit-scrollbar {
       display: none;
     }
-  }
 
-  &__scroll-button {
-    --_scene-bar-scroll-button-control-zone: calc(
-      var(--openbitfun-control-tab-group-item-height-sm) + var(--openbitfun-space-1)
-    );
-    --_scene-bar-scroll-button-fade-width: calc(
-      var(--openbitfun-control-height-sm) + var(--openbitfun-space-2)
-    );
-    --_scene-bar-scroll-button-effect-width: calc(
-      var(--_scene-bar-scroll-button-control-zone)
-      + var(--_scene-bar-scroll-button-fade-width)
-    );
-    --_scene-bar-scroll-button-surface: color-mix(
-      in srgb,
-      var(--openbitfun-color-surface-scene) 76%,
-      transparent
-    );
+    // Soft accordion expansion when tabs are compressed below ~152px average width.
+    &[data-compressed='true'] {
+      .openbitfun-scene-bar__item:has([role='tab'][aria-selected='true']) {
+        flex-basis: 186px;
+        min-width: 138px;
+        z-index: 3;
+      }
 
-    position: relative;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 var(--openbitfun-control-tab-group-item-height-sm);
-    width: var(--openbitfun-control-tab-group-item-height-sm);
-    height: var(--openbitfun-control-tab-group-item-height-sm);
-    padding: 0;
-    border: var(--openbitfun-border-width-default) solid transparent;
-    border-radius: var(--openbitfun-radius-pill);
-    outline: none;
-    overflow: visible;
-    background: transparent;
-    color: var(--openbitfun-color-action-neutral-content);
-    cursor: pointer;
-    transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      transform var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset-block-start: 50%;
-      z-index: -1;
-      width: var(--_scene-bar-scroll-button-effect-width);
-      height: var(--openbitfun-control-tab-group-item-height-sm);
-      transform: translateY(-50%);
-      pointer-events: none;
-    }
-
-    &[data-openbitfun-part='scrollPrevious']::before {
-      inset-inline-start: 0;
-      background: linear-gradient(
-        to right,
-        var(--_scene-bar-scroll-button-surface) 0
-          var(--_scene-bar-scroll-button-control-zone),
-        transparent 100%
-      );
-    }
-
-    &[data-openbitfun-part='scrollNext']::before {
-      inset-inline-end: 0;
-      background: linear-gradient(
-        to left,
-        var(--_scene-bar-scroll-button-surface) 0
-          var(--_scene-bar-scroll-button-control-zone),
-        transparent 100%
-      );
-    }
-
-    &:disabled {
-      display: none;
-      pointer-events: none;
-    }
-
-    &:active {
-      background: var(--openbitfun-color-action-neutral-surface-pressed);
-    }
-
-    &:focus-visible {
-      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
-      outline-offset: var(--openbitfun-focus-offset);
+      .openbitfun-scene-bar__item:hover:not(:has([role='tab'][aria-selected='true'])) {
+        flex-basis: 178px;
+        max-width: 196px;
+        min-width: 146px;
+        z-index: 2;
+      }
     }
   }
 
   &__tabs [data-openbitfun-part='item'] {
-    // Cap the resting capsule; TabGroup grows its action area beyond this width.
-    max-inline-size: 220px;
+    flex: 1 1 auto;
+    width: 100%;
+    max-inline-size: none;
+    box-sizing: border-box;
   }
 
   &__tabs [role='tab'] {
+    width: 100%;
     justify-content: flex-start;
     min-width: 0;
     -webkit-user-select: none;
     user-select: none;
   }
 
+  &__tabs [data-openbitfun-part='icon'] {
+    inline-size: 16px;
+    block-size: 16px;
+    margin-inline-end: 6px;
+  }
+
   &__tabs [data-openbitfun-part='label'] {
-    // Reserve three full-width characters, excluding tab padding and actions.
-    min-inline-size: 3em;
+    flex: 1 1 auto;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     text-align: start;
+  }
+
+  &__pin-mark {
+    color: var(--openbitfun-color-content-muted);
+    opacity: 0.72;
+    flex-shrink: 0;
+    transition: opacity var(--flint-dur-fast, 140ms) ease;
+  }
+
+  &__item:hover &__pin-mark {
+    opacity: 0;
+  }
+
+  &__session-badge {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+
+  &__session-dot {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1.5px var(--openbitfun-color-surface-scene);
+    pointer-events: none;
+
+    &.is-running {
+      background: var(--openbitfun-color-status-success-emphasis, #16a34a);
+      animation: openbitfun-scene-dot-breathe 1.7s ease-in-out infinite;
+    }
+
+    &.is-attention {
+      background: var(--openbitfun-color-status-warning-emphasis, #d97706);
+      animation: openbitfun-scene-dot-breathe 1.7s ease-in-out infinite;
+    }
+
+    &.is-error {
+      background: var(--openbitfun-color-status-danger-emphasis, #dc2626);
+    }
+  }
+
+  &__end-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    padding-inline-start: 4px;
   }
 
   &__new-tab {
@@ -261,7 +270,6 @@
     width: 24px;
     height: 24px;
     padding: 0;
-    margin-inline-start: 2px;
     border: none;
     border-radius: var(--openbitfun-radius-sm);
     background: transparent;
@@ -286,50 +294,83 @@
       outline-offset: var(--openbitfun-focus-offset);
     }
   }
+
+  &__archive-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 24px;
+    min-width: 24px;
+    padding: 0 6px;
+    border: none;
+    border-radius: var(--openbitfun-radius-sm);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover,
+    &.is-open {
+      color: var(--openbitfun-color-content-primary);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  &__archive-count {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--openbitfun-radius-pill, 999px);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 220ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+
+    &.is-bump {
+      transform: scale(1.24);
+    }
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
-  // A hovered tab grows by its close action. Reserve that growth once at the
-  // strip's end and let the last tab grow into it, so hovering the last tab
-  // never widens the strip: the scroll arrow stays hidden at the end instead
-  // of reappearing over the close button.
-  .openbitfun-scene-bar__tabs {
-    --_scene-bar-close-growth: calc(
-      max(
-        var(--openbitfun-control-tab-group-item-padding-inline-sm),
-        (var(--openbitfun-control-tab-group-item-height-sm) + var(--openbitfun-control-tab-group-item-action-size)) / 2
-          + var(--openbitfun-control-tab-group-item-gap-sm)
-      )
-      - var(--openbitfun-control-tab-group-item-padding-inline-sm)
-    );
-
-    padding-inline-end: calc(var(--openbitfun-border-width-default) + var(--_scene-bar-close-growth));
-  }
-
-  .openbitfun-scene-bar__item:last-child > [data-openbitfun-part='item'][data-has-end-action='true'] {
-    transition:
-      padding-inline-end var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      margin-inline-end var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  // Overlay the close button on top of the right edge without changing tab padding,
+  // so labels never jitter horizontally when hovering across tabs.
+  .openbitfun-scene-bar__tabs [data-openbitfun-part='item'][data-has-end-action='true'] {
+    padding-inline-end: 0;
 
     &:is(:hover, :focus-visible, :has(:focus-visible)) {
-      margin-inline-end: calc(0px - var(--_scene-bar-close-growth));
+      padding-inline-end: 0;
+    }
+
+    &:hover > [data-openbitfun-part='endAction'] {
+      transition-delay: 0ms;
+    }
+
+    &:hover > [data-openbitfun-part='endAction'] > button {
+      transition-delay: 0ms;
+      background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
     }
   }
 
   .openbitfun-scene-bar [data-scene-bar-part='closeTab']:hover:not(:disabled) {
     color: var(--openbitfun-color-status-danger-emphasis);
-  }
-
-  .openbitfun-scene-bar__scroll-button:hover {
-    background: var(--openbitfun-color-action-neutral-surface-hover);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .openbitfun-scene-bar__drop-hint { transition: none; }
-  .openbitfun-scene-bar__scroll-button {
-    transition: none;
-    transform: none;
+    background: var(--openbitfun-color-action-quiet-hover);
   }
 }
 
@@ -343,7 +384,21 @@
   to { opacity: 1; transform: none; }
 }
 
+@keyframes openbitfun-scene-dot-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.22); opacity: 0.68; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .openbitfun-scene-bar__item,
+  .openbitfun-scene-bar__drop-hint,
+  .openbitfun-scene-bar__archive-count {
+    transition: none;
+  }
+
   .openbitfun-scene-bar__item[data-pending] [role='tab'],
-  .openbitfun-scene-bar__device-group { animation: none; }
+  .openbitfun-scene-bar__device-group,
+  .openbitfun-scene-bar__session-dot {
+    animation: none;
+  }
 }

@@ -120,3 +120,14 @@ export interface SceneTab {
   /** Last-used timestamp for activate/close fallback (e.g. which tab to activate after close). */
   lastUsed: number;
 }
+
+export type SceneTabArchiveReason = 'auto' | 'closed' | 'cleared';
+
+/** Tab tucked away from the top strip into the archive drawer for instant recall. */
+export interface ArchivedSceneTab {
+  tab: SceneTab;
+  archivedAt: number;
+  reason: SceneTabArchiveReason;
+  /** Last known display title when archived, used as a fallback if session metadata isn't hydrated. */
+  titleSnapshot?: string;
+}

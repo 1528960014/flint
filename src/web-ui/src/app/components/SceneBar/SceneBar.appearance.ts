@@ -4,8 +4,7 @@ export const sceneBarAppearanceDescriptor: AppearanceSurfaceDescriptor = {
   parts: [
     { id: 'root' },
     { id: 'tabs' },
-    { id: 'scrollPrevious' },
-    { id: 'scrollNext' },
+    { id: 'archiveButton' },
     { id: 'controls' },
     { id: 'dropHint' },
     { id: 'tabDevice' },

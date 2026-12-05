@@ -176,6 +176,15 @@ const BUILTIN_SUBAGENT_DEFAULT_INDICES: Readonly<Record<string, number>> = {
   deepresearch: 10,
   init: 11,
   deepreview: 12,
+  // Super-Agent L0 templates & background worker identities
+  researcher: 0,
+  frontend: 2,
+  uidev: 2,
+  coder: 3,
+  verifier: 4,
+  qaverifier: 4,
+  delegation: 5,
+  worker: 7,
 };
 
 function defaultIndexForBuiltin(agentId: string): number | null {

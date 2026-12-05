@@ -459,4 +459,38 @@ describe('sceneStore transition snapshots', () => {
     expect(useSceneStore.getState().openTabs.some(tab => tab.id === 'settings')).toBe(false);
     expect(useSceneStore.getState().activeTabId).toBe(sessionTabId);
   });
+
+  it('archives idle tabs without disturbing active or pinned tabs and supports single and batch restore', () => {
+    const scenes = useSceneStore.getState();
+    const s1 = { ...sessionTarget, sessionId: 's1' };
+    const s2 = { ...sessionTarget, sessionId: 's2' };
+    const s3 = { ...sessionTarget, sessionId: 's3' };
+    const id1 = getSessionSceneTabId(s1);
+    const id2 = getSessionSceneTabId(s2);
+    const id3 = getSessionSceneTabId(s3);
+
+    scenes.openSessionScene(s1);
+    scenes.openSessionScene(s2);
+    scenes.openSessionScene(s3);
+    scenes.togglePinScene(id1);
+
+    // Attempt to archive pinned (id1), idle (id2), and active (id3): only id2 archives.
+    const archived = scenes.archiveSceneTabs([id1, id2, id3], 'cleared', { [id2]: 'Session 2' });
+    expect(archived.map(entry => entry.tab.id)).toEqual([id2]);
+    expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([id1, id3]);
+    expect(useSceneStore.getState().archivedTabs.map(entry => entry.tab.id)).toEqual([id2]);
+    expect(useSceneStore.getState().activeTabId).toBe(id3);
+
+    // Undo batch restore puts id2 back without changing activeTabId.
+    scenes.restoreArchivedBatch(archived);
+    expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([id1, id3, id2]);
+    expect(useSceneStore.getState().archivedTabs).toHaveLength(0);
+    expect(useSceneStore.getState().activeTabId).toBe(id3);
+
+    // Single restore reopens and activates the archived session.
+    scenes.archiveSceneTabs([id2], 'auto');
+    scenes.restoreArchivedTab(id2);
+    expect(useSceneStore.getState().archivedTabs).toHaveLength(0);
+    expect(useSceneStore.getState().activeTabId).toBe(id2);
+  });
 });

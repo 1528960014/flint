@@ -19,6 +19,7 @@ import { getControlHubInput, isControlHubObservation } from './runtimeToolCardMo
 import { SEMANTIC_BUILTIN_TOOL_NAMES, getBuiltinToolInput, getBuiltinToolAttention, isSemanticBuiltinTool } from './builtinToolCardPolicy';
 import { readInteractionInput, readToolRecord } from './toolInteractionModel';
 import { importedToolCardName } from '../utils/importedToolPresentation';
+import { isOrchestrationWorkerToolName, matchOrchestrationWorkerTool } from './orchestrationWorkerTool';
 
 type ToolCardDefinition = Omit<ToolCardConfig, 'attention' | 'presentation'>;
 
@@ -574,6 +575,21 @@ export function getToolCardConfig(toolName: string, input?: unknown): ToolCardCo
       attention: isOpenBitFunControlDiscovery(input) ? 'ambient' : 'prominent',
     };
   }
+  const orchestrationWorkerKind = matchOrchestrationWorkerTool(toolName);
+  if (orchestrationWorkerKind) {
+    return {
+      attention: 'prominent',
+      presentation: 'standard',
+      toolName,
+      displayName: orchestrationWorkerKind,
+      icon: 'BOT',
+      requiresConfirmation: false,
+      resultDisplayType: 'summary',
+      description: 'Flint background worker',
+      displayMode: 'compact',
+      primaryColor: APPEARANCE_DOMAIN_TOKENS.toolIdentity.assistantAction,
+    };
+  }
   // Check MCP tools (prefix: mcp__).
   if (isMcpToolName(toolName)) {
     const parsed = parseMcpToolName(toolName);
@@ -665,6 +681,7 @@ export const DEDICATED_TOOL_CARD_NAMES = dedicatedToolNames;
 /** Whether FlowChat renders this tool through DefaultToolCard. */
 export function usesDefaultToolCard(toolName: string): boolean {
   return !isMcpToolName(toolName)
+    && !isOrchestrationWorkerToolName(toolName)
     && !DEDICATED_TOOL_CARD_NAMES.has(toolName)
     && !(toolName in compatibilityToolPresentationOwners);
 }

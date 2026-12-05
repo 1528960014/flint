@@ -211,15 +211,10 @@
   align-self: flex-end;
 }
 
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__scroll-button {
-  --_scene-bar-scroll-button-surface: color-mix(in srgb, var(--prism-topbar-well) 84%, transparent);
-  align-self: flex-end;
-}
-
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__new-tab {
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__end-actions {
   align-self: flex-end;
   margin-bottom: 5px;
-  margin-inline-start: 6px;
+  padding-inline-start: 6px;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__drop-hint {

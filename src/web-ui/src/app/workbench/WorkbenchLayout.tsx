@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, LayoutGrid, Maximize2, Minimize2, X } from 'lucide-react';
+import { ArrowLeftRight, LayoutGrid, Maximize2, Minimize2, X } from 'lucide-react';
 import { Icon, IconButton, SplitView, SplitViewSurface, ToolbarGroup, Tooltip, type SplitViewHeaderGeometry } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
@@ -44,6 +44,7 @@ import {
   type SnapAssistCandidate,
 } from './snap/SnapDeckOverlay';
 import { SnapLayoutPicker } from './snap/SnapLayoutPicker';
+import { GlobalPageHeader } from './GlobalPageHeader';
 import './snap/SnapDeck.scss';
 import './WorkbenchLayout.scss';
 
@@ -581,33 +582,32 @@ export default function WorkbenchLayout({ workspacePath, navigationResizing = fa
     startMemberDrag,
   ]);
 
-  const renderGlobalPageReturnAction = () => {
+  const renderGlobalPageTopbar = () => {
     if (!isStandaloneGlobalPage || !leadingTabId) return null;
     const suspendedCount = snapState.suspendedForGlobalPage ? Object.keys(snapState.members).length : 0;
-    const hasReturnTarget = Boolean(
-      snapState.suspendedForGlobalPage
-      || (lastWorkbenchTabId && openTabs.some(tab => tab.id === lastWorkbenchTabId))
-      || openTabs.some(tab => !isGlobalOverlaySceneId(tab.id)),
-    );
-    if (!hasReturnTarget) return null;
+    const returnTargetTab =
+      (lastWorkbenchTabId ? openTabs.find(tab => tab.id === lastWorkbenchTabId && !isGlobalOverlaySceneId(tab.id)) : undefined)
+      ?? [...openTabs]
+        .filter(tab => !isGlobalOverlaySceneId(tab.id))
+        .sort((a, b) => b.lastUsed - a.lastUsed)[0];
+    const hasReturnTarget = Boolean(snapState.suspendedForGlobalPage || returnTargetTab);
+    const returnHintTitle = returnTargetTab
+      ? sessionLabels[returnTargetTab.id]?.title
+        || (returnTargetTab.contentId ? resources[returnTargetTab.contentId]?.content.title : undefined)
+        || (() => {
+          const def = getSceneDef(returnTargetTab.id);
+          return def?.labelKey ? tCommon(def.labelKey) : def?.label;
+        })()
+      : undefined;
+
     return (
-      <div className="openbitfun-global-page-header" data-testid="workbench-global-page-header">
-        <button
-          type="button"
-          className="openbitfun-global-page-header__back"
-          data-testid="workbench-return-button"
-          onClick={() => returnToWorkbench()}
-        >
-          <ArrowLeft size={13} aria-hidden="true" />
-          <span>{isZh ? '返回工作台' : 'Back to workspace'}</span>
-          {suspendedCount > 1 && (
-            <span className="openbitfun-global-page-header__meta">
-              {isZh ? `(${suspendedCount} 栏保活)` : `(${suspendedCount} panes)`}
-            </span>
-          )}
-        </button>
-        <span className="openbitfun-global-page-header__sep" aria-hidden="true" />
-      </div>
+      <GlobalPageHeader
+        sceneId={leadingTabId}
+        hasReturnTarget={hasReturnTarget}
+        returnHintTitle={returnHintTitle}
+        suspendedPaneCount={suspendedCount}
+        onReturn={returnToWorkbench}
+      />
     );
   };
 
@@ -706,10 +706,9 @@ export default function WorkbenchLayout({ workspacePath, navigationResizing = fa
     panelMaximized={panelMaximized}
     mainTabs={snapActive
       ? renderSnapTopStrip()
-      : <>
-          {renderGlobalPageReturnAction()}
-          {renderTabs(leadingPane)}
-        </>}
+      : isStandaloneGlobalPage
+        ? renderGlobalPageTopbar()
+        : renderTabs(leadingPane)}
     mainSceneId={snapActive ? null : leadingSceneId}
     tabDragActive={offeredTab}
     tabDropTarget={dropTarget}

@@ -70,7 +70,9 @@ import {
   getSceneViewId,
   getSessionSceneTabId,
   isSessionSceneId,
+  type ArchivedSceneTab,
   type SceneTab,
+  type SceneTabArchiveReason,
   type SceneTabId,
   type SessionSceneTarget,
 } from '../components/SceneBar/types';
@@ -104,18 +106,36 @@ function rememberSession(tab: SceneTab, session: SessionSceneTarget): SceneTab {
   return { ...tab, session, sessionHistory: [session.sessionId] };
 }
 
-/** Session tabs kept open; past this the least recently used idle ones close. */
+/** Session tabs kept open; past this the least recently used idle ones archive. */
 const MAX_SESSION_TABS = 12;
+/** Archived tabs retained in the top-bar drawer for instant recall. */
+const MAX_ARCHIVED_TABS = 24;
+
+function mergeArchivedTabs(
+  existing: readonly ArchivedSceneTab[],
+  incoming: readonly ArchivedSceneTab[],
+): ArchivedSceneTab[] {
+  if (incoming.length === 0) return [...existing];
+  const incomingIds = new Set(incoming.map(entry => entry.tab.id));
+  return [...incoming, ...existing.filter(entry => !incomingIds.has(entry.tab.id))].slice(0, MAX_ARCHIVED_TABS);
+}
 
 /** Close the least recently used session tabs beyond the limit, never `keep` or a shown one. */
-function capSessionTabs(tabs: SceneTab[], keep: SceneTabId, shown: ReadonlySet<SceneTabId>): SceneTab[] {
+function capSessionTabs(
+  tabs: SceneTab[],
+  keep: SceneTabId,
+  shown: ReadonlySet<SceneTabId>,
+): { tabs: SceneTab[]; evicted: SceneTab[] } {
   const sessions = tabs.filter(tab => tab.session && !tab.pinned);
-  if (sessions.length <= MAX_SESSION_TABS) return tabs;
+  if (sessions.length <= MAX_SESSION_TABS) return { tabs, evicted: [] };
   const closable = sessions.filter(tab => tab.id !== keep && !shown.has(tab.id) && !isHeldSessionTab(tab))
     .sort((a, b) => a.lastUsed - b.lastUsed)
     .slice(0, sessions.length - MAX_SESSION_TABS);
   const closed = new Set(closable.map(tab => tab.id));
-  return tabs.filter(tab => !closed.has(tab.id));
+  return {
+    tabs: tabs.filter(tab => !closed.has(tab.id)),
+    evicted: closable,
+  };
 }
 
 /** Shell adapter: the tab owner never loads history or changes runtime state. */
@@ -179,6 +199,15 @@ interface SceneState extends ScenePaneState {
   /** Last non-global workbench tab active before entering a full-screen global page. */
   lastWorkbenchTabId: SceneTabId | null;
   returnToWorkbench: () => void;
+  /** Tabs silently tucked away from the top strip (auto-archived, cleared, or recently closed). */
+  archivedTabs: ArchivedSceneTab[];
+  archiveSceneTabs: (
+    ids: readonly SceneTabId[],
+    reason: SceneTabArchiveReason,
+    titleSnapshots?: Readonly<Record<string, string>>,
+  ) => ArchivedSceneTab[];
+  restoreArchivedTab: (id: SceneTabId) => void;
+  restoreArchivedBatch: (entries: readonly ArchivedSceneTab[]) => void;
   /** Reset tabs/history when entering or exiting Peer Device Mode. */
   resetForPeerSwitch: (restoreContent?: boolean) => void;
   /**
@@ -205,15 +234,27 @@ function buildDefaultTabs(): SceneTab[] {
 }
 
 /**
- * Keeps pinned tabs ahead of regular tabs without opening or protecting them.
+ * Keeps user-pinned tabs first, then default-pinned scene types (e.g. sessions)
+ * ahead of regular tabs, without opening or protecting them.
  */
 function orderPinnedTabsFirst(tabs: SceneTab[]): SceneTab[] {
-  const isPinned = (tab: SceneTab) => tab.pinned ?? getSceneDefOrMiniapp(tab.id)?.pinned;
-  const pinnedTabs = tabs.filter(isPinned);
-  if (pinnedTabs.length === 0) return tabs;
+  const rank = (tab: SceneTab): number => {
+    if (tab.pinned === true) return 0;
+    if (tab.pinned === undefined && getSceneDefOrMiniapp(tab.id)?.pinned) return 1;
+    return 2;
+  };
+  let needsOrder = false;
+  for (let i = 1; i < tabs.length; i++) {
+    if (rank(tabs[i]) < rank(tabs[i - 1])) {
+      needsOrder = true;
+      break;
+    }
+  }
+  if (!needsOrder) return tabs;
   return [
-    ...pinnedTabs,
-    ...tabs.filter(tab => !isPinned(tab)),
+    ...tabs.filter(tab => rank(tab) === 0),
+    ...tabs.filter(tab => rank(tab) === 1),
+    ...tabs.filter(tab => rank(tab) === 2),
   ];
 }
 
@@ -255,6 +296,89 @@ export const useSceneStore = create<SceneState>((set, get) => ({
   navigationMotion: 'instant',
   navigationSequence: 0,
   lastWorkbenchTabId: initialActiveId && !isGlobalOverlaySceneId(initialActiveId) ? initialActiveId : null,
+  archivedTabs: [],
+
+  archiveSceneTabs: (ids, reason, titleSnapshots) => {
+    if (ids.length === 0) return [];
+    const state = get();
+    const idSet = new Set(ids);
+    const shownIds = new Set(
+      workbenchPanes
+        .map(pane => selectedScene(state.paneSelections[pane]))
+        .filter((value): value is SceneTabId => Boolean(value)),
+    );
+    const now = Date.now();
+    const toArchive: ArchivedSceneTab[] = [];
+    const removedIds = new Set<SceneTabId>();
+
+    for (const tab of state.openTabs) {
+      if (!idSet.has(tab.id)) continue;
+      if (tab.pinned || tab.id === state.activeTabId || tab.id === state.pendingTabId || shownIds.has(tab.id)) {
+        continue;
+      }
+      if (isHeldSessionTab(tab) || !isClosableScene(tab.id)) continue;
+      if (tab.contentId || tab.id.startsWith('miniapp:')) continue;
+      removedIds.add(tab.id);
+      toArchive.push({
+        tab,
+        archivedAt: now,
+        reason,
+        titleSnapshot: titleSnapshots?.[tab.id],
+      });
+    }
+
+    if (toArchive.length === 0) return [];
+    const remainingTabs = state.openTabs.filter(tab => !removedIds.has(tab.id));
+    const panes = reconcilePaneState({ ...state, openTabs: remainingTabs });
+    const navHistory = state.navHistory.filter(id => !removedIds.has(id));
+    const activeTabId = focusedScene(panes);
+    const navCursor = activeTabId
+      ? state.navHistory.slice(0, state.navCursor + 1).filter(id => !removedIds.has(id)).length - 1
+      : -1;
+
+    set({
+      ...projectPaneState(panes),
+      navHistory,
+      navCursor,
+      archivedTabs: mergeArchivedTabs(state.archivedTabs, toArchive),
+    });
+    return toArchive;
+  },
+
+  restoreArchivedTab: (id) => {
+    const state = get();
+    const entry = state.archivedTabs.find(candidate => candidate.tab.id === id);
+    if (!entry) return;
+    set(current => ({
+      archivedTabs: current.archivedTabs.filter(candidate => candidate.tab.id !== id),
+    }));
+    if (entry.tab.session) {
+      get().openSessionScene(entry.tab.session);
+    } else {
+      get().openScene(entry.tab.id);
+    }
+  },
+
+  restoreArchivedBatch: (entries) => {
+    if (entries.length === 0) return;
+    set(state => {
+      const existingIds = new Set(state.openTabs.map(tab => tab.id));
+      const restoreIds = new Set(entries.map(entry => entry.tab.id));
+      const restoredTabs = entries
+        .map(entry => entry.tab)
+        .filter(tab => !existingIds.has(tab.id));
+      if (restoredTabs.length === 0) {
+        return {
+          archivedTabs: state.archivedTabs.filter(entry => !restoreIds.has(entry.tab.id)),
+        };
+      }
+      const nextTabs = orderPinnedTabsFirst([...state.openTabs, ...restoredTabs]);
+      return {
+        openTabs: nextTabs,
+        archivedTabs: state.archivedTabs.filter(entry => !restoreIds.has(entry.tab.id)),
+      };
+    });
+  },
 
   returnToWorkbench: () => {
     const snap = useWorkbenchSnapStore.getState();
@@ -397,6 +521,12 @@ export const useSceneStore = create<SceneState>((set, get) => ({
       }
     }
     const nextTabs = [...tabs.values()];
+    const nextArchivedTabs = state.archivedTabs.filter(entry => {
+      if (!isSessionSceneId(entry.tab.id) || !entry.tab.session) return true;
+      if (entry.tab.session.surfaceId !== getActiveSurfaceId()) return true;
+      return targets.has(entry.tab.session.sessionId);
+    });
+    const archivedChanged = nextArchivedTabs.length !== state.archivedTabs.length;
     // Another device's session is shown only while its open renders that
     // device; an open that failed or was superseded leaves the tab unselected.
     const strandedId = [state.paneSelections.primary, state.paneSelections.secondary].map(selectedScene)
@@ -404,7 +534,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
         const tab = id ? tabs.get(id) : undefined;
         return Boolean(tab?.session && tab.session.surfaceId !== getActiveSurfaceId() && !isHeldSessionTab(tab));
       }) ?? null;
-    if (!strandedId && nextTabs.length === state.openTabs.length && nextTabs.every((tab, i) => tab === state.openTabs[i])) return;
+    if (!strandedId && !archivedChanged && nextTabs.length === state.openTabs.length && nextTabs.every((tab, i) => tab === state.openTabs[i])) return;
     const activeId = state.activeTabId && (remapped.get(state.activeTabId) ?? state.activeTabId);
     const retainedActiveId = activeId && tabs.has(activeId) && activeId !== strandedId ? activeId : null;
     const mappedHistory = state.navHistory.map(id => remapped.get(id) ?? id);
@@ -426,6 +556,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
       navHistory,
       navCursor: retainedActiveId
         ? mappedHistory.slice(0, state.navCursor + 1).filter(id => tabs.has(id)).length - 1 : -1,
+      archivedTabs: nextArchivedTabs,
     });
     if (!retainedActiveId && state.activeTabId) {
       // Never fall back onto another device's tab: that would render the device.
@@ -441,7 +572,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
   },
 
   togglePinScene: id => set(state => ({ openTabs: orderPinnedTabsFirst(state.openTabs.map(tab =>
-    tab.id === id ? { ...tab, pinned: !(tab.pinned ?? getSceneDefOrMiniapp(id)?.pinned) } : tab)) })),
+    tab.id === id ? { ...tab, pinned: !Boolean(tab.pinned) } : tab)) })),
 
   reorderScene: (id, beforeId, placement = 'before') => set(state => {
     const moved = state.openTabs.find(tab => tab.id === id);
@@ -459,7 +590,8 @@ export const useSceneStore = create<SceneState>((set, get) => ({
       const { openTabs } = state;
       if (!openTabs.some(tab => tab.id === id) || !isClosableScene(id)) return;
 
-      const contentId = openTabs.find(tab => tab.id === id)?.contentId;
+      const closingTab = openTabs.find(tab => tab.id === id);
+      const contentId = closingTab?.contentId;
       return navigateWorkbench(current => {
         if (!current.openTabs.some(tab => tab.id === id)) return null;
         const closingActiveSession = isSessionSceneId(id) && id === current.activeTabId;
@@ -493,6 +625,15 @@ export const useSceneStore = create<SceneState>((set, get) => ({
       }, { guardSettings: false, onCommitted: () => {
         useWorkbenchSnapStore.getState().removeMember(id);
         if (contentId) useContentResourceStore.getState().remove(contentId);
+        if (closingTab?.session && !isGlobalOverlaySceneId(id)) {
+          useSceneStore.setState(current => ({
+            archivedTabs: mergeArchivedTabs(current.archivedTabs, [{
+              tab: { ...closingTab, pinned: false },
+              archivedAt: Date.now(),
+              reason: 'closed',
+            }]),
+          }));
+        }
       } }).then(activated => {
         // Stopped apps retire even if fallback activation fails or is superseded.
         if (!activated && applicationStopped && scope.isCurrent()) {
@@ -611,7 +752,7 @@ if (import.meta.hot) import.meta.hot.dispose(stopModuleReconciliation);
 /** Tests only: drop every tab, including the session tabs a switch keeps. */
 export function resetSceneStoreForTest(): void {
   resetWorkbenchSnapStoreForTest();
-  useSceneStore.setState({ openTabs: [], lastWorkbenchTabId: null, paneSelections: { primary: { kind: 'empty' }, secondary: { kind: 'canvas' } } });
+  useSceneStore.setState({ openTabs: [], archivedTabs: [], lastWorkbenchTabId: null, paneSelections: { primary: { kind: 'empty' }, secondary: { kind: 'canvas' } } });
   useSceneStore.getState().resetForPeerSwitch();
 }
 
@@ -714,6 +855,7 @@ function navigateWorkbench(build: (state: SceneState) => WorkbenchNavigationPlan
 
 function openSceneTarget(id: SceneTabId, session?: SessionSceneTarget, options?: SessionSceneOpenOptions): void {
   const previousActiveBeforeOpen = useSceneStore.getState().activeTabId;
+  let cappedEvicted: SceneTab[] = [];
   void navigateWorkbench(state => {
     const existing = state.openTabs.find(tab => tab.id === id);
     if ((!existing || id.startsWith('plugin:')) && !session && (!getSceneDef(id) && !id.startsWith('miniapp:'))) return null;
@@ -725,14 +867,39 @@ function openSceneTarget(id: SceneTabId, session?: SessionSceneTarget, options?:
     const source = existing ?? created;
     const tab = { ...(session ? rememberSession(source, session) : source), lastUsed: Date.now() };
     const shown = new Set(workbenchPanes.map(pane => selectedScene(state.paneSelections[pane])).filter((value): value is SceneTabId => Boolean(value)));
-    const tabs = existing ? state.openTabs.map(candidate => candidate.id === id ? tab : candidate)
-      : session ? capSessionTabs(insertAfterShown(state, tab), id, shown) : [...state.openTabs, tab];
+    let tabs: SceneTab[];
+    cappedEvicted = [];
+    if (existing) {
+      tabs = state.openTabs.map(candidate => candidate.id === id ? tab : candidate);
+    } else if (session) {
+      const capped = capSessionTabs(insertAfterShown(state, tab), id, shown);
+      tabs = capped.tabs;
+      cappedEvicted = capped.evicted;
+    } else {
+      tabs = [...state.openTabs, tab];
+    }
     let panes = selectSceneInPane({ ...state, openTabs: orderPinnedTabsFirst(tabs) }, id);
     if (options?.revealCanvas) panes = selectCanvasInPane(panes, false);
     if (options?.focus === false) panes = { ...panes, focusedPane: state.focusedPane };
     return { panes, reveal: options?.revealCanvas ? workbenchPanes : options?.focus === false ? [] : [panes.focusedPane],
       history: options?.focus === false ? undefined : pushHistory(state.navHistory, state.navCursor, id) };
   }, { isCurrent: options?.isCurrent, onCommitted: () => {
+    const currentArchived = useSceneStore.getState().archivedTabs;
+    const hasIdInArchive = currentArchived.some(entry => entry.tab.id === id);
+    if (hasIdInArchive || cappedEvicted.length > 0) {
+      const now = Date.now();
+      const filtered = hasIdInArchive
+        ? currentArchived.filter(entry => entry.tab.id !== id)
+        : currentArchived;
+      const evictedEntries: ArchivedSceneTab[] = cappedEvicted.map(evictedTab => ({
+        tab: evictedTab,
+        archivedAt: now,
+        reason: 'auto',
+      }));
+      useSceneStore.setState({
+        archivedTabs: mergeArchivedTabs(filtered, evictedEntries),
+      });
+    }
     if (options?.focus !== false) {
       const isGlobal = isGlobalOverlaySceneId(id);
       const snap = useWorkbenchSnapStore.getState();

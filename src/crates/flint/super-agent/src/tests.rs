@@ -1361,3 +1361,18 @@ fn chief_delegation_does_not_require_git_workspace_or_force_readonly() {
         .expect_err("L1->L0 write worker must still require a git repository");
     assert!(err.to_string().contains("Git"));
 }
+
+#[test]
+fn l1_subagent_delegation_prompt_guides_proactive_dispatch_without_breaking_topology() {
+    let with_id = crate::types::build_l1_subagent_delegation_prompt(Some("assistant-hakimi"));
+    assert!(with_id.contains("super_agent_dispatch"));
+    assert!(with_id.contains("super_agent_reinforce"));
+    assert!(with_id.contains("worker_start"));
+    assert!(with_id.contains("callerTier=\"assistant\""));
+    assert!(with_id.contains("leadAssistantId=\"assistant-hakimi\""));
+    assert!(with_id.contains("researcher"));
+    assert!(with_id.contains("L1->L1 is forbidden"));
+
+    let without_id = crate::types::build_l1_subagent_delegation_prompt(Some("   "));
+    assert!(without_id.contains("your own `leadAssistantId`"));
+}

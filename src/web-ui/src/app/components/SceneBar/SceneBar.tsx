@@ -27,7 +27,12 @@ import { activateProductAction } from '@/app/global-search/productActionActivato
 import { dropSceneTab, isSceneTabDrag, writeSceneTabDrag, endSceneTabDrag } from '../../workbench/sceneTabTransfer';
 import type { WorkbenchPane } from '../../workbench/scenePaneModel';
 import { observeTabDragLifecycle } from '../../workbench/tabDragLifecycle';
-import type { SceneTab, SceneTabDef, SceneTabId } from './types';
+import { useOptionalWorkspaceContext, getWorkspaceDisplayName } from '@/infrastructure/contexts/WorkspaceContext';
+import type { WorkspaceInfo } from '@/shared/types';
+import { sessionSceneWorkspaceId, type SceneTab, type SceneTabDef, type SceneTabId } from './types';
+import { SessionTabBadge } from './SessionTabBadge';
+import { SceneTabArchiveDrawer } from './SceneTabArchiveDrawer';
+import { useSceneTabAutoArchive } from './useSceneTabAutoArchive';
 import './SceneBar.scss';
 
 function getSceneIdFromTabTarget(target: EventTarget | null): SceneTabId | undefined {
@@ -131,6 +136,23 @@ const SceneBar: React.FC<SceneBarProps> = ({
   const { tabs: shownTabs, groupStarts } = useTabDeviceGroups(visibleTabs);
   const groupLabelId = useId();
   const resources = useContentResourceStore(state => state.resources);
+  const archivedTabs = useSceneStore(state => state.archivedTabs);
+  const restoreArchivedTab = useSceneStore(state => state.restoreArchivedTab);
+  const workspaceContext = useOptionalWorkspaceContext();
+  const openedWorkspaces = workspaceContext?.openedWorkspaces;
+  const allAssistantWorkspaces = workspaceContext?.allAssistantWorkspacesList;
+  const workspacesById = useMemo(() => {
+    const map = new Map<string, WorkspaceInfo>();
+    if (openedWorkspaces) {
+      for (const [id, ws] of openedWorkspaces) map.set(id, ws);
+    }
+    if (allAssistantWorkspaces) {
+      for (const ws of allAssistantWorkspaces) {
+        if (!map.has(ws.id)) map.set(ws.id, ws);
+      }
+    }
+    return map;
+  }, [allAssistantWorkspaces, openedWorkspaces]);
   const { t } = useI18n('common');
   const { t: tComponents } = useI18n('components');
   const [offeredSceneTab, setOfferedSceneTab] = useState(false);
@@ -152,11 +174,23 @@ const SceneBar: React.FC<SceneBarProps> = ({
     scrollState: tabScrollState,
     handleScroll: handleTabsScroll,
     handleWheel: handleTabsWheel,
-    scrollByPage: scrollTabsByPage,
   } = useSceneTabNavigation({
     activeTabId: selectedTabId,
     navigationMotion,
     openTabIds,
+  });
+
+  const {
+    compressed,
+    canClearIdle,
+    clearIdleTabs,
+    undoNotice,
+  } = useSceneTabAutoArchive({
+    trackRef: tabsRef,
+    visibleTabs: shownTabs,
+    tabDefs,
+    sessionLabels,
+    enabled: pane === 'primary',
   });
 
   /**
@@ -270,8 +304,16 @@ const SceneBar: React.FC<SceneBarProps> = ({
     };
     const items: MenuItem[] = [
       { id: 'close', label: tComponents('tabs.close'), disabled: !isSceneTabClosable(tabDefs.find(def => def.id === id)), onClick: () => closeScene(id) },
-      { id: 'pin', label: tComponents((tab.pinned ?? tabDefs.find(def => def.id === id)?.pinned) ? 'tabs.unpin' : 'tabs.pin'), onClick: () => useSceneStore.getState().togglePinScene(id) },
+      { id: 'pin', label: tComponents(tab.pinned ? 'tabs.unpin' : 'tabs.pin'), onClick: () => useSceneStore.getState().togglePinScene(id) },
     ];
+    if (pane === 'primary') {
+      items.push({
+        id: 'clear-idle',
+        label: t('sceneBar.clearIdleTabs'),
+        disabled: !canClearIdle,
+        onClick: () => clearIdleTabs(),
+      });
+    }
     if (resource) items.push(
       { id: 'close-others', label: tComponents('workbench.closeOtherContent'), onClick: () => { void closeContentTabs(id); } },
       { id: 'close-all', label: tComponents('workbench.closeAllContent'), onClick: () => { void closeContentTabs(); } },
@@ -351,13 +393,22 @@ const SceneBar: React.FC<SceneBarProps> = ({
       const displayLabel = sessionLabel?.title || translatedLabel;
       const closeLabel = t('sceneBar.closeTab', { label: displayLabel });
       const closable = isSceneTabClosable(def);
+      const sessionWorkspaceId = tab.session ? sessionSceneWorkspaceId(tab.session) : undefined;
+      const sessionWorkspace = sessionWorkspaceId ? workspacesById.get(sessionWorkspaceId) : undefined;
 
       items.push({
         value: tab.id,
         label: displayLabel,
+        icon: tab.session && sessionWorkspace ? (
+          <SessionTabBadge
+            sessionId={tab.session.sessionId}
+            workspace={sessionWorkspace}
+            size={16}
+          />
+        ) : undefined,
         tabProps: groupLabel ? { 'aria-describedby': groupLabel } : undefined,
         labelSuffix: tab.pinned || (tab.contentId && (resources[tab.contentId]?.isDirty || resources[tab.contentId]?.fileMissing)) ? <>
-          {tab.pinned && <Pin size={12} aria-label={tComponents('tabs.unpin')} />}
+          {tab.pinned && <Pin size={11} className="openbitfun-scene-bar__pin-mark" aria-label={tComponents('tabs.unpin')} />}
           {tab.contentId && resources[tab.contentId]?.isDirty && <span aria-label={tComponents('tabs.unsaved')}>•</span>}
           {tab.contentId && resources[tab.contentId]?.fileMissing && <CircleAlert size={12} aria-label={tComponents('tabs.fileDeleted')} />}
         </> : undefined,
@@ -383,7 +434,7 @@ const SceneBar: React.FC<SceneBarProps> = ({
       });
       return items;
     }, []);
-  }, [closeScene, groupLabelId, groupStarts, resources, sessionLabels, shownTabs, t, tComponents, tabDefs]);
+  }, [closeScene, groupLabelId, groupStarts, resources, sessionLabels, shownTabs, t, tComponents, tabDefs, workspacesById]);
 
   return (
     <div data-openbitfun-component="scene-bar" data-openbitfun-part="root"
@@ -420,24 +471,10 @@ const SceneBar: React.FC<SceneBarProps> = ({
         ref={tabRegionRef}
         className="openbitfun-scene-bar__tab-region"
         data-overflow={tabScrollState.hasOverflow ? 'true' : 'false'}
+        data-compressed={compressed ? 'true' : 'false'}
         data-openbitfun-component="scene-bar"
         data-openbitfun-part="tabs"
       >
-        {tabScrollState.hasOverflow && (
-          <button
-            type="button"
-            className="openbitfun-scene-bar__scroll-button"
-            aria-label={t('sceneBar.scrollPrevious')}
-            title={t('sceneBar.scrollPrevious')}
-            disabled={!tabScrollState.canScrollBackward}
-            onClick={() => scrollTabsByPage(-1)}
-            data-openbitfun-component="scene-bar"
-            data-openbitfun-part="scrollPrevious"
-          >
-            <Icon name="chevron-left" size="sm" aria-hidden="true" />
-          </button>
-        )}
-
         <TabGroup
           ref={tabsRef}
           className="openbitfun-scene-bar__tabs"
@@ -447,10 +484,20 @@ const SceneBar: React.FC<SceneBarProps> = ({
             const tabId = item.value as SceneTabId;
             const tab = openTabs.find(candidate => candidate.id === tabId);
             const resource = tab?.contentId ? resources[tab.contentId] : undefined;
-            const title = resource?.target.kind === 'file' ? [resource.scope.surfaceId, resource.scope.remoteConnectionId, resource.target.path].filter(Boolean).join(' · ') : undefined;
+            const wsId = tab?.session ? sessionSceneWorkspaceId(tab.session) : undefined;
+            const ws = wsId ? workspacesById.get(wsId) : undefined;
+            const wsName = getWorkspaceDisplayName(ws ?? null);
+            const title = resource?.target.kind === 'file'
+              ? [resource.scope.surfaceId, resource.scope.remoteConnectionId, resource.target.path].filter(Boolean).join(' · ')
+              : wsName && typeof item.label === 'string'
+                ? `${wsName} · ${item.label}`
+                : typeof item.label === 'string'
+                  ? item.label
+                  : undefined;
             const group = groupStarts.get(tabId);
             const itemNode = <div className="openbitfun-scene-bar__item" draggable title={title}
               data-scene-tab-id={tabId}
+              data-pinned={tab?.pinned ? 'true' : undefined}
               data-pending={pendingTabId === tabId || undefined}
               data-canvas-drop-position={activeCanvasDrop?.target?.tabId === tabId ? activeCanvasDrop.target.placement : undefined}
               onClick={event => {
@@ -498,34 +545,35 @@ const SceneBar: React.FC<SceneBarProps> = ({
           onMouseDown={handleTabsMouseDown}
           onAuxClick={handleTabsAuxClick}
           data-scene-bar-part="tabs"
+          data-compressed={compressed ? 'true' : undefined}
         />
 
-        {tabScrollState.hasOverflow && (
-          <button
-            type="button"
-            className="openbitfun-scene-bar__scroll-button"
-            aria-label={t('sceneBar.scrollNext')}
-            title={t('sceneBar.scrollNext')}
-            disabled={!tabScrollState.canScrollForward}
-            onClick={() => scrollTabsByPage(1)}
-            data-openbitfun-component="scene-bar"
-            data-openbitfun-part="scrollNext"
-          >
-            <Icon name="chevron-right" size="sm" aria-hidden="true" />
-          </button>
-        )}
-
         {pane === 'primary' && (
-          <button
-            type="button"
-            className="openbitfun-scene-bar__new-tab"
-            aria-label={t('nav.sessions.newSession')}
-            title={t('nav.sessions.newSession')}
-            onClick={() => { void activateProductAction('session.new'); }}
-            data-testid="scene-bar-new-tab"
-          >
-            <Icon name="plus" size="xs" aria-hidden="true" />
-          </button>
+          <div className="openbitfun-scene-bar__end-actions">
+            <button
+              type="button"
+              className="openbitfun-scene-bar__new-tab"
+              aria-label={t('nav.sessions.newSession')}
+              title={t('nav.sessions.newSession')}
+              onClick={() => { void activateProductAction('session.new'); }}
+              data-testid="scene-bar-new-tab"
+            >
+              <Icon name="plus" size="xs" aria-hidden="true" />
+            </button>
+            <SceneTabArchiveDrawer
+              openTabs={shownTabs}
+              archivedTabs={archivedTabs}
+              activeTabId={selectedTabId}
+              tabDefs={tabDefs}
+              sessionLabels={sessionLabels}
+              workspacesById={workspacesById}
+              canClearIdle={canClearIdle}
+              onActivateTab={activateScene}
+              onRestoreArchived={restoreArchivedTab}
+              onClearIdle={clearIdleTabs}
+              undoNotice={undoNotice}
+            />
+          </div>
         )}
       </div>
       {showDropHint && canAcceptTab && (
