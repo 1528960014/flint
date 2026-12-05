@@ -7,7 +7,7 @@
  * never narrow or repurpose a field already persisted by an older build.
  */
 
-import type { QueuedComposerDraft } from '@/flow_chat/types/flow-chat';
+import type { QueuedComposerDraft } from '@/shared/types/composerDraft';
 
 export type FlintItemStatus =
   | 'planned'

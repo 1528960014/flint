@@ -32,6 +32,11 @@ import {
 import { ToolbarModeProvider } from '../flow_chat/components/toolbar-mode/ToolbarModeProvider';
 import AskUserAnnouncer from './components/NavPanel/AskUserAnnouncer';
 import { handleBrowserShortcut } from './browserShortcutPolicy';
+import {
+  globalActionRegistry,
+  globalPresentationRegistry,
+  globalUndoManager,
+} from '@/infrastructure/interaction';
 import { fontPreferenceService } from '@/infrastructure/font-preference/core/FontPreferenceService';
 import { activateCreationRuntime } from '@/infrastructure/creation/creationRuntime';
 import { attachCreationRuntime, recordCreationActivationError } from '@/infrastructure/creation/creationBridge';
@@ -553,7 +558,55 @@ function App() {
       });
     };
     window.addEventListener('keydown', handleKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+
+    // Attach unified priority ActionRegistry (Arc Round 7) for non-input global
+    // undo/redo and top-most PresentationRegistry dismissal.
+    const unregisterUndo = globalActionRegistry.registerAction({
+      id: 'global.undo',
+      label: 'Undo',
+      shortcut: 'Mod+Z',
+      priority: 30,
+      allowInInput: false,
+      when: (ctx) => !ctx.isEditableTarget && globalUndoManager.canUndo,
+      handler: () => {
+        void globalUndoManager.undo();
+      },
+    });
+    const unregisterRedo = globalActionRegistry.registerAction({
+      id: 'global.redo',
+      label: 'Redo',
+      shortcut: 'Mod+Shift+Z',
+      priority: 30,
+      allowInInput: false,
+      when: (ctx) => !ctx.isEditableTarget && globalUndoManager.canRedo,
+      handler: () => {
+        void globalUndoManager.redo();
+      },
+    });
+    const unregisterEscape = globalActionRegistry.registerAction({
+      id: 'presentation.dismissTop',
+      label: 'Dismiss Top Presentation',
+      shortcut: 'Escape',
+      priority: 50,
+      when: (ctx) => Boolean(ctx.activePresentationKind),
+      handler: () => {
+        const top = globalPresentationRegistry.getTopPresentation();
+        if (!top) return false;
+        globalPresentationRegistry.requestClose(top.presentationId);
+        return true;
+      },
+    });
+    const detachActionRegistry = globalActionRegistry.attachGlobalListener(window, () => ({
+      activePresentationKind: globalPresentationRegistry.getTopPresentation()?.kind ?? null,
+    }));
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      detachActionRegistry();
+      unregisterUndo();
+      unregisterRedo();
+      unregisterEscape();
+    };
   }, []);
 
   // Top SceneBar: Mod+Alt+1..9 / Mod+Alt+PageUp/PageDown

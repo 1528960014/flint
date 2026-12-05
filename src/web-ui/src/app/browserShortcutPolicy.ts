@@ -1,4 +1,5 @@
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
+import { globalActionRegistry } from '@/infrastructure/interaction';
 
 export function shouldBlockBrowserShortcut(key: string, allowPageReload: boolean): boolean {
   const normalizedKey = key.toLowerCase();
@@ -15,6 +16,7 @@ export function handleBrowserShortcut(
   if (!(event.ctrlKey || event.metaKey)) return;
 
   if (shouldBlockBrowserShortcut(event.key, allowPageReload)) {
+    globalActionRegistry.markWebContentConsumed(event);
     event.preventDefault();
     event.stopPropagation();
     return;
@@ -34,6 +36,7 @@ export function handleBrowserShortcut(
       : 0;
   if (!delta) return;
 
+  globalActionRegistry.markWebContentConsumed(event);
   event.preventDefault();
   event.stopPropagation();
   adjustFontSize(delta);

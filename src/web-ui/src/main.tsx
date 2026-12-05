@@ -13,6 +13,10 @@ import "./app/styles/index.scss";
 // Apple uses system faces; non-Apple bundles HarmonyOS Sans and Fira Code.
 
 import { bootstrapLogger, createLogger, initLogger } from './shared/utils/logger';
+import {
+  installDiagnosticsDebugHandle,
+  startWebPerformanceObservers,
+} from './infrastructure/diagnostics';
 import { elapsedMs, logElapsed, measureAsyncAndLog, nowMs } from './shared/utils/timing';
 import { startupTrace } from './shared/utils/startupTrace';
 import { scheduleAfterStartupSignal } from './shared/utils/startupTaskScheduling';
@@ -25,6 +29,8 @@ import {
 
 // Install console forwarding before app startup so early console output is persisted too.
 bootstrapLogger();
+installDiagnosticsDebugHandle();
+startWebPerformanceObservers();
 
 const log = createLogger('App');
 startupTrace.markPhase('first_script_eval', {

@@ -67,6 +67,49 @@ const cases: ProbeCase[] = [
     source: STATIC_PROBE,
     expectError: false,
   },
+  // ---- Layer fence ratchet probes (Arc Round 8) ----
+  {
+    name: 'layer fence: core importing flow_chat is blocked',
+    filename: 'src/core/__layer_probe_bad.ts',
+    source: `import { x } from '@/flow_chat/store/FlowChatStore';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: shared importing app is blocked',
+    filename: 'src/shared/__layer_probe_bad.ts',
+    source: `import { x } from '@/app/App';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: infrastructure importing flow_chat is blocked',
+    filename: 'src/infrastructure/__layer_probe_bad.ts',
+    source: `import { x } from '@/flow_chat/store/FlowChatStore';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: flow_chat importing app is blocked',
+    filename: 'src/flow_chat/__layer_probe_bad.ts',
+    source: `import { x } from '@/app/App';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: tools importing flow_chat is blocked',
+    filename: 'src/tools/__layer_probe_bad.ts',
+    source: `import { x } from '@/flow_chat/store/FlowChatStore';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: flow_chat importing dispatch outside session-drivers is still blocked',
+    filename: 'src/flow_chat/__dispatch_probe_bad.ts',
+    source: `import { x } from '@/features/dispatch/foo';\nexport const v = x;\n`,
+    expectError: true,
+  },
+  {
+    name: 'layer fence: flow_chat importing infrastructure is allowed',
+    filename: 'src/flow_chat/__layer_probe_ok.ts',
+    source: `import { diagnostics } from '@/infrastructure/diagnostics';\nexport const v = diagnostics;\n`,
+    expectError: false,
+  },
 ];
 
 // Exercise the real file-selected config with one ESLint instance. Spawning a

@@ -29,6 +29,7 @@ export * from './adapters/MonacoAppearanceAdapter';
 export * from './adapters/XtermAppearanceAdapter';
 export * from './appearanceDomainTokens';
 export * from './appearancePropertyProfiles';
+export * from './parametricThemeEngine';
 export * from './adapters/MermaidAppearanceAdapter';
 export * from './adapters/WidgetAppearanceAdapter';
 export * from './adapters/ThemeTokenAppearanceAdapter';

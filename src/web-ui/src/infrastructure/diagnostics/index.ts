@@ -1,0 +1,33 @@
+export {
+  diagnostics,
+  withSpan,
+  withSpanAsync,
+  startSpan,
+  recordHistogramSample,
+  recordDiagnosticAction,
+  recordStoreWrite,
+  registerLifetimeRule,
+  trackLifetime,
+  startWebPerformanceObservers,
+  stopWebPerformanceObservers,
+  installDiagnosticsDebugHandle,
+  type DiagnosticScope,
+  type SpanContext,
+  type SpanOptions,
+  type ActiveSpan,
+  type DiagnosticActionEntry,
+  type HistogramSummary,
+  type LayoutCycleEvent,
+  type LifetimeRule,
+  type LifetimeLeakRecord,
+  type MemoryPressureLevel,
+  type MemoryPressureReport,
+  type DiagnosticsSnapshot,
+} from './diagnostics';
+
+export {
+  flowChatDiagnostics,
+  setFlowChatDiagnosticsEnabled,
+  isFlowChatDiagnosticsEnabled,
+  type FlowChatDiagnosticProbe,
+} from './flowChatDiagnostics';

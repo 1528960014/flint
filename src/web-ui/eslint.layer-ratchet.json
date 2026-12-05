@@ -1,0 +1,69 @@
+{
+  "_comment": "Ratchet baseline freezing pre-existing cross-layer imports. New files MUST NOT violate layer fences; remove entries as legacy imports are cleaned up.",
+  "rules": {
+    "core-no-upper": [
+      "src/core/drafts/useDraftPersistenceBridge.ts",
+      "src/core/super-agent/chiefWorkspace.ts"
+    ],
+    "shared-no-upper": [
+      "src/shared/services/FileTabManager.ts",
+      "src/shared/services/ide-control/PanelController.ts",
+      "src/shared/services/ide-control/api.ts",
+      "src/shared/services/ide-control/types.ts",
+      "src/shared/services/workbenchContentService.ts",
+      "src/shared/types/tab.ts",
+      "src/shared/utils/tabUtils.ts"
+    ],
+    "infra-no-upper": [
+      "src/infrastructure/api/service-api/SnapshotAPI.ts",
+      "src/infrastructure/appearance/registry/defaultAppearanceRegistry.ts",
+      "src/infrastructure/peer-device/runtimeSessionEventGate.ts"
+    ],
+    "flow-chat-no-app": [
+      "src/flow_chat/components/ChatInput.tsx",
+      "src/flow_chat/components/TaskDetailPanel/TaskDetailPanel.tsx",
+      "src/flow_chat/components/WelcomePanel.tsx",
+      "src/flow_chat/components/btw/BtwSessionPanel.tsx",
+      "src/flow_chat/components/modern/FlowChatHeader.tsx",
+      "src/flow_chat/components/modern/ModernFlowChatContainer.tsx",
+      "src/flow_chat/components/modern/SessionTreePopover.tsx",
+      "src/flow_chat/components/toolbar-mode/ToolbarMode.tsx",
+      "src/flow_chat/deep-review/action-bar/DeepReviewActionBar.tsx",
+      "src/flow_chat/hooks/useChatInputTargets.ts",
+      "src/flow_chat/hooks/useFlowChat.ts",
+      "src/flow_chat/hooks/useMessageSender.ts",
+      "src/flow_chat/selection/useExcerptComposerActions.ts",
+      "src/flow_chat/services/BtwSessionLifecycle.ts",
+      "src/flow_chat/services/btwSessionPane.ts",
+      "src/flow_chat/services/flow-chat-manager/EventHandlerModule.ts",
+      "src/flow_chat/services/openSessionContextPreview.ts",
+      "src/flow_chat/services/openSessionUsageReport.ts",
+      "src/flow_chat/services/sessionActivation.ts",
+      "src/flow_chat/session-drivers/local/LocalSessionDriver.ts",
+      "src/flow_chat/store/FlowChatStore.ts",
+      "src/flow_chat/subagent-identity/SubagentAvatar.tsx",
+      "src/flow_chat/tool-cards/AgentDeleteToolCard.tsx",
+      "src/flow_chat/tool-cards/AgentWaitToolCard.tsx",
+      "src/flow_chat/tool-cards/BuiltinToolCard.tsx",
+      "src/flow_chat/tool-cards/ChatInlineSparkPreview.tsx",
+      "src/flow_chat/tool-cards/CronToolCard.tsx",
+      "src/flow_chat/tool-cards/MiniAppToolDisplay.tsx",
+      "src/flow_chat/tool-cards/SubagentElementDealStrip.tsx",
+      "src/flow_chat/tool-cards/useToolSessionParticipant.ts",
+      "src/flow_chat/trajectory/trajectoryPanel.ts"
+    ],
+    "tools-no-flow-chat": [
+      "src/tools/editor/components/PlanViewer.tsx",
+      "src/tools/generative-widget/GenerativeWidgetPanel.tsx",
+      "src/tools/snapshot_system/core/SnapshotStateManager.ts",
+      "src/tools/snapshot_system/hooks/snapshotRefreshPolicy.ts",
+      "src/tools/snapshot_system/hooks/useSnapshotState.ts",
+      "src/tools/visualize/CodexFigure.tsx",
+      "src/tools/visualize/LiveResourceBinding.tsx",
+      "src/tools/visualize/VisualAnswer.tsx",
+      "src/tools/visualize/backgroundInspection.ts",
+      "src/tools/visualize/visualBindings.ts",
+      "src/tools/visualize/writeSnapshot.ts"
+    ]
+  }
+}

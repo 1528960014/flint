@@ -1,8 +1,42 @@
+import fs from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const layerRatchet = JSON.parse(
+  fs.readFileSync(resolve(__dirname, 'eslint.layer-ratchet.json'), 'utf8'),
+).rules;
+
+// Shared Tauri adapter restriction pattern. ESLint flat config replaces (rather
+// than merges) rule options across matching blocks, so every directory-scoped
+// `no-restricted-imports` block MUST include this base pattern.
+const TAURI_INVOKE_RESTRICTION = {
+  group: ['@tauri-apps/api/core'],
+  importNames: ['invoke'],
+  message:
+    '业务命令必须经 api.invoke(ApiClient) 统一适配层,不可直接 import invoke。' +
+    '如需直连平台 invoke,放到 adapters/ 内并经 api 暴露。',
+};
+
+const DISPATCH_SEAM_RESTRICTION = {
+  group: ['@/features/dispatch/*'],
+  message:
+    'flow_chat reaches dispatch only through session-drivers. ' +
+    'Add the behavior to the SessionDriver interface instead.',
+};
+
+const DISPATCH_SEAM_IGNORES = [
+  'src/flow_chat/session-drivers/**',
+  'src/flow_chat/types/flow-chat.ts',
+  'src/flow_chat/store/FlowChatStore.ts',
+  'src/flow_chat/components/ChatInput.tsx',
+  'src/flow_chat/components/ChatInputWorkspaceStrip.tsx',
+];
 
 export default tseslint.config(
   {
@@ -198,6 +232,129 @@ export default tseslint.config(
               message:
                 'flow_chat reaches dispatch only through session-drivers. ' +
                 'Add the behavior to the SessionDriver interface instead.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // ---- Architectural Layer Fences (Arc Round 8 Ratchet Mode) ----
+  // Pre-existing cross-layer files are frozen in eslint.layer-ratchet.json.
+  // Any new or non-ratcheted file violating downward dependency flow fails lint.
+  {
+    files: ['src/core/**/*.{ts,tsx}'],
+    ignores: layerRatchet['core-no-upper'] ?? [],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            {
+              group: ['@/app', '@/app/*', '@/flow_chat', '@/flow_chat/*', '@/features', '@/features/*', '@/tools', '@/tools/*'],
+              message:
+                'Layer fence (core-no-upper): src/core/** is a foundational layer and must not import from app, flow_chat, features, or tools.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/shared/**/*.{ts,tsx}'],
+    ignores: layerRatchet['shared-no-upper'] ?? [],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            {
+              group: ['@/app', '@/app/*', '@/flow_chat', '@/flow_chat/*'],
+              message:
+                'Layer fence (shared-no-upper): src/shared/** must not depend upward on app or flow_chat.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/infrastructure/**/*.{ts,tsx}'],
+    ignores: [
+      'src/infrastructure/api/adapters/**',
+      'src/infrastructure/peer-device/PeerHostInvokeBridge.tsx',
+      ...(layerRatchet['infra-no-upper'] ?? []),
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            {
+              group: ['@/app', '@/app/*', '@/flow_chat', '@/flow_chat/*'],
+              message:
+                'Layer fence (infra-no-upper): src/infrastructure/** must not depend upward on app or flow_chat.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/flow_chat/**/*.{ts,tsx}'],
+    ignores: [...DISPATCH_SEAM_IGNORES, ...(layerRatchet['flow-chat-no-app'] ?? [])],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            DISPATCH_SEAM_RESTRICTION,
+            {
+              group: ['@/app', '@/app/*'],
+              message:
+                'Layer fence (flow-chat-no-app): src/flow_chat/** must not depend upward on src/app/**.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Dispatch-seam exempted files that are not in the app ratchet still cannot import src/app/**.
+    files: DISPATCH_SEAM_IGNORES,
+    ignores: layerRatchet['flow-chat-no-app'] ?? [],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            {
+              group: ['@/app', '@/app/*'],
+              message:
+                'Layer fence (flow-chat-no-app): src/flow_chat/** must not depend upward on src/app/**.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/tools/**/*.{ts,tsx}'],
+    ignores: layerRatchet['tools-no-flow-chat'] ?? [],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            TAURI_INVOKE_RESTRICTION,
+            {
+              group: ['@/flow_chat', '@/flow_chat/*'],
+              message:
+                'Layer fence (tools-no-flow-chat): src/tools/** must not import from flow_chat; communicate via shared contracts.',
             },
           ],
         },
