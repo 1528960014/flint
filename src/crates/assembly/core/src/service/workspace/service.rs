@@ -1125,12 +1125,42 @@ impl WorkspaceService {
 
         if result.is_ok() {
             if let Some(workspace) = self.get_workspace(workspace_id).await {
+                self.ensure_workspace_gitignore_best_effort(&workspace, "activated")
+                    .await;
                 self.ensure_workspace_runtime_best_effort(&workspace, "activated")
                     .await;
             }
         }
 
         result
+    }
+
+    /// Reconciles active selection if the current local workspace directory
+    /// disappeared from disk. Returns `true` if the active workspace changed.
+    pub async fn refresh_local_workspace_availability(&self) -> bool {
+        let needs_reconcile = {
+            let manager = self.manager.read().await;
+            manager
+                .get_current_workspace()
+                .is_some_and(|workspace| !workspace.is_available_on_disk())
+        };
+        if !needs_reconcile {
+            return false;
+        }
+
+        let changed = {
+            let mut manager = self.manager.write().await;
+            manager.reconcile_local_availability()
+        };
+        if changed {
+            if let Err(error) = self.save_workspace_data().await {
+                warn!(
+                    "Failed to save workspace data after reconciling unavailable workspace: {}",
+                    error
+                );
+            }
+        }
+        changed
     }
 
     /// Reorders the opened workspaces without changing active or recent state.
@@ -1222,6 +1252,8 @@ impl WorkspaceService {
             .await
             .set_current_workspace(workspace.id.clone())?;
         self.save_workspace_data().await?;
+        self.ensure_workspace_gitignore_best_effort(&workspace, "opened by ID")
+            .await;
         self.ensure_workspace_runtime_best_effort(&workspace, "opened by ID")
             .await;
         #[cfg(feature = "remote-workspace")]
@@ -1247,6 +1279,21 @@ impl WorkspaceService {
                 "Workspace ID is unavailable on this host: {workspace_id}"
             ))
         })
+    }
+
+    /// Resolve a workspace and verify that a local workspace directory exists on disk.
+    pub async fn require_available_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> OpenBitFunResult<WorkspaceInfo> {
+        let workspace = self.require_workspace(workspace_id).await?;
+        if !workspace.is_available_on_disk() {
+            return Err(OpenBitFunError::service(format!(
+                "Local workspace directory is unavailable: {}",
+                workspace.root_path.display()
+            )));
+        }
+        Ok(workspace)
     }
 
     /// Returns all currently opened workspaces.
@@ -2209,7 +2256,29 @@ impl WorkspaceService {
             manager.set_primary_assistant_key(data.primary_assistant_key);
 
             if let Some(current_id) = data.current_workspace_id {
-                if let Err(e) = manager.set_current_workspace(current_id) {
+                let current_unavailable_kind = manager
+                    .get_workspace(&current_id)
+                    .filter(|workspace| !workspace.is_available_on_disk())
+                    .map(|workspace| workspace.workspace_kind.clone());
+                if let Some(previous_kind) = current_unavailable_kind {
+                    warn!(
+                        "Persisted current workspace directory is unavailable on startup; preserving record and skipping automatic selection: workspace_id={}",
+                        current_id
+                    );
+                    if let Some(workspace) = manager.get_workspaces_mut().get_mut(&current_id) {
+                        workspace.status = WorkspaceStatus::Inactive;
+                    }
+                    if let Some(fallback_id) =
+                        manager.find_next_workspace_id_after_close(&previous_kind)
+                    {
+                        if let Err(e) = manager.set_current_workspace(fallback_id) {
+                            warn!(
+                                "Failed to fall back to next available workspace on startup: {}",
+                                e
+                            );
+                        }
+                    }
+                } else if let Err(e) = manager.set_current_workspace(current_id) {
                     return Err(unsupported_workspace_persistence(format!(
                         "current workspace could not be restored: {e}"
                     )));
@@ -4229,6 +4298,88 @@ mod tests {
             Some("claude-sonnet-4-6")
         );
         assert!(updated.harness_profile_dir.is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_skips_unavailable_local_workspace_and_auto_recovers_when_restored() {
+        let env = TestEnvironment::new();
+        let service = build_test_workspace_service(env.path_manager.clone()).await;
+
+        let dir_a = env.root.join("project-a");
+        let dir_b = env.root.join("project-b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let ws_b = service.open_workspace(dir_b.clone()).await.unwrap();
+        let ws_a = service.open_workspace(dir_a.clone()).await.unwrap();
+        assert_eq!(
+            service.get_current_workspace().await.map(|w| w.id),
+            Some(ws_a.id.clone())
+        );
+
+        // Delete project-a on disk and reload workspace history (simulating app restart).
+        std::fs::remove_dir_all(&dir_a).unwrap();
+        let reloaded = build_test_workspace_service(env.path_manager.clone()).await;
+        reloaded.load_workspace_history_only().await.unwrap();
+
+        // Unavailable workspace stays in opened list, but startup skips it and selects project-b.
+        let opened = reloaded.get_opened_workspaces().await;
+        assert!(opened.iter().any(|w| w.id == ws_a.id));
+        assert!(!reloaded
+            .get_workspace(&ws_a.id)
+            .await
+            .unwrap()
+            .is_available_on_disk());
+        assert_eq!(
+            reloaded.get_current_workspace().await.map(|w| w.id),
+            Some(ws_b.id.clone())
+        );
+
+        // New-session / activation guard rejects the unavailable workspace cleanly.
+        assert!(reloaded.require_available_workspace(&ws_a.id).await.is_err());
+        assert!(reloaded.set_active_workspace(&ws_a.id).await.is_err());
+
+        // Recreate project-a on disk: availability auto-recovers with the same workspace ID intact.
+        std::fs::create_dir_all(&dir_a).unwrap();
+        let recovered = reloaded
+            .require_available_workspace(&ws_a.id)
+            .await
+            .expect("recreated local directory should auto-recover");
+        assert_eq!(recovered.id, ws_a.id);
+        reloaded
+            .set_active_workspace(&ws_a.id)
+            .await
+            .expect("recovered workspace should activate cleanly");
+        assert_eq!(
+            reloaded.get_current_workspace().await.map(|w| w.id),
+            Some(ws_a.id.clone())
+        );
+
+        // Delete project-a again: refresh demotes it and close/remove-from-recent still succeed.
+        std::fs::remove_dir_all(&dir_a).unwrap();
+        assert!(reloaded.refresh_local_workspace_availability().await);
+        assert_eq!(
+            reloaded.get_current_workspace().await.map(|w| w.id),
+            Some(ws_b.id.clone())
+        );
+        reloaded
+            .close_workspace(&ws_a.id)
+            .await
+            .expect("closing unavailable workspace must succeed");
+        reloaded
+            .remove_workspace_from_recent(&ws_a.id)
+            .await
+            .expect("removing unavailable workspace from recent must succeed");
+        assert!(!reloaded
+            .get_opened_workspaces()
+            .await
+            .iter()
+            .any(|w| w.id == ws_a.id));
+        assert!(!reloaded
+            .get_recent_workspaces()
+            .await
+            .iter()
+            .any(|w| w.id == ws_a.id));
     }
 }
 

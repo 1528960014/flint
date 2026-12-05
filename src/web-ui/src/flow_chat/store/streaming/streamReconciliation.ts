@@ -20,6 +20,7 @@ import type { PendingUserQuestionSnapshot, SessionRuntimeEventSnapshot } from '@
 import { adoptHostSettledTurn, persistedMayWriteTurn } from '../../session-stream/SessionStream';
 import { normalizeRecoveredRoundStatus } from '../../utils/dialogTurnStability';
 import { projectUserQuestionTiming } from '../../utils/userQuestionTiming';
+import { mergePublishedFigures } from '@/tools/visualize/writeSnapshot';
 export function dispatchTerminalTurnStatus(
   state: NonNullable<SessionConfig['dispatchJobState']>,
 ): 'completed' | 'cancelled' | 'error' | null {
@@ -522,8 +523,12 @@ export function preserveLiveTurnMetrics(current: DialogTurn, persisted: DialogTu
     !persisted.tokenUsage
     || current.tokenUsage.totalTokens > persisted.tokenUsage.totalTokens
   ) ? current.tokenUsage : persisted.tokenUsage;
-  return changed || tokenUsage !== persisted.tokenUsage
-    ? { ...persisted, modelRounds, tokenUsage }
+  const publishedFigures = mergePublishedFigures(
+    current.publishedFigures,
+    persisted.publishedFigures,
+  );
+  return changed || tokenUsage !== persisted.tokenUsage || publishedFigures !== persisted.publishedFigures
+    ? { ...persisted, modelRounds, tokenUsage, publishedFigures }
     : persisted;
 }
 

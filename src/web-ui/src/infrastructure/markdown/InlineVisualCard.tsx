@@ -197,6 +197,24 @@ export function InlineVisualCard({ html, title, sourceLanguage, isStreaming = fa
     ? t('inlineVisual.copied')
     : copyState === 'failed' ? t('inlineVisual.copyFailed') : t('inlineVisual.copySource');
 
+  const hasRenderableSource = typeof html === 'string' && html.trim().length > 0;
+  if (!isStreaming && !hasRenderableSource) {
+    return (
+      <div
+        ref={cardRef}
+        className="flint-visual-card flint-visual-card--unavailable"
+        data-openbitfun-component="inline-visual"
+        data-openbitfun-part="root"
+        data-flint-visual-source={sourceLanguage}
+        data-frame-state="unavailable"
+      >
+        <div className="flint-visual-card__header" data-openbitfun-component="inline-visual" data-openbitfun-part="header">
+          <span className="flint-visual-card__title">{title ?? t('inlineVisual.title')}</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={cardRef}

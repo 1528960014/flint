@@ -1,5 +1,6 @@
 import path from 'path-browserify';
 import type { LineRange } from '@/shared/editor/LineRange';
+import { isSupportedRuntimeOrSessionArtifactUri } from './sessionArtifactUri';
 
 export const COMPUTER_LINK_PREFIX = 'computer://';
 export const FILE_LINK_PREFIX = 'file://';
@@ -14,7 +15,7 @@ export function isMarkdownFileHref(href: string): boolean {
 }
 
 export function normalizeFileLikeHref(rawHref: string): string {
-  if (/^openbitfun:\/\/(?:runtime|current-session)\//.test(rawHref)) return rawHref;
+  if (isSupportedRuntimeOrSessionArtifactUri(rawHref)) return rawHref;
   let filePath = rawHref;
 
   if (rawHref.startsWith(COMPUTER_LINK_PREFIX)) {
@@ -53,7 +54,7 @@ export function isAbsoluteFilesystemPath(filePath: string): boolean {
 }
 
 export function resolveBaseRelativePath(targetPath: string, basePath?: string): string {
-  if (/^openbitfun:\/\/(?:runtime|current-session)\//.test(targetPath)) return targetPath;
+  if (isSupportedRuntimeOrSessionArtifactUri(targetPath)) return targetPath;
   if (!targetPath || !basePath || isAbsoluteFilesystemPath(targetPath)) return targetPath;
   return path.posix.join(basePath, targetPath.replace(/\\/g, '/'));
 }

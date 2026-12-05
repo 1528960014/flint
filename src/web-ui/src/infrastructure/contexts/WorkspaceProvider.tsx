@@ -4,7 +4,8 @@ import { WorkspaceInfo, WorkspaceKind } from '../../shared/types';
 import { createLogger } from '@/shared/utils/logger';
 import { startupTrace } from '@/shared/utils/startupTrace';
 import { elapsedMs, nowMs } from '@/shared/utils/timing';
-import { isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import {
   WorkspaceContext,
   type WorkspaceContextValue,
@@ -12,6 +13,28 @@ import {
 } from './WorkspaceContext';
 
 const log = createLogger('WorkspaceProvider');
+
+function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const value of left) {
+    if (!right.has(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function attachAvailability<T extends WorkspaceInfo>(
+  workspace: T,
+  unavailableIds: ReadonlySet<string>,
+): T {
+  if (workspace.workspaceKind === WorkspaceKind.Remote || !unavailableIds.has(workspace.id)) {
+    return workspace;
+  }
+  return { ...workspace, isAvailable: false };
+}
 
 interface WorkspaceProviderProps {
   children: ReactNode;
@@ -138,6 +161,65 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
   });
 
   const isInitializedRef = useRef(false);
+  const [unavailableWorkspaceIds, setUnavailableWorkspaceIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const availabilityRefreshInFlightRef = useRef(false);
+
+  const refreshWorkspaceAvailability = useCallback(async (): Promise<void> => {
+    if (availabilityRefreshInFlightRef.current) {
+      return;
+    }
+    availabilityRefreshInFlightRef.current = true;
+    const scope = getActiveSurfaceScope();
+    try {
+      const records = await api.invoke<Array<{ id?: string; workspaceKind?: string; isAvailable?: boolean }>>(
+        'get_opened_workspaces',
+      );
+      if (!scope.isCurrent() || !Array.isArray(records)) {
+        return;
+      }
+      const nextUnavailable = new Set<string>();
+      for (const record of records) {
+        if (
+          typeof record?.id === 'string'
+          && record.workspaceKind?.toLowerCase() !== 'remote'
+          && record.isAvailable === false
+        ) {
+          nextUnavailable.add(record.id);
+        }
+      }
+      setUnavailableWorkspaceIds((prev) => (sameStringSet(prev, nextUnavailable) ? prev : nextUnavailable));
+    } catch {
+      // Availability probe is best-effort; preserve last known availability on transient errors.
+    } finally {
+      availabilityRefreshInFlightRef.current = false;
+    }
+  }, []);
+
+  const openedIdsSignature = Array.from(state.openedWorkspaces.keys()).join('\u0000');
+
+  useEffect(() => {
+    if (state.loading) {
+      return;
+    }
+    void refreshWorkspaceAvailability();
+  }, [state.loading, openedIdsSignature, refreshWorkspaceAvailability]);
+
+  useEffect(() => {
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      void refreshWorkspaceAvailability();
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [refreshWorkspaceAvailability]);
 
   useEffect(() => {
     startupTrace.markPhase('workspace_context_state_committed', {
@@ -334,16 +416,24 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
   }, []);
 
   const contextValue = useMemo<WorkspaceContextValue>(() => {
-    const activeWorkspace = state.currentWorkspace;
-    const openedWorkspacesList = Array.from(state.openedWorkspaces.values());
+    const activeWorkspace = state.currentWorkspace
+      ? attachAvailability(state.currentWorkspace, unavailableWorkspaceIds)
+      : null;
+    const openedWorkspacesList = Array.from(state.openedWorkspaces.values()).map((workspace) =>
+      attachAvailability(workspace, unavailableWorkspaceIds),
+    );
+    const recentWorkspaces = state.recentWorkspaces.map((workspace) =>
+      attachAvailability(workspace, unavailableWorkspaceIds),
+    );
 
     return {
       ...state,
+      recentWorkspaces,
       activeWorkspace,
       openedWorkspacesList,
-      allAssistantWorkspacesList: state.assistantWorkspaces ?? openedWorkspacesList.filter(
+      allAssistantWorkspacesList: (state.assistantWorkspaces ?? openedWorkspacesList.filter(
         workspace => workspace.workspaceKind === WorkspaceKind.Assistant
-      ),
+      )).map((workspace) => attachAvailability(workspace, unavailableWorkspaceIds)),
       normalWorkspacesList: openedWorkspacesList.filter(
         (workspace) => workspace.workspaceKind !== WorkspaceKind.Assistant
       ),
@@ -366,12 +456,16 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
       scanWorkspaceInfo,
       refreshRecentWorkspaces,
       removeWorkspaceFromRecent,
+      unavailableWorkspaceIds,
+      refreshWorkspaceAvailability,
       hasWorkspace: !!activeWorkspace,
       workspaceName: getWorkspaceDisplayName(activeWorkspace),
       workspacePath: activeWorkspace?.rootPath || '',
     };
   }, [
     state,
+    unavailableWorkspaceIds,
+    refreshWorkspaceAvailability,
     openWorkspace,
     createAssistantWorkspace,
     setPrimaryAssistantWorkspace,

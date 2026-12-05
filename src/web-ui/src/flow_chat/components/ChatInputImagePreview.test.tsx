@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatInputImagePreview } from './ChatInputImagePreview';
+import { clearImagePreviewCache } from '../utils/imagePreviewHydration';
 import type { ImageContext } from '@/types/context';
 const scope = vi.hoisted(() => ({ epoch: 1 }));
 vi.mock('@/infrastructure/peer-device/deviceSurface', async importOriginal => ({
@@ -28,6 +29,7 @@ describe('ChatInputImagePreview', () => {
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     scope.epoch = 1;
+    clearImagePreviewCache();
     readFileContent.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -148,5 +150,31 @@ describe('ChatInputImagePreview', () => {
     await act(async () => { container.querySelector<HTMLButtonElement>('button')!.click(); });
     expect(document.querySelector('.image-lightbox')).toBeNull();
     expect(container.querySelector('[role=img]')!.getAttribute('aria-label')).toContain('Host offline');
+  });
+
+  it('hydrates pasted file:// images with loading state and magic-byte MIME sniffing, then reuses LRU cache', async () => {
+    const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+    let resolveRead!: (value: string) => void;
+    readFileContent.mockImplementationOnce(() => new Promise<string>(resolve => { resolveRead = resolve; }));
+
+    const pastedFileImage = {
+      ...image,
+      imagePath: '',
+      dataUrl: 'file:///Users/demo/pasted-shot',
+      mimeType: '',
+    } as ImageContext;
+
+    await render(<ChatInputImagePreview image={pastedFileImage} surfaceEpoch={1} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[data-loading="true"]')).not.toBeNull();
+
+    await act(async () => { resolveRead(jpegBase64); });
+    expect(readFileContent).toHaveBeenCalledWith('/Users/demo/pasted-shot', 'base64');
+    expect(container.querySelector('img')!.getAttribute('src')).toBe(`data:image/jpeg;base64,${jpegBase64}`);
+
+    // Remounting reuses LRU cache without an extra file read.
+    await render(<ChatInputImagePreview image={{ ...pastedFileImage, id: 'image-2' }} surfaceEpoch={1} />);
+    expect(readFileContent).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('img')!.getAttribute('src')).toBe(`data:image/jpeg;base64,${jpegBase64}`);
   });
 });

@@ -5,7 +5,15 @@ import { buildFlowItemGroups } from '@/flow_chat/grouping/roundGroups';
 import { isToolCardVisible } from '@/flow_chat/utils/flowItemVisibility';
 import { visualReplyParts } from './reference';
 import { filterVisualTable, parseVisualDocument } from './document';
-import { findVisualWrite, missingInlineFigures, readVisualWrite, readVisualRevision } from './writeSnapshot';
+import {
+  findVisualWrite,
+  mergePublishedFigures,
+  missingInlineFigures,
+  readVisualRevision,
+  readVisualWrite,
+  sealPublishedFigures,
+} from './writeSnapshot';
+import { preserveLiveTurnMetrics } from '@/flow_chat/store/streaming/streamReconciliation';
 
 function markup(value: unknown) {
   return (
@@ -321,5 +329,34 @@ describe('scoped v2 data bindings', () => {
       {type:'tool', tool:'Counts', arguments:{}, refreshIntervalSeconds:1}, {type:'json',value:'x', extra:2}]) {
       expect(readBindings(header({ good:{ type:'json', value:0 }, bad }))).toBeNull();
     }
+  });
+
+  it('seals and preserves immutable turn-sealed publishedFigures across reconciliation and replay', () => {
+    const sealed = sealPublishedFigures({
+      [figureUri]: { source: '<svg/>', contentBytes: 6 },
+      'openbitfun://current-session/artifacts/visualizations/v2/removed.html': null,
+    });
+    expect(sealed).toBeDefined();
+    expect(Object.isFrozen(sealed)).toBe(true);
+    expect(Object.isFrozen(sealed![figureUri])).toBe(true);
+    expect(sealed!['openbitfun://current-session/artifacts/visualizations/v2/removed.html']).toBeNull();
+
+    // Incoming lagging/empty checkpoint cannot erase or overwrite already-sealed snapshots.
+    const overwritten = mergePublishedFigures(sealed, {
+      [figureUri]: { source: '<svg>mutated</svg>', contentBytes: 18 },
+      'openbitfun://current-session/artifacts/visualizations/v2/extra.html': { source: '<p>new</p>', contentBytes: 10 },
+    });
+    expect(overwritten![figureUri]?.source).toBe('<svg/>');
+    expect(overwritten!['openbitfun://current-session/artifacts/visualizations/v2/extra.html']?.source).toBe('<p>new</p>');
+    expect(mergePublishedFigures(sealed, undefined)).toBe(sealed);
+
+    // Turn reconciliation keeps sealed publishedFigures intact when persisted snapshot omits them.
+    const currentTurn = history([message]).dialogTurns[0];
+    currentTurn.status = 'completed';
+    currentTurn.publishedFigures = sealed;
+    const persistedTurn = history([message]).dialogTurns[0];
+    persistedTurn.status = 'completed';
+    const reconciled = preserveLiveTurnMetrics(currentTurn, persistedTurn);
+    expect(reconciled.publishedFigures).toBe(sealed);
   });
 });

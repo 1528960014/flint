@@ -64,6 +64,10 @@ pub struct RelatedPathDto {
     pub description: Option<String>,
 }
 
+fn default_workspace_available() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfoDto {
@@ -72,6 +76,8 @@ pub struct WorkspaceInfoDto {
     pub root_path: String,
     pub workspace_type: WorkspaceTypeDto,
     pub workspace_kind: WorkspaceKindDto,
+    #[serde(default = "default_workspace_available")]
+    pub is_available: bool,
     pub assistant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_type: Option<String>,
@@ -133,12 +139,16 @@ impl WorkspaceInfoDto {
             info.root_path.to_string_lossy().to_string()
         };
 
+        let is_available =
+            matches!(info.workspace_kind, WorkspaceKind::Remote) || info.root_path.is_dir();
+
         Self {
             id: info.id.clone(),
             name: workspace_display_name(info),
             root_path,
             workspace_type: WorkspaceTypeDto::from_workspace_type(&info.workspace_type),
             workspace_kind: WorkspaceKindDto::from_workspace_kind(&info.workspace_kind),
+            is_available,
             assistant_id: info.assistant_id.clone(),
             harness_type: info.harness_type.clone(),
             harness_model_id: info.harness_model_id.clone(),
@@ -294,5 +304,63 @@ impl ProjectStatisticsDto {
                 .last_modified
                 .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbitfun_core::service::workspace::manager::{
+        WorkspaceInfo, WorkspaceKind, WorkspaceStatus, WorkspaceType,
+    };
+
+    #[test]
+    fn workspace_info_dto_detects_local_availability_and_defaults_true_on_legacy_json() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let dir = temp.path().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = chrono::Utc::now();
+        let mut info = WorkspaceInfo {
+            id: "ws-local".into(),
+            name: "Project".into(),
+            root_path: dir.clone(),
+            workspace_type: WorkspaceType::Other,
+            workspace_kind: WorkspaceKind::Normal,
+            assistant_id: None,
+            harness_type: None,
+            harness_model_id: None,
+            harness_profile_dir: None,
+            status: WorkspaceStatus::Inactive,
+            languages: vec![],
+            opened_at: now,
+            last_accessed: now,
+            description: None,
+            tags: vec![],
+            statistics: None,
+            identity: None,
+            worktree: None,
+            related_paths: vec![],
+            metadata: HashMap::new(),
+        };
+
+        assert!(WorkspaceInfoDto::from_workspace_info(&info).is_available);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!WorkspaceInfoDto::from_workspace_info(&info).is_available);
+
+        // Recreating directory restores availability automatically.
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(WorkspaceInfoDto::from_workspace_info(&info).is_available);
+
+        // Remote workspaces are not gated by local directory existence.
+        info.workspace_kind = WorkspaceKind::Remote;
+        info.root_path = std::path::PathBuf::from("/nonexistent/remote/path");
+        assert!(WorkspaceInfoDto::from_workspace_info(&info).is_available);
+
+        // Backward-compatible serde deserialization defaults `isAvailable` to `true`.
+        let mut wire = serde_json::to_value(WorkspaceInfoDto::from_workspace_info(&info)).unwrap();
+        wire.as_object_mut().unwrap().remove("isAvailable");
+        let parsed: WorkspaceInfoDto = serde_json::from_value(wire).unwrap();
+        assert!(parsed.is_available);
     }
 }

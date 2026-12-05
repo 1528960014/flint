@@ -391,10 +391,11 @@ export default function VisualAnswer({
     if (html && isCodexVisualUri(uri)) return { kind: 'codex' as const, html };
     return html ? parseVisualDocument(html) : null;
   }, [html, uri]);
+  const fallbackLabel = summary.trim() || uri.split('/').pop() || t('visualize.unavailable');
   if (!doc || doc.kind === 'invalid' || !owner || !item)
     return (
-      <p>
-        {summary} <small role="status">{t('visualize.unavailable')}</small>
+      <p data-visual-fallback="unavailable">
+        {fallbackLabel} <small role="status">{t('visualize.unavailable')}</small>
       </p>
     );
   if (doc.kind === 'static')

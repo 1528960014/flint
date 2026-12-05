@@ -1,30 +1,42 @@
 import { useEffect, useState } from 'react';
-import { Icon } from '@openbitfun/ui';
-import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
+import { Icon, Spinner } from '@openbitfun/ui';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { i18nService, useI18n } from '@/infrastructure/i18n';
 import { ImageLightbox } from '@/shared/ui/ImageLightbox';
 import type { ImageContext } from '@/types/context';
-import { getMimeTypeFromFilename } from '../utils/imageUtils';
+import {
+  getCachedImagePreviewDataUrl,
+  hydrateImagePreviewDataUrl,
+  resolveHydratableImageSource,
+} from '../utils/imagePreviewHydration';
 
 export function ChatInputImagePreview({ image, surfaceEpoch }: {
   image: ImageContext;
   surfaceEpoch: number;
 }) {
   const { t } = useI18n('tools');
-  const embedded = image.dataUrl;
-  const path = image.imagePath;
+  const {
+    inlineDataUrl: embedded,
+    inlineThumbnailUrl: thumbnailUrl,
+    hydratablePath: path,
+  } = resolveHydratableImageSource(image);
   const [loaded, setLoaded] = useState<{ imageId: string; path: string; epoch: number; source: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [previewRequest, setPreviewRequest] = useState<{ imageId: string; path: string; epoch: number } | null>(null);
+  const [previewRequest, setPreviewRequest] = useState<{ imageId: string; path?: string; epoch: number } | null>(null);
   const previewRequested = previewRequest?.imageId === image.id
     && previewRequest.path === path && previewRequest.epoch === surfaceEpoch;
-  const originalSource = embedded || (loaded?.imageId === image.id && loaded.path === path
-    && loaded.epoch === surfaceEpoch ? loaded.source : undefined);
-  const source = image.thumbnailUrl || originalSource;
+  const cachedSource = !embedded && path ? getCachedImagePreviewDataUrl(path, surfaceEpoch) : undefined;
+  const originalSource = embedded
+    || cachedSource
+    || (loaded?.imageId === image.id && loaded.path === path && loaded.epoch === surfaceEpoch
+      ? loaded.source
+      : undefined);
+  const source = thumbnailUrl || originalSource;
   // Legacy attachments may carry only a thumbnail. Prefer original bytes or a
   // host read whenever available; the chip's 200px JPEG is not a full preview.
-  const previewSource = originalSource || (!path ? image.thumbnailUrl : undefined);
+  const previewSource = originalSource || (!path ? thumbnailUrl : undefined);
+  const isHydratingThumbnail = !source && !error && Boolean(path);
+  const isHydratingPreview = previewRequested && !previewSource && !error && Boolean(path);
 
   useEffect(() => {
     setError(null);
@@ -33,20 +45,30 @@ export function ChatInputImagePreview({ image, surfaceEpoch }: {
 
   useEffect(() => {
     let cancelled = false;
-    if (!originalSource && path && (!image.thumbnailUrl || previewRequested)) {
-      // Paths belong to the runtime host, just like sent-message attachments.
-      // Read through the transport; never turn them into controller asset URLs.
-      void workspaceAPI.readFileContent(path, 'base64').then(content => {
+    if (!originalSource && path && (!thumbnailUrl || previewRequested)) {
+      // Paths and file:// URIs belong to the runtime host, just like sent-message attachments.
+      // Read through the transport + LRU hydration cache; never render raw file:// URLs.
+      void hydrateImagePreviewDataUrl({
+        path,
+        mimeType: image.mimeType,
+        surfaceEpoch,
+      }).then(hydratedSource => {
         if (!cancelled && getActiveSurfaceScope().epoch === surfaceEpoch) {
-          setLoaded({ imageId: image.id, path, epoch: surfaceEpoch,
-            source: `data:${image.mimeType || getMimeTypeFromFilename(path)};base64,${content}` });
+          setLoaded({
+            imageId: image.id,
+            path,
+            epoch: surfaceEpoch,
+            source: hydratedSource,
+          });
         }
       }).catch(cause => {
-        if (!cancelled && getActiveSurfaceScope().epoch === surfaceEpoch) setError(String(cause));
+        if (!cancelled && getActiveSurfaceScope().epoch === surfaceEpoch) {
+          setError(String(cause));
+        }
       });
     }
     return () => { cancelled = true; };
-  }, [originalSource, path, image.id, image.mimeType, image.thumbnailUrl, previewRequested, surfaceEpoch]);
+  }, [originalSource, path, image.id, image.mimeType, thumbnailUrl, previewRequested, surfaceEpoch]);
 
   return source && !error ? (
     <>
@@ -54,6 +76,8 @@ export function ChatInputImagePreview({ image, surfaceEpoch }: {
         type="button"
         className="openbitfun-chat-input__image-chip-preview"
         aria-label={i18nService.t('components:imageLightbox.label')}
+        aria-busy={isHydratingPreview || undefined}
+        data-hydrating={isHydratingPreview ? 'true' : undefined}
         onClick={() => setPreviewRequest({ imageId: image.id, path, epoch: surfaceEpoch })}
       >
         <img className="openbitfun-chat-input__image-chip-thumb"
@@ -68,10 +92,12 @@ export function ChatInputImagePreview({ image, surfaceEpoch }: {
   ) : (
     <div className="openbitfun-chat-input__image-chip-thumb openbitfun-chat-input__image-chip-thumb--placeholder"
       data-openbitfun-component="chat-input" data-openbitfun-part="imagePreview"
+      data-loading={isHydratingThumbnail ? 'true' : undefined}
+      aria-busy={isHydratingThumbnail || undefined}
       role={error ? 'img' : undefined}
       aria-label={error ? t('editor.imageViewer.loadImageFailedWithMessage', { message: error }) : undefined}
       title={error ? t('editor.imageViewer.loadImageFailedWithMessage', { message: error }) : image.imageName}>
-      <Icon name="image" size="sm" />
+      {isHydratingThumbnail ? <Spinner size="xs" /> : <Icon name="image" size="sm" />}
     </div>
   );
 }

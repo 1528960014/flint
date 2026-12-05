@@ -1,7 +1,81 @@
 import type { DialogTurn, FlowTextItem, FlowToolItem, Session } from '@/flow_chat/types/flow-chat';
+
+type PublishedFigures = NonNullable<DialogTurn['publishedFigures']>;
+type PublishedFigureSnapshot = NonNullable<PublishedFigures[string]>;
 import { projectEffectiveToolItem } from '@/flow_chat/utils/toolInvocationIdentity';
 import { splitFilePathAndContent } from '@/shared/utils/partialJsonParser';
 import { isCodexVisualUri, visualReplyParts, visualArtifactUri, visualReceiptPath } from './reference';
+
+function freezePublishedSnapshot(
+  snapshot: PublishedFigureSnapshot | null,
+): PublishedFigureSnapshot | null {
+  if (snapshot === null) return null;
+  const copy: PublishedFigureSnapshot = {
+    source: snapshot.source,
+    contentBytes: snapshot.contentBytes,
+    ...(snapshot.bindings ? { bindings: Object.freeze({ ...snapshot.bindings }) } : {}),
+    ...(snapshot.inspectionDeferred ? { inspectionDeferred: true } : {}),
+  };
+  return Object.freeze(copy);
+}
+
+/**
+ * Seals a turn's `publishedFigures` map into an immutable snapshot record so
+ * subsequent replays or mutations cannot alter turn-sealed figure sources.
+ */
+export function sealPublishedFigures(
+  figures: PublishedFigures | undefined,
+): PublishedFigures | undefined {
+  if (!figures || typeof figures !== 'object') return undefined;
+  const entries = Object.entries(figures);
+  if (entries.length === 0) return undefined;
+  if (
+    Object.isFrozen(figures)
+    && entries.every(([, snapshot]) => snapshot === null || Object.isFrozen(snapshot))
+  ) {
+    return figures;
+  }
+  const sealed: PublishedFigures = {};
+  for (const [uri, snapshot] of entries) {
+    if (snapshot === null) {
+      sealed[uri] = null;
+    } else if (
+      snapshot
+      && typeof snapshot === 'object'
+      && typeof (snapshot as { source?: unknown }).source === 'string'
+      && typeof (snapshot as { contentBytes?: unknown }).contentBytes === 'number'
+    ) {
+      sealed[uri] = freezePublishedSnapshot(snapshot as PublishedFigureSnapshot);
+    }
+  }
+  return Object.keys(sealed).length > 0 ? Object.freeze(sealed) : undefined;
+}
+
+/**
+ * Merges `incoming` persisted figure snapshots onto `existing` sealed snapshots.
+ * Already-sealed entries on `existing` are immutable and are never dropped or
+ * overwritten by lagging/partial checkpoints; newly sealed entries from `incoming`
+ * are added cleanly.
+ */
+export function mergePublishedFigures(
+  existing: PublishedFigures | undefined,
+  incoming: PublishedFigures | undefined,
+): PublishedFigures | undefined {
+  const sealedExisting = sealPublishedFigures(existing);
+  const sealedIncoming = sealPublishedFigures(incoming);
+  if (!sealedExisting) return sealedIncoming;
+  if (!sealedIncoming) return sealedExisting;
+
+  let added = false;
+  const merged: PublishedFigures = { ...sealedExisting };
+  for (const [uri, snapshot] of Object.entries(sealedIncoming)) {
+    if (!Object.prototype.hasOwnProperty.call(merged, uri)) {
+      merged[uri] = snapshot;
+      added = true;
+    }
+  }
+  return added ? Object.freeze(merged) : sealedExisting;
+}
 
 function finalText(turn: DialogTurn, subagentSessionId?: string) {
   for (let r = turn.modelRounds.length - 1; r >= 0; r--) {

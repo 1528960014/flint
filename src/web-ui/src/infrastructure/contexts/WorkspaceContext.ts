@@ -64,6 +64,8 @@ export interface WorkspaceContextValue extends WorkspaceState {
   scanWorkspaceInfo: () => Promise<WorkspaceInfo | null>;
   refreshRecentWorkspaces: () => Promise<void>;
   removeWorkspaceFromRecent: (workspaceId: string) => Promise<void>;
+  unavailableWorkspaceIds?: ReadonlySet<string>;
+  refreshWorkspaceAvailability?: () => Promise<void>;
   hasWorkspace: boolean;
   workspaceName: string;
   workspacePath: string;

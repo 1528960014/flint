@@ -61,6 +61,7 @@ import { loadWorkspaceAcpMenuClients } from './workspaceAcpMenuClients';
 import WorkspaceAcpSessionSubmenu from './WorkspaceAcpSessionSubmenu';
 import SessionsSection from '../sessions/SessionsSection';
 import { remoteWorkspaceBadge, type RemoteWorkspaceBadge } from './remoteWorkspaceBadge';
+import { isLocalWorkspaceUnavailable } from './workspaceAvailability';
 import { useWorkspaceSessionViewStore } from '../../workspaceSessionView';
 import {
   WorkspaceKind,
@@ -146,6 +147,9 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   const {
     setActiveWorkspace,
     closeWorkspaceById,
+    removeWorkspaceFromRecent,
+    recentWorkspaces,
+    unavailableWorkspaceIds,
     assistantWorkspaces,
     deleteAssistantWorkspace,
     primaryAssistantWorkspaceId,
@@ -243,11 +247,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   }, [workspace.harnessType]);
   const relatedPathCount = workspace.relatedPaths?.length ?? 0;
   const workspaceIsRemote = isRemoteWorkspace(workspace);
+  const isUnavailable = isLocalWorkspaceUnavailable(workspace, unavailableWorkspaceIds);
+  const isInRecentWorkspaces = Boolean(recentWorkspaces?.some((recent) => recent.id === workspace.id));
   const canShowSearchIndex =
     WORKSPACE_SEARCH_AVAILABLE
     && isActive
     && workspaceSearchEnabled
     && !workspaceIsRemote
+    && !isUnavailable
     && workspace.workspaceKind === WorkspaceKind.Normal;
   const workspaceSearchIndex = useWorkspaceSearchIndex({
     workspaceId: canShowSearchIndex ? workspace.id : undefined,
@@ -608,6 +615,18 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     }
   }, [closeWorkspaceById, t, workspace.id]);
 
+  const handleRemoveFromRecent = useCallback(async () => {
+    setMenuOpen(false);
+    try {
+      await removeWorkspaceFromRecent(workspace.id);
+    } catch (error) {
+      notificationService.error(
+        error instanceof Error ? error.message : t('nav.workspaces.closeFailed'),
+        { duration: 4000 }
+      );
+    }
+  }, [removeWorkspaceFromRecent, t, workspace.id]);
+
   const handleOpenSessionBatchModal = useCallback(() => {
     setMenuOpen(false);
     setSessionBatchModalOpen(true);
@@ -786,6 +805,13 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   const showCreatingSessionIndicator = useDelayedPendingIndicator(creatingSession);
   const handleCreateSession = useCallback(async (mode?: 'Standard' | 'Cowork' | 'Claw') => {
     setMenuOpen(false);
+    if (isUnavailable) {
+      notificationService.error(
+        t('nav.workspaces.unavailable.cannotCreateSession', { path: workspace.rootPath }),
+        { duration: 4000 }
+      );
+      return;
+    }
     if (creatingSession) return;
     setCreatingSession(true);
     const resolvedMode = mode ?? (workspace.workspaceKind === WorkspaceKind.Assistant ? 'Claw' : undefined);
@@ -808,6 +834,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     }
   }, [
     creatingSession,
+    isUnavailable,
     setActiveWorkspace,
     t,
     workspace,
@@ -838,6 +865,13 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
 
   const handleCreateAcpSession = useCallback(async (client: AcpClientInfo) => {
     setMenuOpen(false);
+    if (isUnavailable) {
+      notificationService.error(
+        t('nav.workspaces.unavailable.cannotCreateSession', { path: workspace.rootPath }),
+        { duration: 4000 }
+      );
+      return;
+    }
     try {
       const sessionId = await flowChatManager.createAcpChatSession(
         client.id,
@@ -850,7 +884,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     } catch {
       // createAcpChatSession records the failure through the ACP notification lifecycle.
     }
-  }, [setActiveWorkspace, workspace]);
+  }, [isUnavailable, setActiveWorkspace, t, workspace]);
 
   const handleOpenFiles = useCallback(() => {
     setMenuOpen(false);
@@ -888,6 +922,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
         isSelected && 'is-active',
         isDragging && 'is-dragging',
         (menuOpen || creatingSession) && 'is-menu-open',
+        isUnavailable && 'is-unavailable',
         isSingle && 'is-single',
       ].filter(Boolean).join(' ')}
       data-openbitfun-product-component="workspace-item"
@@ -897,12 +932,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
         isSelected && 'active',
         isDragging && 'dragging',
         workspaceIsRemote && 'remote',
+        isUnavailable && 'unavailable',
       ].filter(Boolean).join(' ')}
       aria-current={isSelected ? 'location' : undefined}
       aria-grabbed={draggable ? isDragging : undefined}
       data-testid="nav-workspace-item"
       data-workspace-id={workspace.id}
       data-workspace-kind={workspace.workspaceKind}
+      data-workspace-available={isUnavailable ? 'false' : 'true'}
       data-workspace-active={isSelected ? 'true' : 'false'}>
         <div
           data-openbitfun-product-component="workspace-item"
@@ -961,6 +998,15 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                   {assistantHarnessBadge}
                 </span>
               )}
+              {isUnavailable && (
+                <StatusPill
+                  className="openbitfun-nav-panel__workspace-item-unavailable-badge"
+                  tone="neutral"
+                  data-testid="nav-workspace-unavailable-badge"
+                >
+                  {t('nav.workspaces.unavailable.badge')}
+                </StatusPill>
+              )}
             </ActionItem>
           </Tooltip>
 
@@ -994,14 +1040,22 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <Icon glyph={assistantHistoryOpen ? ChevronUp : History} size="xs" />
               </button>
             </Tooltip>
-            <Tooltip content={t('nav.workspaces.actions.newSession')} placement="right" followCursor>
+            <Tooltip
+              content={
+                isUnavailable
+                  ? t('nav.workspaces.unavailable.cannotCreateSession', { path: workspace.rootPath })
+                  : t('nav.workspaces.actions.newSession')
+              }
+              placement="right"
+              followCursor
+            >
               <button
                 data-openbitfun-product-component="workspace-item"
                 data-openbitfun-product-part="action"
                 type="button"
                 className={`openbitfun-nav-panel__assistant-item-menu-trigger${showCreatingSessionIndicator ? ' is-pending' : ''}`}
                 onClick={() => { void handleCreateSession(); }}
-                disabled={creatingSession}
+                disabled={creatingSession || isUnavailable}
                 aria-busy={creatingSession || undefined}
                 aria-label={t('nav.workspaces.actions.newSession')}
                 data-testid="nav-workspace-new-session-btn"
@@ -1205,6 +1259,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
       isDragging && 'is-dragging',
       (menuOpen || creatingSession) && 'is-menu-open',
       sessionsCollapsed && 'is-sessions-collapsed',
+      isUnavailable && 'is-unavailable',
       isSingle && 'is-single',
     ].filter(Boolean).join(' ')}
     data-openbitfun-product-component="workspace-item"
@@ -1215,12 +1270,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
       isDragging && 'dragging',
       sessionsCollapsed && 'collapsed',
       workspaceIsRemote && 'remote',
+      isUnavailable && 'unavailable',
     ].filter(Boolean).join(' ')}
     aria-current={isSelected ? 'location' : undefined}
     aria-grabbed={draggable ? isDragging : undefined}
     data-testid="nav-workspace-item"
     data-workspace-id={workspace.id}
     data-workspace-kind={workspace.workspaceKind}
+    data-workspace-available={isUnavailable ? 'false' : 'true'}
     data-workspace-active={isSelected ? 'true' : 'false'}>
       <div
         data-openbitfun-product-component="workspace-item"
@@ -1254,7 +1311,15 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
         <div className="openbitfun-nav-panel__workspace-item-name-cluster">
           <div className="openbitfun-nav-panel__workspace-item-name-stack">
             <div className="openbitfun-nav-panel__workspace-item-name-row">
-              <Tooltip content={workspace.rootPath} placement="right" followCursor>
+              <Tooltip
+                content={
+                  isUnavailable
+                    ? t('nav.workspaces.unavailable.tooltip', { path: workspace.rootPath })
+                    : workspace.rootPath
+                }
+                placement="right"
+                followCursor
+              >
                 <ActionItem
                   data-openbitfun-product-component="workspace-item"
                   data-openbitfun-product-part="name"
@@ -1277,6 +1342,17 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                     >
                       {workspaceDisplayName}
                     </OverflowText>
+                    {isUnavailable ? (
+                      <StatusPill
+                        className="openbitfun-nav-panel__workspace-item-unavailable-badge"
+                        tone="neutral"
+                        data-openbitfun-product-component="workspace-item"
+                        data-openbitfun-product-part="unavailableBadge"
+                        data-testid="nav-workspace-unavailable-badge"
+                      >
+                        {t('nav.workspaces.unavailable.badge')}
+                      </StatusPill>
+                    ) : null}
                     {relatedPathCount > 0 ? (
                       <StatusPill className="openbitfun-nav-panel__workspace-item-badge" tone="neutral"
                         leading={<Icon glyph={Link2} size="xs" />}
@@ -1461,13 +1537,22 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <Icon name="more" size="xs" />
               </button>
             </div>
-            <Tooltip content={t('nav.workspaces.actions.projectResources')} placement="right" followCursor>
+            <Tooltip
+              content={
+                isUnavailable
+                  ? t('nav.workspaces.unavailable.tooltip', { path: workspace.rootPath })
+                  : t('nav.workspaces.actions.projectResources')
+              }
+              placement="right"
+              followCursor
+            >
               <button
                 data-openbitfun-product-component="workspace-item"
                 data-openbitfun-product-part="action"
                 type="button"
                 className="openbitfun-nav-panel__workspace-item-menu-trigger"
                 onClick={handleOpenProjectResources}
+                disabled={isUnavailable}
                 aria-label={t('nav.workspaces.actions.projectResources')}
                 data-testid="nav-workspace-project-resources-btn"
                 data-workspace-id={workspace.id}
@@ -1475,14 +1560,22 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <Icon glyph={Settings2} size="xs" />
               </button>
             </Tooltip>
-            <Tooltip content={t('nav.sessions.newSession')} placement="right" followCursor>
+            <Tooltip
+              content={
+                isUnavailable
+                  ? t('nav.workspaces.unavailable.cannotCreateSession', { path: workspace.rootPath })
+                  : t('nav.sessions.newSession')
+              }
+              placement="right"
+              followCursor
+            >
               <button
                 data-openbitfun-product-component="workspace-item"
                 data-openbitfun-product-part="action"
                 type="button"
                 className={`openbitfun-nav-panel__workspace-item-menu-trigger${showCreatingSessionIndicator ? ' is-pending' : ''}`}
                 onClick={handleCreateProjectSession}
-                disabled={creatingSession}
+                disabled={creatingSession || isUnavailable}
                 aria-busy={creatingSession || undefined}
                 aria-label={t('nav.sessions.newSession')}
                 data-testid="nav-workspace-new-session-btn"
@@ -1510,20 +1603,23 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <MenuItem
                   leading={<Icon name="folder-open" size="sm" />}
                   onClick={handleOpenFiles}
+                  disabled={isUnavailable}
                   data-testid="nav-workspace-menu-open-directory"
                 >
                   {t('nav.workspaces.actions.openDirectory')}
                 </MenuItem>
-                <WorkspaceAcpSessionSubmenu
-                  ref={acpSubmenuRef}
-                  clients={acpClients}
-                  loading={acpClientsLoading}
-                  onSelect={client => { void handleCreateAcpSession(client); }}
-                />
+                {!isUnavailable ? (
+                  <WorkspaceAcpSessionSubmenu
+                    ref={acpSubmenuRef}
+                    clients={acpClients}
+                    loading={acpClientsLoading}
+                    onSelect={client => { void handleCreateAcpSession(client); }}
+                  />
+                ) : null}
                 <MenuItem
                   leading={<Icon name="terminal" size="sm" />}
                   onClick={handleCreateTerminal}
-                  disabled={!workspace.rootPath}
+                  disabled={!workspace.rootPath || isUnavailable}
                   data-testid="nav-workspace-menu-create-terminal"
                 >
                   {t('nav.shell.actions.newTerminal')}
@@ -1559,7 +1655,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <MenuItem
                   leading={<Icon glyph={FolderSearch} size="sm" />}
                   onClick={() => { void handleReveal(); }}
-                  disabled={isRemoteWorkspace(workspace)}
+                  disabled={isRemoteWorkspace(workspace) || isUnavailable}
                   data-testid="nav-workspace-menu-reveal"
                 >
                   {t('nav.workspaces.actions.reveal')}
@@ -1581,6 +1677,16 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 >
                   {t('nav.sessions.manage')}
                 </MenuItem>
+                {isUnavailable && isInRecentWorkspaces ? (
+                  <MenuItem
+                    leading={<Icon name="delete" size="sm" />}
+                    tone="danger"
+                    onClick={() => { void handleRemoveFromRecent(); }}
+                    data-testid="nav-workspace-menu-remove-recent"
+                  >
+                    {t('nav.workspaces.unavailable.removeFromRecent')}
+                  </MenuItem>
+                ) : null}
                 <MenuItem
                   leading={<Icon glyph={FolderOpen} size="sm" />}
                   tone="danger"

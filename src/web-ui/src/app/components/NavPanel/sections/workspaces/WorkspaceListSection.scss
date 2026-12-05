@@ -1337,6 +1337,33 @@
   &__assistant-item-menu-trigger {
     @include nav-font.nav-panel-text-icon;
   }
+
+  &__workspace-item.is-unavailable,
+  &__assistant-item.is-unavailable {
+    .openbitfun-nav-panel__workspace-item-card,
+    .openbitfun-nav-panel__assistant-item-card {
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    .openbitfun-nav-panel__workspace-item-icon,
+    .openbitfun-nav-panel__assistant-item-avatar,
+    .openbitfun-nav-panel__workspace-item-label,
+    .openbitfun-nav-panel__assistant-item-label {
+      opacity: 0.56;
+    }
+
+    .openbitfun-nav-panel__workspace-item-menu,
+    .openbitfun-nav-panel__assistant-item-menu {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+  }
+
+  &__workspace-item-unavailable-badge {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
 }
 
 .openbitfun-nav-panel__assistant-item-name-action[data-openbitfun-component='action-item'],

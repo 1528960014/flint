@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
-import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
+import { Spinner } from '@openbitfun/ui';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import type { ImageDisplayData } from '../../utils/imagePayload';
-import { getMimeTypeFromFilename } from '../../utils/imageUtils';
+import {
+  getCachedImagePreviewDataUrl,
+  hydrateImagePreviewDataUrl,
+  resolveHydratableImageSource,
+} from '../../utils/imagePreviewHydration';
 
 const log = createLogger('UserMessageImage');
 
@@ -14,43 +19,61 @@ interface UserMessageImageProps {
 
 export function UserMessageImage({ image, onPreview }: UserMessageImageProps) {
   const { t } = useI18n('tools');
-  const { dataUrl, imagePath, mimeType, name } = image;
-  const [loaded, setLoaded] = useState<{ path: string; source: string } | null>(null);
+  const { mimeType, name } = image;
+  const surfaceEpoch = getActiveSurfaceScope().epoch;
+  const { inlineDataUrl, hydratablePath } = resolveHydratableImageSource(image);
+  const [loaded, setLoaded] = useState<{ path: string; epoch: number; source: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const source = dataUrl || (loaded && loaded.path === imagePath ? loaded.source : undefined);
+  const cachedSource = !inlineDataUrl && hydratablePath
+    ? getCachedImagePreviewDataUrl(hydratablePath, surfaceEpoch)
+    : undefined;
+  const source = inlineDataUrl
+    || cachedSource
+    || (loaded && loaded.path === hydratablePath && loaded.epoch === surfaceEpoch ? loaded.source : undefined);
+  const isLoading = !source && !error && Boolean(hydratablePath);
 
   useEffect(() => {
     let disposed = false;
     setLoaded(null);
     setError(null);
-    if (!dataUrl && imagePath) {
-      // Attachment paths belong to the runtime host. The transport routes this
-      // read to that host, including peer mode; never construct a local asset URL.
-      void workspaceAPI.readFileContent(imagePath, 'base64').then(content => {
-        if (!disposed) {
-          setLoaded({ path: imagePath, source: `data:${mimeType || getMimeTypeFromFilename(imagePath)};base64,${content}` });
+    if (!inlineDataUrl && !cachedSource && hydratablePath) {
+      // Attachment paths and pasted file:// URIs belong to the runtime host.
+      // Hydrate through the transport + bounded LRU cache; never render file:// URLs.
+      void hydrateImagePreviewDataUrl({
+        path: hydratablePath,
+        mimeType,
+        surfaceEpoch,
+      }).then(hydratedSource => {
+        if (!disposed && getActiveSurfaceScope().epoch === surfaceEpoch) {
+          setLoaded({ path: hydratablePath, epoch: surfaceEpoch, source: hydratedSource });
         }
       }).catch(cause => {
-        if (!disposed) {
-          log.warn('Failed to load message image', { imagePath, error: cause });
+        if (!disposed && getActiveSurfaceScope().epoch === surfaceEpoch) {
+          log.warn('Failed to load message image', { imagePath: hydratablePath, error: cause });
           setError(String(cause));
         }
       });
     }
     return () => { disposed = true; };
-  }, [dataUrl, imagePath, mimeType]);
+  }, [inlineDataUrl, cachedSource, hydratablePath, mimeType, surfaceEpoch]);
 
   const failure = error ? t('editor.imageViewer.loadImageFailedWithMessage', { message: error }) : null;
   return (
     <div
       data-openbitfun-product-component="user-message-item"
       data-openbitfun-product-part="image"
+      data-loading={isLoading ? 'true' : undefined}
+      aria-busy={isLoading || undefined}
       className="user-message-item__image-thumb"
       onClick={event => { event.stopPropagation(); if (source && !error) onPreview(source); }}
       title={failure || name}
     >
       {failure ? <span role="alert">{failure}</span> : source ? (
         <img src={source} alt={name} onError={() => setError(name)} />
+      ) : isLoading ? (
+        <span className="user-message-item__image-loading" role="status" aria-label={name}>
+          <Spinner size="xs" />
+        </span>
       ) : <span>{name}</span>}
     </div>
   );

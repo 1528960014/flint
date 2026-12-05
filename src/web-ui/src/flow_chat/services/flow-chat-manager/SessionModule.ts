@@ -28,6 +28,10 @@ import {
   type SurfaceScope,
 } from '@/infrastructure/peer-device/deviceSurface';
 import { WorkspaceKind, type WorkspaceInfo } from '@/shared/types';
+import {
+  isLocalWorkspaceUnavailable,
+  UnavailableWorkspaceError,
+} from '@/app/components/NavPanel/sections/workspaces/workspaceAvailability';
 import type {
   FlowChatContext,
   SessionConfig,
@@ -530,6 +534,13 @@ export async function createChatSession(
   const surfaceScope = getActiveSurfaceScope();
   try {
     const workspace = resolveSessionWorkspace(requestedConfig);
+    if (isLocalWorkspaceUnavailable(workspace)) {
+      const message = i18nService.t('common:nav.workspaces.unavailable.cannotCreateSession', {
+        path: workspace.rootPath,
+        defaultValue: `Cannot create a session because the workspace directory is unavailable: ${workspace.rootPath}`,
+      });
+      throw new UnavailableWorkspaceError(workspace.id, workspace.rootPath, message);
+    }
     const workspacePath = workspace.rootPath;
     const linkedWorktree = workspace.workspaceKind !== WorkspaceKind.Remote
       && workspace.worktree && !workspace.worktree.isMain;
@@ -624,9 +635,12 @@ export async function createChatSession(
     }
     log.error('Failed to create chat session', { config: requestedConfig, error });
     
-    notificationService.error('Failed to create chat session', {
-      duration: 3000
-    });
+    notificationService.error(
+      error instanceof UnavailableWorkspaceError ? error.message : 'Failed to create chat session',
+      {
+        duration: 3000
+      }
+    );
     throw error;
   }
 }

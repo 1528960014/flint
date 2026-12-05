@@ -1,5 +1,6 @@
 import { isExternalSessionEcosystem } from '@/shared/types/external-session';
 import type { AnyFlowItem, DialogTurn, FlowToolItem, ModelRound } from '../../types/flow-chat';
+import { sealPublishedFigures } from '@/tools/visualize/writeSnapshot';
 import {
   normalizeRecoveredRoundStatus,
   normalizeRecoveredTextStatus,
@@ -279,9 +280,12 @@ export function convertPersistedTurnsToDialogTurns(
 
     healDuplicateToolEntriesAcrossRounds(hydratedRounds);
 
+    const rawPublishedFigures =
+      turn.publishedFigures
+      ?? (turn as { published_figures?: DialogTurn['publishedFigures'] }).published_figures;
     const converted = {
       id: turn.turnId,
-      publishedFigures: turn.publishedFigures,
+      publishedFigures: sealPublishedFigures(rawPublishedFigures),
       sessionId: turn.sessionId,
       kind: turn.kind || 'user_dialog',
       agentType: turn.agentType,

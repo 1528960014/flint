@@ -31,6 +31,7 @@ import {
   TokenUsage,
 } from '../types/flow-chat';
 import { createLogger } from '@/shared/utils/logger';
+import { mergePublishedFigures } from '@/tools/visualize/writeSnapshot';
 import { recordHistogramSample, recordStoreWrite } from '@/infrastructure/diagnostics';
 import { optimisticTurnAdoptionKey } from '../utils/optimisticTurnAdoption';
 import { finishSubmittedMessagePreview } from '../services/submittedMessagePresentation';
@@ -7327,6 +7328,10 @@ export class FlowChatStore {
         success: reconciled.success ?? current.success,
         finishReason: reconciled.finishReason ?? current.finishReason,
         hasFinalResponse: reconciled.hasFinalResponse ?? current.hasFinalResponse,
+        publishedFigures: mergePublishedFigures(
+          current.publishedFigures,
+          reconciled.publishedFigures,
+        ),
       };
       const sessions = new Map(prev.sessions);
       sessions.set(sessionId, {

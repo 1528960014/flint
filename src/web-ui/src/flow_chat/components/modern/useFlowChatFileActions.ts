@@ -9,6 +9,10 @@ import { notificationService } from '@/shared/notification-system';
 import { fileTabManager } from '@/shared/services/FileTabManager';
 import { type LineRange } from '@/shared/editor/LineRange';
 import { hasNonFileUriScheme } from '@/shared/utils/pathUtils';
+import {
+  isSessionArtifactUriScheme,
+  resolveSessionArtifactUri,
+} from '@/infrastructure/markdown/sessionArtifactUri';
 import { openFileThroughSession, sessionWorkspaceId } from '../../session-drivers/sessionFileNavigation';
 
 const log = createLogger('useFlowChatFileActions');
@@ -39,19 +43,39 @@ export function useFlowChatFileActions({
     if (openFileThroughSession(sessionId, filePath, fileName, lineRange)) {
       return;
     }
+
+    const ownerWorkspaceId = sessionWorkspaceId(sessionId);
+    let resolvedFilePath = filePath;
+    if (isSessionArtifactUriScheme(filePath)) {
+      const rewritten = resolveSessionArtifactUri(filePath, {
+        workspaceId: ownerWorkspaceId,
+        sessionId,
+      });
+      if (!rewritten) {
+        log.warn('Rejected invalid or unresolved session artifact URI', {
+          filePath,
+          sessionId,
+          workspaceId: ownerWorkspaceId,
+        });
+        notificationService.error(`Unable to resolve artifact URI: ${filePath}`);
+        return;
+      }
+      resolvedFilePath = rewritten;
+    }
+
     if (onFileViewRequest) {
-      onFileViewRequest(filePath, fileName, lineRange);
+      onFileViewRequest(resolvedFilePath, fileName, lineRange);
       return;
     }
 
-    let absoluteFilePath = filePath;
-    const isWindowsAbsolutePath = /^[A-Za-z]:[\\/]/.test(filePath);
-    const isProtocolPath = hasNonFileUriScheme(filePath);
+    let absoluteFilePath = resolvedFilePath;
+    const isWindowsAbsolutePath = /^[A-Za-z]:[\\/]/.test(resolvedFilePath);
+    const isProtocolPath = hasNonFileUriScheme(resolvedFilePath);
 
-    if (!isProtocolPath && !isWindowsAbsolutePath && !path.isAbsolute(filePath) && workspacePath) {
-      absoluteFilePath = path.join(workspacePath, filePath);
+    if (!isProtocolPath && !isWindowsAbsolutePath && !path.isAbsolute(resolvedFilePath) && workspacePath) {
+      absoluteFilePath = path.join(workspacePath, resolvedFilePath);
       log.debug('Converted relative path to absolute', {
-        relative: filePath,
+        relative: resolvedFilePath,
         absolute: absoluteFilePath,
       });
     }
@@ -60,7 +84,7 @@ export function useFlowChatFileActions({
       fileTabManager.openFile({
         filePath: absoluteFilePath,
         fileName,
-        workspaceId: sessionWorkspaceId(sessionId),
+        workspaceId: ownerWorkspaceId,
         workspacePath,
         jumpToRange: lineRange,
         mode: 'agent',

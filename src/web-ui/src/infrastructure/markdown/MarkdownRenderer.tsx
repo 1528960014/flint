@@ -62,6 +62,12 @@ import {
   parseMarkdownLineRange,
   resolveBaseRelativePath,
 } from './markdownFileLinks';
+import {
+  isCurrentSessionArtifactUri,
+  isSessionArtifactUriScheme,
+  isSupportedRuntimeOrSessionArtifactUri,
+  resolveSessionArtifactUri,
+} from './sessionArtifactUri';
 import { parseInlineCitation } from './inlineCitations';
 import {
   getMarkdownTaskChecked,
@@ -167,7 +173,7 @@ const MarkdownTaskCheckbox: React.FC<{
 };
 
 function markdownUrlTransform(value: string, key?: string): string {
-  if (/^openbitfun:\/\/(?:runtime|current-session)\//.test(value)) return value;
+  if (isSupportedRuntimeOrSessionArtifactUri(value)) return value;
   // These references are resolved through the owning host, never by the browser.
   if (/^(computer:\/\/|file:)/i.test(value)) return value;
   // A Windows drive-letter path looks like a custom URL scheme to the
@@ -993,6 +999,7 @@ export interface MarkdownRendererProps {
   sourceRange?: MarkdownSourceRange;
   /** Owning workspace ID; content opened from links is routed by it. `basePath` is only the IO root. */
   workspaceId?: string;
+  sessionId?: string;
   basePath?: string;
   remoteConnectionId?: string;
   remoteSshHost?: string;
@@ -1025,6 +1032,7 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   deferCodeHighlighting = false,
   sourceRange,
   workspaceId,
+  sessionId,
   basePath,
   remoteConnectionId,
   remoteSshHost,
@@ -1056,6 +1064,7 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   const basePathRef = useLiveValueRef(basePath);
   const remoteConnectionIdRef = useLiveValueRef(fileAccess ? fileAccess.scope.remoteConnectionId : remoteConnectionId);
   const workspaceIdRef = useLiveValueRef(fileAccess ? fileAccess.scope.workspaceId : workspaceId);
+  const sessionIdRef = useLiveValueRef(sessionId);
   const currentWorkspacePathRef = useLiveValueRef(fileAccess?.scope.workspacePath ?? currentWorkspacePath);
   const expandDetailsByDefaultRef = useLiveValueRef(expandDetailsByDefault);
   const renderArtifactLinkRef = useLiveValueRef(renderArtifactLink);
@@ -1158,9 +1167,30 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   );
 
   const handleFileViewRequest = useCallback((filePath: string, fileName: string, lineRange?: LineRange) => {
-    if (onFileViewRequestRef.current) onFileViewRequestRef.current(filePath, fileName, lineRange);
-    else if (fileAccessRef.current) openFileInBestTarget({ filePath, fileName, jumpToRange: lineRange, scope: fileAccessRef.current.scope });
-  }, [onFileViewRequestRef, fileAccessRef]);
+    let targetPath = filePath;
+    if (isSessionArtifactUriScheme(filePath)) {
+      const resolved = resolveSessionArtifactUri(filePath, {
+        workspaceId: workspaceIdRef.current,
+        sessionId: sessionIdRef.current,
+      });
+      if (resolved) {
+        targetPath = resolved;
+      } else if (
+        isCurrentSessionArtifactUri(filePath)
+        && (!workspaceIdRef.current || !sessionIdRef.current)
+        && onFileViewRequestRef.current
+      ) {
+        // Defer resolution to the caller (e.g. useFlowChatFileActions) when this
+        // renderer was mounted without explicit workspaceId/sessionId props.
+        targetPath = filePath;
+      } else {
+        log.warn('Rejected invalid or unresolved session artifact URI', { filePath });
+        return;
+      }
+    }
+    if (onFileViewRequestRef.current) onFileViewRequestRef.current(targetPath, fileName, lineRange);
+    else if (fileAccessRef.current) openFileInBestTarget({ filePath: targetPath, fileName, jumpToRange: lineRange, scope: fileAccessRef.current.scope });
+  }, [onFileViewRequestRef, fileAccessRef, workspaceIdRef, sessionIdRef]);
 
   const handleOpenVisualization = useCallback((visualization: any) => {
     onOpenVisualizationRef.current?.(visualization);
@@ -1595,7 +1625,7 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
         const fileName = filePath.split(/[\\/]/).pop() || filePath;
 
         const isFolder = filePath.endsWith('/');
-        const editorOpenable = isEditorOpenableFilePath(filePath);
+        const editorOpenable = isSessionArtifactUriScheme(filePath) || isEditorOpenableFilePath(filePath);
         const shouldRevealInExplorer = !editorOpenable;
         if (!isFolder) {
           const fileLinkButton = (

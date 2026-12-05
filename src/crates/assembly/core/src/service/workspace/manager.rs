@@ -323,6 +323,7 @@ pub trait WorkspaceInfoRuntimeExt: Sized {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = OpenBitFunResult<()>> + 'a + Send>>;
     async fn scan_git_info(&self) -> Option<GitInfo>;
     fn touch(&mut self);
+    fn is_available_on_disk(&self) -> bool;
     async fn is_valid(&self) -> bool;
     fn get_summary(&self) -> WorkspaceSummary;
 }
@@ -804,12 +805,15 @@ impl WorkspaceInfoRuntimeExt for WorkspaceInfo {
         self.last_accessed = chrono::Utc::now();
     }
 
+    /// Checks whether the workspace root is currently available on disk.
+    /// Remote workspaces are managed over SSH and do not have a local root path.
+    fn is_available_on_disk(&self) -> bool {
+        self.workspace_kind == WorkspaceKind::Remote || self.root_path.is_dir()
+    }
+
     /// Checks whether the workspace is still valid.
     async fn is_valid(&self) -> bool {
-        if self.workspace_kind == WorkspaceKind::Remote {
-            return true;
-        }
-        self.root_path.exists() && self.root_path.is_dir()
+        self.is_available_on_disk()
     }
 
     /// Returns a workspace summary.
@@ -822,12 +826,17 @@ impl WorkspaceInfoRuntimeExt for WorkspaceInfo {
             workspace_kind: self.workspace_kind.clone(),
             assistant_id: self.assistant_id.clone(),
             status: self.status.clone(),
+            is_available: self.is_available_on_disk(),
             languages: self.languages.clone(),
             last_accessed: self.last_accessed,
             file_count: self.statistics.as_ref().map(|s| s.total_files).unwrap_or(0),
             tags: self.tags.clone(),
         }
     }
+}
+
+fn default_workspace_available() -> bool {
+    true
 }
 
 /// Workspace summary.
@@ -844,6 +853,8 @@ pub struct WorkspaceSummary {
     #[serde(rename = "assistantId", skip_serializing_if = "Option::is_none")]
     pub assistant_id: Option<String>,
     pub status: WorkspaceStatus,
+    #[serde(rename = "isAvailable", default = "default_workspace_available")]
+    pub is_available: bool,
     pub languages: Vec<String>,
     #[serde(rename = "lastAccessed")]
     pub last_accessed: chrono::DateTime<chrono::Utc>,
@@ -1223,7 +1234,52 @@ impl WorkspaceManager {
             )));
         }
 
+        if let Some(workspace) = self.workspaces.get(workspace_id) {
+            if !workspace.is_available_on_disk() {
+                return Err(OpenBitFunError::service(format!(
+                    "The selected local workspace directory is unavailable: {}",
+                    workspace.root_path.display()
+                )));
+            }
+        }
+
         self.set_current_workspace(workspace_id.to_string())
+    }
+
+    /// Returns whether the tracked workspace exists and is available on disk.
+    pub fn is_workspace_available(&self, workspace_id: &str) -> bool {
+        self.workspaces
+            .get(workspace_id)
+            .is_some_and(|workspace| workspace.is_available_on_disk())
+    }
+
+    /// Reconciles active selection against local directory availability without
+    /// removing unavailable workspace records or their opened/session references.
+    /// Returns `true` when the active workspace selection changed.
+    pub fn reconcile_local_availability(&mut self) -> bool {
+        let Some(current_id) = self.current_workspace_id.clone() else {
+            return false;
+        };
+        let Some(current_workspace) = self.workspaces.get(&current_id) else {
+            self.current_workspace_id = None;
+            return true;
+        };
+        if current_workspace.is_available_on_disk() {
+            return false;
+        }
+
+        let previous_kind = current_workspace.workspace_kind.clone();
+        if let Some(workspace) = self.workspaces.get_mut(&current_id) {
+            workspace.status = WorkspaceStatus::Inactive;
+        }
+        self.current_workspace_id = None;
+
+        if let Some(next_id) = self.find_next_workspace_id_after_close(&previous_kind) {
+            if let Err(error) = self.set_current_workspace_with_recent_policy(next_id, false) {
+                warn!("Failed to fall back from unavailable workspace: {}", error);
+            }
+        }
+        true
     }
 
     /// Sets the current workspace.
@@ -1512,15 +1568,19 @@ impl WorkspaceManager {
         }
     }
 
-    fn find_next_workspace_id_after_close(&self, preferred_kind: &WorkspaceKind) -> Option<String> {
+    pub(crate) fn find_next_workspace_id_after_close(
+        &self,
+        preferred_kind: &WorkspaceKind,
+    ) -> Option<String> {
         // The opened list keeps the user's arrangement, so recency comes from
-        // the recent lists: the most recently used opened workspace wins.
+        // the recent lists: the most recently used available opened workspace wins.
         let mut by_recency = self
             .recent_workspaces
             .iter()
             .chain(self.recent_assistant_workspaces.iter())
             .filter(|id| self.opened_workspace_ids.contains(id))
-            .chain(self.opened_workspace_ids.iter());
+            .chain(self.opened_workspace_ids.iter())
+            .filter(|id| self.is_workspace_available(id));
         let same_kind = by_recency
             .clone()
             .find(|id| {
@@ -2124,5 +2184,106 @@ mod tests {
             manager.opened_workspace_ids,
             vec![assistant.id.clone(), proj_a.id.clone(), proj_b.id.clone()]
         );
+    }
+
+    #[test]
+    fn workspace_summary_is_available_defaults_to_true_for_legacy_json() {
+        let now = chrono::Utc::now();
+        let legacy = serde_json::json!({
+            "id": "ws-1",
+            "name": "Legacy",
+            "rootPath": "/tmp/legacy",
+            "workspaceType": "Other",
+            "workspaceKind": "normal",
+            "status": "Inactive",
+            "languages": [],
+            "lastAccessed": now,
+            "fileCount": 0,
+            "tags": []
+        });
+        let parsed: super::WorkspaceSummary = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.is_available);
+
+        let unavailable = serde_json::json!({
+            "id": "ws-2",
+            "name": "Missing",
+            "rootPath": "/tmp/missing",
+            "workspaceType": "Other",
+            "workspaceKind": "normal",
+            "status": "Inactive",
+            "isAvailable": false,
+            "languages": [],
+            "lastAccessed": now,
+            "fileCount": 0,
+            "tags": []
+        });
+        let parsed_unavailable: super::WorkspaceSummary =
+            serde_json::from_value(unavailable).unwrap();
+        assert!(!parsed_unavailable.is_available);
+    }
+
+    #[tokio::test]
+    async fn unavailable_local_workspace_is_skipped_removable_and_auto_recovers() {
+        use super::{
+            WorkspaceInfoRuntimeExt, WorkspaceManager, WorkspaceManagerConfig, WorkspaceStatus,
+        };
+
+        let temp = tempfile::tempdir().expect("temp root");
+        let dir_a = temp.path().join("project-a");
+        let dir_b = temp.path().join("project-b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let mut manager = WorkspaceManager::new(WorkspaceManagerConfig::default());
+        let ws_b = manager.open_workspace(dir_b.clone()).await.unwrap();
+        let ws_a = manager.open_workspace(dir_a.clone()).await.unwrap();
+        assert_eq!(
+            manager.get_current_workspace().map(|w| w.id.as_str()),
+            Some(ws_a.id.as_str())
+        );
+
+        // Remove project-a from disk: it stays opened, fails activation, and reconcile falls back to project-b.
+        std::fs::remove_dir_all(&dir_a).unwrap();
+        assert!(!manager.get_workspace(&ws_a.id).unwrap().is_available_on_disk());
+        assert!(!manager.get_workspace(&ws_a.id).unwrap().get_summary().is_available);
+        assert!(manager.reconcile_local_availability());
+        assert_eq!(
+            manager.get_current_workspace().map(|w| w.id.as_str()),
+            Some(ws_b.id.as_str())
+        );
+        assert!(manager.get_opened_workspace_ids().contains(&ws_a.id));
+        assert_eq!(
+            manager.get_workspace(&ws_a.id).unwrap().status,
+            WorkspaceStatus::Inactive
+        );
+
+        let activate_err = manager
+            .set_active_workspace(&ws_a.id)
+            .expect_err("activating an unavailable local workspace should fail");
+        assert!(activate_err.to_string().contains("unavailable"));
+
+        // Recreate project-a on disk: availability auto-recovers and activation succeeds again.
+        std::fs::create_dir_all(&dir_a).unwrap();
+        assert!(manager.get_workspace(&ws_a.id).unwrap().is_available_on_disk());
+        manager
+            .set_active_workspace(&ws_a.id)
+            .expect("recovered local workspace should be activatable again");
+        assert_eq!(
+            manager.get_current_workspace().map(|w| w.id.as_str()),
+            Some(ws_a.id.as_str())
+        );
+
+        // Remove project-a again and verify close + remove-from-recent remain clickable/working.
+        std::fs::remove_dir_all(&dir_a).unwrap();
+        manager
+            .close_workspace(&ws_a.id)
+            .expect("closing unavailable workspace must succeed");
+        assert!(!manager.get_opened_workspace_ids().contains(&ws_a.id));
+        assert_eq!(
+            manager.get_current_workspace().map(|w| w.id.as_str()),
+            Some(ws_b.id.as_str())
+        );
+        assert!(manager.remove_from_recent_workspaces_only(&ws_a.id));
+        assert!(!manager.get_recent_workspaces().contains(&ws_a.id));
     }
 }

@@ -59,6 +59,11 @@ import {
   type ComposerPresentation,
 } from '../../utils/composerPresentation';
 import { restoreImageContextsFromPayload } from '../../utils/imageContextRestoration';
+import {
+  hydrateImagePreviewDataUrl,
+  isFileUriImageSource,
+  isInlineImageDataUrl,
+} from '../../utils/imagePreviewHydration';
 import { writeComposerClipboardPayload } from '../../utils/composerClipboard';
 import { buildImagePayload } from '../../utils/imagePayload';
 import { UserMessagePresentationContent } from './UserMessagePresentationContent';
@@ -141,7 +146,38 @@ export const UserMessageItem = React.memo<UserMessageItemProps>(
     const [expanded, setExpanded] = useState(false);
     const [hasOverflow, setHasOverflow] = useState(false);
     const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-    const lightboxCopy = useImageLightboxCopy(lightboxImage);
+    const [hydratedLightbox, setHydratedLightbox] = useState<{ raw: string; dataUrl: string } | null>(null);
+    const lightboxNeedsHydration = Boolean(
+      lightboxImage && !isInlineImageDataUrl(lightboxImage) && isFileUriImageSource(lightboxImage),
+    );
+    const resolvedLightboxImage = !lightboxImage
+      ? null
+      : !lightboxNeedsHydration
+        ? lightboxImage
+        : hydratedLightbox?.raw === lightboxImage
+          ? hydratedLightbox.dataUrl
+          : null;
+    useEffect(() => {
+      if (!lightboxImage || !lightboxNeedsHydration) {
+        return;
+      }
+      let cancelled = false;
+      const surfaceEpoch = getActiveSurfaceScope().epoch;
+      void hydrateImagePreviewDataUrl({
+        path: lightboxImage,
+        surfaceEpoch,
+      }).then(dataUrl => {
+        if (!cancelled && getActiveSurfaceScope().epoch === surfaceEpoch) {
+          setHydratedLightbox({ raw: lightboxImage, dataUrl });
+        }
+      }).catch(() => {
+        if (!cancelled) {
+          setLightboxImage(null);
+        }
+      });
+      return () => { cancelled = true; };
+    }, [lightboxImage, lightboxNeedsHydration]);
+    const lightboxCopy = useImageLightboxCopy(resolvedLightboxImage);
     const [actionMenuOpen, setActionMenuOpen] = useState(false);
     const actionMenuAnchorRef = useRef<HTMLButtonElement>(null);
     const actionMenuId = useId();
@@ -832,12 +868,18 @@ export const UserMessageItem = React.memo<UserMessageItemProps>(
                 />
               )}
               <DialogClose className="user-message-item__lightbox-close" icon={<Icon name="xmark" size="md" />} />
-              <img
-                src={lightboxImage}
-                alt="Preview"
-                onClick={(e) => e.stopPropagation()}
-                onContextMenu={lightboxCopy.onContextMenu}
-              />
+              {resolvedLightboxImage ? (
+                <img
+                  src={resolvedLightboxImage}
+                  alt="Preview"
+                  onClick={(e) => e.stopPropagation()}
+                  onContextMenu={lightboxCopy.onContextMenu}
+                />
+              ) : (
+                <div className="user-message-item__lightbox-loading" role="status" aria-busy="true">
+                  <Icon glyph={Loader2} size="md" />
+                </div>
+              )}
             </Dialog>
           )}
           {openLargePasteText !== null && (

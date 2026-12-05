@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserMessageImage } from './UserMessageImage';
+import { clearImagePreviewCache } from '../../utils/imagePreviewHydration';
 
 const { readFileContent } = vi.hoisted(() => ({ readFileContent: vi.fn() }));
 vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({ workspaceAPI: { readFileContent } }));
@@ -16,6 +17,7 @@ describe('UserMessageImage', () => {
   let root: Root;
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    clearImagePreviewCache();
     readFileContent.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -59,5 +61,33 @@ describe('UserMessageImage', () => {
     expect(container.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,NEW');
     await act(async () => { finishOld('OLD'); });
     expect(container.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,NEW');
+  });
+
+  it('shows a loading state for file:// images instead of flashing a broken file:// src and reuses LRU cache', async () => {
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
+    let resolveRead!: (value: string) => void;
+    readFileContent.mockImplementationOnce(() => new Promise<string>(resolve => { resolveRead = resolve; }));
+
+    const fileImage = {
+      id: 'img-file',
+      name: 'Capture',
+      dataUrl: 'file:///C:/Users/demo/capture',
+      imagePath: '',
+    };
+    const onPreview = vi.fn();
+
+    await render(<UserMessageImage image={fileImage} onPreview={onPreview} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[data-loading="true"]')).not.toBeNull();
+
+    await act(async () => { resolveRead(pngBase64); });
+    expect(readFileContent).toHaveBeenCalledWith('C:/Users/demo/capture', 'base64');
+    const img = container.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe(`data:image/png;base64,${pngBase64}`);
+
+    // Remounting serves from cache without calling readFileContent again.
+    await render(<UserMessageImage image={{ ...fileImage, id: 'img-file-2' }} onPreview={onPreview} />);
+    expect(readFileContent).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('img')!.getAttribute('src')).toBe(`data:image/png;base64,${pngBase64}`);
   });
 });

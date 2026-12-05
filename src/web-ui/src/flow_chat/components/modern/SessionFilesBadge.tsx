@@ -326,7 +326,7 @@ export const SessionFilesBadge: React.FC<SessionFilesBadgeProps> = ({
     // invoke SessionFilesBadge on every EventBatcher flush.
     const unsubscribe = flowChatStore.subscribeSelector(
       (state) => {
-        const session = state.sessions.get(sessionId);
+        const session = sessionId ? state.sessions.get(sessionId) : undefined;
         const latest = session?.dialogTurns[session.dialogTurns.length - 1];
         return latest ? `${latest.id}:${latest.status}` : '';
       },

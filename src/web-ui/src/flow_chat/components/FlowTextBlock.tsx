@@ -206,6 +206,7 @@ export const FlowTextBlock = React.memo<FlowTextBlockProps>(({
       deferCodeHighlighting
       className={continuation ? 'flow-text-block__section' : undefined}
       workspaceId={markdownWorkspaceId}
+      sessionId={fileSessionId}
       basePath={markdownBasePath}
       remoteConnectionId={markdownRemoteConnectionId}
       remoteSshHost={markdownRemoteSshHost}

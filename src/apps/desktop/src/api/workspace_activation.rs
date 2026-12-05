@@ -52,6 +52,7 @@ pub fn spawn_restored_workspace_auto_index(
 
         if let Some(focused) = workspaces.iter().find(|workspace| {
             workspace.workspace_kind != WorkspaceKind::Remote
+                && workspace.root_path.is_dir()
                 && focused_id.as_deref() == Some(workspace.id.as_str())
         }) {
             workspace_search_service
@@ -64,6 +65,7 @@ pub fn spawn_restored_workspace_auto_index(
 
         for workspace in workspaces {
             if workspace.workspace_kind == WorkspaceKind::Remote
+                || !workspace.root_path.is_dir()
                 || focused_id.as_deref() == Some(workspace.id.as_str())
             {
                 continue;
@@ -100,6 +102,7 @@ async fn warm_workspace_background_services(
     }
 
     if workspace_info.workspace_kind != WorkspaceKind::Remote
+        && target_path.is_dir()
         && is_workspace_active(&workspace_id, &workspace_info.id).await
         && workspace_search_runtime_available().await
     {

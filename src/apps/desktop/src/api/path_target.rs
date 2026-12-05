@@ -3,7 +3,7 @@
 use crate::api::app_state::AppState;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use openbitfun_core::agentic::tools::workspace_paths::{
-    is_openbitfun_runtime_uri, parse_openbitfun_runtime_uri,
+    is_openbitfun_runtime_uri, parse_openbitfun_runtime_uri, ParsedOpenBitFunRuntimeUri,
 };
 use openbitfun_core::infrastructure::get_path_manager_arc;
 use openbitfun_core::infrastructure::FileOperationOptions;
@@ -88,16 +88,58 @@ fn runtime_root_for_workspace_info(workspace: &WorkspaceInfo) -> Result<PathBuf,
     Ok(get_path_manager_arc().project_runtime_root(&workspace.root_path))
 }
 
+fn has_runtime_uri_scheme(raw_path: &str) -> bool {
+    let trimmed = raw_path.trim();
+    trimmed
+        .get(.."openbitfun://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("openbitfun://"))
+        || trimmed
+            .get(.."flint://".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("flint://"))
+}
+
+fn parse_desktop_runtime_artifact_uri(
+    raw_path: &str,
+) -> Result<Option<ParsedOpenBitFunRuntimeUri>, String> {
+    if !has_runtime_uri_scheme(raw_path) {
+        return Ok(None);
+    }
+
+    let trimmed = raw_path.trim();
+    let normalized = if trimmed
+        .get(.."flint://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("flint://"))
+    {
+        format!("openbitfun://{}", &trimmed["flint://".len()..])
+    } else if trimmed
+        .get(.."openbitfun://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("openbitfun://"))
+    {
+        format!("openbitfun://{}", &trimmed["openbitfun://".len()..])
+    } else {
+        trimmed.to_string()
+    };
+
+    if !is_openbitfun_runtime_uri(&normalized) {
+        return Err(format!(
+            "Unresolved or unsupported runtime artifact URI '{}': expected openbitfun://runtime/<workspaceId>/<relativePath>",
+            raw_path
+        ));
+    }
+
+    parse_openbitfun_runtime_uri(&normalized)
+        .map(Some)
+        .map_err(|error| format!("Invalid runtime artifact URI '{}': {}", raw_path, error))
+}
+
 async fn resolve_runtime_artifact_path(
     app_state: &AppState,
     raw_path: &str,
     workspace_id: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
-    if !is_openbitfun_runtime_uri(raw_path) {
+    let Some(parsed) = parse_desktop_runtime_artifact_uri(raw_path)? else {
         return Ok(None);
-    }
-
-    let parsed = parse_openbitfun_runtime_uri(raw_path).map_err(|e| e.to_string())?;
+    };
     let id = if parsed.workspace_scope == "current" {
         match workspace_id {
             Some(id) => id.to_owned(),
@@ -773,5 +815,68 @@ mod tests {
             super::workspace_path_target(&record).unwrap(),
             super::DesktopPathTarget::Remote { .. }
         ));
+    }
+
+    #[test]
+    fn runtime_uri_parser_accepts_openbitfun_and_flint_runtime_uris() {
+        let parsed_obf = super::parse_desktop_runtime_artifact_uri(
+            "openbitfun://runtime/ws-1/sessions/sess-1/artifacts/report.md",
+        )
+        .expect("valid openbitfun runtime URI should parse")
+        .expect("runtime URI should yield parsed struct");
+        assert_eq!(parsed_obf.workspace_scope, "ws-1");
+        assert_eq!(
+            parsed_obf.relative_path,
+            "sessions/sess-1/artifacts/report.md"
+        );
+
+        let parsed_flint = super::parse_desktop_runtime_artifact_uri(
+            "flint://runtime/ws-2/sessions/sess-2/artifacts/notes.md",
+        )
+        .expect("valid flint runtime URI should parse")
+        .expect("flint runtime URI should yield parsed struct");
+        assert_eq!(parsed_flint.workspace_scope, "ws-2");
+        assert_eq!(
+            parsed_flint.relative_path,
+            "sessions/sess-2/artifacts/notes.md"
+        );
+    }
+
+    #[test]
+    fn runtime_uri_parser_rejects_unresolved_or_malformed_protocol_uris_instead_of_falling_back() {
+        for invalid in [
+            "openbitfun://current-session/artifacts/report.md",
+            "flint://current-session/artifacts/report.md",
+            "openbitfun://unknown-scope/artifacts/report.md",
+            "flint://other/file.txt",
+            "openbitfun://runtime/ws-1/../secret.txt",
+            "flint://runtime/ws-1/../secret.txt",
+            "openbitfun://runtime/",
+            "openbitfun://runtime/ws-1",
+            "FLINT://current-session/a.txt",
+        ] {
+            let err = super::parse_desktop_runtime_artifact_uri(invalid)
+                .expect_err(&format!("expected explicit error for '{invalid}'"));
+            assert!(
+                err.contains("runtime artifact URI"),
+                "unexpected error for '{invalid}': {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_uri_parser_ignores_ordinary_local_paths() {
+        for path in [
+            "/tmp/project/src/main.rs",
+            "C:\\Users\\demo\\project\\README.md",
+            "src/lib.rs",
+        ] {
+            assert!(
+                super::parse_desktop_runtime_artifact_uri(path)
+                    .expect("ordinary path should not error")
+                    .is_none(),
+                "ordinary path '{path}' must pass through to normal resolution"
+            );
+        }
     }
 }

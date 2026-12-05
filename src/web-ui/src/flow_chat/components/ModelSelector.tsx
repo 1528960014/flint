@@ -595,7 +595,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           const s = state.sessions.get(sessionId);
           if (!s) return 'missing';
           const binding = s.config.modelPoolBinding;
-          const bindingKey = binding ? `${binding.poolId}:${binding.memberId ?? ''}` : '';
+          const bindingKey = binding ? `${binding.poolId}:${binding.modelId ?? ''}` : '';
           return `${s.draft ? '1' : '0'}|${s.config.reasoningPreset ?? ''}|${s.config.modelName ?? ''}|${s.config.modelPoolId ?? ''}|${bindingKey}`;
         },
         callback,
