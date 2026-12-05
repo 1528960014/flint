@@ -125,6 +125,7 @@ export class EventBatcher {
   private frameDeadlineId: ReturnType<typeof setTimeout> | null = null;
 
   private lastUpdateTime = 0;
+  private hasFlushedOnce = false;
   private timeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Delay currently armed for the pending flush; used to reschedule earlier. */
   private scheduledDelayMs: number | null = null;
@@ -177,7 +178,12 @@ export class EventBatcher {
 
     if (flushThreshold !== null) {
       const current = this.buffer.get(key);
-      if (current && current.sourceCount >= flushThreshold) {
+      // Guard with a 1-frame (16ms) minimum cadence so ultra-fast streaming
+      // models cannot trigger multiple React flushes inside a single frame.
+      const elapsedSinceLastFlush = !this.hasFlushedOnce
+        ? Number.POSITIVE_INFINITY
+        : nowMs() - this.lastUpdateTime;
+      if (current && current.sourceCount >= flushThreshold && elapsedSinceLastFlush >= 16) {
         this.flushNow();
         return;
       }
@@ -289,6 +295,7 @@ export class EventBatcher {
     // earlier than its latency budget allows.
     if (hadBufferedEvents) {
       this.lastUpdateTime = nowMs();
+      this.hasFlushedOnce = true;
     }
   }
 

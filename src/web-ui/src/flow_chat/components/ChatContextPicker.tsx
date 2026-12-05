@@ -866,7 +866,7 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
         <Listbox
           key={
             getFlowChatRenderingPolicy().useResetInsteadOfDiffingForSuggestions
-              ? `${view}:${isSearchMode ? 's' : 'b'}:${displayItems.length}:${searchQuery}`
+              ? `${view}:${isSearchMode ? 's' : 'b'}:${displayItems.length}`
               : 'diff'
           }
           aria-label={isSearchMode

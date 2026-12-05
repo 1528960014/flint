@@ -91,12 +91,22 @@ describe('StreamScheduler & named rendering policy', () => {
       onFlush: (events) => flushed.push(...events),
     });
 
-    batcher.add('k1', 'x', 'accumulate', (a, b) => a + b, { flushAfterCount: true });
+    batcher.add('k1', 'x', 'accumulate', (a, b) => a + b, { maxLatencyMs: 32, flushAfterCount: true });
     expect(flushed).toHaveLength(0);
 
-    batcher.add('k1', 'y', 'accumulate', (a, b) => a + b, { flushAfterCount: true });
+    batcher.add('k1', 'y', 'accumulate', (a, b) => a + b, { maxLatencyMs: 32, flushAfterCount: true });
     expect(flushed).toHaveLength(1);
     expect(flushed[0]?.payload).toBe('xy');
+
+    // Within the same frame (<16ms), another N chunks must NOT trigger a second immediate flush
+    batcher.add('k1', 'z1', 'accumulate', (a, b) => a + b, { maxLatencyMs: 32, flushAfterCount: true });
+    batcher.add('k1', 'z2', 'accumulate', (a, b) => a + b, { maxLatencyMs: 32, flushAfterCount: true });
+    expect(flushed).toHaveLength(1);
+
+    // Once the frame cooldown + maxLatencyMs deadline elapses, the next batch flushes cleanly
+    vi.advanceTimersByTime(64);
+    expect(flushed).toHaveLength(2);
+    expect(flushed[1]?.payload).toBe('z1z2');
     batcher.destroy();
   });
 });
