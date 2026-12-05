@@ -918,9 +918,18 @@ test('first-turn prompt receives seed filesystem continuation diagnostics', () =
   assert.match(prompt, /创建 slides 目录后继续/);
 });
 
-test('skill defines the workspace root unambiguously and bounded plan-first completion', async () => {
+test('skill defines the workspace root unambiguously and bounded plan-first completion', async (t) => {
   const skillUrl = new URL('../../../../../../../../assembly/core/builtin_skills/ppt-design/SKILL.md', import.meta.url);
-  const skill = await readFile(skillUrl, 'utf8');
+  let skill;
+  try {
+    skill = await readFile(skillUrl, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      t.skip('builtin_skills/ppt-design is omitted in this product build');
+      return;
+    }
+    throw err;
+  }
 
   assert.doesNotMatch(skill, /\{\{ppt_project_dir\}\}/);
   assert.match(skill, /当前工作区根目录就是当前 deck 根目录/);
@@ -954,14 +963,23 @@ function assertNoPositiveVisualFallbackAdvice(source, label) {
   }
 }
 
-test('authoring contracts separate generation rules from converter legacy rewrites', async () => {
+test('authoring contracts separate generation rules from converter legacy rewrites', async (t) => {
   const skillRoot = new URL('../../../../../../../../assembly/core/builtin_skills/ppt-design/', import.meta.url);
-  const [skill, editable, visualization, slideDecks] = await Promise.all([
-    readFile(new URL('SKILL.md', skillRoot), 'utf8'),
-    readFile(new URL('references/editable-pptx.md', skillRoot), 'utf8'),
-    readFile(new URL('references/data-information-visualization.md', skillRoot), 'utf8'),
-    readFile(new URL('references/slide-decks.md', skillRoot), 'utf8'),
-  ]);
+  let skill, editable, visualization, slideDecks;
+  try {
+    [skill, editable, visualization, slideDecks] = await Promise.all([
+      readFile(new URL('SKILL.md', skillRoot), 'utf8'),
+      readFile(new URL('references/editable-pptx.md', skillRoot), 'utf8'),
+      readFile(new URL('references/data-information-visualization.md', skillRoot), 'utf8'),
+      readFile(new URL('references/slide-decks.md', skillRoot), 'utf8'),
+    ]);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      t.skip('builtin_skills/ppt-design is omitted in this product build');
+      return;
+    }
+    throw err;
+  }
   const prompt = buildAgentPrompt({ instruction: '生成一份含图表、流程图和表格的演示稿' });
 
   for (const [label, contract] of [
