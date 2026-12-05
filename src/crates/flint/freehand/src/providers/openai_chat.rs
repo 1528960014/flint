@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
@@ -17,10 +17,10 @@ use crate::config::SendReasoningMode;
 use crate::pricing::TurnUsage;
 use crate::providers::anthropic::valid_image_source;
 use crate::providers::{
-    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
-    format_session_uuid, parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url,
-    ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError,
-    ResponseStatus, SendContext, StreamEvent,
+    apply_custom_headers, check_json_reply, classify_reqwest_error,
+    detect_unsupported_reasoning_field, encode_and_trace, format_session_uuid, parse_retry_after,
+    parse_retry_after_ms_from_body, resolve_endpoint_url, ExtractedToolCall, ModelHttpPool,
+    NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent, StreamWatchdog,
 };
 use crate::transcript::{sha256_hex, IMAGE_REMOVED_MARKER};
 
@@ -753,11 +753,15 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
         body.insert(key.to_string(), json!(max_out));
     }
     for (k, v) in vendor_effort_fields(ctx.cfg.reasoning_effort.as_deref(), &host, &slug) {
-        body.insert(k, v);
+        if !ctx.unsupported_reasoning_fields.contains(&k) {
+            body.insert(k, v);
+        }
     }
     if let Some(extra) = &ctx.cfg.request_extra {
         for (k, v) in extra {
-            body.insert(k.clone(), v.clone());
+            if !ctx.unsupported_reasoning_fields.contains(k) {
+                body.insert(k.clone(), v.clone());
+            }
         }
     }
     Value::Object(body)
@@ -769,10 +773,12 @@ fn parse_usage(u: &Value) -> TurnUsage {
     let cached = prompt_details
         .get("cached_tokens")
         .or_else(|| u.get("prompt_cache_hit_tokens"))
+        .or_else(|| u.get("cache_read_input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let written = prompt_details
         .get("cache_write_tokens")
+        .or_else(|| u.get("cache_creation_input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     TurnUsage {
@@ -811,6 +817,8 @@ fn from_json_response(data: Value, latency_s: f64) -> NormalizedResponse {
     if let Some(rc) = msg
         .get("reasoning_content")
         .or_else(|| msg.get("reasoning"))
+        .or_else(|| msg.get("reasoning_text"))
+        .or_else(|| msg.get("thought"))
         .filter(|v| !v.is_null())
     {
         out.insert("reasoning_content".to_string(), rc.clone());
@@ -859,15 +867,32 @@ pub(super) async fn send_with_pool(
             retry_after_s: None,
         });
     }
-    match send_attempt(ctx, http).await {
-        Err(ProviderError::HttpStatus { status: 400, body, .. })
-            if body.contains("stream_options") && !*ctx.no_stream_options =>
-        {
-            *ctx.no_stream_options = true;
-            send_attempt(ctx, http).await
+    for _ in 0..6 {
+        match send_attempt(ctx, http).await {
+            Err(ProviderError::HttpStatus { status: 400, body, .. })
+                if body.contains("stream_options") && !*ctx.no_stream_options =>
+            {
+                *ctx.no_stream_options = true;
+                continue;
+            }
+            Err(ProviderError::HttpStatus { status, body, retry_after_s })
+                if matches!(status, 400 | 422) =>
+            {
+                if let Some(field) = detect_unsupported_reasoning_field(&body) {
+                    if ctx.unsupported_reasoning_fields.insert(field.to_string()) {
+                        continue;
+                    }
+                }
+                return Err(ProviderError::HttpStatus {
+                    status,
+                    body,
+                    retry_after_s,
+                });
+            }
+            other => return other,
         }
-        other => other,
     }
+    send_attempt(ctx, http).await
 }
 
 async fn send_attempt(
@@ -952,7 +977,7 @@ async fn send_attempt(
         return Ok(from_json_response(checked, t0.elapsed().as_secs_f64()));
     }
 
-    let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
+    let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
     let mut body = Box::pin(resp.bytes_stream());
     let mut stream = (&mut body).eventsource();
     let mut content = String::new();
@@ -967,13 +992,16 @@ async fn send_attempt(
     let mut refused = false;
 
     loop {
+        if let Some(err) = watchdog.check_expired() {
+            return Err(err);
+        }
         let next = tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            item = tokio::time::timeout(idle, stream.next()) => {
+            item = tokio::time::timeout_at(watchdog.next_deadline(), stream.next()) => {
                 match item {
                     Ok(v) => v,
-                    Err(_) => return Err(ProviderError::StreamInterrupted("stream idle timeout".to_string())),
+                    Err(_) => return Err(watchdog.timeout_error()),
                 }
             }
         };
@@ -982,7 +1010,11 @@ async fn send_attempt(
         };
         let ev = ev.map_err(|e| ProviderError::StreamInterrupted(format!("SSE read error: {e}")))?;
         let data_trimmed = ev.data.trim();
+        if data_trimmed.is_empty() {
+            continue;
+        }
         if data_trimmed == "[DONE]" {
+            watchdog.mark_tool_input_done();
             done = true;
             break;
         }
@@ -1023,17 +1055,22 @@ async fn send_attempt(
                         .and_then(Value::as_str)
                         .is_some_and(|s| !s.is_empty())
                     {
+                        watchdog.mark_progress();
                         refused = true;
                     }
                     if let Some(rd) = delta.get("reasoning_details") {
+                        watchdog.mark_progress();
                         merge_stream_list(&mut reasoning_details, rd);
                     }
                     if let Some(piece) = delta
                         .get("reasoning_content")
                         .or_else(|| delta.get("reasoning"))
+                        .or_else(|| delta.get("reasoning_text"))
+                        .or_else(|| delta.get("thought"))
                         .and_then(Value::as_str)
                     {
                         if !piece.is_empty() {
+                            watchdog.mark_progress();
                             if !started_reasoning {
                                 started_reasoning = true;
                                 (ctx.on_stream)(StreamEvent::ReasoningPartAdded);
@@ -1042,10 +1079,11 @@ async fn send_attempt(
                             (ctx.on_stream)(StreamEvent::ReasoningDelta(piece.to_string()));
                         }
                     }
-                    if let Some(piece) = delta.get("content").and_then(Value::as_str) {
+                    if let Some(piece) = extract_delta_text(delta.get("content")) {
                         if !piece.is_empty() {
-                            content.push_str(piece);
-                            (ctx.on_stream)(StreamEvent::TextDelta(piece.to_string()));
+                            watchdog.mark_tool_input_done();
+                            content.push_str(&piece);
+                            (ctx.on_stream)(StreamEvent::TextDelta(piece));
                         }
                     }
                     if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -1069,6 +1107,7 @@ async fn send_attempt(
                                 m
                             });
                             if let Some(id) = tc_obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                watchdog.mark_tool_input_progress();
                                 slot.insert("id".to_string(), json!(id));
                             }
                             if let Some(fn_obj) = tc_obj.get("function").and_then(Value::as_object) {
@@ -1076,6 +1115,9 @@ async fn send_attempt(
                                     slot.get_mut("function").and_then(Value::as_object_mut)
                                 {
                                     if let Some(n) = fn_obj.get("name").and_then(Value::as_str) {
+                                        if !n.is_empty() {
+                                            watchdog.mark_tool_input_progress();
+                                        }
                                         let prev = slot_fn
                                             .get("name")
                                             .and_then(Value::as_str)
@@ -1083,6 +1125,9 @@ async fn send_attempt(
                                         slot_fn.insert("name".to_string(), json!(format!("{prev}{n}")));
                                     }
                                     if let Some(a) = fn_obj.get("arguments").and_then(Value::as_str) {
+                                        if !a.is_empty() {
+                                            watchdog.mark_tool_input_progress();
+                                        }
                                         let prev = slot_fn
                                             .get("arguments")
                                             .and_then(Value::as_str)
@@ -1116,6 +1161,7 @@ async fn send_attempt(
                     }
                 }
                 if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+                    watchdog.mark_tool_input_done();
                     finish = Some(fr.to_string());
                 }
             }
@@ -1180,4 +1226,24 @@ async fn send_attempt(
         input_transformations: None,
         latency_s: t0.elapsed().as_secs_f64(),
     })
+}
+
+/// Extract text from either a plain string `delta.content` or an array of content parts
+/// returned by some OpenAI-compatible gateways.
+fn extract_delta_text(val: Option<&Value>) -> Option<String> {
+    match val? {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for p in parts {
+                if let Some(s) = p.as_str() {
+                    out.push_str(s);
+                } else if let Some(s) = p.get("text").and_then(Value::as_str) {
+                    out.push_str(s);
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
+    }
 }

@@ -1,0 +1,301 @@
+import { create } from 'zustand';
+import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/MiniAppAPI';
+
+export type SparkPipCorner = 'tl' | 'tr' | 'bl' | 'br';
+
+export interface SparkSurfaceActionButton {
+  id: string;
+  label: string;
+  icon?: 'play' | 'pause' | 'prev' | 'next' | 'reset' | 'pip' | 'open' | 'close';
+  primary?: boolean;
+}
+
+export interface SparkIslandProjection {
+  appId: string;
+  title: string;
+  subtitle?: string;
+  accentHex?: string;
+  playing?: boolean;
+  progress?: number;
+  timeText?: string;
+  spectrum?: number[];
+  actions?: SparkSurfaceActionButton[];
+  collapsed?: boolean;
+  updatedAt: number;
+}
+
+export interface SparkSidebarWidgetProjection {
+  appId: string;
+  title: string;
+  subtitle?: string;
+  accentHex?: string;
+  playing?: boolean;
+  progress?: number;
+  spectrum?: number[];
+  primaryAction?: SparkSurfaceActionButton;
+  updatedAt: number;
+}
+
+export interface SparkPipProjection {
+  appId: string;
+  title: string;
+  url?: string;
+  corner: SparkPipCorner;
+  visible: boolean;
+  updatedAt: number;
+}
+
+export interface SparkKeepAliveEntry {
+  appId: string;
+  reason: string;
+  activatedAt: number;
+}
+
+export interface SparkSurfaceActionEvent {
+  action: string;
+  payload?: Record<string, unknown>;
+}
+
+export type SparkSurfaceDispatcher = (event: SparkSurfaceActionEvent) => void;
+
+interface QueuedCommand extends SparkSurfaceActionEvent {
+  issuedAt: number;
+}
+
+const MAX_SPECTRUM_BARS = 12;
+const MAX_PENDING_COMMANDS_PER_APP = 10;
+
+function sanitizeSpectrum(values?: number[]): number[] | undefined {
+  if (!Array.isArray(values)) return undefined;
+  return values
+    .slice(0, MAX_SPECTRUM_BARS)
+    .map((v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return 0;
+      return Math.max(0, Math.min(1, n > 1 ? n / 100 : n));
+    });
+}
+
+function sanitizeProgress(value?: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(1, value));
+}
+
+// Keep non-serializable live frame dispatchers outside reactive state.
+const liveDispatchers = new Map<string, Set<SparkSurfaceDispatcher>>();
+
+export interface SparkSurfaceState {
+  island: SparkIslandProjection | null;
+  sidebarWidget: SparkSidebarWidgetProjection | null;
+  pip: SparkPipProjection | null;
+  keepAliveApps: Record<string, SparkKeepAliveEntry>;
+  pendingCommands: Record<string, QueuedCommand[]>;
+  updateIsland: (
+    appId: string,
+    patch: Omit<SparkIslandProjection, 'appId' | 'updatedAt'>,
+  ) => void;
+  setIslandCollapsed: (collapsed: boolean) => void;
+  clearIsland: (appId?: string) => void;
+  updateSidebarWidget: (
+    appId: string,
+    patch: Omit<SparkSidebarWidgetProjection, 'appId' | 'updatedAt'>,
+  ) => void;
+  clearSidebarWidget: (appId?: string) => void;
+  setPipState: (pip: Omit<SparkPipProjection, 'updatedAt'> | null) => void;
+  setKeepAlive: (appId: string, enabled: boolean, reason?: string) => void;
+  enqueueCommand: (appId: string, event: SparkSurfaceActionEvent) => void;
+  drainPendingCommands: (appId: string) => QueuedCommand[];
+  clearAppSurfaces: (appId: string) => void;
+  resetAll: () => void;
+}
+
+export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
+  island: null,
+  sidebarWidget: null,
+  pip: null,
+  keepAliveApps: {},
+  pendingCommands: {},
+
+  updateIsland: (appId, patch) =>
+    set((state) => ({
+      island: {
+        ...(state.island?.appId === appId ? state.island : {}),
+        ...patch,
+        appId,
+        title: String(patch.title || state.island?.title || appId).slice(0, 80),
+        subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : state.island?.subtitle,
+        progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.island?.progress,
+        spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.island?.spectrum,
+        collapsed: patch.collapsed ?? (state.island?.appId === appId ? state.island.collapsed : false),
+        updatedAt: Date.now(),
+      },
+    })),
+
+  setIslandCollapsed: (collapsed) =>
+    set((state) => (state.island ? { island: { ...state.island, collapsed } } : state)),
+
+  clearIsland: (appId) =>
+    set((state) => {
+      if (!state.island) return state;
+      if (appId && state.island.appId !== appId) return state;
+      return { island: null };
+    }),
+
+  updateSidebarWidget: (appId, patch) =>
+    set((state) => ({
+      sidebarWidget: {
+        ...(state.sidebarWidget?.appId === appId ? state.sidebarWidget : {}),
+        ...patch,
+        appId,
+        title: String(patch.title || state.sidebarWidget?.title || appId).slice(0, 80),
+        subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : state.sidebarWidget?.subtitle,
+        progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.sidebarWidget?.progress,
+        spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.sidebarWidget?.spectrum,
+        updatedAt: Date.now(),
+      },
+    })),
+
+  clearSidebarWidget: (appId) =>
+    set((state) => {
+      if (!state.sidebarWidget) return state;
+      if (appId && state.sidebarWidget.appId !== appId) return state;
+      return { sidebarWidget: null };
+    }),
+
+  setPipState: (pip) =>
+    set({
+      pip: pip ? { ...pip, updatedAt: Date.now() } : null,
+    }),
+
+  setKeepAlive: (appId, enabled, reason = 'audio') =>
+    set((state) => {
+      const exists = Boolean(state.keepAliveApps[appId]);
+      if (enabled) {
+        if (exists && state.keepAliveApps[appId].reason === reason) return state;
+        return {
+          keepAliveApps: {
+            ...state.keepAliveApps,
+            [appId]: { appId, reason, activatedAt: Date.now() },
+          },
+        };
+      }
+      if (!exists) return state;
+      const next = { ...state.keepAliveApps };
+      delete next[appId];
+      return { keepAliveApps: next };
+    }),
+
+  enqueueCommand: (appId, event) =>
+    set((state) => {
+      const current = state.pendingCommands[appId] ?? [];
+      const nextList = [...current, { ...event, issuedAt: Date.now() }].slice(-MAX_PENDING_COMMANDS_PER_APP);
+      return {
+        pendingCommands: {
+          ...state.pendingCommands,
+          [appId]: nextList,
+        },
+      };
+    }),
+
+  drainPendingCommands: (appId) => {
+    const queued = get().pendingCommands[appId];
+    if (!queued || queued.length === 0) return [];
+    set((state) => {
+      const next = { ...state.pendingCommands };
+      delete next[appId];
+      return { pendingCommands: next };
+    });
+    return queued;
+  },
+
+  clearAppSurfaces: (appId) =>
+    set((state) => {
+      const nextKeepAlive = { ...state.keepAliveApps };
+      delete nextKeepAlive[appId];
+      const nextPending = { ...state.pendingCommands };
+      delete nextPending[appId];
+      return {
+        island: state.island?.appId === appId ? null : state.island,
+        sidebarWidget: state.sidebarWidget?.appId === appId ? null : state.sidebarWidget,
+        pip: state.pip?.appId === appId ? null : state.pip,
+        keepAliveApps: nextKeepAlive,
+        pendingCommands: nextPending,
+      };
+    }),
+
+  resetAll: () => {
+    liveDispatchers.clear();
+    set({
+      island: null,
+      sidebarWidget: null,
+      pip: null,
+      keepAliveApps: {},
+      pendingCommands: {},
+    });
+  },
+}));
+
+export function registerSparkSurfaceDispatcher(
+  appId: string,
+  dispatcher: SparkSurfaceDispatcher,
+): () => void {
+  let set = liveDispatchers.get(appId);
+  if (!set) {
+    set = new Set();
+    liveDispatchers.set(appId, set);
+  }
+  set.add(dispatcher);
+
+  // Drain any queued commands that arrived before this surface mounted.
+  const queued = useSparkSurfaceStore.getState().drainPendingCommands(appId);
+  for (const cmd of queued) {
+    try {
+      dispatcher({ action: cmd.action, payload: cmd.payload });
+    } catch {
+      // Ignore individual frame delivery failures.
+    }
+  }
+
+  return () => {
+    const current = liveDispatchers.get(appId);
+    if (!current) return;
+    current.delete(dispatcher);
+    if (current.size === 0) {
+      liveDispatchers.delete(appId);
+    }
+  };
+}
+
+export function hasLiveSparkSurfaceDispatcher(appId: string): boolean {
+  const set = liveDispatchers.get(appId);
+  return Boolean(set && set.size > 0);
+}
+
+export function deliverSparkSurfaceAction(
+  appId: string,
+  event: SparkSurfaceActionEvent,
+): boolean {
+  const set = liveDispatchers.get(appId);
+  if (!set || set.size === 0) {
+    useSparkSurfaceStore.getState().enqueueCommand(appId, event);
+    return false;
+  }
+  for (const dispatcher of set) {
+    try {
+      dispatcher(event);
+    } catch {
+      // Continue notifying any other mounted surfaces for this Spark.
+    }
+  }
+  return true;
+}
+
+export function supportsSparkSurface(
+  declaredSurfaces: readonly SparkSurfaceKind[] | undefined,
+  surface: SparkSurfaceKind,
+): boolean {
+  if (!declaredSurfaces || declaredSurfaces.length === 0) {
+    return surface === 'stage' || surface === 'tile';
+  }
+  return declaredSurfaces.includes(surface);
+}

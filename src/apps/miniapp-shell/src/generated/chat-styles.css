@@ -440,6 +440,7 @@
     box-sizing: border-box;
     display: inline-flex;
     min-inline-size: 0;
+    max-inline-size: 100%;
     min-block-size: var(--openbitfun-control-chat-composer-control-height);
     align-items: center;
   }
@@ -1214,6 +1215,66 @@
   height: var(--openbitfun-control-chat-composer-control-height);
   padding-inline: var(--openbitfun-space-1);
   border-radius: var(--openbitfun-radius-pill);
+}
+@container chat-input (max-width: 640px) {
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__engine-badge {
+    display: none;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__permission-label {
+    display: none;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__permission-trigger {
+    padding-inline: 7px;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-antigravity-chip {
+    max-width: 8.25rem;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__actions-right {
+    gap: var(--openbitfun-space-1);
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector__name {
+    max-width: min(140px, 26cqi);
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector__trigger-reasoning {
+    max-width: min(72px, 15cqi);
+  }
+}
+@container chat-input (max-width: 500px) {
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] {
+    grid-template-areas: "content content" "end end";
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] > [data-openbitfun-part=startActions] {
+    display: none;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] > [data-openbitfun-part=endActions] {
+    width: 100%;
+    justify-self: stretch;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__actions-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-antigravity-chip,
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__context-ring-btn {
+    display: none;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-chat-input__model-action,
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector__trigger {
+    max-width: 100%;
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector__name {
+    max-width: min(210px, 50cqi);
+  }
+  .openbitfun-chat-input__composer > [data-openbitfun-part=body] > [data-openbitfun-part=surface][data-openbitfun-layout=expanded] .openbitfun-model-selector__trigger-reasoning {
+    display: inline-block;
+    max-width: min(92px, 26cqi);
+  }
 }
 .openbitfun-chat-input--capsule .openbitfun-chat-input__content {
   height: 100%;

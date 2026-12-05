@@ -18,6 +18,20 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 
+vi.mock('@/app/components/panels/base/FlexiblePanel', () => ({
+  default: ({ content }: { content: { type?: string; title?: string; data?: any } }) => (
+    <div
+      data-testid="mock-flexible-panel"
+      data-panel-type={content?.type ?? ''}
+      data-panel-title={content?.title ?? ''}
+    >
+      {content?.data?.url ?? content?.data?.filePath ?? (typeof content?.data === 'string' ? content.data : '')}
+    </div>
+  ),
+}));
+
+const registeredChatInputs = new Map<string, ChatInputRegistration>();
+
 vi.mock('@/app/scenes/session/ChatPane', () => ({
   default: ({
     viewId,
@@ -31,6 +45,9 @@ vi.mock('@/app/scenes/session/ChatPane', () => ({
     chatInputRegistration?: ChatInputRegistration;
   }) => {
     const [value, setValue] = React.useState('');
+    if (viewId && chatInputRegistration) {
+      registeredChatInputs.set(viewId, chatInputRegistration);
+    }
     const isDraft = !sessionRef?.sessionId || sessionRef.sessionId.startsWith('__super_agent_');
     return (
       <div
@@ -145,6 +162,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
   beforeEach(() => {
     window.localStorage.clear();
     mockSessions.clear();
+    registeredChatInputs.clear();
     workspace.hasProject = true;
     vi.clearAllMocks();
     vi.stubGlobal('matchMedia', () => ({
@@ -234,6 +252,11 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
       expect.stringContaining('汇总一下当前各助理进展'),
       'mock-session-1',
       '汇总一下当前各助理进展',
+      undefined,
+      undefined,
+      expect.objectContaining({
+        foregroundSubmission: true,
+      }),
     );
     expect(dispatch).not.toHaveBeenCalled();
 
@@ -457,5 +480,247 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
     expect(steer).toHaveBeenNthCalledWith(2, first.workers[0].id, 'keep worker one draft');
     expect(steerInput().value).toBe('');
+  });
+
+  it('keeps minimalist 4-tab layout with unified artifact preview and inline dependency hints', async () => {
+    const store = useSuperAgentStore.getState();
+    const upstream = await store.dispatchMission({
+      leadAssistantId: 'alpha',
+      title: 'Build prototype',
+      templateIds: ['researcher'],
+    });
+    const downstream = await store.dispatchMission({
+      leadAssistantId: 'beta-std',
+      title: 'Verify prototype',
+      templateIds: ['researcher'],
+    });
+    const overview = useSuperAgentStore.getState().overview!;
+    const approval: ApprovalItem = {
+      id: 'apr-preview',
+      missionId: upstream.mission.id,
+      workerId: upstream.workers[0].id,
+      leadAssistantId: 'alpha',
+      kind: 'accept_readonly',
+      title: 'Accept prototype report',
+      summary: 'Ready for review',
+      status: 'pending',
+      options: [],
+      createdAt: '',
+    };
+
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: overview.missions.map((m) =>
+          m.id === upstream.mission.id
+            ? {
+                ...m,
+                artifacts: [
+                  {
+                    id: 'art-web',
+                    kind: 'web',
+                    title: 'Prototype Demo',
+                    url: 'http://localhost:5173/demo',
+                    createdAt: '2026-12-06T00:00:00Z',
+                  },
+                ],
+              }
+            : m.id === downstream.mission.id
+              ? {
+                  ...m,
+                  status: 'planned',
+                  dependsOnMissionIds: [upstream.mission.id],
+                }
+              : m,
+        ),
+        workers: overview.workers.map((w) =>
+          w.missionId === downstream.mission.id ? { ...w, status: 'queued' } : w,
+        ),
+        pendingApprovals: [approval],
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Confirm zero stacked chrome / dot-grid workflow canvas / pulse bar / sticky dock
+    expect(container.querySelector('[data-testid="sa-mode-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-pulse-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-workflow-pane"]')).toBeNull();
+
+    // Downstream mission displays quiet inline chain hint
+    const chainHint = container.querySelector<HTMLElement>(`[data-testid="sa-mission-chain-${downstream.mission.id}"]`);
+    expect(chainHint).not.toBeNull();
+    expect(chainHint!.textContent).toContain('Build prototype');
+
+    // Clicking preview on approval jumps directly into the unified Preview tab
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-approval-preview-apr-preview"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="sa-preview-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-preview-approve-btn"]')).not.toBeNull();
+
+    // Pin a custom localhost URL and verify native FlexiblePanel renders browser panel
+    const pinInput = container.querySelector<HTMLInputElement>('[data-testid="sa-preview-pin-input"]')!;
+    act(() => typeText(pinInput, 'http://localhost:4173/live'));
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-pin-submit"]')!.click();
+    });
+    const flexPanel = container.querySelector<HTMLElement>('[data-testid="mock-flexible-panel"]')!;
+    expect(flexPanel.dataset.panelType).toBe('browser');
+    expect(flexPanel.textContent).toContain('http://localhost:4173/live');
+
+    // Quote active artifact to Chief
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-quote-btn"]')!.click();
+    });
+    expect(container.textContent).toContain('产物：localhost:4173/live');
+  });
+
+  it('forwards image attachments and strips inline #img tags on Chief and Live submissions', async () => {
+    await act(async () => root.render(<SuperAgentScene />));
+
+    const chiefRegistration = registeredChatInputs.get('super-agent-chief');
+    expect(chiefRegistration?.onSubmit).toBeDefined();
+
+    const twoImages = [
+      {
+        id: 'img-1',
+        type: 'image' as const,
+        timestamp: Date.now(),
+        imageName: 'shot-1.png',
+        mimeType: 'image/png',
+        fileSize: 1200,
+        isLocal: false,
+        source: 'clipboard' as const,
+        dataUrl: 'data:image/png;base64,AAAA',
+      },
+      {
+        id: 'img-2',
+        type: 'image' as const,
+        timestamp: Date.now(),
+        imageName: 'shot-2.png',
+        mimeType: 'image/png',
+        fileSize: 1400,
+        isLocal: false,
+        source: 'clipboard' as const,
+        dataUrl: 'data:image/png;base64,BBBB',
+      },
+    ];
+
+    await act(async () => {
+      await chiefRegistration!.onSubmit!({
+        text: '#img:shot-1.png #img:shot-2.png 派哈基米修一下输入框',
+        displayText: '#img:shot-1.png #img:shot-2.png 派哈基米修一下输入框',
+        contexts: twoImages,
+        composerPresentation: null,
+        workspacePath: '/assistants/chief',
+      });
+    });
+
+    const sendMock = vi.mocked(flowChatManager.sendMessage);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const [chiefModelMsg, chiefSid, chiefDisplayMsg, , , chiefOptions] = sendMock.mock.calls[0];
+    expect(chiefSid).toBe('mock-session-1');
+    expect(chiefModelMsg).toContain('派哈基米修一下输入框');
+    expect(chiefModelMsg).not.toContain('#img:shot-1.png');
+    expect(chiefDisplayMsg).toContain('#img:shot-1.png');
+    expect(chiefOptions?.imageContexts).toHaveLength(2);
+    expect(chiefOptions?.imageContexts?.[0].data_url).toBe('data:image/png;base64,AAAA');
+    expect(chiefOptions?.imageContexts?.[1].data_url).toBe('data:image/png;base64,BBBB');
+    expect(chiefOptions?.imageDisplayData).toHaveLength(2);
+
+    // Open assistant Live pane and verify image-only submission is also forwarded
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-team-row-alpha"]')!.click();
+    });
+    const liveRegistration = registeredChatInputs.get('super-agent-live');
+    expect(liveRegistration?.onSubmit).toBeDefined();
+
+    await act(async () => {
+      await liveRegistration!.onSubmit!({
+        text: '',
+        displayText: '',
+        contexts: [twoImages[0]],
+        composerPresentation: null,
+        workspacePath: '/assistants/alpha',
+      });
+    });
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    const [, , , , , liveOptions] = sendMock.mock.calls[1];
+    expect(liveOptions?.imageContexts).toHaveLength(1);
+    expect(liveOptions?.imageContexts?.[0].data_url).toBe('data:image/png;base64,AAAA');
+    expect(liveOptions?.imageDisplayData).toHaveLength(1);
+  });
+
+  it('supports inline assistant profile editing, linear workflow strip, and 3-line continuity briefing', async () => {
+    const store = useSuperAgentStore.getState();
+    const step1 = await store.dispatchMission({
+      leadAssistantId: 'alpha',
+      title: '[实现] 优化全局导航',
+      templateIds: ['researcher'],
+    });
+    const step2 = await store.dispatchMission({
+      leadAssistantId: 'beta-std',
+      title: '[独立挑刺] 优化全局导航',
+      templateIds: ['researcher'],
+    });
+    const overview = useSuperAgentStore.getState().overview!;
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: overview.missions.map((m) =>
+          m.id === step1.mission.id
+            ? { ...m, workflowId: 'wf_implement_review_1', status: 'completed' }
+            : m.id === step2.mission.id
+              ? {
+                  ...m,
+                  workflowId: 'wf_implement_review_1',
+                  dependsOnMissionIds: [step1.mission.id],
+                  status: 'running',
+                }
+              : m,
+        ),
+        workers: overview.workers.map((w) =>
+          w.missionId === step1.mission.id ? { ...w, status: 'completed' } : w,
+        ),
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Stage 3: 3-line continuity briefing appears when active/recent work exists
+    expect(container.querySelector('[data-testid="sa-continuity-briefing"]')).not.toBeNull();
+
+    // Stage 2: Minimal linear workflow strip groups multi-step workflow and clicks straight into live pane
+    const strip = container.querySelector('[data-testid="sa-workflow-strip-wf_implement_review_1"]');
+    expect(strip).not.toBeNull();
+    expect(strip!.textContent).toContain('实现 + 独立挑刺');
+    expect(strip!.textContent).toContain('1/2');
+
+    // Stage 1: Inline profile editor updates specialties/focus/notes
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-team-edit-alpha"]')!.click();
+    });
+    const editor = container.querySelector<HTMLFormElement>('[data-testid="sa-profile-editor-alpha"]');
+    expect(editor).not.toBeNull();
+    const inputs = editor!.querySelectorAll<HTMLInputElement>('input[type="text"]');
+    expect(inputs).toHaveLength(3);
+    act(() => {
+      typeText(inputs[0], 'Rust 架构, 性能优化');
+      typeText(inputs[1], 'Super Agent');
+      typeText(inputs[2], '复杂工程重构优先找他');
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-profile-save-alpha"]')!.click();
+    });
+
+    const updatedProfile = useSuperAgentStore
+      .getState()
+      .overview?.profiles.find((p) => p.assistantId === 'alpha');
+    expect(updatedProfile?.specialties).toEqual(['Rust 架构', '性能优化']);
+    expect(updatedProfile?.activeFocus).toEqual(['Super Agent']);
+    expect(updatedProfile?.notes).toBe('复杂工程重构优先找他');
   });
 });

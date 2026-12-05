@@ -28,12 +28,13 @@
     height: 100%;
     display: flex;
     align-items: center;
-    gap: var(--openbitfun-space-1);
+    gap: var(--openbitfun-scene-top-bar-action-gap, var(--openbitfun-space-1));
     max-width: 100%;
   }
 
   &__chrome-actions &__actions {
     min-width: 0;
+    gap: var(--openbitfun-scene-top-bar-action-gap, var(--openbitfun-space-1));
 
     // Empty groups must not leave a gap when their optional content is absent.
     &:empty {
@@ -69,9 +70,8 @@
   &__session-overview-trigger {
     flex: 0 0 auto;
 
-    &:not(:disabled):hover,
     &--active {
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 82%, transparent);
+      --_icon-button-background: var(--openbitfun-color-action-quiet-hover);
     }
 
     &--has-activity {
@@ -80,7 +80,8 @@
       &:not(:disabled):hover,
       &.flowchat-header__session-overview-trigger--active {
         color: var(--openbitfun-color-status-success-content);
-        background: var(--openbitfun-color-status-success-surface);
+        --_icon-button-background: var(--openbitfun-color-status-success-surface);
+        --_icon-button-background-hover: var(--openbitfun-color-status-success-surface);
       }
     }
   }
@@ -158,10 +159,6 @@
 
   &__search-btn {
     flex: 0 0 auto;
-
-    &:not(:disabled):hover {
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 82%, transparent);
-    }
   }
 
   &__search {

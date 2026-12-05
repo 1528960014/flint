@@ -6,7 +6,7 @@ group: creation
 
 # Flint Spark Development & Design Guide
 
-A **Spark** is a first-class interactive desktop micro-app owned by Flint — rendered inline inside chat cards (`inline`), inside a dedicated Flint tab (`tab`), in an independent window (`window`), or as a compact floating widget (`widget`).
+A **Spark** is a first-class interactive desktop micro-app owned by Flint — supporting the **Spark 3.0 six-surface protocol**: independent viewports (`stage`, `tile`, `pip`) plus declarative shared host surfaces (`island`, `sidebar_widget`, `command`), as well as inline chat cards (`inline`).
 
 ## 1. Pick a Visual Archetype Before Coding
 
@@ -50,8 +50,8 @@ Never default every Spark to a generic "header + toolbar + white card grid" admi
    - Never hardcode `#ffffff`, `#000000`, `#121214` on `body`, containers, or text — always use `--spark-*` semantic tokens and `.sk-stage-clean / grid / dots`.
    - Ban generic purple/indigo neon gradients and glowing drop-shadows.
 5. **Surface-Aware Layout (`data-spark-surface`)**:
-   - Flint sets `<html data-spark-surface="inline | tab | window | widget">`.
-   - Put the working UI above the fold in `inline` cards; mark secondary chrome with `.sk-full-only`.
+   - Flint sets `<html data-spark-surface="stage | tile | pip | inline | tab | window | widget">`.
+   - Put the working UI above the fold in `inline` and `tile` surfaces; mark secondary chrome with `.sk-full-only`.
 
 ## 4. Built-in Offline Spark UI Kit v2 (Zero-Dependency)
 
@@ -74,7 +74,22 @@ Flint injects `spark-ui.css` and `window.sparkUI` into every Spark:
 - `window.sparkUI.toast(message, tone?, durationMs?)` — non-blocking toast (`'success' | 'warning' | 'error'`).
 - `window.sparkUI.surface` — current surface (`'inline' | 'tab' | 'window' | 'widget'`).
 
-## 5. Persistence & Agent Interoperability
+## 5. Spark 3.0 Multi-Surface SDK & Agent Interoperability
 
-- Persist state via `await window.app.storage.get(key)` / `set(key, value)` (shared across inline & full views).
-- Always register `window.app?.agent?.expose?.({ observe, actions, act })` after initial load so Flint's AI can inspect and operate the Spark directly.
+Declare supported surfaces and capabilities in `meta.json` under optional `spark_surfaces`:
+- `surfaces`: `["stage", "tile", "pip", "island", "sidebar_widget", "command"]`
+- `background_audio`: `true` when the Spark should remain alive in the hidden keep-alive slot across scene switches.
+- `media_webview`: `true` when the Spark embeds external video/web pages via native media viewport or PiP.
+- `commands`: `[{ id, title, description, action, surface, keywords }]` indexed directly in Global Search (`Ctrl+K`).
+- `agent_tools`: `[{ name, description, parameters }]` exposed for bidirectional AI assistant control.
+
+### Host Surface & AI Bridges (`window.sparkSurface` & `window.sparkAgentTools`)
+- `window.sparkSurface.mountTile({ title? })` / `openStage()` — move or open the Spark in workbench split tiles or main stage.
+- `window.sparkSurface.openPip({ url?, title?, corner? })` / `snapPip('tl'|'tr'|'bl'|'br')` / `closePip()` — control the independent always-on-top 4-corner magnetic PiP window.
+- `window.sparkSurface.openMedia(url, title?)` — open an external media URL in Flint's native child WebView viewport.
+- `window.sparkSurface.updateIsland({ title, subtitle?, accentHex?, playing?, progress?, timeText?, spectrum?, actions? })` / `clearIsland()` — project live state into the top floating Island capsule (zero extra iframes).
+- `window.sparkSurface.updateSidebarWidget({ title, subtitle?, accentHex?, playing?, progress?, spectrum?, primaryAction? })` / `clearSidebarWidget()` — project a compact 44px strip at the bottom of the navigation sidebar.
+- `window.sparkSurface.setKeepAlive(enabled, reason?)` — retain background execution across scene switches.
+- `window.sparkSurface.sendToChat(text)` / `saveMemory(text, { scope?, tags? })` — push Spark output directly into the active AI session or Memory 2.0.
+- `window.sparkAgentTools.register({ appId?, observe, tools })` — one-line registration that wires `MiniAppAgentBridge` (`observe` / `act`), `Ctrl+K` commands, and Island/Sidebar action buttons to the exact same handler map.
+- Persist state via `await window.app.storage.get(key)` / `set(key, value)` or `localStorage` under the isolated `spark://<id>.localhost/` origin.

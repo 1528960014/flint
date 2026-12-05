@@ -20,7 +20,7 @@ use openbitfun_core::flint_super_agent::{
     ReinforceSquadRequest, ResumeWorkerRequest, SuperAgentCoordinator, SuperAgentOverview,
     SuperAgentStore, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
     WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
-    SUPER_AGENT_UPDATED_EVENT,
+    DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
 };
 use openbitfun_core::service::workspace::WorkspaceInfo;
 use openbitfun_core::service::worktree::{
@@ -480,12 +480,14 @@ fn spawn_desktop_delegation(
         }
         .await;
         if let Err(error) = result {
-            match SuperAgentStore::product().and_then(|store| {
-                store.transition_delegation(
-                    &delegation.delegation_id,
-                    DelegationStatus::Failed,
-                    Some(&error),
-                )
+            match product_coordinator(&app).and_then(|coord| {
+                coord
+                    .transition_delegation(
+                        &delegation.delegation_id,
+                        DelegationStatus::Failed,
+                        Some(&error),
+                    )
+                    .map_err(|err| err.to_string())
             }) {
                 Ok(true) => {
                     super::flint_api::emit(
@@ -640,10 +642,18 @@ pub(crate) async fn settle_super_agent_completion(
 async fn sync_assistants_to_chief_memory(app: &AppHandle) -> bool {
     let state: tauri::State<'_, AppState> = app.state();
     let workspaces = state.workspace_service.get_assistant_workspaces().await;
-    let assistants: Vec<(String, String, Option<String>, PathBuf)> = workspaces
+    let assistants: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        PathBuf,
+    )> = workspaces
         .into_iter()
         .filter(|ws| {
             ws.workspace_kind == openbitfun_core::service::workspace::WorkspaceKind::Assistant
+                && !ws.tags.iter().any(|tag| tag == DEFAULT_CHIEF_ID)
         })
         .map(|ws| {
             let assistant_key = ws
@@ -675,7 +685,33 @@ async fn sync_assistants_to_chief_memory(app: &AppHandle) -> bool {
                         format!("acp:{e}")
                     }
                 });
-            (assistant_key, display_name, engine, ws.root_path)
+            let model_id = ws
+                .harness_model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from);
+            let persona_hint = ws.identity.as_ref().and_then(|id| {
+                let parts: Vec<&str> = [id.creature.as_deref(), id.vibe.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(" · "))
+                }
+            });
+            (
+                assistant_key,
+                display_name,
+                engine,
+                model_id,
+                persona_hint,
+                ws.root_path,
+            )
         })
         .collect();
     if assistants.is_empty() {
@@ -689,11 +725,14 @@ async fn sync_assistants_to_chief_memory(app: &AppHandle) -> bool {
         };
         let memory = coord.memory();
         let mut any_changed = false;
-        for (assistant_key, display_name, engine, root_path) in assistants {
-            match memory.sync_assistant_workspace_identity(
+        for (assistant_key, display_name, engine, model_id, persona_hint, root_path) in assistants {
+            match memory.sync_assistant_workspace_profile(
                 &assistant_key,
                 &display_name,
                 engine.as_deref(),
+                model_id.as_deref(),
+                persona_hint.as_deref(),
+                Some(&root_path),
             ) {
                 Ok(true) => any_changed = true,
                 Ok(false) => {}

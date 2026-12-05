@@ -15,7 +15,7 @@ import React, { useRef, useCallback, useEffect, useReducer, useState, useMemo, u
 import { sessionAPI, type UsageContextEstimate } from '@/infrastructure/api/service-api/SessionAPI';
 import type { UsageReportUiParams } from '../session-drivers/types';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw, Loader2, Play, Goal, Square } from 'lucide-react';
+import { CalendarClock, RotateCcw, Loader2, Play, Goal, Square } from 'lucide-react';
 import { ContextDropZone, useContextStore, useContextStoreApi } from '../../shared/context-system';
 import { useConversationViewScope } from '../contexts/conversationViewScope';
 import { useActiveSessionState } from '@/flow_chat/hooks';
@@ -152,6 +152,7 @@ import { subscribeOverlayInteraction, createOverlayPortal, OverflowText, Tooltip
 import { useShortcut } from '@/infrastructure/hooks/useShortcut';
 import { confirmDanger, confirmWarning } from '@/infrastructure/confirm-dialog';
 import { PendingQueuePanel } from './PendingQueuePanel';
+import { BackgroundJobStrip } from './BackgroundJobStrip';
 import { useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores';
 import { openBtwSessionInAuxPane, selectActiveBtwSessionTab } from '../services/btwSessionPane';
 import { resolveSessionRelationship } from '../utils/sessionMetadata';
@@ -805,6 +806,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return null;
     }
 
+    // Non-compact composers (main window and floating window) always stay in
+    // ChatComposer's expanded grid where the editor spans the full width, so
+    // reading the live input area avoids cloning the entire composer DOM tree
+    // (including mascot canvases) into document.body on every resize.
+    if (!compactComposer) {
+      const area = containerEl.querySelector<HTMLElement>('.openbitfun-chat-input__input-area');
+      const width = area?.getBoundingClientRect().width;
+      return width !== undefined && Number.isFinite(width) && width > 0
+        ? Math.max(80, Math.floor(width))
+        : null;
+    }
+
     // A compact composer already has the track we want. Cloning it here adds
     // DOM/style invalidation and a second layout on every session attachment.
     const compactWidth = readCompactComposerInputWidth(containerEl);
@@ -839,7 +852,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     clone.remove();
 
     return measuredWidth;
-  }, []);
+  }, [compactComposer]);
 
   const refreshCapsuleInputWidth = useCallback((remeasureText: boolean) => {
     const measuredWidth = measureCapsuleInputWidth();
@@ -876,6 +889,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const el = richTextInputRef.current;
     if (!el) {
       setIsMultiLine(false);
+      return;
+    }
+
+    // Fast path for non-compact composers (main & floating windows): the editor
+    // already spans the full expanded content track, so skip querying sibling
+    // footer bars or temporarily resizing `el.style.width` on every keystroke.
+    if (!compactComposer) {
+      const prevFlex = el.style.flex;
+      const prevMinH = el.style.minHeight;
+      el.style.flex = 'none';
+      el.style.minHeight = '0';
+      const measurementStyle = window.getComputedStyle(el);
+      const computedLineHeight = Number.parseFloat(measurementStyle.lineHeight);
+      const computedFontSize = Number.parseFloat(measurementStyle.fontSize);
+      const singleLineHeight = Number.isFinite(computedLineHeight)
+        ? computedLineHeight
+        : Number.isFinite(computedFontSize)
+          ? computedFontSize * 1.45
+          : 20;
+      const paddingBlock =
+        (Number.parseFloat(measurementStyle.paddingTop) || 0) +
+        (Number.parseFloat(measurementStyle.paddingBottom) || 0);
+      const naturalHeightMeasured = el.scrollHeight;
+      el.style.flex = prevFlex;
+      el.style.minHeight = prevMinH;
+      const singleLineThreshold = paddingBlock + singleLineHeight * 1.5;
+      const nextIsMultiLine = naturalHeightMeasured > singleLineThreshold;
+      setIsMultiLine(prev => (prev === nextIsMultiLine ? prev : nextIsMultiLine));
       return;
     }
     // Measure against the live constrained input width in capsule mode.
@@ -1006,12 +1047,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   useEffect(() => {
     if (layoutResizeSuspended) return;
     const containerEl = containerRef.current;
-    const boxEl = containerEl?.querySelector('.openbitfun-chat-input__box') as HTMLElement | null;
-    const actionsLeftEl = containerEl?.querySelector('.openbitfun-chat-input__actions-left') as HTMLElement | null;
-    const actionsRightEl = containerEl?.querySelector('.openbitfun-chat-input__actions-right') as HTMLElement | null;
-    const observedElements = [containerEl, boxEl, actionsLeftEl, actionsRightEl].filter(
-      (element): element is HTMLElement => !!element,
-    );
+    const observedElements: HTMLElement[] = compactComposer
+      ? [
+          containerEl,
+          containerEl?.querySelector('.openbitfun-chat-input__box') as HTMLElement | null,
+          containerEl?.querySelector('.openbitfun-chat-input__actions-left') as HTMLElement | null,
+          containerEl?.querySelector('.openbitfun-chat-input__actions-right') as HTMLElement | null,
+        ].filter((element): element is HTMLElement => !!element)
+      : [containerEl].filter((element): element is HTMLDivElement => !!element);
 
     if (observedElements.length === 0) {
       return;
@@ -1056,6 +1099,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
     };
   }, [
+    compactComposer,
     currentImageCount,
     derivedState?.sendButtonMode,
     isMultiLine,
@@ -6620,6 +6664,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               />
             </div>
           ) : null}
+          <BackgroundJobStrip sessionId={effectiveTargetSessionId || undefined} />
           {/* Scheme A: independent detached floating queue card positioned above the composer card.
               Renders nothing when the queue is empty. */}
           <PendingQueuePanel
@@ -6798,7 +6843,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   data-testid="chat-input-agent-boost"
                   ref={agentBoostRef}
                 >
-                  <span className="openbitfun-chat-input__agent-boost-trigger" ref={boostTriggerRef} onPointerEnter={() => setModeSkillsWarm(true)} data-openbitfun-component="chat-input" data-openbitfun-part="boostTrigger" data-openbitfun-state={modeState.dropdownOpen ? 'open' : undefined}>
+                  <span
+                    className="openbitfun-chat-input__agent-boost-trigger"
+                    ref={boostTriggerRef}
+                    onPointerEnter={() => setModeSkillsWarm(true)}
+                    data-openbitfun-component="chat-input"
+                    data-openbitfun-part="boostTrigger"
+                    data-openbitfun-state={modeState.dropdownOpen ? 'open' : undefined}
+                    data-plan-armed={planToggleArmed ? 'true' : undefined}
+                  >
                     <Tooltip content={t('chatInput.addBoostTooltip')}>
                       <ChatComposerActionButton
                         aria-label={t('chatInput.addBoostTooltip')}
@@ -6915,6 +6968,29 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           </ChatInputBoostSubmenu>
                         )}
 
+                        <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
+                        <MenuItem
+                          role="menuitemcheckbox"
+                          checked={planToggleArmed}
+                          disabled={!canUseSkillsForTarget}
+                          data-openbitfun-component="chat-input"
+                          data-openbitfun-part="boostItem"
+                          data-openbitfun-boost-item-kind="plan"
+                          data-testid="chat-input-boost-plan-toggle"
+                          leading={<CalendarClock size={14} aria-hidden />}
+                          metadata={planToggleArmed ? (
+                            <Icon name="check-line" size="sm" aria-hidden />
+                          ) : null}
+                          onClick={event => {
+                            event.stopPropagation();
+                            if (!canUseSkillsForTarget) return;
+                            handlePlanToggle();
+                            dispatchMode({ type: 'SET_DROPDOWN', open: false });
+                          }}
+                        >
+                          {t('chatInput.planToggle.idle')}
+                        </MenuItem>
+
                         {canUseThreadGoal && !!effectiveTargetSession?.workspacePath && (
                           <>
                             <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
@@ -6965,17 +7041,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     getAppearanceOverlayHost(),
                   )}
                 </div>
-                <ComposerPlanToggle
-                  armed={planToggleArmed}
-                  disabled={!canUseSkillsForTarget}
-                  onToggle={handlePlanToggle}
-                  t={t}
-                />
                 <ComposerEngineOrPermissionBadge
                   isExternalEngine={isAcpTargetSession}
                   externalEngineId={acpClientId}
                   permissionControl={footerPermissionControl}
                 />
+                {planToggleArmed ? (
+                  <ComposerPlanToggle
+                    armed={planToggleArmed}
+                    disabled={!canUseSkillsForTarget}
+                    onToggle={handlePlanToggle}
+                    t={t}
+                  />
+                ) : null}
               </div>
 
               </ChatComposerStartActions>}

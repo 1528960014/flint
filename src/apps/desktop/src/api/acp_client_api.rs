@@ -637,7 +637,13 @@ async fn build_acp_first_turn_context(
             }
         }
 
-        if !is_chief && !is_worker_session {
+        if is_chief && !is_worker_session {
+            if let Some(chief_prompt) =
+                openbitfun_core::flint_super_agent::build_live_chief_context_prompt()
+            {
+                sections.push(chief_prompt);
+            }
+        } else if !is_chief && !is_worker_session {
             let lead_assistant_id = scope
                 .assistant_id
                 .as_deref()
@@ -650,6 +656,26 @@ async fn build_acp_first_turn_context(
                 )),
             );
         }
+    }
+
+    if !session_id.trim().is_empty() {
+        sections.push(format!(
+            "## Non-Blocking Background Jobs (Flint Host Managed)\n\n\
+             Current Flint Session ID: `{session_id}`\n\n\
+             When you need to run a long command (builds, remote syncs, test suites, packaging — \
+             anything likely to take >15–20 seconds), do NOT block this conversation turn waiting \
+             for it. Instead:\n\
+             - Call the `job_start` MCP tool with `sessionId=\"{session_id}\"`, a concise `title`, \
+             the shell `command`, optional `cwd`, and an optional `onCompletePrompt` describing \
+             what to do once it finishes.\n\
+             - Immediately finish your turn with a brief confirmation so the user can keep chatting \
+             freely without interrupting the job.\n\
+             - If the user asks about progress (e.g. \"还没好吗？\"), call `job_status` / `job_list` \
+             and answer immediately without cancelling anything.\n\
+             - When the job finishes, Flint automatically wakes this session with the exit status \
+             and tail output so you can wrap up or report.\n\
+             - Only call `job_cancel` when the user explicitly asks to stop that job."
+        ));
     }
 
     match openbitfun_core::flint_memory2::build_memory2_prompt_context(

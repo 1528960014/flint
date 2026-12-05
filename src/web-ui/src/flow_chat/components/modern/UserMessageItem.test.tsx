@@ -1422,4 +1422,55 @@ describe('UserMessageItem steering tag', () => {
       { sessionMutationLeaseId: 'lease-2' },
     );
   });
+
+  it('does not strike through user messages when a turn already executed or was interrupted by restart', () => {
+    activeSessionRef.current = {
+      sessionId: 'main-session',
+      sessionKind: 'normal',
+      workspaceId: workspaceRecords.local.id,
+      dialogTurns: [
+        {
+          id: 'turn-executed-error',
+          status: 'error',
+          modelRounds: [{ id: 'round-1', items: [{ id: 'tool-1', type: 'tool' }] }],
+        },
+        {
+          id: 'turn-restart-legacy',
+          status: 'error',
+          finishReason: 'acp_outcome_unknown',
+          modelRounds: [],
+        },
+        {
+          id: 'turn-never-started',
+          status: 'error',
+          modelRounds: [],
+        },
+      ],
+    };
+
+    act(() => {
+      root.render(
+        <FlowChatContext.Provider value={{ sessionId: 'main-session' }}>
+          <UserMessageItem
+            message={{ id: 'u1', content: 'Executed then failed', timestamp: 1000 }}
+            turnId="turn-executed-error"
+          />
+          <UserMessageItem
+            message={{ id: 'u2', content: 'Restart interrupted', timestamp: 2000 }}
+            turnId="turn-restart-legacy"
+          />
+          <UserMessageItem
+            message={{ id: 'u3', content: 'Never started', timestamp: 3000 }}
+            turnId="turn-never-started"
+          />
+        </FlowChatContext.Provider>,
+      );
+    });
+
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="chat-user-message"]'));
+    expect(cards).toHaveLength(3);
+    expect(cards[0].classList.contains('user-message-item--failed')).toBe(false);
+    expect(cards[1].classList.contains('user-message-item--failed')).toBe(false);
+    expect(cards[2].classList.contains('user-message-item--failed')).toBe(true);
+  });
 });

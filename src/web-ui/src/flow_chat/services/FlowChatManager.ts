@@ -26,6 +26,8 @@ import {
 } from '@/infrastructure/peer-device/deviceSurface';
 import type { WorkspaceInfo } from '@/shared/types';
 import { getDeviceOpenIntent, selectsDeviceSession } from '@/infrastructure/peer-device/deviceOpenIntent';
+import { hasPendingMainSessionActivation } from './mainSessionActivationIntent';
+import { useSceneStore } from '@/app/stores/sceneStore';
 import type { Session } from '../types/flow-chat';
 import {
   compareSessionsForDisplay,
@@ -223,6 +225,7 @@ export class FlowChatManager {
   ): Promise<boolean> {
     const scope = getActiveSurfaceScope();
     const explicitOpen = getDeviceOpenIntent();
+    const hadPendingLocalActivation = hasPendingMainSessionActivation(scope.surfaceId);
     try {
       await this.initializeEventListeners();
       if (this.disposed) {
@@ -294,10 +297,13 @@ export class FlowChatManager {
         initialMetadataPage.sessions.length > 0;
       const isCurrentInitializationRequest = () =>
         this.latestInitializationRequestKey === requestKey;
-      // A device open owns session selection. Loading the previous tab here
-      // races its requested session (or new draft) for the same Relay link.
+      // An explicit device or local session open owns session selection.
+      // Auto-selecting a workspace's latest session here races its requested
+      // session (or superseded assistant click) and can leak phantom tabs.
       if (selectsDeviceSession(explicitOpen, scope.surfaceId)
-        || selectsDeviceSession(getDeviceOpenIntent(), scope.surfaceId)) {
+        || selectsDeviceSession(getDeviceOpenIntent(), scope.surfaceId)
+        || hadPendingLocalActivation
+        || hasPendingMainSessionActivation(scope.surfaceId)) {
         if (isCurrentInitializationRequest()) {
           this.context.currentWorkspaceId = workspaceId;
           this.context.currentWorkspacePath = workspacePath;
@@ -402,6 +408,10 @@ export class FlowChatManager {
           this.context.currentWorkspacePath = workspacePath;
           clearUnavailableSelection();
           return false;
+        }
+
+        if (hasPendingMainSessionActivation(scope.surfaceId)) {
+          return hasHistoricalSessions;
         }
 
         await switchChatSessionModule(this.context, latestSession.sessionId);
@@ -852,6 +862,9 @@ export class FlowChatManager {
     if (!targetSessionId) {
       throw new Error('No active session');
     }
+
+    // Sending a message promotes an ephemeral assistant-browse tab to a permanent top-bar tab.
+    useSceneStore.getState().promoteSessionTab(targetSessionId);
 
     return sendMessageModule(
       this.context,

@@ -2,6 +2,7 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { openMainSession } from '@/flow_chat/services/sessionActivation';
+import { beginMainSessionActivationIntent } from '@/flow_chat/services/mainSessionActivationIntent';
 import {
   dispatchHistorySessionOpenIntent,
   shouldShowHistorySessionOpenIntent,
@@ -84,89 +85,105 @@ export function cancelAssistantHoverPrewarm(): void {
   }
 }
 
+export interface OpenLatestAssistantSessionOptions {
+  /** Open as a transient browse tab that auto-archives when switching away if untouched. */
+  ephemeral?: boolean;
+}
+
 /** Read the owning host before choosing a session, including after a cold start. */
 export async function openLatestAssistantSession(
   workspace: WorkspaceInfo,
   activateWorkspace: (workspaceId: string) => void | Promise<unknown>,
   onDefaultUnavailable?: () => void,
   isStillCurrent?: () => boolean,
+  options?: OpenLatestAssistantSessionOptions,
 ): Promise<void> {
   const scope = getActiveSurfaceScope();
   const isCurrent = () => scope.isCurrent() && (isStillCurrent?.() ?? true);
   const isMainSession = (session: Session) => isAssistantMainSession(session, workspace.id);
+  const ephemeral = Boolean(options?.ephemeral);
+  const releaseActivationIntent = beginMainSessionActivationIntent(scope.surfaceId, { ephemeral });
 
-  // Use warm per-surface preference cache when available to eliminate a blocking
-  // config IPC round-trip on every assistant click, and refresh in background.
-  const cachedPreference = 'peekAssistantDefaultSession' in assistantSessionPreferences
-    ? assistantSessionPreferences.peekAssistantDefaultSession(workspace.id)
-    : null;
-  let preference: { supported: boolean; sessionId: string | null };
-  if (cachedPreference !== null) {
-    preference = cachedPreference;
-    if ('prefetchAssistantDefaultSession' in assistantSessionPreferences) {
-      assistantSessionPreferences.prefetchAssistantDefaultSession();
+  try {
+    // Use warm per-surface preference cache when available to eliminate a blocking
+    // config IPC round-trip on every assistant click, and refresh in background.
+    const cachedPreference = 'peekAssistantDefaultSession' in assistantSessionPreferences
+      ? assistantSessionPreferences.peekAssistantDefaultSession(workspace.id)
+      : null;
+    let preference: { supported: boolean; sessionId: string | null };
+    if (cachedPreference !== null) {
+      preference = cachedPreference;
+      if ('prefetchAssistantDefaultSession' in assistantSessionPreferences) {
+        assistantSessionPreferences.prefetchAssistantDefaultSession();
+      }
+    } else {
+      preference = await assistantSessionPreferences.readAssistantDefaultSession(workspace.id);
+      scope.assertCurrent('read assistant entry session');
     }
-  } else {
-    preference = await assistantSessionPreferences.readAssistantDefaultSession(workspace.id);
-    scope.assertCurrent('read assistant entry session');
-  }
-  if (!isCurrent()) return;
-
-  if (preference.sessionId) {
-    const existingPreferred = flowChatStore.getState().sessions.get(preference.sessionId);
-    const loaded = existingPreferred && isMainSession(existingPreferred)
-      ? true
-      : await flowChatStore.ensurePersistedSessionMetadata(preference.sessionId, workspace.id);
-    scope.assertCurrent('load assistant default session');
     if (!isCurrent()) return;
-    const preferred = flowChatStore.getState().sessions.get(preference.sessionId);
-    if (loaded && preferred && isMainSession(preferred)) {
-      flowChatStore.clearSessionUnreadCompletion(preferred.sessionId);
-      triggerOpenIntentIfHistorical(preferred);
-      await openMainSession(preferred.sessionId, {
-        workspaceId: workspace.id, activateWorkspace, isCurrent,
-      });
-      return;
+
+    if (preference.sessionId) {
+      const existingPreferred = flowChatStore.getState().sessions.get(preference.sessionId);
+      const loaded = existingPreferred && isMainSession(existingPreferred)
+        ? true
+        : await flowChatStore.ensurePersistedSessionMetadata(preference.sessionId, workspace.id);
+      scope.assertCurrent('load assistant default session');
+      if (!isCurrent()) return;
+      const preferred = flowChatStore.getState().sessions.get(preference.sessionId);
+      if (loaded && preferred && isMainSession(preferred)) {
+        flowChatStore.clearSessionUnreadCompletion(preferred.sessionId);
+        triggerOpenIntentIfHistorical(preferred);
+        await openMainSession(preferred.sessionId, {
+          workspaceId: workspace.id,
+          activateWorkspace,
+          isCurrent,
+          ...(ephemeral ? { ephemeral: true } : {}),
+        });
+        return;
+      }
+      // Preserve the pointer; unavailable history is not permission to erase a preference.
+      onDefaultUnavailable?.();
     }
-    // Preserve the pointer; unavailable history is not permission to erase a preference.
-    onDefaultUnavailable?.();
-  }
-  const persistedActivity = new Map<string, number>();
-  let cursor: string | undefined;
-  do {
-    const page = await flowChatStore.loadSessionMetadataPage(
-      workspace.id, 1, cursor, 'assistant_nav_latest',
+    const persistedActivity = new Map<string, number>();
+    let cursor: string | undefined;
+    do {
+      const page = await flowChatStore.loadSessionMetadataPage(
+        workspace.id, 1, cursor, 'assistant_nav_latest',
+      );
+      scope.assertCurrent('openLatestAssistantSession');
+      if (!isCurrent()) return;
+      for (const metadata of page.sessions) {
+        persistedActivity.set(metadata.sessionId, metadata.lastActiveAt);
+      }
+      // A page includes children; an orphaned child must not become the entry session.
+      if (page.sessions.some(metadata => {
+        const session = flowChatStore.getState().sessions.get(metadata.sessionId);
+        return session && isMainSession(session);
+      })) break;
+      cursor = page.hasMore ? page.nextCursor : undefined;
+    } while (cursor);
+
+    const activity = (session: Session) => Math.max(
+      session.lastActiveAt ?? session.createdAt,
+      persistedActivity.get(session.sessionId) ?? 0,
+    );
+    const latest = Array.from(flowChatStore.getState().sessions.values())
+      .filter(isMainSession)
+      .sort((a, b) => activity(b) - activity(a) || b.createdAt - a.createdAt)[0];
+    const sessionId = latest?.sessionId ?? await flowChatManager.createChatDraft(
+      flowChatSessionConfigForWorkspace(workspace), 'Claw',
     );
     scope.assertCurrent('openLatestAssistantSession');
     if (!isCurrent()) return;
-    for (const metadata of page.sessions) {
-      persistedActivity.set(metadata.sessionId, metadata.lastActiveAt);
-    }
-    // A page includes children; an orphaned child must not become the entry session.
-    if (page.sessions.some(metadata => {
-      const session = flowChatStore.getState().sessions.get(metadata.sessionId);
-      return session && isMainSession(session);
-    })) break;
-    cursor = page.hasMore ? page.nextCursor : undefined;
-  } while (cursor);
-
-  const activity = (session: Session) => Math.max(
-    session.lastActiveAt ?? session.createdAt,
-    persistedActivity.get(session.sessionId) ?? 0,
-  );
-  const latest = Array.from(flowChatStore.getState().sessions.values())
-    .filter(isMainSession)
-    .sort((a, b) => activity(b) - activity(a) || b.createdAt - a.createdAt)[0];
-  const sessionId = latest?.sessionId ?? await flowChatManager.createChatDraft(
-    flowChatSessionConfigForWorkspace(workspace), 'Claw',
-  );
-  scope.assertCurrent('openLatestAssistantSession');
-  if (!isCurrent()) return;
-  flowChatStore.clearSessionUnreadCompletion(sessionId);
-  triggerOpenIntentIfHistorical(flowChatStore.getState().sessions.get(sessionId));
-  await openMainSession(sessionId, {
-    workspaceId: workspace.id,
-    activateWorkspace,
-    isCurrent,
-  });
+    flowChatStore.clearSessionUnreadCompletion(sessionId);
+    triggerOpenIntentIfHistorical(flowChatStore.getState().sessions.get(sessionId));
+    await openMainSession(sessionId, {
+      workspaceId: workspace.id,
+      activateWorkspace,
+      isCurrent,
+      ...(ephemeral ? { ephemeral: true } : {}),
+    });
+  } finally {
+    releaseActivationIntent();
+  }
 }

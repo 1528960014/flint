@@ -9,7 +9,7 @@ export interface FlintBrandMarkProps
 }
 
 /**
- * Locked Flint C4 application mark.
+ * Flint Ignite Ribbon application mark (Scheme C).
  *
  * The same geometry and palette live in products/flint/brand/flint-app-icon.svg.
  * Gradient ids are scoped per instance so multiple marks can share a document.
@@ -22,6 +22,9 @@ const FlintBrandMark: React.FC<FlintBrandMarkProps> = ({
 }) => {
   const instanceId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const backgroundId = `flint-bg-${instanceId}`;
+  const heatId = `flint-heat-${instanceId}`;
+  const rimId = `flint-rim-${instanceId}`;
+  const ribbonId = `flint-ribbon-${instanceId}`;
   const sparkId = `flint-spark-${instanceId}`;
 
   return (
@@ -38,35 +41,49 @@ const FlintBrandMark: React.FC<FlintBrandMarkProps> = ({
     >
       {title ? <title>{title}</title> : null}
       <defs>
-        <linearGradient id={backgroundId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#262930" />
-          <stop offset="55%" stopColor="#17191E" />
-          <stop offset="100%" stopColor="#0E1014" />
+        <linearGradient id={backgroundId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#2B2624" />
+          <stop offset="55%" stopColor="#181615" />
+          <stop offset="100%" stopColor="#0E0C0B" />
         </linearGradient>
-        <linearGradient id={sparkId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#FDE047" />
-          <stop offset="45%" stopColor="#FB923C" />
+        <radialGradient id={heatId} cx="72%" cy="62%" r="55%">
+          <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.28" />
+          <stop offset="55%" stopColor="#EA580C" stopOpacity="0.09" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={rimId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="rgba(255,247,237,0.28)" />
+          <stop offset="50%" stopColor="rgba(255,247,237,0.06)" />
+          <stop offset="100%" stopColor="rgba(251,146,60,0.20)" />
+        </linearGradient>
+        <linearGradient id={ribbonId} x1="30" y1="26" x2="90" y2="102" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFDF9" />
+          <stop offset="100%" stopColor="#E7E2DA" />
+        </linearGradient>
+        <linearGradient id={sparkId} x1="60" y1="54" x2="97" y2="80" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FEF08A" />
+          <stop offset="38%" stopColor="#FB923C" />
           <stop offset="100%" stopColor="#EA580C" />
         </linearGradient>
       </defs>
+      <rect x="4" y="4" width="120" height="120" rx="29" fill={`url(#${backgroundId})`} />
+      <rect x="4" y="4" width="120" height="120" rx="29" fill={`url(#${heatId})`} />
       <rect
-        x="4"
-        y="4"
-        width="120"
-        height="120"
+        x="5"
+        y="5"
+        width="118"
+        height="118"
         rx="28"
-        fill={`url(#${backgroundId})`}
-        stroke="rgba(255,255,255,0.14)"
+        fill="none"
+        stroke={`url(#${rimId})`}
         strokeWidth="2"
       />
-      <rect x="33" y="28" width="62" height="17" rx="3.5" fill="#FAFAFA" />
       <path
-        d="M 36.5 55 H 66 L 60 72 H 36.5 A 3.5 3.5 0 0 1 33 68.5 V 58.5 A 3.5 3.5 0 0 1 36.5 55 Z"
-        fill="#FAFAFA"
+        d="M 45.5 27 H 92.5 C 96.9 27 98.9 32.5 95.5 35.3 L 86.7 42.6 C 85 44 82.8 44.8 80.6 44.8 H 57.2 L 48.9 96.2 C 48.3 99.6 45.4 102 42 102 H 35.6 C 32 102 29.3 98.7 29.9 95.1 L 38.8 33.9 C 39.4 30 42.1 27 45.5 27 Z"
+        fill={`url(#${ribbonId})`}
       />
-      <rect x="33" y="28" width="18" height="72" rx="3.5" fill="#FAFAFA" />
       <path
-        d="M 75 55 H 92.5 C 94.3 55 95.6 56.8 94.9 58.5 L 90.6 69.7 C 90.1 71.1 88.8 72 87.3 72 H 69 Z"
+        d="M 62.5 56 H 90.5 C 94.8 56 97.3 61 94.7 64.4 L 88.2 72.7 C 86.7 74.6 84.4 75.7 82 75.7 H 59.3 Z"
         fill={`url(#${sparkId})`}
       />
     </svg>

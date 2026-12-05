@@ -504,6 +504,32 @@ pub async fn miniapp_rename(
     Ok(MiniAppMeta::from(&app))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMiniAppIconRequest {
+    pub app_id: String,
+    pub icon: String,
+}
+
+/// Update a Spark icon without touching its content or runtime.
+#[tauri::command]
+pub async fn miniapp_set_icon(
+    state: State<'_, AppState>,
+    request: SetMiniAppIconRequest,
+) -> Result<MiniAppMeta, String> {
+    let app = state
+        .miniapp_manager
+        .set_icon(&request.app_id, request.icon)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_miniapp_event(
+        "miniapp-updated",
+        miniapp_runtime_event_payload(&app, "icon"),
+    )
+    .await;
+    Ok(MiniAppMeta::from(&app))
+}
+
 #[tauri::command]
 pub async fn delete_miniapp(state: State<'_, AppState>, app_id: String) -> Result<(), String> {
     if let Some(ref pool) = state.js_worker_pool {

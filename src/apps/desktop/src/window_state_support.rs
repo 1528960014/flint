@@ -61,11 +61,13 @@ fn restore_plan(document: &Value, desktop: &Desktop) -> RestorePlan {
     let fullscreen = entry["fullscreen"].as_bool().unwrap_or(false);
     let saved = Geometry::read(entry, maximized);
     let valid = saved.filter(|geometry| desktop.valid(*geometry));
+    let normalized = valid.map(|geometry| desktop.clamp_visible_top_edge(geometry));
+    let clamped_edge = valid.is_some() && normalized != valid;
     RestorePlan {
-        geometry: valid.unwrap_or_else(|| desktop.default_geometry(saved)),
+        geometry: normalized.unwrap_or_else(|| desktop.default_geometry(saved)),
         maximized,
         fullscreen,
-        repair: entry.is_object() && valid.is_none(),
+        repair: (entry.is_object() && valid.is_none()) || clamped_edge,
     }
 }
 

@@ -12,11 +12,11 @@ import { OverflowText,
   DialogTitle,
 } from '@openbitfun/ui';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Cpu, Database, FolderKanban, Pencil, Play, RotateCcw, ShieldCheck, Square } from 'lucide-react';
+import { Bot, Cpu, Database, FolderKanban, Image as ImageIcon, Pencil, Play, RotateCcw, ShieldCheck, Square } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
-import { getMiniAppShowcaseAsset, renderMiniAppIcon } from '../utils/miniAppIcons';
+import { getMiniAppShowcaseAsset, isSkeuoIcon, renderMiniAppIcon } from '../utils/miniAppIcons';
 import { MiniAppDetailPage } from './MiniAppDetailPage';
 import { MiniAppNavigationAction } from './MiniAppNavigationAction';
 import { SparkRuntimePanel } from './SparkRuntimePanel';
@@ -41,6 +41,7 @@ interface MiniAppDetailModalProps {
   onDelete: (appId: string, trigger?: HTMLElement) => void;
   onStop?: (appId: string) => void | Promise<void>;
   onRename?: (appId: string, nextName: string | null) => void | Promise<void>;
+  onChangeIcon?: (app: MiniAppMeta) => void;
 }
 
 interface DetailSnapshot {
@@ -154,6 +155,7 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
   onDelete,
   onStop,
   onRename,
+  onChangeIcon,
 }) => {
   const { t, currentLanguage } = useI18n('scenes/spark');
   const snapshotRef = useRef<DetailSnapshot | null>(null);
@@ -271,12 +273,30 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
         ) : null}
       </div>
     ) : undefined;
+    const detailIconNode = renderMiniAppIcon(
+      displayedApp.icon || 'box',
+      isSkeuoIcon(displayedApp.icon) ? 56 : 40,
+    );
+    const interactiveIcon = onChangeIcon ? (
+      <button
+        type="button"
+        className="miniapp-detail-page__icon-trigger"
+        title={t('card.changeIcon')}
+        aria-label={t('card.changeIcon')}
+        onClick={() => onChangeIcon(displayedApp)}
+      >
+        {detailIconNode}
+        <span className="miniapp-detail-page__icon-badge" aria-hidden="true">
+          <Icon glyph={ImageIcon} size="2xs" />
+        </span>
+      </button>
+    ) : detailIconNode;
     return (
       <MiniAppDetailPage
         title={localizedName}
         titleSlot={titleSlot}
         description={localizedDescription}
-        icon={renderMiniAppIcon(displayedApp.icon || 'box', 40)}
+        icon={interactiveIcon}
         badges={<>
           <StatusPill tone="neutral">{sourceLabel(source, t)}</StatusPill>
           <StatusPill tone="neutral">v{version}</StatusPill>

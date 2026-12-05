@@ -4,6 +4,13 @@
   overflow: visible;
 }
 
+/* Reserve vertical headroom above the composer when floating job/queue strips sit above active mascots */
+:root[data-openbitfun-appearance^='flint-prism-']
+  .openbitfun-chat-input__container:has(> .flint-bg-job-strip, > .openbitfun-pending-queue-panel)
+  > .openbitfun-chat-input__box:has(.prism-mascot-host) {
+  margin-top: 48px;
+}
+
 .ag-cs-crab.ag-cs-dual-stage.prism-mascot-host {
   position: absolute;
   inset-inline: 0;
@@ -15,6 +22,66 @@
   pointer-events: none;
   user-select: none;
   overflow: visible;
+
+  .prism-mascot-host__stage {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .ag-v2-habitat-prop {
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
+    transform-origin: center bottom;
+  }
+
+  .prism-mascot-host__habitat-trigger {
+    position: absolute;
+    right: 24px;
+    bottom: 0;
+    width: 32px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    pointer-events: auto;
+    cursor: pointer;
+    z-index: 15;
+    outline: none;
+    appearance: none;
+  }
+
+  &:has(.prism-mascot-host__habitat-trigger:hover) .ag-v2-habitat-prop,
+  &:has(.prism-mascot-host__habitat-trigger:focus-visible) .ag-v2-habitat-prop {
+    transform: translateY(-1px) scale(1.06);
+    filter: brightness(1.08);
+  }
+
+  &:has(.prism-mascot-host__habitat-trigger:active) .ag-v2-habitat-prop {
+    transform: translateY(1px) scale(0.94);
+  }
+
+  .prism-mascot-host__habitat-toast {
+    position: absolute;
+    right: 16px;
+    bottom: 36px;
+    z-index: 45;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(15, 23, 42, 0.82);
+    color: rgba(248, 250, 252, 0.94);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(8px);
+    animation: prism-habitat-toast-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
 
   .ag-v2-mascot-actor {
     position: absolute;
@@ -99,4 +166,34 @@
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'] .ag-cs-dual-stage.prism-mascot-host .ag-v2-mascot-actor::after {
   background: radial-gradient(50% 50% at 50% 50%, #0f172a33, #0f172a12 58%, #0000);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'] .ag-cs-dual-stage.prism-mascot-host .prism-mascot-host__habitat-toast {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.9);
+  color: rgba(15, 23, 42, 0.88);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+}
+
+@keyframes prism-habitat-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-cs-crab.ag-cs-dual-stage.prism-mascot-host {
+    .ag-v2-habitat-prop {
+      transition: none;
+    }
+
+    .prism-mascot-host__habitat-toast {
+      animation: none;
+    }
+  }
 }

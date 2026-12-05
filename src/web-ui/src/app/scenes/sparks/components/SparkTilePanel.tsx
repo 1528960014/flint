@@ -1,0 +1,158 @@
+/**
+ * SparkTilePanel — mounts a Spark inside any Workbench / AuxPane split tile (`surface=tile`).
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import { Icon, IconButton, Tooltip } from '@openbitfun/ui';
+import {
+  AlertTriangle,
+  Loader2,
+  Maximize2,
+  PictureInPicture2,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
+import { miniAppAPI, type MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { useAppearance } from '@/infrastructure/appearance';
+import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
+import { useI18n } from '@/infrastructure/i18n';
+import { createLogger } from '@/shared/utils/logger';
+import MiniAppRunner from './MiniAppRunner';
+import { useMiniAppStore } from '../miniAppStore';
+import { pickLocalizedString } from '../utils/pickLocalizedString';
+import { openSparkInStage } from '../sparkSurfaceLauncher';
+import { openSparkPipWindow } from '../sparkPipClient';
+import './SparkTilePanel.scss';
+
+const log = createLogger('SparkTilePanel');
+
+export interface SparkTilePanelProps {
+  appId: string;
+  isActive?: boolean;
+  workspacePath?: string | null;
+}
+
+const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
+  appId,
+  workspacePath: boundWorkspacePath,
+}) => {
+  const { current: appearance } = useAppearance();
+  const appearanceMode = appearance?.mode ?? 'dark';
+  const { workspacePath } = useCurrentWorkspace();
+  const { currentLanguage } = useI18n('scenes/spark');
+
+  const [app, setApp] = useState<MiniApp | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const effectiveWorkspacePath = boundWorkspacePath ?? workspacePath ?? undefined;
+
+  const loadApp = useCallback(async () => {
+    if (!appId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const loaded = await miniAppAPI.getMiniApp(appId, appearanceMode, effectiveWorkspacePath);
+      useMiniAppStore.getState().upsertApp(loaded);
+      if (!loaded.compiled_html?.trim()) {
+        setError('Spark compiled HTML is empty');
+        setApp(null);
+        return;
+      }
+      setApp(loaded);
+    } catch (err) {
+      log.error('Failed to load Spark for tile surface', { appId, err });
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [appId, appearanceMode, effectiveWorkspacePath]);
+
+  useEffect(() => {
+    void loadApp();
+  }, [loadApp]);
+
+  const title = app
+    ? app.display_name?.trim() || pickLocalizedString(app, currentLanguage, 'name')
+    : appId;
+
+  const handleOpenPip = useCallback(() => {
+    void openSparkPipWindow({
+      appId,
+      title,
+    });
+  }, [appId, title]);
+
+  return (
+    <div
+      className="spark-tile-panel"
+      data-spark-id={appId}
+      data-spark-surface="tile"
+    >
+      <div className="spark-tile-panel__header">
+        <div className="spark-tile-panel__title-group">
+          <Sparkles size={14} className="spark-tile-panel__icon" />
+          <span className="spark-tile-panel__title" title={title}>
+            {title}
+          </span>
+          <span className="spark-tile-panel__badge">Spark</span>
+        </div>
+        <div className="spark-tile-panel__actions">
+          <Tooltip content="弹出画中画 (PiP)">
+            <IconButton
+              size="xs"
+              aria-label="弹出画中画 (PiP)"
+              icon={<Icon glyph={PictureInPicture2} size="sm" />}
+              onClick={handleOpenPip}
+            />
+          </Tooltip>
+          <Tooltip content="在主舞台打开">
+            <IconButton
+              size="xs"
+              aria-label="在主舞台打开"
+              icon={<Icon glyph={Maximize2} size="sm" />}
+              onClick={() => openSparkInStage(appId)}
+            />
+          </Tooltip>
+          <Tooltip content="刷新">
+            <IconButton
+              size="xs"
+              aria-label="刷新"
+              icon={<Icon glyph={RefreshCw} size="sm" />}
+              onClick={() => {
+                setReloadKey((k) => k + 1);
+                void loadApp();
+              }}
+            />
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="spark-tile-panel__body">
+        {loading && !app && (
+          <div className="spark-tile-panel__state">
+            <Loader2 size={20} className="spark-tile-panel__spin" />
+            <span>正在加载 Spark…</span>
+          </div>
+        )}
+        {error && !app && (
+          <div className="spark-tile-panel__state spark-tile-panel__state--error">
+            <AlertTriangle size={20} />
+            <span>{error}</span>
+          </div>
+        )}
+        {app && (
+          <MiniAppRunner
+            key={`${app.id}-tile-${reloadKey}`}
+            app={app}
+            surface="tile"
+            strictRuntime={app.runtime_profile === 'market_strict'}
+            workspacePath={effectiveWorkspacePath ?? null}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default SparkTilePanel;

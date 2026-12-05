@@ -55,7 +55,7 @@
 }
 
 [data-openbitfun-component='workbench-layout'][data-openbitfun-part='layoutToggle'] {
-  border-radius: var(--openbitfun-radius-base);
+  border-radius: var(--openbitfun-scene-top-bar-action-radius, var(--openbitfun-radius-sm));
   border: 1px solid transparent;
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
@@ -69,10 +69,6 @@
     border-color: var(--flint-hairline-elevated);
     color: var(--openbitfun-color-content-primary);
     box-shadow: var(--flint-shadow-tab);
-  }
-
-  &:hover:not(:disabled) {
-    border-color: var(--flint-hairline);
   }
 
   &:active:not(:disabled) {

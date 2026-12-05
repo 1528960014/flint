@@ -24,6 +24,8 @@ export interface SessionNavStatusInput {
   reachability?: SessionDriverReachability;
   activity?: SessionActivitySummary;
   unavailable?: boolean;
+  /** True when the session owns at least one running detached host background job. */
+  hasRunningBackgroundJob?: boolean;
 }
 
 const status = (kind: SessionNavStatusKind, pendingCount = 0): SessionNavStatus => ({ kind, pendingCount });
@@ -39,7 +41,7 @@ function resultNotification(unread: Session['hasUnreadCompletion'], outcome?: st
 
 /** Selection is deliberately absent: a selected session can still need approval. */
 export function deriveSessionNavStatus({
-  session, machine, permissions = [], reachability, activity, unavailable,
+  session, machine, permissions = [], reachability, activity, unavailable, hasRunningBackgroundJob,
 }: SessionNavStatusInput): SessionNavStatus {
   if (!session) return status('idle');
   // An unreachable target cannot receive an answer, and its last known
@@ -87,6 +89,7 @@ export function deriveSessionNavStatus({
     }
     if (activity.execution === 'queued') return status('queued');
     if (activity.execution !== 'idle' && activity.execution !== 'error') return status('syncing');
+    if (hasRunningBackgroundJob) return status('running');
 
     // A local submission enters PROCESSING before the host accepts its Turn.
     // A read issued in that gap may still describe the preceding idle result.
@@ -124,7 +127,7 @@ export function deriveSessionNavStatus({
 
   if (dispatchState === 'submission_unknown') return status('syncing');
   if (dispatchState === 'submitting' || dispatchState === 'queued') return status('queued');
-  if (executing || dispatchState === 'running') return status('running');
+  if (executing || dispatchState === 'running' || hasRunningBackgroundJob) return status('running');
   if (isTurnAwaitingRecovery(latestTurn)) return status('paused');
   const outcome = dispatchState === 'failed' ? 'error'
     : dispatchState === 'cancelled' ? 'cancelled' : latestTurn?.status;

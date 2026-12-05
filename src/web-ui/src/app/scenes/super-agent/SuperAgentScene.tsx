@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
+import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import {
   BUILTIN_SUBAGENT_TEMPLATES,
   ensureChiefAssistantWorkspace,
@@ -19,6 +20,7 @@ import {
   type ApprovalItem,
   type DispatchMissionRequest,
   type MissionRecord,
+  type UpdateAssistantProfileRequest,
 } from '@/core/super-agent';
 import {
   getActiveSurfaceId,
@@ -32,11 +34,20 @@ import { useNurseryStore } from '@/app/scenes/profile/nurseryStore';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import DispatchMissionModal, {
   type AssistantDispatchOption,
+  type PlaybookDispatchPlan,
   type ProjectRepoOption,
+  type UpstreamMissionOption,
 } from './DispatchMissionModal';
 import SuperAgentChiefPane from './SuperAgentChiefPane';
 import SuperAgentOpsPanel from './SuperAgentOpsPanel';
 import SuperAgentLivePane from './SuperAgentLivePane';
+import {
+  collectSuperAgentArtifacts,
+  createPinnedPreviewItem,
+  loadPinnedPreviews,
+  savePinnedPreviews,
+  type PinnedPreviewItem,
+} from './superAgentArtifacts';
 import {
   colorForAssistant,
   isActiveDelegationStatus,
@@ -89,6 +100,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const dismissAlert = useSuperAgentStore((s) => s.dismissAlert);
   const searchChiefMemory = useSuperAgentStore((s) => s.searchChiefMemory);
   const clearSearch = useSuperAgentStore((s) => s.clearSearch);
+  const updateProfile = useSuperAgentStore((s) => s.updateProfile);
 
   useEffect(() => ensureSubscribed(), [ensureSubscribed]);
 
@@ -102,6 +114,12 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   );
   const [rightTab, setRightTab] = useState<RightOpsTab>('board');
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [pinnedPreviews, setPinnedPreviews] = useState<PinnedPreviewItem[]>(() =>
+    loadPinnedPreviews(surfaceId),
+  );
+  const [rightExpanded, setRightExpanded] = useState(false);
+  const [chatArtifactVersion, setChatArtifactVersion] = useState(0);
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [steerDrafts, setSteerDrafts] = useState<Partial<Record<string, string>>>({});
@@ -119,11 +137,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const latestRatioRef = useRef(splitRatio);
   latestRatioRef.current = splitRatio;
 
-  // Reload persisted Chief session & hidden mission list when surface switches
+  // Reload persisted Chief session, hidden mission list & pinned previews when surface switches
   useEffect(() => {
     setChiefSessionId(loadPersistedChiefSessionId(surfaceId));
     setHiddenMissionIds(loadHiddenMissionIds(surfaceId));
+    setPinnedPreviews(loadPinnedPreviews(surfaceId));
   }, [surfaceId]);
+
+  // Refresh live-sniffed session artifacts only when viewing the Preview tab
+  useEffect(() => {
+    if (!isActive || liveTarget || rightTab !== 'preview') return;
+    return flowChatStore.subscribe(() => {
+      setChatArtifactVersion((v) => v + 1);
+    });
+  }, [isActive, liveTarget, rightTab]);
 
   const handleChiefSessionChange = useCallback(
     (nextSessionId: string | null) => {
@@ -268,7 +295,11 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         const specialty =
           item.profile?.specialties?.length
             ? item.profile.specialties.join(' · ')
-            : item.profile?.notes?.trim() || '';
+            : item.profile?.activeFocus?.length
+              ? `近期聚焦：${item.profile.activeFocus.slice(0, 3).join(' · ')}`
+              : item.profile?.personaSummary?.trim()
+                || item.profile?.notes?.trim()
+                || '';
 
         return {
           id: item.id,
@@ -305,6 +336,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       assistants.map((a) => ({
         id: a.id,
         label: a.displayLabel,
+        engine: a.engine,
         workspaceId: a.workspaceId,
         workspacePath: a.workspacePath,
       })),
@@ -319,6 +351,97 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         rootPath: ws.rootPath,
       })),
     [normalWorkspacesList],
+  );
+
+  const upstreamMissionOptions = useMemo<UpstreamMissionOption[]>(
+    () =>
+      (overview?.missions ?? [])
+        .filter((m) => m.status === 'running' || m.status === 'planned' || m.status === 'needs_approval')
+        .map((m) => {
+          const owner = allKnownAssistants.find((a) => matchesAssistantId(m.leadAssistantId, a));
+          return {
+            id: m.id,
+            label: `${owner?.displayLabel ?? m.leadAssistantId} · ${m.title}`,
+          };
+        }),
+    [allKnownAssistants, overview?.missions],
+  );
+
+  const artifacts = useMemo(() => {
+    void chatArtifactVersion;
+    return collectSuperAgentArtifacts({
+      overview,
+      assistants: allKnownAssistants,
+      pinnedItems: pinnedPreviews,
+      projectWorkspaces: projectRepos.map((r) => ({ id: r.id, rootPath: r.rootPath })),
+    });
+  }, [allKnownAssistants, chatArtifactVersion, overview, pinnedPreviews, projectRepos]);
+
+  const artifactCountByMission = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of artifacts) {
+      if (!item.missionId) continue;
+      counts.set(item.missionId, (counts.get(item.missionId) ?? 0) + 1);
+    }
+    return counts;
+  }, [artifacts]);
+
+  const activeLiveMissionId = useMemo(() => {
+    if (!liveTarget) return null;
+    if (liveTarget.type === 'mission') return liveTarget.missionId;
+    if (liveTarget.type === 'worker') {
+      return overview?.workers.find((w) => w.id === liveTarget.workerId)?.missionId ?? null;
+    }
+    return null;
+  }, [liveTarget, overview?.workers]);
+
+  const handleRightTabChange = useCallback((nextTab: RightOpsTab) => {
+    setRightTab(nextTab);
+    if (nextTab !== 'preview') {
+      setRightExpanded(false);
+    }
+  }, []);
+
+  const handleOpenPreviewForMission = useCallback(
+    (missionId: string, approvalId?: string) => {
+      const match =
+        (approvalId ? artifacts.find((a) => a.approvalId === approvalId) : undefined)
+        ?? artifacts.find((a) => a.missionId === missionId && a.kind !== 'report')
+        ?? artifacts.find((a) => a.missionId === missionId);
+      if (match) {
+        setSelectedArtifactId(match.id);
+      }
+      setLiveTarget(null);
+      setRightTab('preview');
+    },
+    [artifacts],
+  );
+
+  const handlePinPreviewTarget = useCallback(
+    (rawTarget: string) => {
+      const item = createPinnedPreviewItem(rawTarget);
+      if (!item) return;
+      setPinnedPreviews((prev) => {
+        const next = [item, ...prev.filter((p) => p.target !== item.target)];
+        savePinnedPreviews(surfaceId, next);
+        return next;
+      });
+      setSelectedArtifactId(item.id);
+      setLiveTarget(null);
+      setRightTab('preview');
+    },
+    [surfaceId],
+  );
+
+  const handleUnpinPreviewTarget = useCallback(
+    (pinId: string) => {
+      setPinnedPreviews((prev) => {
+        const next = prev.filter((p) => p.id !== pinId);
+        savePinnedPreviews(surfaceId, next);
+        return next;
+      });
+    },
+    [surfaceId],
   );
 
   const hostWorkspace = useMemo(() => {
@@ -504,6 +627,40 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     }
   }, [dispatchMission, t]);
 
+  const handleDispatchPlaybook = useCallback(async (plan: PlaybookDispatchPlan) => {
+    const workflowId = `wf_${plan.kind}_${Date.now().toString(36)}`;
+    const createdMissionIds: string[] = [];
+    try {
+      for (const step of plan.steps) {
+        const dependsOnMissionIds = (step.dependsOnStepIndices ?? [])
+          .map((idx) => createdMissionIds[idx])
+          .filter((id): id is string => Boolean(id));
+        const res = await dispatchMission({
+          callerTier: 'chief',
+          leadAssistantId: step.leadAssistantId,
+          title: step.title,
+          summary: step.summary,
+          kind: 'solo',
+          workflowId,
+          dependsOnMissionIds: dependsOnMissionIds.length ? dependsOnMissionIds : undefined,
+          workspacePath: plan.workspacePath,
+          projectWorkspaceId: plan.projectWorkspaceId,
+          templateIds: step.readonly ? ['researcher'] : [],
+          doneMeans: step.doneMeans,
+        });
+        createdMissionIds.push(res.mission.id);
+      }
+      notificationService.success(`已发起「${plan.label}」（共 ${createdMissionIds.length} 步，自动推进）`);
+      setLiveTarget(null);
+      setRightTab('board');
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, t('superAgent.dispatch.failedToast')));
+      }
+      throw error;
+    }
+  }, [dispatchMission, t]);
+
   const handleSingleApproval = useCallback(
     async (item: ApprovalItem, decision: 'approve' | 'reject') => {
       try {
@@ -625,6 +782,21 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     [searchChiefMemory, t],
   );
 
+  const handleUpdateAssistantProfile = useCallback(
+    async (request: UpdateAssistantProfileRequest) => {
+      try {
+        await updateProfile(request);
+        notificationService.success('助理画像已更新');
+      } catch (error) {
+        if (!isSurfaceChangedError(error)) {
+          notificationService.error(actionErrorMessage(error, '保存助理画像失败'));
+        }
+        throw error;
+      }
+    },
+    [updateProfile],
+  );
+
   const templates = overview?.templates.length ? overview.templates : BUILTIN_SUBAGENT_TEMPLATES;
   const poolHint = overview
     ? `${overview.poolStats.activeWriteWorkers}/${overview.poolStats.maxConcurrentWriteWorkers} 写槽位`
@@ -733,7 +905,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       <div className="sa2-workspace" ref={workspaceRef}>
         <section
           className="sa2-left-pane"
-          style={{ width: `${splitRatio}%` }}
+          style={{ width: `${!liveTarget && rightTab === 'preview' && rightExpanded ? 30 : splitRatio}%` }}
         >
           <SuperAgentChiefPane
             chiefDisplayName={chiefDisplayName}
@@ -756,8 +928,14 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           aria-orientation="vertical"
           aria-label="拖动调整左右比例"
           title="拖动调整左右比例（双击重置）"
-          onMouseDown={handleResizerMouseDown}
-          onDoubleClick={handleResetSplit}
+          onMouseDown={(e) => {
+            if (rightExpanded) setRightExpanded(false);
+            handleResizerMouseDown(e);
+          }}
+          onDoubleClick={() => {
+            setRightExpanded(false);
+            handleResetSplit();
+          }}
         />
 
         <aside className="sa2-right-pane">
@@ -783,6 +961,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               }
               onBackToOps={() => setLiveTarget(null)}
               onOpenLiveTarget={setLiveTarget}
+              hasMissionArtifacts={Boolean(
+                activeLiveMissionId && (artifactCountByMission.get(activeLiveMissionId) ?? 0) > 0,
+              )}
+              onOpenPreviewForMission={(missionId) => handleOpenPreviewForMission(missionId)}
               onQuoteToChief={handleQuoteToChief}
               onOpenFullScreenAssistant={(wsId) => void handleOpenFullScreenAssistant(wsId)}
               onSteerWorker={handleSteerWorker}
@@ -797,11 +979,25 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               assistantLookup={allKnownAssistants}
               hiddenMissionIds={hiddenMissionIds}
               rightTab={rightTab}
-              onRightTabChange={setRightTab}
+              onRightTabChange={handleRightTabChange}
+              artifacts={artifacts}
+              artifactCountByMission={artifactCountByMission}
+              selectedArtifactId={selectedArtifactId}
+              isActive={isActive}
+              isDraggingSplit={isDraggingSplit}
+              rightExpanded={rightExpanded}
+              onToggleRightExpanded={() => setRightExpanded((prev) => !prev)}
+              onSelectArtifact={setSelectedArtifactId}
+              onPinPreviewTarget={handlePinPreviewTarget}
+              onUnpinPreviewTarget={handleUnpinPreviewTarget}
               busyAction={busyAction}
               searching={searching}
               searchResult={searchResult}
-              onOpenLiveTarget={setLiveTarget}
+              onOpenLiveTarget={(target) => {
+                setRightExpanded(false);
+                setLiveTarget(target);
+              }}
+              onOpenPreviewForMission={handleOpenPreviewForMission}
               onQuoteToChief={handleQuoteToChief}
               onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
               onApproveAll={(items) => void handleApproveAll(items)}
@@ -815,6 +1011,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onDismissAlert={(alertId, snoozeSecs) => void handleDismissAlert(alertId, snoozeSecs)}
               onSearchMemory={handleSearchMemory}
               onClearMemorySearch={clearSearch}
+              onUpdateAssistantProfile={handleUpdateAssistantProfile}
             />
           )}
         </aside>
@@ -825,12 +1022,14 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         onOpenChange={setDispatchOpen}
         assistants={dispatchAssistants}
         projectRepos={projectRepos}
+        upstreamMissions={upstreamMissionOptions}
         defaultLeadId={activeLiveAssistantId ?? assistants[0]?.id ?? 'assistant-default'}
         defaultCallerTier={activeLiveAssistantId ? 'assistant' : 'chief'}
         templates={templates}
         poolHint={poolHint}
         submitting={busyAction === 'dispatch'}
         onSubmit={handleDispatchSubmit}
+        onSubmitPlaybook={handleDispatchPlaybook}
       />
     </div>
   );

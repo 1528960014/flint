@@ -426,7 +426,10 @@ impl AcpSessionPersistence {
         path: &Path,
         data: &openbitfun_core::service::session::DialogTurnData,
     ) -> OpenBitFunResult<()> {
-        if data.finish_reason.as_deref() == Some("acp_outcome_unknown") {
+        if matches!(
+            data.finish_reason.as_deref(),
+            Some("acp_outcome_unknown" | "interrupted_by_restart")
+        ) {
             self.update_binding(path, &data.session_id, true, |metadata| {
                 custom_fields(metadata).insert("acpHistoryGap".into(), Value::Bool(true));
                 Ok(())

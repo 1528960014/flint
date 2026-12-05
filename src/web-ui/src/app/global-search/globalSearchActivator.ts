@@ -15,6 +15,7 @@ import { openFileInBestTarget } from '@/shared/utils/tabUtils';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { activateProductAction } from './productActionActivator';
 import { getMiniAppSceneId } from '@/app/scenes/sparks/miniAppActivity';
+import { dispatchSparkCommand, openSparkInTile } from '@/app/scenes/sparks/sparkSurfaceLauncher';
 import { activateInteractiveCapability } from './interactiveCapabilityActivator';
 import type { GlobalSearchTarget } from './types';
 
@@ -40,7 +41,16 @@ export async function activateGlobalSearchTarget(
       await context.setActiveWorkspace(target.workspaceId);
       return;
     case 'spark':
-      useSceneStore.getState().openScene(getMiniAppSceneId(target.appId));
+      if (target.commandAction) {
+        dispatchSparkCommand(target.appId, target.commandAction, {
+          surface: target.surface,
+          title: target.title,
+        });
+      } else if (target.surface === 'tile') {
+        openSparkInTile(target.appId, { title: target.title });
+      } else {
+        useSceneStore.getState().openScene(getMiniAppSceneId(target.appId));
+      }
       return;
     case 'assistant':
       context.selectAssistantWorkspace(target.workspaceId);

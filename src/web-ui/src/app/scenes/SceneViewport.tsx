@@ -64,7 +64,7 @@ const TodosScene      = lazyWithRecovery(() => import('./todos/TodosScene'));
 const MiniAppScene    = lazyWithRecovery(() => import('./sparks/MiniAppScene'));
 const PluginWorkbenchScene = lazyWithRecovery(() => import('./extensions/PluginWorkbenchScene'));
 
-const SCENE_ENTRY_DURATION_MS = 180;
+const SCENE_ENTRY_DURATION_MS = 120;
 
 /**
  * Scenes a user opens first get their code ready while the app is idle, so
@@ -73,10 +73,12 @@ const SCENE_ENTRY_DURATION_MS = 180;
  */
 const WARM_SCENES: ReadonlyArray<() => Promise<unknown>> = [
   () => preloadSettingsPage(DEFAULT_SETTINGS_PAGE_ID),
-  () => AgentsScene.preload(),
-  () => SkillsScene.preload(),
-  () => MiniAppGalleryScene.preload(),
   () => PersonalOverviewScene.preload(),
+  () => SuperAgentScene.preload(),
+  () => AssistantScene.preload(),
+  () => AgentsScene.preload(),
+  () => MiniAppGalleryScene.preload(),
+  () => SkillsScene.preload(),
   () => ProjectResourcesScene.preload(),
   () => TerminalScene.preload(),
   () => GitScene.preload(),
@@ -474,7 +476,9 @@ function useSceneTransition(activeRenderedSceneId: RenderedSceneId | null,
     ? {
         outgoingTabId: previousActiveTabIdRef.current,
         incomingTabId: activeRenderedSceneId,
-        phase: 'holding',
+        phase: (!activeRenderedSceneId || readySceneIdsRef.current.has(activeRenderedSceneId))
+          ? 'preparing'
+          : 'holding',
       }
     : activeSceneChanged
       ? null

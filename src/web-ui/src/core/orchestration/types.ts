@@ -150,8 +150,12 @@ export function flintItemEventImages(event: Pick<FlintItemEvent, 'metadata'>): F
   return images;
 }
 
-/** Optional `flint://turn-queue-updated` marker: this prompt is item machinery, not owner mail. */
-export type FlintQueuedPromptOrigin = 'flint_item';
+/** Optional `flint://turn-queue-updated` marker: this prompt is host machinery, not owner mail. */
+export type FlintQueuedPromptOrigin = 'flint_item' | 'flint_bg_job';
+
+export function isSystemWakeupOrigin(origin?: string | null): boolean {
+  return origin === 'flint_item' || origin === 'flint_bg_job';
+}
 
 /** One paged read of an item's events. Older hosts return a bare array. */
 export interface FlintItemEventsPage {
@@ -227,6 +231,32 @@ export interface BackgroundWorkerRow extends Omit<FlintBackgroundWorker, 'status
   status: BackgroundWorkerRowStatus;
   canSteer: boolean;
   canStop: boolean;
+}
+
+export type FlintBackgroundJobStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface FlintBackgroundJob {
+  id: string;
+  sessionId: string;
+  workspacePath: string;
+  title: string;
+  command: string;
+  cwd: string;
+  status: FlintBackgroundJobStatus;
+  exitCode?: number | null;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+  logPath: string;
+  lastOutputLine?: string | null;
+  lineCount: number;
+  onCompletePrompt?: string | null;
+  wakeOnComplete: boolean;
+  dismissed: boolean;
+}
+
+export interface FlintBackgroundJobDetail extends FlintBackgroundJob {
+  tailLines: string[];
 }
 
 export type PromptDeliveryMode = 'steer' | 'queue';

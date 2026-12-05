@@ -1,0 +1,49 @@
+{
+  "id": "builtin-flint-wave",
+  "name": "Flint Wave · 氛围音乐",
+  "description": "多表面氛围音乐播放器：柔和 Lo-Fi 合成与本地音频播放、后台保活、顶部 8 柱音律灵动岛、侧栏迷你条及 AI 切歌。",
+  "icon": "Music",
+  "category": "media",
+  "tags": ["音乐", "灵动岛", "后台保活", "Spark 3.0", "内置"],
+  "version": 1,
+  "created_at": 0,
+  "updated_at": 0,
+  "permissions": {
+    "node": { "enabled": false, "max_memory_mb": 64, "timeout_ms": 5000 }
+  },
+  "ai_context": null,
+  "spark_surfaces": {
+    "surfaces": ["stage", "tile", "island", "sidebar_widget", "command"],
+    "background_audio": true,
+    "commands": [
+      { "id": "toggle", "title": "播放 / 暂停音乐", "description": "切换 Flint Wave 播放状态", "action": "wave.toggle", "surface": "island", "keywords": ["音乐", "play", "pause", "听歌"] },
+      { "id": "next", "title": "下一首", "description": "切换到下一首氛围曲目", "action": "wave.next", "surface": "island", "keywords": ["切歌", "next", "下一首"] }
+    ],
+    "agent_tools": [
+      { "name": "wave.play", "description": "开始或恢复音乐播放" },
+      { "name": "wave.pause", "description": "暂停音乐播放" },
+      { "name": "wave.next", "description": "切换到下一首曲目" },
+      { "name": "wave.prev", "description": "切换到上一首曲目" },
+      { "name": "wave.toggle", "description": "切换播放或暂停状态" }
+    ]
+  },
+  "i18n": {
+    "locales": {
+      "zh-CN": {
+        "name": "Flint Wave · 氛围音乐",
+        "description": "多表面氛围音乐播放器：柔和 Lo-Fi 合成与本地音频播放、后台保活、顶部 8 柱音律灵动岛、侧栏迷你条及 AI 切歌。",
+        "tags": ["音乐", "灵动岛", "后台保活", "Spark 3.0", "内置"]
+      },
+      "en-US": {
+        "name": "Flint Wave",
+        "description": "Multi-surface ambient music player with Lo-Fi synth, local audio, background keep-alive, top spectrum island, sidebar mini-strip, and AI track control.",
+        "tags": ["music", "island", "audio", "spark-3", "built-in"]
+      },
+      "zh-TW": {
+        "name": "Flint Wave · 氛圍音樂",
+        "description": "多表面氛圍音樂播放器：柔和 Lo-Fi 合成與本地音訊播放、背景保活、頂部 8 柱音律靈動島、側欄迷你條與 AI 切歌。",
+        "tags": ["音樂", "靈動島", "背景保活", "Spark 3.0", "內置"]
+      }
+    }
+  }
+}

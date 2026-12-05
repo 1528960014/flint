@@ -23,6 +23,7 @@ import { NavigationTransitionBoundary } from '@/app/navigation/NavigationTransit
 import type { InteractionMotion } from '@/shared/utils/motionPreference';
 import MainNav from './MainNav';
 import PersistentFooterActions from './components/PersistentFooterActions';
+import SidebarSparkWidget from '../../scenes/sparks/components/SidebarSparkWidget';
 import './NavPanel.scss';
 
 interface NavPanelProps {
@@ -119,6 +120,7 @@ const NavPanel: React.FC<NavPanelProps> = ({ className = '' }) => {
         )}
 
       </div>
+      <SidebarSparkWidget />
       <PersistentFooterActions />
     </div>
   );

@@ -486,7 +486,13 @@ impl PromptBuilder {
                                 })
                         })
                     });
-                    if !is_chief_workspace {
+                    if is_chief_workspace {
+                        if let Some(chief_prompt) =
+                            crate::flint_super_agent::build_live_chief_context_prompt()
+                        {
+                            additional_sections.push(chief_prompt);
+                        }
+                    } else {
                         let lead_hint = workspace_path
                             .and_then(|path| path.file_name())
                             .and_then(|name| name.to_str());

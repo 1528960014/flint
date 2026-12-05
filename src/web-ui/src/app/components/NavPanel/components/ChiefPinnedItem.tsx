@@ -25,7 +25,11 @@ import {
   isWorkspaceBackedSessionGroupActive,
   isWorkspaceBackedSessionGroupSelected,
 } from '../sessionNavigationProjection';
-import { useOptimisticNavSelection } from '../optimisticNavSelection';
+import {
+  beginOptimisticTopActionSelection,
+  scheduleOptimisticTopAction,
+  useOptimisticNavSelection,
+} from '../optimisticNavSelection';
 import './ChiefPinnedItem.scss';
 
 const ChiefPinnedItem: React.FC = () => {
@@ -34,10 +38,15 @@ const ChiefPinnedItem: React.FC = () => {
   const openScene = useSceneStore((s) => s.openScene);
   const overview = useSuperAgentStore((s) => s.overview);
   const ensureSubscribed = useSuperAgentStore((s) => s.ensureSubscribed);
+  const optimisticNav = useOptimisticNavSelection();
 
   useEffect(() => ensureSubscribed(), [ensureSubscribed]);
 
-  const isSelected = activeTabId === 'super-agent';
+  const isSelected = optimisticNav.workspaceId || optimisticNav.sessionId
+    ? false
+    : optimisticNav.topActionId
+      ? optimisticNav.topActionId === 'super-agent'
+      : activeTabId === 'super-agent';
   const badgeCount =
     (overview?.poolStats.pendingApprovals ?? 0) + (overview?.poolStats.activeAlerts ?? 0);
   const superAgentLabel = t('nav.items.superAgent');
@@ -51,7 +60,10 @@ const ChiefPinnedItem: React.FC = () => {
       data-testid="nav-chief-pinned"
       selected={isSelected}
       aria-label={superAgentLabel}
-      onClick={() => openScene('super-agent')}
+      onClick={() => {
+        const token = beginOptimisticTopActionSelection('super-agent');
+        scheduleOptimisticTopAction(token, () => openScene('super-agent'));
+      }}
       leading={(
         <span className="openbitfun-nav-panel__top-action-icon-slot">
           <Radar size={15} aria-hidden="true" />
@@ -131,9 +143,15 @@ export const ChiefAssistantItem: React.FC = () => {
     setOpeningChief(true);
     try {
       const workspace = chiefWorkspace ?? await ensureChiefAssistantWorkspace(overview?.chiefConfig);
-      await openLatestAssistantSession(workspace, setActiveWorkspace, () => {
-        notificationService.info(t('nav.sessions.defaultUnavailable'));
-      });
+      await openLatestAssistantSession(
+        workspace,
+        setActiveWorkspace,
+        () => {
+          notificationService.info(t('nav.sessions.defaultUnavailable'));
+        },
+        undefined,
+        { ephemeral: true },
+      );
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(
@@ -148,14 +166,16 @@ export const ChiefAssistantItem: React.FC = () => {
 
   if (chiefWorkspace) {
     const isActive = isWorkspaceBackedSessionGroupActive(chiefWorkspace, activeWorkspace);
-    const isSelected = optimisticNav.workspaceId
-      ? optimisticNav.workspaceId === chiefWorkspace.id
-      : isWorkspaceBackedSessionGroupSelected(chiefWorkspace, {
-          activeTab,
-          activeWorkspaceId,
-          contentScope,
-          surfaceId,
-        });
+    const isSelected = optimisticNav.topActionId
+      ? false
+      : optimisticNav.workspaceId
+        ? optimisticNav.workspaceId === chiefWorkspace.id
+        : isWorkspaceBackedSessionGroupSelected(chiefWorkspace, {
+            activeTab,
+            activeWorkspaceId,
+            contentScope,
+            surfaceId,
+          });
     return (
       <WorkspaceItem
         workspace={chiefWorkspace}

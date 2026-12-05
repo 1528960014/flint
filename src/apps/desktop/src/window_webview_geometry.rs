@@ -5,9 +5,17 @@
 //! bypasses Wry's WM_SIZE/SIZE_MINIMIZED guard. Own only the main WebView resize
 //! here; child browser previews retain their existing layout owners.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 
+static LAST_APPLIED_BOUNDS: AtomicU64 = AtomicU64::new(0);
+
+fn pack_bounds(size: tauri::PhysicalSize<u32>) -> u64 {
+    ((size.width as u64) << 32) | (size.height as u64)
+}
+
 pub(crate) fn install(window: &tauri::WebviewWindow) -> Result<(), String> {
+    LAST_APPLIED_BOUNDS.store(0, Ordering::Relaxed);
     let webview: &tauri::Webview = window.as_ref();
     webview
         .set_auto_resize(false)
@@ -40,8 +48,13 @@ pub(crate) fn handle_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         let Some(size) = usable_size(minimized, window.inner_size()?) else {
             return Ok(());
         };
+        let packed = pack_bounds(size);
+        if LAST_APPLIED_BOUNDS.load(Ordering::Relaxed) == packed {
+            return Ok(());
+        }
         if let Some(webview) = window.app_handle().get_webview("main") {
             webview.set_size(size)?;
+            LAST_APPLIED_BOUNDS.store(packed, Ordering::Relaxed);
         }
         Ok(())
     })();

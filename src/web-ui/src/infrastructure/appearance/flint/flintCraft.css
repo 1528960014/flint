@@ -115,6 +115,17 @@
   }
 }
 
+@keyframes flint-stop-square-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+}
+
 @keyframes flint-popover-spring {
   from {
     opacity: 0;
@@ -191,10 +202,19 @@
   transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] > :is([data-openbitfun-part='icon'], [data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
+  transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
 [data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:active:not(:disabled)::before {
+  background: var(--openbitfun-color-action-quiet-hover);
 }
 
 [data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:hover {
@@ -255,9 +275,46 @@
   background: var(--openbitfun-color-action-neutral-surface-hover);
 }
 
-/* Ensure top navigation actions retain crisp tactile press feedback even when hovered. */
+/* Align top navigation rows with assistant/workspace row press physics. */
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn {
+  transform-origin: center;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:hover:not(.is-active):not(:active):not(:disabled) {
+  background: var(--openbitfun-color-action-quiet-hover);
+}
+
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:active:not(:disabled) {
   transform: scale(var(--flint-press-scale-row));
+  background: var(--openbitfun-color-action-neutral-surface-hover);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-icon-slot {
+  transition:
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-spring);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:active:not(:disabled) .openbitfun-nav-panel__top-action-icon-slot {
+  transform: scale(0.94);
+}
+
+/* Align secondary NavigationPanels (e.g. SettingsNav) with the same row press physics. */
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='navigation-panel'] [data-openbitfun-component='action-item']:not(.openbitfun-nav-panel__top-action-item):not(.openbitfun-nav-panel__assistant-item-name-action):not(.openbitfun-nav-panel__workspace-item-name-action) {
+  transform-origin: center;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='navigation-panel'] [data-openbitfun-component='action-item']:not(.openbitfun-nav-panel__top-action-item):not(.openbitfun-nav-panel__assistant-item-name-action):not(.openbitfun-nav-panel__workspace-item-name-action):not([data-disabled='true']):has(> [data-openbitfun-part='trigger']:active) {
+  transform: scale(var(--flint-press-scale-row));
+  background: var(--openbitfun-color-action-neutral-surface-hover);
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__workspace-item-card,
@@ -396,9 +453,13 @@
   animation: flint-indicator-pop 180ms var(--flint-ease-spring) both;
 }
 
-/* Tactile press feedback for SceneBar tabs and GlobalPageHeader return button */
-[data-openbitfun-appearance^='flint-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) {
+/* Tactile press feedback for SceneBar tabs (classic Flint: keep bottom underline anchored) and GlobalPageHeader return button */
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) > :is([data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
   transform: translateY(0.5px) scale(0.985);
+}
+
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) > [data-openbitfun-part='icon'] {
+  transform: translateY(0.5px) scale(0.95);
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-global-page-header__back {
@@ -459,8 +520,56 @@
   min-block-size: 92px;
 }
 
-[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button {
-  border-radius: 7px;
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] {
+  border-radius: 9px;
+  background: transparent;
+  transform-origin: center;
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:active:not(:disabled) {
+  transform: scale(var(--flint-press-scale-icon));
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton']:not([data-openbitfun-action='cancel']) .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:not(:disabled) {
+  --_icon-button-background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, var(--openbitfun-color-action-primary-background)),
+    color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, var(--openbitfun-color-action-primary-background))
+  );
+  --_icon-button-background-hover: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--openbitfun-color-content-on-dark) 18%, var(--openbitfun-color-action-primary-background)),
+    color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, var(--openbitfun-color-action-primary-background))
+  );
+  --_icon-button-background-active: var(--openbitfun-color-action-primary-pressed);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 26%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent),
+    0 2px 6px -1px color-mix(in srgb, var(--openbitfun-color-accent-default) 26%, transparent);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:disabled {
+  --_icon-button-background: var(--openbitfun-color-action-neutral-surface);
+  --_icon-button-content: var(--openbitfun-color-action-neutral-content-disabled);
+  box-shadow: inset 0 0 0 1px var(--flint-hairline);
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] {
+  --_icon-button-background: var(--openbitfun-color-action-neutral-surface);
+  --_icon-button-background-hover: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 14%, var(--openbitfun-color-surface-raised));
+  --_icon-button-background-active: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 20%, var(--openbitfun-color-surface-raised));
+  --_icon-button-content: var(--openbitfun-color-status-danger-content);
+  box-shadow:
+    var(--flint-specular-subtle),
+    inset 0 0 0 1px var(--flint-hairline-elevated);
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-status-danger-content) 42%, transparent);
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] svg.lucide-square {
+  animation: flint-stop-square-pulse 2s ease-in-out infinite;
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add {
@@ -551,6 +660,19 @@
   transform: scale(var(--flint-press-scale));
 }
 
+/* Keep label weight stable during pointer press so buttons, tabs, and action rows never jitter horizontally. */
+[data-openbitfun-component='button']:is(:active, [data-openbitfun-preview-state='active']):not(:disabled) {
+  font-weight: var(--openbitfun-type-label-md-font-weight);
+}
+
+[data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:active:not(:disabled) {
+  font-weight: var(--openbitfun-type-label-md-font-weight);
+}
+
+[data-openbitfun-component='action-item']:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):has(> [data-openbitfun-part='trigger']:active) > [data-openbitfun-part='trigger'] > [data-openbitfun-part='label'] {
+  font-weight: var(--openbitfun-type-label-md-font-weight);
+}
+
 [data-openbitfun-component='button'][data-openbitfun-variant='primary']:not(:disabled) {
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
@@ -597,6 +719,15 @@
     animation: none;
   }
 
+  [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:active:not(:disabled) .openbitfun-nav-panel__top-action-icon-slot {
+    transform: none;
+  }
+
+  [data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] svg.lucide-square {
+    animation: none;
+    transform: none;
+  }
+
   [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:has([data-openbitfun-part='planToggle'][data-openbitfun-state='armed'])::before {
     animation: none;
     opacity: 0.65;
@@ -604,6 +735,7 @@
   }
 
   [data-openbitfun-component='tab-group'] [role='tab'],
+  [data-openbitfun-component='tab-group'] [role='tab'] > :is([data-openbitfun-part='icon'], [data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']),
   [data-openbitfun-component='tab-group'] [role='tab']::before,
   [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'],
   [data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent'],

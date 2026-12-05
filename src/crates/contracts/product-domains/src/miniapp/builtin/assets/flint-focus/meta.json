@@ -1,0 +1,46 @@
+{
+  "id": "builtin-flint-focus",
+  "name": "Flint Focus · 番茄专注钟",
+  "description": "多表面番茄专注钟：25 分钟专注 / 5 分钟小憩，后台持续计时，实时联动顶部灵动岛倒计时与侧栏迷你条，并支持 AI 开启计时。",
+  "icon": "Timer",
+  "category": "productivity",
+  "tags": ["番茄钟", "专注", "灵动岛", "Spark 3.0", "内置"],
+  "version": 1,
+  "created_at": 0,
+  "updated_at": 0,
+  "permissions": {
+    "node": { "enabled": false, "max_memory_mb": 64, "timeout_ms": 5000 }
+  },
+  "ai_context": null,
+  "spark_surfaces": {
+    "surfaces": ["stage", "tile", "island", "sidebar_widget", "command"],
+    "background_audio": true,
+    "commands": [
+      { "id": "start", "title": "开启 25 分钟专注", "description": "立刻开启番茄钟并在顶部灵动岛显示倒计时", "action": "focus.start", "surface": "island", "keywords": ["专注", "番茄钟", "focus", "timer"] }
+    ],
+    "agent_tools": [
+      { "name": "focus.start", "description": "开始或恢复番茄专注计时（可选 minutes 参数）" },
+      { "name": "focus.pause", "description": "暂停当前专注计时" },
+      { "name": "focus.reset", "description": "重置当前阶段计时" }
+    ]
+  },
+  "i18n": {
+    "locales": {
+      "zh-CN": {
+        "name": "Flint Focus · 番茄专注钟",
+        "description": "多表面番茄专注钟：25 分钟专注 / 5 分钟小憩，后台持续计时，实时联动顶部灵动岛倒计时与侧栏迷你条，并支持 AI 开启计时。",
+        "tags": ["番茄钟", "专注", "灵动岛", "Spark 3.0", "内置"]
+      },
+      "en-US": {
+        "name": "Flint Focus",
+        "description": "Multi-surface 25/5 Pomodoro timer with background keep-alive, top Island countdown, sidebar mini-strip, and AI timer control.",
+        "tags": ["pomodoro", "focus", "timer", "spark-3", "built-in"]
+      },
+      "zh-TW": {
+        "name": "Flint Focus · 番茄專注鐘",
+        "description": "多表面番茄專注鐘：25 分鐘專注 / 5 分鐘小憩，背景持續計時，即時聯動頂部靈動島倒數與側欄迷你條，並支援 AI 開啟計時。",
+        "tags": ["番茄鐘", "專注", "靈動島", "Spark 3.0", "內置"]
+      }
+    }
+  }
+}

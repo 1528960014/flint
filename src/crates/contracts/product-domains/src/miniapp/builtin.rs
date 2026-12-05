@@ -127,6 +127,46 @@ pub const BUILTIN_APPS: &[BuiltinMiniAppBundle] = &[
         worker_js: include_str!("builtin/assets/ppt-live/worker.js"),
         esm_dependencies_json: include_str!("builtin/assets/ppt-live/esm_dependencies.json"),
     },
+    BuiltinMiniAppBundle {
+        id: "builtin-flint-wave",
+        version: 1,
+        meta_json: include_str!("builtin/assets/flint-wave/meta.json"),
+        html: include_str!("builtin/assets/flint-wave/index.html"),
+        css: include_str!("builtin/assets/flint-wave/style.css"),
+        ui_js: include_str!("builtin/assets/flint-wave/ui.js"),
+        worker_js: include_str!("builtin/assets/flint-wave/worker.js"),
+        esm_dependencies_json: "[]",
+    },
+    BuiltinMiniAppBundle {
+        id: "builtin-flint-cinema",
+        version: 1,
+        meta_json: include_str!("builtin/assets/flint-cinema/meta.json"),
+        html: include_str!("builtin/assets/flint-cinema/index.html"),
+        css: include_str!("builtin/assets/flint-cinema/style.css"),
+        ui_js: include_str!("builtin/assets/flint-cinema/ui.js"),
+        worker_js: include_str!("builtin/assets/flint-cinema/worker.js"),
+        esm_dependencies_json: "[]",
+    },
+    BuiltinMiniAppBundle {
+        id: "builtin-flint-notes",
+        version: 1,
+        meta_json: include_str!("builtin/assets/flint-notes/meta.json"),
+        html: include_str!("builtin/assets/flint-notes/index.html"),
+        css: include_str!("builtin/assets/flint-notes/style.css"),
+        ui_js: include_str!("builtin/assets/flint-notes/ui.js"),
+        worker_js: include_str!("builtin/assets/flint-notes/worker.js"),
+        esm_dependencies_json: "[]",
+    },
+    BuiltinMiniAppBundle {
+        id: "builtin-flint-focus",
+        version: 1,
+        meta_json: include_str!("builtin/assets/flint-focus/meta.json"),
+        html: include_str!("builtin/assets/flint-focus/index.html"),
+        css: include_str!("builtin/assets/flint-focus/style.css"),
+        ui_js: include_str!("builtin/assets/flint-focus/ui.js"),
+        worker_js: include_str!("builtin/assets/flint-focus/worker.js"),
+        esm_dependencies_json: "[]",
+    },
 ];
 
 pub fn builtin_content_hash(app: &BuiltinMiniAppBundle) -> String {
@@ -330,7 +370,17 @@ mod tests {
     fn builtin_miniapp_bundles_keep_product_domain_asset_owner_contract() {
         let ids = BUILTIN_APPS.iter().map(|app| app.id).collect::<Vec<_>>();
 
-        assert_eq!(ids, vec!["builtin-regex-playground", "builtin-ppt-live",]);
+        assert_eq!(
+            ids,
+            vec![
+                "builtin-regex-playground",
+                "builtin-ppt-live",
+                "builtin-flint-wave",
+                "builtin-flint-cinema",
+                "builtin-flint-notes",
+                "builtin-flint-focus",
+            ]
+        );
 
         for app in BUILTIN_APPS {
             assert!(!app.meta_json.trim().is_empty());
@@ -339,6 +389,16 @@ mod tests {
             assert!(!app.ui_js.trim().is_empty());
             assert!(!app.worker_js.trim().is_empty());
             assert!(builtin_content_hash(app).starts_with("sha256:"));
+            let meta = super::build_builtin_seed_meta(app, None, 1000)
+                .unwrap_or_else(|e| panic!("invalid meta.json for {}: {e}", app.id));
+            if app.id.starts_with("builtin-flint-") {
+                let surfaces = meta
+                    .spark_surfaces
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{} must declare spark_surfaces", app.id));
+                assert!(!surfaces.surfaces.is_empty());
+                assert!(!surfaces.agent_tools.is_empty());
+            }
         }
     }
 

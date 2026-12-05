@@ -397,7 +397,7 @@ pub fn is_context_overflow(err: &ModelError) -> bool {
     static OVERFLOW_RE: OnceLock<Regex> = OnceLock::new();
     let overflow_re = OVERFLOW_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|maximum context|prompt (?:is )?too long|input token count.*exceeds|maximum prompt length|exceeded model token limit|context window exceeds|reduce the length of the messages|exceeds the available context size",
+            r"(?i)context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|maximum context|prompt (?:is )?too long|input (?:is )?too long|input token count.*exceeds|maximum prompt length|exceeded model token limit|token limit exceeded|prompt tokens exceed|tokens exceed the maximum|too many tokens|context window exceeds|reduce the length of the messages|exceeds the available context size|request exceeds the maximum size",
         )
         .expect("valid")
     });

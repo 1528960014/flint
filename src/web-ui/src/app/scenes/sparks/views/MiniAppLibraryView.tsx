@@ -51,12 +51,14 @@ import { MiniAppInstalledDetailPage } from '../components/MiniAppDetailModal';
 import { MiniAppDetailBackButton } from '../components/MiniAppDetailPage';
 import MiniAppInstalledCard, { type MiniAppLibraryStatus } from '../components/MiniAppInstalledCard';
 import { SparkBundleImportDialog } from '../components/SparkBundleImportDialog';
+import { SparkIconPickerDialog } from '../components/SparkIconPickerDialog';
 import { MiniAppLaunchActions } from '../components/MiniAppLaunchActions';
 import { MiniAppSystemAppActions } from '../components/MiniAppSystemAppActions';
 import { SparkPinnedDock } from '../components/SparkPinnedDock';
 import { SparkRecentStrip } from '../components/SparkRecentStrip';
 import { useMiniAppActivity } from '../hooks/useMiniAppActivity';
 import { useMiniAppCreation } from '../hooks/useMiniAppCreation';
+import { useMiniAppIconChange } from '../hooks/useMiniAppIconChange';
 import { useMiniAppLaunch } from '../hooks/useMiniAppLaunch';
 import { useMiniAppRename } from '../hooks/useMiniAppRename';
 import { useMiniAppSystemInstallation } from '../hooks/useMiniAppSystemInstallation';
@@ -64,6 +66,7 @@ import { getMiniAppSceneId, stopMiniAppActivity } from '../miniAppActivity';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
 import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import { useMiniAppStore } from '../miniAppStore';
+import { openSparkInTile } from '../sparkSurfaceLauncher';
 import {
   useSparkLibraryPrefsStore,
   type SparkSortMode,
@@ -131,10 +134,13 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [importInspection, setImportInspection] = useState<SparkBundleInspectResponse | null>(null);
   const [importingBundle, setImportingBundle] = useState(false);
+  const [iconPickerApp, setIconPickerApp] = useState<MiniAppMeta | null>(null);
   const { creating, createMiniApp } = useMiniAppCreation();
-  const { renameApp } = useMiniAppRename(useCallback((updated: MiniAppMeta) => {
+  const syncSelectedApp = useCallback((updated: MiniAppMeta) => {
     setSelectedApp((current) => (current?.id === updated.id ? updated : current));
-  }, []));
+  }, []);
+  const { renameApp } = useMiniAppRename(syncSelectedApp);
+  const { changeIcon, updatingIds: iconUpdatingIds } = useMiniAppIconChange(syncSelectedApp);
 
   const importTriggerRef = useRef<HTMLButtonElement>(null);
   const importMenuRef = useRef<HTMLDivElement>(null);
@@ -260,6 +266,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       busy={launch.busyAppIds.includes(appId)}
       windowSupported={launch.supported}
       onOpenTab={(trigger) => handleOpenApp(appId, 'tab', trigger)}
+      onOpenTile={() => openSparkInTile(appId)}
       onOpenWindow={(trigger) => handleOpenApp(appId, 'window', trigger)}
     />
   );
@@ -530,6 +537,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
               onLaunch={(trigger) => handleOpenApp(app.id, 'tab', trigger)}
               onLaunchWindow={(trigger) => handleOpenApp(app.id, 'window', trigger)}
               onRename={async (nextName) => { await renameApp(app.id, nextName); }}
+              onChangeIcon={() => setIconPickerApp(app)}
               onAddToSystem={() => handleAddToSystem(app)}
               onDelete={(trigger) => {
                 setDeleteAnchor(captureConfirmationAnchor(trigger));
@@ -807,6 +815,17 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
         }}
         onStop={handleStopRunning}
         onRename={(id, nextName) => { void renameApp(id, nextName); }}
+        onChangeIcon={(app) => setIconPickerApp(app)}
+      />
+
+      <SparkIconPickerDialog
+        app={iconPickerApp}
+        saving={Boolean(iconPickerApp && iconUpdatingIds.includes(iconPickerApp.id))}
+        onClose={() => setIconPickerApp(null)}
+        onConfirm={async (appId, nextIcon) => {
+          const updated = await changeIcon(appId, nextIcon);
+          if (updated) setIconPickerApp(null);
+        }}
       />
 
       <SparkBundleImportDialog

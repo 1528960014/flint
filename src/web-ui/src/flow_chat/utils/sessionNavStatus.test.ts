@@ -213,4 +213,25 @@ describe('session navigation status', () => {
     expect(deriveSessionNavStatus({ session: { ...value,
       config: { ...value.config, dispatchJobState: 'failed' } } }).kind).toBe('idle');
   });
+
+  it('keeps an idle turn running while a detached host background job is active', () => {
+    const idleSession = session([turn('work', 'completed')]);
+    expect(deriveSessionNavStatus({ session: idleSession, hasRunningBackgroundJob: true }).kind).toBe('running');
+    expect(deriveSessionNavStatus({
+      session: idleSession,
+      activity: { sessionId: 'session', execution: 'idle', pendingApprovals: 0, pendingQuestions: 0 },
+      hasRunningBackgroundJob: true,
+    }).kind).toBe('running');
+    // Pending approvals still rank above a running background job.
+    expect(deriveSessionNavStatus({
+      session: idleSession,
+      activity: { sessionId: 'session', execution: 'idle', pendingApprovals: 1, pendingQuestions: 0 },
+      hasRunningBackgroundJob: true,
+    })).toEqual({ kind: 'approval', pendingCount: 1 });
+    expect(deriveSessionNavStatus({
+      session: session([turn('work', 'processing')]),
+      permissions: [permission({ sessionId: 'session' })],
+      hasRunningBackgroundJob: true,
+    })).toEqual({ kind: 'approval', pendingCount: 1 });
+  });
 });

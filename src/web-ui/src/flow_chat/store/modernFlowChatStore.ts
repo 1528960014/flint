@@ -9,7 +9,7 @@ import { createContext, useContext } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Session, DialogTurn, ModelRound, ModelRoundAttempt, FlowThinkingItem, FlowUserSteeringItem, AnyFlowItem } from '../types/flow-chat';
 import { flowChatStore } from './FlowChatStore';
-import { getTurnCompletionNotice } from '../utils/turnCompletionNotice';
+import { getTurnCompletionNotice, isRestartInterruptedTurn } from '../utils/turnCompletionNotice';
 import { createAbsoluteSessionTurnIndexResolver } from '../utils/flowChatTurnOrdinal';
 import { getTurnOutputDurationMs, getTurnTtftMs } from '../utils/turnUsageMetrics';
 import { projectAdjacentFlowGroups, canStartFreshFlowGroupRunAt } from '../grouping/groupProjection';
@@ -599,7 +599,10 @@ function projectSessionItems(
     };
 
     const completionNotice = getTurnCompletionNotice(turn);
-    const hasFailureNotice = turn.status === 'error' && Boolean(turn.error || turn.errorDetail);
+    const hasFailureNotice =
+      turn.status === 'error'
+      && !isRestartInterruptedTurn(turn)
+      && Boolean(turn.error || turn.errorDetail);
     let pendingRounds: ModelRound[] = [];
 
     renderEntries.forEach(entry => {

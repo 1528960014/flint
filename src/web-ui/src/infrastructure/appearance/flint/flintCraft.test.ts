@@ -46,4 +46,26 @@ describe('Flint macOS craft & interaction physics contract', () => {
     expect(craftCss).toContain('[data-openbitfun-part=\'planToggle\'][data-openbitfun-state=\'armed\']');
     expect(craftCss).toContain('@keyframes flint-plan-ember-breathe');
   });
+
+  it('aligns top navigation row press physics with assistant rows without hover clobbering active', () => {
+    expect(craftCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:hover:not(.is-active):not(:active):not(:disabled)",
+    );
+    expect(craftCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:active:not(:disabled)",
+    );
+    expect(craftCss).toContain('transform: scale(var(--flint-press-scale-row));');
+    expect(craftCss).toContain('background: var(--openbitfun-color-action-neutral-surface-hover);');
+  });
+
+  it('styles the composer send button as a concentric 9px keycap with decoupled danger cancel state', () => {
+    expect(craftCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']",
+    );
+    expect(craftCss).toContain('border-radius: 9px;');
+    expect(craftCss).toContain(
+      "[data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']",
+    );
+    expect(craftCss).toContain('@keyframes flint-stop-square-pulse');
+  });
 });

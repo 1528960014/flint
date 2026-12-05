@@ -3,6 +3,12 @@ import { Icon, type IconName, type IconSize, type IconSource } from '@openbitfun
 import pptLiveShowcase from '@/assets/miniapps/showcases/ppt-live.webp';
 import regexPlaygroundShowcase from '@/assets/miniapps/showcases/regex-playground.webp';
 import {
+  getSkeuoIconUrl,
+  isSkeuoIcon,
+  parseSkeuoIconId,
+  SPARK_SKEUO_ICON_PREFIX,
+} from './sparkSkeuoIconCatalog';
+import {
   Aperture,
   BarChart3,
   BookOpen,
@@ -142,9 +148,12 @@ export function getMiniAppShowcaseAsset(id: string): string | undefined {
   return BUILTIN_MINI_APP_SHOWCASE_ASSETS[id];
 }
 
+export { isSkeuoIcon, parseSkeuoIconId, getSkeuoIconUrl };
+
 export function isEmojiIcon(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 10) return false;
+  if (trimmed.toLowerCase().startsWith(SPARK_SKEUO_ICON_PREFIX)) return false;
   return !/^[a-zA-Z0-9_-]+$/.test(trimmed);
 }
 
@@ -158,6 +167,30 @@ const SIZE_PX_MAP: Partial<Record<IconSize, number>> = {
 
 export function renderMiniAppIcon(name: string, size: number | IconSize = 28): React.ReactNode {
   const trimmed = (name || '').trim();
+  const skeuoId = parseSkeuoIconId(trimmed);
+  if (skeuoId) {
+    const px = typeof size === 'number' ? size : (SIZE_PX_MAP[size] ?? 20);
+    return (
+      <img
+        className="miniapp-icon-skeuo"
+        src={getSkeuoIconUrl(skeuoId)}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        decoding="async"
+        loading="lazy"
+        style={{
+          width: `${px}px`,
+          height: `${px}px`,
+          objectFit: 'contain',
+          display: 'block',
+          userSelect: 'none',
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+
   if (isEmojiIcon(trimmed)) {
     const px = typeof size === 'number' ? size : (SIZE_PX_MAP[size] ?? 20);
     return (

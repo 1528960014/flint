@@ -117,6 +117,14 @@ export interface SceneTab {
   contentId?: string;
   /** User ordering preference; independent of closability. */
   pinned?: boolean;
+  /**
+   * Transient browse tab (opened by clicking an assistant row in the sidebar).
+   * Automatically archives when navigating away unless promoted (message sent,
+   * pinned, explicitly opened from history, reordered/moved, or busy/running).
+   */
+  ephemeral?: boolean;
+  /** Last known display title, used as a fallback while persisted pinned session tabs hydrate. */
+  titleSnapshot?: string;
   /** Last-used timestamp for activate/close fallback (e.g. which tab to activate after close). */
   lastUsed: number;
 }

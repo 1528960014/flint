@@ -190,7 +190,11 @@ function App() {
     };
   }, []);
 
-  useEffect(() => useOrchestrationStore.getState().connectEvents(), []);
+  useEffect(() => {
+    const disconnect = useOrchestrationStore.getState().connectEvents();
+    void useOrchestrationStore.getState().loadBgJobs();
+    return disconnect;
+  }, []);
 
   // A Creative frontend candidate is not confirmable merely because its HTML
   // finished loading. Report readiness only after the real app layout and

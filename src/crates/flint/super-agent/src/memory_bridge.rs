@@ -23,10 +23,10 @@ use flint_memory2::types::{
 };
 use crate::store::{require_non_empty, SuperAgentStore};
 use crate::types::{
-    now_rfc3339, AssistantProfileCard, ChiefMemoryHit, ChiefMemorySearchResponse, DigestCategory,
-    DigestTrack, DistillCooldownRequest, DistillCooldownResult, GlobalTimelineEntry,
-    HandoffOutcome, TimelineEntryStatus, UpdateAssistantProfileRequest, VectorModelConfig,
-    VectorModelConfigWrite, VectorProviderKind, WorkerHandoff,
+    now_rfc3339, AssistantProfileCard, ChiefMemoryHit, ChiefMemorySearchResponse, DelegationRecord,
+    DelegationStatus, DigestCategory, DigestTrack, DistillCooldownRequest, DistillCooldownResult,
+    GlobalTimelineEntry, HandoffOutcome, TimelineEntryStatus, UpdateAssistantProfileRequest,
+    VectorModelConfig, VectorModelConfigWrite, VectorProviderKind, WorkerHandoff,
 };
 
 pub const CHIEF_VECTOR_SECRET_NAME: &str = "chief-vector-embedding-api-key";
@@ -34,6 +34,8 @@ const VECTOR_CONFIG_FILE_NAME: &str = "vector-config.json";
 const RRF_K: f32 = 60.0;
 const SEMANTIC_FLOOR: f32 = 0.15;
 const MAX_RECENT_PITFALLS: usize = 8;
+const MAX_ACTIVE_FOCUS: usize = 5;
+const MAX_SEED_SPECIALTIES: usize = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
@@ -243,10 +245,120 @@ impl ChiefMemoryBridge {
             }
         }
         card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
-        card.updated_at = now_rfc3339();
+        let now = now_rfc3339();
+        card.last_active_at = Some(now.clone());
+        card.updated_at = now;
 
         self.store.upsert_assistant_profile(&card)?;
         self.sync_profile_markdown(&card)?;
+        Ok(card)
+    }
+
+    /// Updates an L1 assistant's capability profile card and Track 1 Chief timeline
+    /// when a Chief -> L1 delegation completes or fails.
+    pub fn apply_delegation_to_profile(
+        &self,
+        delegation: &DelegationRecord,
+        workspace_path: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Result<AssistantProfileCard> {
+        let mut card = self
+            .store
+            .get_assistant_profile(&delegation.target_assistant_id)?
+            .unwrap_or_else(|| AssistantProfileCard {
+                assistant_id: delegation.target_assistant_id.clone(),
+                display_name: delegation.target_assistant_id.clone(),
+                updated_at: now_rfc3339(),
+                ..AssistantProfileCard::default()
+            });
+
+        let now = now_rfc3339();
+        if let Some(eng) = delegation
+            .engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            if card.engine.trim().is_empty() {
+                card.engine = eng.to_string();
+            }
+        }
+        if let Some(model) = model_id.map(str::trim).filter(|m| !m.is_empty()) {
+            card.model_id = Some(model.to_string());
+        }
+
+        match delegation.status {
+            DelegationStatus::Completed => {
+                card.total_completed += 1;
+            }
+            DelegationStatus::Failed => {
+                card.total_failed += 1;
+                if let Some(reason) = delegation
+                    .last_report
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                {
+                    let pitfall = truncate_chars(reason, 140);
+                    if !card.recent_pitfalls.iter().any(|p| p == &pitfall) {
+                        card.recent_pitfalls.insert(0, pitfall);
+                        card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(focus) = derive_focus_label(workspace_path, &delegation.title) {
+            push_front_unique(&mut card.active_focus, focus, MAX_ACTIVE_FOCUS);
+        }
+        card.last_active_at = Some(now.clone());
+        card.updated_at = now;
+
+        self.store.upsert_assistant_profile(&card)?;
+        self.sync_profile_markdown(&card)?;
+
+        if matches!(
+            delegation.status,
+            DelegationStatus::Completed | DelegationStatus::Failed
+        ) {
+            let outcome_tag = if delegation.status == DelegationStatus::Completed {
+                "delegation-completed"
+            } else {
+                "delegation-failed"
+            };
+            let report = delegation
+                .last_report
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if delegation.status == DelegationStatus::Completed {
+                    "Delegation completed"
+                } else {
+                    "Delegation failed"
+                });
+            let mut tags = vec![outcome_tag.to_string()];
+            if let Some(eng) = delegation.engine.as_deref().filter(|e| !e.trim().is_empty()) {
+                tags.push(eng.trim().to_string());
+            }
+            if let Some(focus) = derive_focus_label(workspace_path, "") {
+                tags.push(focus);
+            }
+            let prefix = if delegation.status == DelegationStatus::Completed {
+                "交付完成"
+            } else {
+                "委派失败"
+            };
+            let _ = self.record_structured_event(
+                &delegation.target_assistant_id,
+                DigestCategory::MissionOutcome,
+                &format!("{prefix}：{}", truncate_chars(&delegation.title, 72)),
+                &truncate_chars(report, 420),
+                tags,
+                None,
+            );
+        }
+
         Ok(card)
     }
 
@@ -273,8 +385,24 @@ impl ChiefMemoryBridge {
         if let Some(engine) = req.engine {
             card.engine = engine.trim().to_string();
         }
+        if let Some(model_id) = req.model_id {
+            let trimmed = model_id.trim();
+            card.model_id = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
         if let Some(specialties) = req.specialties {
-            card.specialties = specialties;
+            card.specialties = specialties
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Some(active_focus) = req.active_focus {
+            card.active_focus = active_focus
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(MAX_ACTIVE_FOCUS)
+                .collect();
         }
         if let Some(preferred) = req.preferred_worker_engines {
             card.preferred_worker_engines = preferred;
@@ -297,9 +425,25 @@ impl ChiefMemoryBridge {
         display_name: &str,
         engine: Option<&str>,
     ) -> Result<bool> {
+        self.sync_assistant_workspace_profile(assistant_id, display_name, engine, None, None, None)
+    }
+
+    /// Rich workspace sync that keeps display name, engine, model, persona summary,
+    /// recent active focus, and cold-start specialty seeds fresh without overwriting
+    /// user-curated specialties or notes.
+    pub fn sync_assistant_workspace_profile(
+        &self,
+        assistant_id: &str,
+        display_name: &str,
+        engine: Option<&str>,
+        model_id: Option<&str>,
+        persona_hint: Option<&str>,
+        workspace_path: Option<&Path>,
+    ) -> Result<bool> {
         let assistant_id = require_non_empty("assistantId", assistant_id)?;
         let desired_name = display_name.trim();
         let desired_engine = engine.map(str::trim).unwrap_or("");
+        let desired_model = model_id.map(str::trim).filter(|m| !m.is_empty());
         let existing = self.store.get_assistant_profile(&assistant_id)?;
         let mut card = existing.clone().unwrap_or_else(|| AssistantProfileCard {
             assistant_id: assistant_id.clone(),
@@ -321,6 +465,24 @@ impl ChiefMemoryBridge {
             card.engine = desired_engine.to_string();
             changed = true;
         }
+        if let Some(model) = desired_model {
+            if card.model_id.as_deref() != Some(model) {
+                card.model_id = Some(model.to_string());
+                changed = true;
+            }
+        }
+        let derived_persona = derive_persona_summary(persona_hint, workspace_path);
+        if !derived_persona.is_empty() && card.persona_summary != derived_persona {
+            card.persona_summary = derived_persona;
+            changed = true;
+        }
+
+        if let Ok(timeline) = self.store.list_timeline_for_assistant(&assistant_id, 25) {
+            if self.refresh_profile_from_timeline(&mut card, &timeline) {
+                changed = true;
+            }
+        }
+
         if !changed {
             return Ok(false);
         }
@@ -328,6 +490,51 @@ impl ChiefMemoryBridge {
         self.store.upsert_assistant_profile(&card)?;
         self.sync_profile_markdown(&card)?;
         Ok(true)
+    }
+
+    fn refresh_profile_from_timeline(
+        &self,
+        card: &mut AssistantProfileCard,
+        timeline: &[GlobalTimelineEntry],
+    ) -> bool {
+        if timeline.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(latest) = timeline.first() {
+            if card
+                .last_active_at
+                .as_deref()
+                .is_none_or(|prev| latest.updated_at.as_str() > prev)
+            {
+                card.last_active_at = Some(latest.updated_at.clone());
+                changed = true;
+            }
+        }
+
+        let ranked_tags = extract_distinctive_tags(timeline);
+        if !ranked_tags.is_empty() {
+            // Merge top recent distinctive tags into active_focus without clobbering existing items.
+            for tag in ranked_tags.iter().take(MAX_ACTIVE_FOCUS) {
+                if !card.active_focus.iter().any(|f| f.eq_ignore_ascii_case(tag))
+                    && card.active_focus.len() < MAX_ACTIVE_FOCUS
+                {
+                    card.active_focus.push(tag.clone());
+                    changed = true;
+                }
+            }
+            // Cold-start seed specialties ONLY when still empty (never overwrite manual edits).
+            if card.specialties.is_empty() {
+                card.specialties = ranked_tags
+                    .into_iter()
+                    .take(MAX_SEED_SPECIALTIES)
+                    .collect();
+                if !card.specialties.is_empty() {
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Unidirectional Track 2 distillation from an L1 assistant's isolated
@@ -439,6 +646,15 @@ impl ChiefMemoryBridge {
                 .write_cooldown(&assistant_id, &session_id, req.watermark_seq, entries)?;
         if !written.is_empty() {
             self.sync_timeline_markdown()?;
+            if let Ok(Some(mut card)) = self.store.get_assistant_profile(&assistant_id) {
+                if let Ok(timeline) = self.store.list_timeline_for_assistant(&assistant_id, 25) {
+                    if self.refresh_profile_from_timeline(&mut card, &timeline) {
+                        card.updated_at = now_rfc3339();
+                        let _ = self.store.upsert_assistant_profile(&card);
+                        let _ = self.sync_profile_markdown(&card);
+                    }
+                }
+            }
         }
 
         Ok(DistillCooldownResult {
@@ -807,10 +1023,16 @@ impl ChiefMemoryBridge {
             })
             .collect();
         let mut out = format!(
-            "# Assistant Profile: {} (`{}`)\n\n- Engine: {}\n- Completed: {} | Failed: {} | Rejected: {}\n- Specialties: {}\n- Preferred Worker Engines: {}\n",
+            "# Assistant Profile: {} (`{}`)\n\n- Engine: {}\n- Model: {}\n- Persona: {}\n- Completed: {} | Failed: {} | Rejected: {}\n- Specialties: {}\n- Active Focus: {}\n- Preferred Worker Engines: {}\n",
             card.display_name,
             card.assistant_id,
             if card.engine.is_empty() { "unspecified" } else { &card.engine },
+            card.model_id.as_deref().filter(|m| !m.trim().is_empty()).unwrap_or("default"),
+            if card.persona_summary.trim().is_empty() {
+                "unspecified"
+            } else {
+                card.persona_summary.trim()
+            },
             card.total_completed,
             card.total_failed,
             card.total_rejected,
@@ -819,12 +1041,20 @@ impl ChiefMemoryBridge {
             } else {
                 card.specialties.join(", ")
             },
+            if card.active_focus.is_empty() {
+                "none yet".to_string()
+            } else {
+                card.active_focus.join(", ")
+            },
             if card.preferred_worker_engines.is_empty() {
                 "none yet".to_string()
             } else {
                 card.preferred_worker_engines.join(", ")
             },
         );
+        if let Some(last_active) = card.last_active_at.as_deref().filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("- Last Active: {last_active}\n"));
+        }
         if !card.notes.trim().is_empty() {
             out.push_str(&format!("\n## Notes\n\n{}\n", card.notes.trim()));
         }
@@ -838,4 +1068,152 @@ impl ChiefMemoryBridge {
             .map_err(|e| anyhow!("write assistant profile markdown: {e}"))?;
         Ok(())
     }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn push_front_unique(list: &mut Vec<String>, item: String, max_len: usize) {
+    let trimmed = item.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    list.retain(|existing| !existing.eq_ignore_ascii_case(trimmed));
+    list.insert(0, trimmed.to_string());
+    list.truncate(max_len);
+}
+
+fn derive_focus_label(workspace_path: Option<&str>, fallback_title: &str) -> Option<String> {
+    if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
+        if let Some(name) = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            return Some(truncate_chars(name, 36));
+        }
+    }
+    let clean = fallback_title.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(clean, 28))
+    }
+}
+
+fn derive_persona_summary(persona_hint: Option<&str>, workspace_path: Option<&Path>) -> String {
+    if let Some(hint) = persona_hint.map(str::trim).filter(|h| !h.is_empty()) {
+        return truncate_chars(hint, 120);
+    }
+    let Some(root) = workspace_path else {
+        return String::new();
+    };
+    let identity_path = root.join("IDENTITY.md");
+    if let Ok(raw) = std::fs::read_to_string(&identity_path) {
+        let mut creature = None;
+        let mut vibe = None;
+        for line in raw.lines().take(24) {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("creature:") {
+                let v = val.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() {
+                    creature = Some(v.to_string());
+                }
+            } else if let Some(val) = trimmed.strip_prefix("vibe:") {
+                let v = val.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() {
+                    vibe = Some(v.to_string());
+                }
+            }
+        }
+        let combined = match (creature, vibe) {
+            (Some(c), Some(v)) => format!("{c} · {v}"),
+            (Some(c), None) => c,
+            (None, Some(v)) => v,
+            (None, None) => String::new(),
+        };
+        if !combined.is_empty() {
+            return truncate_chars(&combined, 120);
+        }
+    }
+    let soul_path = root.join("SOUL.md");
+    if let Ok(raw) = std::fs::read_to_string(&soul_path) {
+        for line in raw.lines().take(30) {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("---")
+                || trimmed.starts_with('_')
+                || trimmed.contains("You're not a chatbot")
+            {
+                continue;
+            }
+            let cleaned = trimmed.trim_start_matches('-').trim();
+            if cleaned.chars().count() >= 6 {
+                return truncate_chars(cleaned, 120);
+            }
+        }
+    }
+    String::new()
+}
+
+fn is_noise_profile_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.chars().count() > 28
+        || matches!(
+            lower.as_str(),
+            "auto-digest"
+                | "approved"
+                | "handoff"
+                | "imported"
+                | "delegation"
+                | "delegation-completed"
+                | "delegation-failed"
+                | "milestone"
+                | "standard"
+                | "readonly"
+                | "coder"
+                | "verifier"
+                | "researcher"
+                | "frontend"
+                | "项目进度"
+                | "下一步计划"
+                | "里程碑"
+                | "验证通过"
+                | "架构决策"
+                | "分支"
+        )
+        || lower.starts_with("acp:")
+}
+
+fn extract_distinctive_tags(timeline: &[GlobalTimelineEntry]) -> Vec<String> {
+    let mut scores: HashMap<String, (String, usize, usize)> = HashMap::new();
+    for (idx, entry) in timeline.iter().enumerate() {
+        let recency_weight = timeline.len().saturating_sub(idx);
+        for raw_tag in &entry.tags {
+            let trimmed = raw_tag.trim();
+            if is_noise_profile_tag(trimmed) {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            let slot = scores
+                .entry(key)
+                .or_insert_with(|| (trimmed.to_string(), 0, 0));
+            slot.1 += 1;
+            slot.2 += recency_weight;
+        }
+    }
+    let mut ranked: Vec<(String, usize, usize)> = scores.into_values().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().map(|(label, _, _)| label).collect()
 }

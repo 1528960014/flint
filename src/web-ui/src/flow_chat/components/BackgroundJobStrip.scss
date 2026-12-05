@@ -1,0 +1,236 @@
+.flint-bg-job-strip {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-lg);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-subtle));
+  box-shadow: var(--openbitfun-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    padding: 2px var(--openbitfun-space-1) 3px;
+    border-bottom: var(--openbitfun-border-width-default) solid
+      color-mix(in srgb, var(--openbitfun-color-border-subtle) 65%, transparent);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: 1.3;
+  }
+
+  &__header-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--openbitfun-color-accent-default);
+    font-weight: 500;
+  }
+
+  &__header-hint {
+    color: var(--openbitfun-color-content-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__item {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--openbitfun-radius-md);
+
+    &--completed .flint-bg-job-strip__status-icon {
+      color: var(--openbitfun-color-status-success-emphasis, #16a34a);
+    }
+
+    &--failed .flint-bg-job-strip__status-icon {
+      color: var(--openbitfun-color-status-danger-emphasis);
+    }
+
+    &--cancelled .flint-bg-job-strip__status-icon {
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    min-block-size: var(--openbitfun-control-chat-composer-control-height, 26px);
+    padding: 2px var(--openbitfun-space-1);
+  }
+
+  &__main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--openbitfun-color-content-primary);
+    font: inherit;
+    font-size: var(--openbitfun-type-flow-control-font-size);
+    line-height: var(--openbitfun-type-flow-support-line-height);
+    text-align: left;
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+      border-radius: var(--openbitfun-radius-xs);
+    }
+  }
+
+  &__status-icon {
+    flex: 0 0 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  &__pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-accent-default);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 45%, transparent);
+    animation: flint-bg-job-pulse 1.8s ease-out infinite;
+  }
+
+  &__title {
+    flex: 0 1 auto;
+    max-width: 42%;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__meta {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--openbitfun-type-meta-font-size);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__elapsed {
+    font-variant-numeric: tabular-nums;
+    font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+
+  &__status-text {
+    padding: 0 5px;
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, var(--openbitfun-color-content-muted) 10%, transparent);
+  }
+
+  &__preview {
+    flex: 1 1 0;
+    min-width: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  &__action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: var(--openbitfun-radius-sm);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    transition:
+      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:hover:not(:disabled) {
+      color: var(--openbitfun-color-content-primary);
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    &--danger:hover:not(:disabled) {
+      color: var(--openbitfun-color-status-danger-emphasis);
+      background: color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 12%, transparent);
+    }
+  }
+
+  &__drawer {
+    margin: 2px var(--openbitfun-space-1) 4px;
+    padding: var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 88%, transparent);
+    border: var(--openbitfun-border-width-default) solid
+      color-mix(in srgb, var(--openbitfun-color-border-subtle) 75%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  &__drawer-cmd {
+    font-size: var(--openbitfun-type-meta-font-size);
+    color: var(--openbitfun-color-content-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    code {
+      font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    }
+  }
+
+  &__drawer-log {
+    margin: 0;
+    max-height: 180px;
+    overflow: auto;
+    font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--openbitfun-color-content-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+@keyframes flint-bg-job-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 50%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--openbitfun-color-accent-default) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 0%, transparent);
+  }
+}

@@ -4,17 +4,21 @@ use std::{
 };
 
 use openbitfun_core::{
+    agentic::coordination::ConversationCoordinator,
+    agentic::session::CoreSessionStorePort,
     flint_items::{AddItemLink, ItemKey, LinkKind},
     flint_orchestration::{FlintBackgroundWorker, WorkerStatus},
     flint_super_agent::{
-        item_claim_key, DelegationBinding, DelegationRecord, DelegationStatus, SuperAgentStore,
-        WorkerMandate, WorkerRunRecord, WorkerRunStatus, SUPER_AGENT_UPDATED_EVENT,
+        item_claim_key, DelegationBinding, DelegationRecord, DelegationStatus, MissionRecord,
+        MissionStatus, SuperAgentStore, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+        DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
     },
     service::workspace::WorkspaceInfo,
     service::worktree::{WorktreeCreateRequest, WorktreeService},
 };
+use openbitfun_runtime_ports::SessionStorePort;
 use openbitfun_core_types::{
-    SessionExecutionTarget, SessionExecutionTargetKind, WorkspaceKind, WorktreeSummary,
+    SessionExecutionTarget, SessionExecutionTargetKind, SessionKind, WorkspaceKind, WorktreeSummary,
 };
 use openbitfun_runtime_ports::{
     AgentSessionCreateRequest, AgentTurnCancellationRequest, SessionTranscriptRequest,
@@ -854,13 +858,16 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
         let (status, report) = match name {
             _ if worker.stop_requested => (WorkerStatus::Stopped, "Worker stopped".into()),
             "agentic://dialog-turn-completed" if event["success"].as_bool() != Some(false) => {
-                let report = final_report(app, session, turn).await.or_else(|| {
-                    event["finalText"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
-                        .map(|text| truncate_report(text, 600))
-                });
+                let report = final_report(app, session, turn)
+                    .await
+                    .map(|text| truncate_report(text.trim(), 1600))
+                    .or_else(|| {
+                        event["finalText"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                            .map(|text| truncate_report(text, 1600))
+                    });
                 (
                     WorkerStatus::Completed,
                     report.unwrap_or_else(|| "Worker turn completed".into()),
@@ -1031,11 +1038,288 @@ async fn update_delegation(
     status: DelegationStatus,
     report: Option<&str>,
 ) {
-    match SuperAgentStore::product()
-        .and_then(|store| store.transition_delegation(&worker.id, status, report))
-    {
-        Ok(true) => emit(app, SUPER_AGENT_UPDATED_EVENT, worker).await,
+    match product_coordinator(app).and_then(|coord| {
+        coord
+            .transition_delegation(&worker.id, status, report)
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(true) => {
+            emit(app, SUPER_AGENT_UPDATED_EVENT, worker).await;
+            if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) {
+                let wake_app = app.clone();
+                let delegation_id = worker.id.clone();
+                let final_report = report.map(str::to_owned);
+                tauri::async_runtime::spawn(async move {
+                    wake_chief_for_delegation_delivery(
+                        wake_app,
+                        delegation_id,
+                        status,
+                        final_report,
+                    )
+                    .await;
+                });
+            }
+        }
         Ok(false) => {}
         Err(error) => log::error!("Could not persist delegation {}: {error}", worker.id),
     }
+}
+
+const CHIEF_DELIVERY_ORIGIN: &str = "flint-super-agent-delivery";
+
+async fn resolve_latest_chief_session_id(app: &AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    let chief_ws = state
+        .workspace_service
+        .get_assistant_workspaces()
+        .await
+        .into_iter()
+        .find(|ws| ws.tags.iter().any(|tag| tag == DEFAULT_CHIEF_ID))?;
+
+    let effective_path = CoreSessionStorePort::default()
+        .resolve_workspace_storage(&chief_ws.id)
+        .await
+        .ok()?
+        .effective_storage_path;
+
+    let coordinator = app.state::<Arc<ConversationCoordinator>>();
+    let mut sessions = coordinator.list_sessions(&effective_path).await.ok()?;
+    sessions.retain(|s| {
+        !matches!(s.kind, SessionKind::Subagent | SessionKind::EphemeralChild)
+            && s.turn_count > 0
+    });
+    sessions.sort_by(|a, b| {
+        b.last_activity_at
+            .cmp(&a.last_activity_at)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    sessions.into_iter().next().map(|s| s.session_id)
+}
+
+async fn wake_chief_for_delegation_delivery(
+    app: AppHandle,
+    delegation_id: String,
+    status: DelegationStatus,
+    report: Option<String>,
+) {
+    let Ok(store) = SuperAgentStore::product() else {
+        return;
+    };
+    let Ok(Some(delegation)) = store.get_delegation(&delegation_id) else {
+        return;
+    };
+    let Ok(Some(mission)) = store.get_mission(&delegation.mission_id) else {
+        return;
+    };
+    if !mission.delegated_by_chief {
+        return;
+    }
+
+    let profiles: HashMap<String, String> = store
+        .list_assistant_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.assistant_id, p.display_name))
+        .collect();
+    let display_name_for = |assistant_id: &str| -> String {
+        profiles
+            .get(assistant_id)
+            .cloned()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| assistant_id.to_string())
+    };
+
+    let all_delegations: HashMap<String, DelegationRecord> = store
+        .list_delegations()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| (d.mission_id.clone(), d))
+        .collect();
+
+    let (display_summary, prompt) = if let Some(workflow_id) = mission.workflow_id.as_deref() {
+        let mut group: Vec<MissionRecord> = store
+            .list_missions(true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.workflow_id.as_deref() == Some(workflow_id))
+            .collect();
+        group.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+
+        if group.len() > 1 {
+            let still_active = group
+                .iter()
+                .any(|m| matches!(m.status, MissionStatus::Planned | MissionStatus::Running));
+            // Wait until the full relay/race settles before waking Chief, unless a step failed.
+            if status == DelegationStatus::Completed && still_active {
+                return;
+            }
+            let completed_cnt = group
+                .iter()
+                .filter(|m| m.status == MissionStatus::Completed)
+                .count();
+            let display_summary = if status == DelegationStatus::Failed {
+                format!(
+                    "「协作异常」{} 执行失败（{}）",
+                    display_name_for(&delegation.target_assistant_id),
+                    mission.title
+                )
+            } else {
+                format!(
+                    "「协作交付」{}（{}/{} 已完成）",
+                    mission.title,
+                    completed_cnt,
+                    group.len()
+                )
+            };
+
+            let mut body = format!(
+                "[Flint Super-Agent Workflow Delivery]\n\
+                 Workflow ID: {workflow_id}\n\
+                 Triggered by: {} ({}) — {}\n\
+                 Progress: {completed_cnt}/{} completed\n\n\
+                 ### Step Outcomes\n",
+                mission.title,
+                display_name_for(&delegation.target_assistant_id),
+                status.as_str(),
+                group.len()
+            );
+            for (idx, m) in group.iter().enumerate() {
+                let owner = display_name_for(&m.lead_assistant_id);
+                let step_report = all_delegations
+                    .get(&m.id)
+                    .and_then(|d| d.last_report.as_deref())
+                    .map(|r| truncate_report(r.trim(), 700))
+                    .unwrap_or_else(|| m.summary.clone());
+                body.push_str(&format!(
+                    "{}. **{}** (`{}`) — `{}`\n   - Summary: {}\n",
+                    idx + 1,
+                    m.title,
+                    owner,
+                    m.status.as_str(),
+                    if step_report.trim().is_empty() {
+                        "(no text report)"
+                    } else {
+                        step_report.as_str()
+                    }
+                ));
+                if !m.artifacts.is_empty() {
+                    let arts: Vec<String> = m
+                        .artifacts
+                        .iter()
+                        .map(|a| {
+                            a.path
+                                .as_deref()
+                                .or(a.url.as_deref())
+                                .map(|loc| format!("{} ({loc})", a.title))
+                                .unwrap_or_else(|| a.title.clone())
+                        })
+                        .collect();
+                    body.push_str(&format!("   - Artifacts: {}\n", arts.join(", ")));
+                }
+            }
+            body.push_str(
+                "\nSynthesize the outcomes across steps concisely for the user: highlight key conclusions, artifacts/files, any differences or failures, and recommend the next action. Do not echo the bracketed header verbatim.",
+            );
+            (display_summary, body)
+        } else {
+            build_single_delegation_delivery(
+                &mission,
+                &delegation,
+                &display_name_for(&delegation.target_assistant_id),
+                status,
+                report.as_deref(),
+            )
+        }
+    } else {
+        build_single_delegation_delivery(
+            &mission,
+            &delegation,
+            &display_name_for(&delegation.target_assistant_id),
+            status,
+            report.as_deref(),
+        )
+    };
+
+    let Some(chief_session_id) = resolve_latest_chief_session_id(&app).await else {
+        return;
+    };
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    if let Err(error) = turns::submit_with_id(
+        &app,
+        turn_id,
+        chief_session_id.clone(),
+        prompt,
+        turns::Mode::Queue,
+        Vec::new(),
+        Some(CHIEF_DELIVERY_ORIGIN),
+        Some(json!({ "value": display_summary })),
+    )
+    .await
+    {
+        log::warn!(
+            "Super-Agent failed to wake Chief session {} for delegation {}: {}",
+            chief_session_id,
+            delegation_id,
+            error
+        );
+    }
+}
+
+fn build_single_delegation_delivery(
+    mission: &MissionRecord,
+    delegation: &DelegationRecord,
+    assistant_name: &str,
+    status: DelegationStatus,
+    report: Option<&str>,
+) -> (String, String) {
+    let display_summary = match status {
+        DelegationStatus::Completed => {
+            format!("「交付回流」{assistant_name} 已完成：{}", mission.title)
+        }
+        _ => format!("「交付异常」{assistant_name} 执行失败：{}", mission.title),
+    };
+    let clean_report = report
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| delegation.last_report.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .map(|s| truncate_report(s, 1400))
+        .unwrap_or_else(|| "(no text report recorded)".to_string());
+
+    let mut prompt = format!(
+        "[Flint Super-Agent Delegation Delivery]\n\
+         Assistant: {assistant_name} ({})\n\
+         Mission: {} (id={})\n\
+         Status: {}\n",
+        delegation.target_assistant_id,
+        mission.title,
+        mission.id,
+        status.as_str(),
+    );
+    if let Some(dir) = mission
+        .workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        prompt.push_str(&format!("Workspace: {dir}\n"));
+    }
+    if !mission.artifacts.is_empty() {
+        let arts: Vec<String> = mission
+            .artifacts
+            .iter()
+            .map(|a| {
+                a.path
+                    .as_deref()
+                    .or(a.url.as_deref())
+                    .map(|loc| format!("{} ({loc})", a.title))
+                    .unwrap_or_else(|| a.title.clone())
+            })
+            .collect();
+        prompt.push_str(&format!("Artifacts: {}\n", arts.join(", ")));
+    }
+    prompt.push_str(&format!(
+        "\nDelivery Report:\n{clean_report}\n\n\
+         Brief the user concisely on this delivery: key conclusion, produced files/changes if any, and any follow-up risks or recommended next steps. Do not echo the bracketed header verbatim."
+    ));
+    (display_summary, prompt)
 }

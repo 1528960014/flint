@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordInteractionModality } from '@/shared/utils/motionPreference';
 import { beginDeviceOpen, endDeviceOpen } from '@/infrastructure/peer-device/deviceOpenIntent';
-import { registerSessionSceneNavigation, resetSceneStoreForTest, useSceneStore } from './sceneStore';
+import {
+  isRestoredPinnedTabAwaitingHydration,
+  registerPinnedTabTitleResolver,
+  registerSessionSceneNavigation,
+  rehydratePersistedPinnedSceneTabsForTest,
+  resetSceneStoreForTest,
+  useSceneStore,
+} from './sceneStore';
 import { getSessionSceneTabId } from '../components/SceneBar/types';
 import { useSettingsStore } from '../scenes/settings/settingsStore';
 import { projectResourceSceneId } from '../scenes/project-resources/projectResourceTarget';
@@ -492,5 +499,194 @@ describe('sceneStore transition snapshots', () => {
     scenes.restoreArchivedTab(id2);
     expect(useSceneStore.getState().archivedTabs).toHaveLength(0);
     expect(useSceneStore.getState().activeTabId).toBe(id2);
+  });
+
+  it('persists only pinned tabs across restarts and protects restored sessions until hydrated', () => {
+    const memory = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => { memory.set(key, value); },
+      removeItem: (key: string) => { memory.delete(key); },
+      clear: () => { memory.clear(); },
+      key: (index: number) => Array.from(memory.keys())[index] ?? null,
+      get length() { return memory.size; },
+    } as Storage;
+    vi.stubGlobal('localStorage', fakeStorage);
+    resetSceneStoreForTest();
+
+    const scenes = useSceneStore.getState();
+    const s1 = { ...sessionTarget, sessionId: 'pinned-1' };
+    const s2 = { ...sessionTarget, sessionId: 'unpinned-2' };
+    const s3 = { ...sessionTarget, sessionId: 'pinned-3' };
+    const id1 = getSessionSceneTabId(s1);
+    const id2 = getSessionSceneTabId(s2);
+    const id3 = getSessionSceneTabId(s3);
+    const stopResolver = registerPinnedTabTitleResolver(tab =>
+      tab.session?.sessionId === 'pinned-1'
+        ? 'Pinned One'
+        : tab.session?.sessionId === 'pinned-3'
+          ? 'Pinned Three'
+          : undefined,
+    );
+    try {
+      scenes.openSessionScene(s1);
+      scenes.openSessionScene(s2);
+      scenes.openSessionScene(s3);
+      scenes.openScene('skills');
+      scenes.togglePinScene(id1);
+      scenes.togglePinScene(id3);
+      scenes.togglePinScene('skills');
+
+      // Simulate an unexpected exit + fresh app startup.
+      rehydratePersistedPinnedSceneTabsForTest();
+
+      const restored = useSceneStore.getState();
+      expect(restored.activeTabId).toBeNull();
+      expect(restored.openTabs.map(tab => tab.id)).toEqual([id1, id3, 'skills']);
+      expect(restored.openTabs.every(tab => tab.pinned === true)).toBe(true);
+      expect(restored.openTabs[0].titleSnapshot).toBe('Pinned One');
+      expect(restored.openTabs[1].titleSnapshot).toBe('Pinned Three');
+      expect(isRestoredPinnedTabAwaitingHydration(id1)).toBe(true);
+      expect(isRestoredPinnedTabAwaitingHydration(id3)).toBe(true);
+
+      // Before workspace session metadata finishes loading, keepUnloadedIds protects restored tabs.
+      restored.reconcileSessionScenes(new Map(), { keepUnloadedIds: new Set([id1, id3]) });
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([id1, id3, 'skills']);
+
+      // Once workspace metadata loads, existing sessions hydrate and genuinely deleted ones retire.
+      useSceneStore.getState().reconcileSessionScenes(new Map([[s1.sessionId, s1]]));
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([id1, 'skills']);
+      expect(isRestoredPinnedTabAwaitingHydration(id1)).toBe(false);
+      expect(isRestoredPinnedTabAwaitingHydration(id3)).toBe(false);
+
+      // Unpinning removes the tab from persisted pinned storage on next restart.
+      useSceneStore.getState().togglePinScene(id1);
+      rehydratePersistedPinnedSceneTabsForTest();
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual(['skills']);
+    } finally {
+      stopResolver();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('auto-archives untouched ephemeral assistant-browse tabs when switching away and restores cleanly', () => {
+    const busyIds = new Set<string>();
+    const titles: Record<string, string> = {
+      'home-1': '首页重构',
+      'a-1': '助理全局进度简报',
+      'b-1': 'Arc 源码逆向',
+      'c-1': '乌鸦与写字台谜题',
+    };
+    const stopNav = registerSessionSceneNavigation({
+      current: () => null,
+      isActive: () => true,
+      activate: async () => true,
+      isBusy: target => busyIds.has(target.sessionId),
+      getTitle: target => titles[target.sessionId],
+    });
+    try {
+      const home: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","hakimi"]', sessionId: 'home-1' };
+      const a: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","chief"]', sessionId: 'a-1' };
+      const b: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","blue"]', sessionId: 'b-1' };
+      const c: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","dark"]', sessionId: 'c-1' };
+      const homeId = getSessionSceneTabId(home);
+      const aId = getSessionSceneTabId(a);
+      const bId = getSessionSceneTabId(b);
+      const cId = getSessionSceneTabId(c);
+
+      const scenes = useSceneStore.getState();
+      scenes.openSessionScene(home);
+      scenes.togglePinScene(homeId);
+
+      // Browse assistant A -> B -> C ephemerally, then return to pinned home tab.
+      scenes.openSessionScene(a, { ephemeral: true });
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId, aId]);
+      expect(useSceneStore.getState().openTabs.find(tab => tab.id === aId)?.ephemeral).toBe(true);
+
+      scenes.openSessionScene(b, { ephemeral: true });
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId, bId]);
+      expect(useSceneStore.getState().archivedTabs[0]).toMatchObject({
+        tab: { id: aId },
+        reason: 'auto',
+        titleSnapshot: '助理全局进度简报',
+      });
+      expect(useSceneStore.getState().archivedTabs[0].tab.ephemeral).toBeUndefined();
+
+      scenes.openSessionScene(c, { ephemeral: true });
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId, cId]);
+
+      // Returning to home via ephemeral click must NOT demote the pinned permanent tab.
+      scenes.openSessionScene(home, { ephemeral: true });
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId]);
+      expect(useSceneStore.getState().openTabs[0].pinned).toBe(true);
+      expect(useSceneStore.getState().openTabs[0].ephemeral).toBeUndefined();
+      expect(useSceneStore.getState().archivedTabs.map(entry => entry.tab.id)).toEqual([cId, bId, aId]);
+
+      // Restoring from archive opens it as a permanent tab.
+      useSceneStore.getState().restoreArchivedTab(bId);
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId, bId]);
+      expect(useSceneStore.getState().openTabs.find(tab => tab.id === bId)?.ephemeral).toBeUndefined();
+    } finally {
+      stopNav();
+    }
+  });
+
+  it('keeps ephemeral tabs when promoted by message send, pinning, history open, or running status, and survives global pages', () => {
+    const busyIds = new Set<string>();
+    const stopNav = registerSessionSceneNavigation({
+      current: () => null,
+      isActive: () => true,
+      activate: async () => true,
+      isBusy: target => busyIds.has(target.sessionId),
+    });
+    try {
+      const home: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","hakimi"]', sessionId: 'home-1' };
+      const messaged: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","a"]', sessionId: 'msg-1' };
+      const running: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","b"]', sessionId: 'run-1' };
+      const pinned: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","c"]', sessionId: 'pin-1' };
+      const idle: SessionSceneTarget = { surfaceId: 'local', workspaceKey: '["workspace","d"]', sessionId: 'idle-1' };
+      const homeId = getSessionSceneTabId(home);
+      const messagedId = getSessionSceneTabId(messaged);
+      const runningId = getSessionSceneTabId(running);
+      const pinnedId = getSessionSceneTabId(pinned);
+      const idleId = getSessionSceneTabId(idle);
+
+      const scenes = useSceneStore.getState();
+      scenes.openSessionScene(home);
+
+      // 1. Message sent promotes ephemeral tab to permanent.
+      scenes.openSessionScene(messaged, { ephemeral: true });
+      scenes.promoteSessionTab('msg-1');
+      scenes.openSessionScene(home);
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([homeId, messagedId]);
+
+      // 2. Running/busy ephemeral tab is protected and promoted when switching away.
+      scenes.openSessionScene(running, { ephemeral: true });
+      busyIds.add('run-1');
+      scenes.openSessionScene(home);
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toContain(runningId);
+      expect(useSceneStore.getState().openTabs.find(tab => tab.id === runningId)?.ephemeral).toBeUndefined();
+
+      // 3. Pinning promotes ephemeral tab.
+      scenes.openSessionScene(pinned, { ephemeral: true });
+      scenes.togglePinScene(pinnedId);
+      scenes.openSessionScene(home);
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toContain(pinnedId);
+      expect(useSceneStore.getState().openTabs.find(tab => tab.id === pinnedId)?.ephemeral).toBeUndefined();
+
+      // 4. Entering a global page and returning preserves the idle ephemeral tab, then switching away archives it.
+      scenes.openSessionScene(idle, { ephemeral: true });
+      scenes.openScene('skills');
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toContain(idleId);
+      scenes.returnToWorkbench();
+      expect(useSceneStore.getState().activeTabId).toBe(idleId);
+      expect(useSceneStore.getState().openTabs.find(tab => tab.id === idleId)?.ephemeral).toBe(true);
+
+      scenes.openSessionScene(home);
+      expect(useSceneStore.getState().openTabs.map(tab => tab.id)).not.toContain(idleId);
+      expect(useSceneStore.getState().archivedTabs.some(entry => entry.tab.id === idleId)).toBe(true);
+    } finally {
+      stopNav();
+    }
   });
 });

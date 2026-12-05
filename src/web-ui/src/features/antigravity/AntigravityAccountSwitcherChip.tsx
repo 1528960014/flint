@@ -169,10 +169,17 @@ export function AntigravityAccountSwitcherChip({
   const label = activeAccount
     ? accountPrimaryLabel(activeAccount, fallbackLabel)
     : t('antigravityChip.signInTrigger', { defaultValue: '登录 Antigravity' });
+  const isAsciiLabel = /^[\x20-\x7E]+$/.test(label);
+  const labelOpticalClass = isAsciiLabel
+    ? (label.includes('@') || !/[A-Z]/.test(label)
+      ? 'openbitfun-antigravity-chip__label--latin-lower'
+      : 'openbitfun-antigravity-chip__label--latin')
+    : '';
 
   const activeSummary = activeAccount?.authKind === 'google_oauth'
     ? summarizeAccountUsage(activeAccount.usage)
     : null;
+  const dotTone = activeSummary?.overallTone ?? 'muted';
   const triggerBaseTitle = t('antigravityChip.activeAccount', {
     account: label,
     defaultValue: `当前 Antigravity 账号：${label}`,
@@ -264,13 +271,21 @@ export function AntigravityAccountSwitcherChip({
         disabled={busy}
         onClick={handleTriggerClick}
       >
-        {activeSummary && activeSummary.overallTone !== 'muted' && (
+        {activeAccount && (
           <span
-            className={`openbitfun-antigravity-chip__dot openbitfun-antigravity-chip__dot--${activeSummary.overallTone}`}
-            aria-hidden
+            className={`openbitfun-antigravity-chip__dot openbitfun-antigravity-chip__dot--${dotTone}`}
+            data-status-tone={dotTone}
+            aria-hidden="true"
           />
         )}
-        <OverflowText className="openbitfun-antigravity-chip__label">{label}</OverflowText>
+        <OverflowText
+          className={[
+            'openbitfun-antigravity-chip__label',
+            labelOpticalClass,
+          ].filter(Boolean).join(' ')}
+        >
+          {label}
+        </OverflowText>
         {busy ? (
           <Spinner size="xs" />
         ) : (

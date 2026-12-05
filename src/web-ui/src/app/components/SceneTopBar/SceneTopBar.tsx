@@ -7,6 +7,7 @@ import { useSceneStore } from '../../stores/sceneStore';
 import type { SceneTabId } from '../SceneBar/types';
 import SceneBar from '../SceneBar/SceneBar';
 import { SceneChromeHost } from './SceneChrome';
+import SuperAgentShellCapsule from './SuperAgentShellCapsule';
 import './SceneTopBar.scss';
 
 const log = createLogger('SceneTopBar');
@@ -119,6 +120,7 @@ const SceneTopBar: React.FC<SceneTopBarProps> = ({
       </>}
       size="md"
       trailing={<>
+        <SuperAgentShellCapsule />
         {panelToggle && !panelMaximized && <ToolbarSeparator className="openbitfun-scene-top-bar__panel-divider" />}
         <div className="openbitfun-scene-top-bar__panel-region">
           {panelOpen && <div className="openbitfun-scene-top-bar__panel-tabs">

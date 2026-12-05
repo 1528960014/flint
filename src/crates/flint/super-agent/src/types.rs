@@ -53,6 +53,127 @@ pub fn build_l1_subagent_delegation_prompt(lead_assistant_id: Option<&str>) -> S
     )
 }
 
+/// Builds the live L2 Chief-of-Staff orchestration & dynamic assistant roster prompt
+/// injected into L2 Chief sessions so Chief knows every peer assistant's persona,
+/// engine/model, specialties, active focus, and live workload from turn 1.
+pub fn build_chief_orchestration_prompt(
+    profiles: &[AssistantProfileCard],
+    pool: &GlobalPoolStats,
+    active_missions: &[MissionRecord],
+    pending_approvals: &[ApprovalItem],
+    active_alerts: &[ProactiveAlert],
+) -> String {
+    let mut out = String::from(
+        "## Super Agent Chief-of-Staff Orchestration (L2)\n\n\
+         You are the L2 Chief-of-Staff of Flint's shell-wide scheduling layer. \
+         You coordinate L1 peer assistants via `flint-orchestration` MCP tools \
+         (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_overview`, \
+         `super_agent_chief_search`, `super_agent_patrol`).\n\n\
+         ### Orchestration Patterns\n\
+         - **Direct Delegation**: pick the best-fit L1 assistant from the roster below based on engine/model, \
+         specialties, active focus, and current workload. Non-Git folders work directly via `workspacePath`.\n\
+         - **Chained Relay / Review**: dispatch upstream mission A, then dispatch downstream mission B with \
+         `dependsOnMissionIds=[\"<missionA>\"]` and shared `workflowId` (e.g., Implement -> Independent Review, \
+         or Research -> Implement -> Verify). Downstream missions auto-launch when upstream completes.\n\
+         - **Parallel Race**: dispatch 2-3 heterogeneous assistants in parallel with the same `workflowId` \
+         when comparing approaches or designs, then synthesize their deliverables for the user.\n\
+         - **Completion & Handoff**: when delegated tasks finish, Flint automatically rolls outcomes back \
+         into Chief memory and wakes you to summarize conclusions, file links, and trade-offs concisely.\n\n",
+    );
+
+    out.push_str("### Live Assistant Roster (Dynamic Profiles)\n");
+    let peer_profiles: Vec<&AssistantProfileCard> = profiles
+        .iter()
+        .filter(|p| p.assistant_id != DEFAULT_CHIEF_ID)
+        .collect();
+    if peer_profiles.is_empty() {
+        out.push_str("- No peer L1 assistants registered yet.\n");
+    } else {
+        for card in peer_profiles {
+            let engine = if card.engine.trim().is_empty() {
+                "Standard"
+            } else {
+                card.engine.trim()
+            };
+            let model_part = card
+                .model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(" / {m}"))
+                .unwrap_or_default();
+            let active_count = active_missions
+                .iter()
+                .filter(|m| {
+                    m.lead_assistant_id == card.assistant_id
+                        && matches!(m.status, MissionStatus::Running | MissionStatus::Planned)
+                })
+                .count();
+            let load = if active_count > 0 {
+                format!("busy:{active_count}")
+            } else {
+                "idle".to_string()
+            };
+            let mut details = Vec::new();
+            if !card.specialties.is_empty() {
+                details.push(format!("specialties=[{}]", card.specialties.join(", ")));
+            }
+            if !card.active_focus.is_empty() {
+                details.push(format!("focus=[{}]", card.active_focus.join(", ")));
+            }
+            if !card.persona_summary.trim().is_empty() {
+                details.push(format!("persona=\"{}\"", card.persona_summary.trim()));
+            }
+            if !card.notes.trim().is_empty() {
+                details.push(format!("notes=\"{}\"", card.notes.trim()));
+            }
+            if card.total_completed > 0 || card.total_failed > 0 {
+                details.push(format!(
+                    "track={}✓/{}✗",
+                    card.total_completed, card.total_failed
+                ));
+            }
+            let tail = if details.is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", details.join("; "))
+            };
+            out.push_str(&format!(
+                "- **{}** (`id={}`, {}{}, {}){}\n",
+                card.display_name, card.assistant_id, engine, model_part, load, tail
+            ));
+        }
+    }
+
+    out.push_str(&format!(
+        "\n### Live Queue Snapshot\n\
+         - Active missions: {} | Pending approvals: {} | Active alerts: {} | Write slots: {}/{}\n",
+        active_missions.len(),
+        pending_approvals.len(),
+        active_alerts.len(),
+        pool.active_write_workers,
+        pool.max_concurrent_write_workers,
+    ));
+    for m in active_missions.iter().take(5) {
+        out.push_str(&format!(
+            "  - [{}] {} (`{}` -> `{}`)\n",
+            m.status.as_str(),
+            m.title,
+            m.id,
+            m.lead_assistant_id
+        ));
+    }
+    for a in pending_approvals.iter().take(3) {
+        out.push_str(&format!(
+            "  - [approval:{}] {} (`{}`)\n",
+            a.kind.as_str(),
+            a.title,
+            a.id
+        ));
+    }
+    out
+}
+
 pub const SUPER_AGENT_UPDATED_EVENT: &str = "flint://super-agent-updated";
 pub const CHIEF_ALERT_EVENT: &str = "flint://chief-alert";
 
@@ -336,6 +457,7 @@ pub fn resolve_worker_engine<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DelegationStatus {
+    Queued,
     Starting,
     Running,
     Waiting,
@@ -350,8 +472,9 @@ impl DelegationStatus {
         matches!(self, Self::Starting | Self::Running | Self::Waiting)
     }
 
-    pub(super) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
             Self::Starting => "starting",
             Self::Running => "running",
             Self::Waiting => "waiting",
@@ -364,6 +487,7 @@ impl DelegationStatus {
 
     pub(super) fn mission_status(self) -> MissionStatus {
         match self {
+            Self::Queued => MissionStatus::Planned,
             Self::Starting | Self::Running | Self::Waiting => MissionStatus::Running,
             Self::Completed => MissionStatus::Completed,
             Self::Failed => MissionStatus::Failed,
@@ -400,6 +524,34 @@ pub struct DelegationBinding<'a> {
     pub engine: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionArtifactKind {
+    Web,
+    Diff,
+    Markdown,
+    Code,
+    Image,
+    Pdf,
+    #[default]
+    Report,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MissionArtifact {
+    pub id: String,
+    pub kind: MissionArtifactKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissionRecord {
@@ -407,6 +559,12 @@ pub struct MissionRecord {
     pub lead_assistant_id: String,
     #[serde(default)]
     pub delegated_by_chief: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on_mission_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<MissionArtifact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -908,13 +1066,21 @@ pub struct AssistantProfileCard {
     pub assistant_id: String,
     pub display_name: String,
     pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub persona_summary: String,
     pub specialties: Vec<String>,
+    #[serde(default)]
+    pub active_focus: Vec<String>,
     pub preferred_worker_engines: Vec<String>,
     pub total_completed: u64,
     pub total_failed: u64,
     pub total_rejected: u64,
     pub recent_pitfalls: Vec<String>,
     pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
     pub updated_at: String,
 }
 
@@ -1047,6 +1213,9 @@ pub struct DispatchMissionRequest {
     pub title: String,
     pub summary: Option<String>,
     pub kind: Option<MissionKind>,
+    pub workflow_id: Option<String>,
+    pub depends_on_mission_ids: Vec<String>,
+    pub artifacts: Vec<MissionArtifact>,
     pub item_id: Option<String>,
     pub workspace_path: Option<String>,
     pub project_workspace_id: Option<String>,
@@ -1056,6 +1225,17 @@ pub struct DispatchMissionRequest {
     pub done_means: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordMissionArtifactRequest {
+    pub mission_id: String,
+    pub kind: MissionArtifactKind,
+    pub title: String,
+    pub path: Option<String>,
+    pub url: Option<String>,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1121,7 +1301,9 @@ pub struct UpdateAssistantProfileRequest {
     pub assistant_id: String,
     pub display_name: Option<String>,
     pub engine: Option<String>,
+    pub model_id: Option<String>,
     pub specialties: Option<Vec<String>>,
+    pub active_focus: Option<Vec<String>>,
     pub preferred_worker_engines: Option<Vec<String>>,
     pub notes: Option<String>,
 }

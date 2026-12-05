@@ -952,20 +952,7 @@ impl AcpClientService {
             }
         }
         if data.status == TurnStatus::InProgress {
-            let error = OpenBitFunError::OutcomeUnknown(
-                "The ACP connection ended before the agent confirmed the result.".into(),
-            );
-            let mut detail = error.error_detail();
-            detail.recovery_constraint = Some("acp_stop_unconfirmed".into());
-            detail.retryable = Some(false);
-            let terminal = openbitfun_events::AgenticEvent::DialogTurnFailed {
-                session_id: session.into(),
-                turn_id: data.turn_id.clone(),
-                error: error.to_string(),
-                error_category: Some(detail.category.clone()),
-                error_detail: Some(detail),
-            };
-            super::transcript::apply_event(&mut data, &terminal, time);
+            super::transcript::mark_interrupted_by_restart(&mut data, time);
         }
         self.session_persistence
             .commit_dialog_turn(path, &data)

@@ -100,6 +100,8 @@ struct LiveJob {
     pid: Option<u32>,
     cancel_requested: bool,
     started_instant: Instant,
+    wakeup_turn_id: Option<String>,
+    wakeup_started: bool,
 }
 
 impl LiveJob {
@@ -134,6 +136,7 @@ pub(crate) struct BackgroundJobState {
 #[serde(rename_all = "camelCase")]
 pub struct StartJobRequest {
     pub session_id: String,
+    #[serde(default)]
     pub workspace_path: String,
     pub title: String,
     pub command: String,
@@ -231,11 +234,25 @@ fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-fn build_wakeup_prompt(
-    job: &FlintBackgroundJob,
-    tail_lines: &[String],
-    elapsed: Duration,
-) -> String {
+fn build_wakeup_display_summary(job: &FlintBackgroundJob, elapsed: Duration) -> String {
+    let duration = format_elapsed(elapsed);
+    match job.status {
+        BackgroundJobStatus::Completed => {
+            format!("后台任务已完成：{}（{}）", job.title, duration)
+        }
+        BackgroundJobStatus::Failed => {
+            let exit = job
+                .exit_code
+                .map(|c| format!("exit {c}"))
+                .unwrap_or_else(|| "失败".to_string());
+            format!("后台任务执行失败：{}（{}，{}）", job.title, exit, duration)
+        }
+        BackgroundJobStatus::Cancelled => format!("后台任务已停止：{}", job.title),
+        BackgroundJobStatus::Running => format!("后台任务更新：{}", job.title),
+    }
+}
+
+fn build_wakeup_prompt(job: &FlintBackgroundJob, tail_lines: &[String], elapsed: Duration) -> String {
     let header = match job.status {
         BackgroundJobStatus::Completed => "[Flint Background Job Completed]",
         BackgroundJobStatus::Failed => "[Flint Background Job Failed]",
@@ -436,15 +453,13 @@ pub(crate) async fn start_job(
         pid,
         cancel_requested: false,
         started_instant: Instant::now(),
+        wakeup_turn_id: None,
+        wakeup_started: false,
     }));
 
     {
         let state = app.state::<BackgroundJobState>();
-        state
-            .jobs
-            .lock()
-            .await
-            .insert(job_id.clone(), Arc::clone(&live));
+        state.jobs.lock().await.insert(job_id.clone(), Arc::clone(&live));
     }
     emit_job_update(&app, &view).await;
 
@@ -512,7 +527,7 @@ pub(crate) async fn start_job(
         }
 
         let exit_status = child.wait().await;
-        let (final_view, tail_for_wakeup, elapsed, should_wake) = {
+        let (final_view, tail_for_wakeup, elapsed, wakeup_turn_id) = {
             let mut guard = bg_live.lock().await;
             let now = Utc::now().to_rfc3339();
             guard.pid = None;
@@ -537,32 +552,40 @@ pub(crate) async fn start_job(
                     }
                 }
             }
-            let wake = !guard.cancel_requested
+            let wake_id = (!guard.cancel_requested
                 && guard.view.wake_on_complete
-                && !guard.view.session_id.is_empty();
+                && !guard.view.session_id.is_empty())
+            .then(|| uuid::Uuid::new_v4().to_string());
+            guard.wakeup_turn_id = wake_id.clone();
+            guard.wakeup_started = false;
             (
                 guard.view.clone(),
                 guard.tail_slice(WAKEUP_TAIL_LINES),
                 elapsed,
-                wake,
+                wake_id,
             )
         };
 
         emit_job_update(&bg_app, &final_view).await;
 
-        if should_wake {
+        if let Some(turn_id) = wakeup_turn_id {
             let wakeup_prompt = build_wakeup_prompt(&final_view, &tail_for_wakeup, elapsed);
-            if let Err(error) = turns::submit(
+            let display_summary = build_wakeup_display_summary(&final_view, elapsed);
+            if let Err(error) = turns::submit_with_id(
                 &bg_app,
+                turn_id,
                 final_view.session_id.clone(),
                 wakeup_prompt,
                 turns::Mode::Queue,
                 Vec::new(),
                 Some(WAKEUP_ORIGIN),
-                None,
+                Some(serde_json::json!({ "value": display_summary })),
             )
             .await
             {
+                let mut guard = bg_live.lock().await;
+                guard.wakeup_turn_id = None;
+                guard.wakeup_started = false;
                 log::warn!(
                     "Flint background job {} wakeup delivery failed for session {}: {}",
                     final_view.id,
@@ -680,7 +703,120 @@ pub(crate) async fn cancel_job(
         kill_process_tree(pid).await;
     }
     emit_job_update(app, &snapshot).await;
+
+    // Auto-dismiss manually cancelled jobs after a brief confirmation window so
+    // users don't have to click × a second time after stopping a job.
+    let app_for_cleanup = app.clone();
+    let entry_for_cleanup = Arc::clone(&entry);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let dismissed_snapshot = {
+            let mut guard = entry_for_cleanup.lock().await;
+            if !guard.view.dismissed && guard.view.status == BackgroundJobStatus::Cancelled {
+                guard.view.dismissed = true;
+                guard.view.updated_at = Utc::now().to_rfc3339();
+                Some(guard.view.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = dismissed_snapshot {
+            emit_job_update(&app_for_cleanup, &snapshot).await;
+        }
+    });
+
     Ok(snapshot)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnEventAction {
+    None,
+    MarkWakeupStarted,
+    AutoDismiss,
+}
+
+fn evaluate_turn_event(
+    status: BackgroundJobStatus,
+    dismissed: bool,
+    wakeup_turn_id: Option<&str>,
+    wakeup_started: bool,
+    event_name: &str,
+    event_turn_id: &str,
+) -> TurnEventAction {
+    if dismissed || status.is_active() {
+        return TurnEventAction::None;
+    }
+    match event_name {
+        "agentic://dialog-turn-started" => {
+            if wakeup_turn_id == Some(event_turn_id) {
+                TurnEventAction::MarkWakeupStarted
+            } else if wakeup_turn_id.is_none() {
+                TurnEventAction::AutoDismiss
+            } else {
+                TurnEventAction::None
+            }
+        }
+        "agentic://dialog-turn-completed"
+        | "agentic://dialog-turn-cancelled"
+        | "agentic://dialog-turn-failed"
+        | "agentic://dialog-turn-interrupted" => {
+            if wakeup_turn_id == Some(event_turn_id) || wakeup_started {
+                TurnEventAction::AutoDismiss
+            } else {
+                TurnEventAction::None
+            }
+        }
+        _ => TurnEventAction::None,
+    }
+}
+
+/// Auto-dismiss finished background jobs once their wakeup turn finishes (or when
+/// the user moves on to a new turn for jobs without a pending wakeup turn).
+pub(super) async fn on_event(app: &AppHandle, name: &str, event: &serde_json::Value) {
+    let (Some(session_id), Some(turn_id)) = (
+        event["sessionId"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+        event["turnId"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+    ) else {
+        return;
+    };
+
+    let entries: Vec<Arc<Mutex<LiveJob>>> = {
+        let state = app.state::<BackgroundJobState>();
+        let collected = state.jobs.lock().await.values().cloned().collect();
+        collected
+    };
+
+    let mut dismissed_snapshots = Vec::new();
+    for entry in entries {
+        let mut guard = entry.lock().await;
+        if guard.view.session_id != session_id {
+            continue;
+        }
+        match evaluate_turn_event(
+            guard.view.status,
+            guard.view.dismissed,
+            guard.wakeup_turn_id.as_deref(),
+            guard.wakeup_started,
+            name,
+            turn_id,
+        ) {
+            TurnEventAction::None => {}
+            TurnEventAction::MarkWakeupStarted => {
+                guard.wakeup_started = true;
+            }
+            TurnEventAction::AutoDismiss => {
+                guard.view.dismissed = true;
+                guard.view.updated_at = Utc::now().to_rfc3339();
+                guard.wakeup_turn_id = None;
+                guard.wakeup_started = false;
+                dismissed_snapshots.push(guard.view.clone());
+            }
+        }
+    }
+
+    for snapshot in dismissed_snapshots {
+        emit_job_update(app, &snapshot).await;
+    }
 }
 
 pub(crate) async fn dismiss_job(
@@ -785,6 +921,8 @@ mod tests {
             pid: None,
             cancel_requested: false,
             started_instant: Instant::now(),
+            wakeup_turn_id: None,
+            wakeup_started: false,
         };
 
         for idx in 0..(MAX_TAIL_LINES + 15) {
@@ -792,7 +930,10 @@ mod tests {
         }
         assert_eq!(live.view.line_count, MAX_TAIL_LINES + 15);
         assert_eq!(live.tail.len(), MAX_TAIL_LINES);
-        assert_eq!(live.view.last_output_line.as_deref(), Some("line-134"));
+        assert_eq!(
+            live.view.last_output_line.as_deref(),
+            Some("line-134")
+        );
         let slice = live.tail_slice(3);
         assert_eq!(slice, vec!["line-132", "line-133", "line-134"]);
     }
@@ -829,5 +970,73 @@ mod tests {
         assert!(prompt.contains("exit code: 0, duration: 1m 35s"));
         assert!(prompt.contains("staged successfully"));
         assert!(prompt.contains("向小雨汇报编译结果并确认产物已暂存"));
+    }
+
+    #[test]
+    fn auto_dismisses_finished_job_after_wakeup_turn_settles() {
+        // Running job is never auto-dismissed
+        assert_eq!(
+            evaluate_turn_event(
+                BackgroundJobStatus::Running,
+                false,
+                None,
+                false,
+                "agentic://dialog-turn-started",
+                "turn-user",
+            ),
+            TurnEventAction::None
+        );
+
+        // Unrelated earlier turn completing does not dismiss a job waiting for its wakeup turn
+        assert_eq!(
+            evaluate_turn_event(
+                BackgroundJobStatus::Failed,
+                false,
+                Some("turn-wake"),
+                false,
+                "agentic://dialog-turn-completed",
+                "turn-user-1",
+            ),
+            TurnEventAction::None
+        );
+
+        // Wakeup turn starting marks it as in-progress without dismissing yet
+        assert_eq!(
+            evaluate_turn_event(
+                BackgroundJobStatus::Failed,
+                false,
+                Some("turn-wake"),
+                false,
+                "agentic://dialog-turn-started",
+                "turn-wake",
+            ),
+            TurnEventAction::MarkWakeupStarted
+        );
+
+        // Wakeup turn completing immediately auto-dismisses the failed/completed job
+        assert_eq!(
+            evaluate_turn_event(
+                BackgroundJobStatus::Failed,
+                false,
+                Some("turn-wake"),
+                true,
+                "agentic://dialog-turn-completed",
+                "turn-wake",
+            ),
+            TurnEventAction::AutoDismiss
+        );
+
+        // Finished job without wakeup turn is dismissed once user starts a new turn
+        assert_eq!(
+            evaluate_turn_event(
+                BackgroundJobStatus::Completed,
+                false,
+                None,
+                false,
+                "agentic://dialog-turn-started",
+                "turn-next",
+            ),
+            TurnEventAction::AutoDismiss
+        );
     }
 }

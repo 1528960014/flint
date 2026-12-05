@@ -1665,3 +1665,324 @@ async fn emergency_overflow_compaction_rescues_even_when_proactive_compaction_is
     );
     assert_eq!(counter.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn e2e_readonly_wave_runs_concurrently_and_respects_write_barrier() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("alpha.txt"), "ALPHA_CONTENT\n").unwrap();
+    std::fs::write(tmp.path().join("beta.txt"), "BETA_CONTENT\n").unwrap();
+
+    let counter = Arc::new(AtomicUsize::new(0));
+    let seen_second_input: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let c_clone = counter.clone();
+    let seen_clone = seen_second_input.clone();
+
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(body): Json<Value>| {
+            let c = c_clone.clone();
+            let seen = seen_clone.clone();
+            async move {
+                let n = c.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Wave 1: 2 read-only calls (read_files + cat alpha.txt)
+                    // Barrier: mutating bash creating gamma.txt
+                    // Wave 2: 2 read-only calls reading gamma.txt and beta.txt
+                    Json(json!({
+                        "status": "completed",
+                        "model": "gpt-6-astra",
+                        "output": [
+                            {
+                                "type": "function_call",
+                                "call_id": "call_ro_1",
+                                "name": "read_files",
+                                "arguments": json!({"paths": ["alpha.txt"], "description": "Read alpha.txt"}).to_string()
+                            },
+                            {
+                                "type": "function_call",
+                                "call_id": "call_ro_2",
+                                "name": "bash",
+                                "arguments": json!({"command": "cat alpha.txt"}).to_string()
+                            },
+                            {
+                                "type": "function_call",
+                                "call_id": "call_write_3",
+                                "name": "bash",
+                                "arguments": json!({"command": "printf 'GAMMA_CREATED' > gamma.txt"}).to_string()
+                            },
+                            {
+                                "type": "function_call",
+                                "call_id": "call_ro_4",
+                                "name": "bash",
+                                "arguments": json!({"command": "cat gamma.txt"}).to_string()
+                            },
+                            {
+                                "type": "function_call",
+                                "call_id": "call_ro_5",
+                                "name": "bash",
+                                "arguments": json!({"command": "cat beta.txt"}).to_string()
+                            }
+                        ],
+                        "usage": {"input_tokens": 200, "output_tokens": 40}
+                    }))
+                    .into_response()
+                } else {
+                    *seen.lock().unwrap() = Some(body);
+                    Json(json!({
+                        "status": "completed",
+                        "model": "gpt-6-astra",
+                        "output": [{
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "All 5 calls ordered cleanly"}]
+                        }],
+                        "usage": {"input_tokens": 400, "output_tokens": 15}
+                    }))
+                    .into_response()
+                }
+            }
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let cfg = FreehandConfig {
+        model: "gpt-6-astra".to_string(),
+        provider: ProviderKind::OpenAiResponses,
+        api_base: format!("{base}/v1"),
+        api_key: Some("sk-test".to_string()),
+        stream: false,
+        batch_read_files: true,
+        parallel_tool_calls: true,
+        permission_policy: BashPermissionPolicy::AutoApprove,
+        workdir: tmp.path().to_path_buf(),
+        ..Default::default()
+    };
+    let mut agent = FreehandAgent::open(tmp.path().join("session"), Some(cfg)).unwrap();
+    let out = agent.submit("Run mixed readonly and write calls", vec![], None).await.unwrap();
+    assert_eq!(out, TurnOutcome::Replied("All 5 calls ordered cleanly".to_string()));
+
+    let second = seen_second_input.lock().unwrap().clone().expect("second request");
+    let outputs: Vec<(&str, &str)> = second["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|it| it.get("type").and_then(Value::as_str) == Some("function_call_output"))
+        .map(|it| {
+            (
+                it["call_id"].as_str().unwrap(),
+                it["output"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let ids: Vec<&str> = outputs.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        ids,
+        vec!["call_ro_1", "call_ro_2", "call_write_3", "call_ro_4", "call_ro_5"],
+        "tool results must be committed in exact original model order"
+    );
+    assert!(outputs[0].1.contains("ALPHA_CONTENT"));
+    assert!(outputs[1].1.contains("ALPHA_CONTENT"));
+    assert!(
+        outputs[3].1.contains("GAMMA_CREATED"),
+        "read-only wave after write barrier must observe file created by write barrier"
+    );
+    assert!(outputs[4].1.contains("BETA_CONTENT"));
+
+    // Verify journal marked the read-only waves as concurrent_wave.
+    let journal = std::fs::read_to_string(agent.log_dir.join("journal.jsonl")).unwrap();
+    assert!(
+        journal.contains("\"concurrent_wave\":true"),
+        "expected concurrent_wave journal marker for parallel read-only bash calls"
+    );
+}
+
+#[tokio::test]
+async fn e2e_openai_chat_drops_unsupported_reasoning_field_and_retries_plain_429() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let c_clone = counter.clone();
+    let b_clone = seen_bodies.clone();
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let c = c_clone.clone();
+            let b = b_clone.clone();
+            async move {
+                b.lock().unwrap().push(body);
+                let n = c.fetch_add(1, Ordering::SeqCst);
+                match n {
+                    0 => (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": { "message": "Unknown field 'thinking' in request payload" }
+                        })),
+                    )
+                        .into_response(),
+                    1 => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({
+                            "error": { "message": "Too many requests, slow down" }
+                        })),
+                    )
+                        .into_response(),
+                    _ => {
+                        let sse = concat!(
+                            "data: {\"id\":\"cmpl_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_text\":\"step 1 \"},\"finish_reason\":null}]}\n\n",
+                            "data: {\"id\":\"cmpl_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"Recovered cleanly!\"}]},\"finish_reason\":null}]}\n\n",
+                            "data: {\"id\":\"cmpl_1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"cache_read_input_tokens\":60,\"completion_tokens\":10}}\n\n",
+                            "data: [DONE]\n\n"
+                        );
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            sse,
+                        )
+                            .into_response()
+                    }
+                }
+            }
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = FreehandConfig {
+        model: "deepseek-reasoner".to_string(),
+        provider: ProviderKind::OpenAiChat,
+        api_base: format!("{base}/v1"),
+        api_key: Some("sk-test".to_string()),
+        reasoning_effort: Some("high".to_string()),
+        stream: true,
+        workdir: tmp.path().to_path_buf(),
+        ..Default::default()
+    };
+    let mut agent = FreehandAgent::open(tmp.path().join("session"), Some(cfg)).unwrap();
+    let out = agent.submit("hello", vec![], None).await.unwrap();
+    assert_eq!(out, TurnOutcome::Replied("Recovered cleanly!".to_string()));
+    assert_eq!(agent.meta.cached_tokens, 60);
+
+    let reqs = seen_bodies.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[0].get("thinking").is_some(), "first attempt should send thinking");
+    assert!(reqs[1].get("thinking").is_none(), "second attempt must drop unsupported thinking field");
+    assert!(reqs[2].get("thinking").is_none(), "third attempt after 429 must keep thinking dropped");
+}
+
+#[tokio::test]
+async fn e2e_anthropic_ping_only_stall_retries_and_detects_cache_break() {
+    struct BreakCapture(Arc<Mutex<Vec<(u64, u64, String)>>>);
+    impl AgentObserver for BreakCapture {
+        fn on_event(&self, event: AgentEvent) {
+            if let AgentEvent::CacheBreak {
+                prev_cached_tokens,
+                curr_cached_tokens,
+                reason,
+                ..
+            } = event
+            {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((prev_cached_tokens, curr_cached_tokens, reason));
+            }
+        }
+    }
+
+    let counter = Arc::new(AtomicUsize::new(0));
+    let c_clone = counter.clone();
+
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |_body: Bytes| {
+            let c = c_clone.clone();
+            async move {
+                let n = c.fetch_add(1, Ordering::SeqCst);
+                match n {
+                    // Attempt 0: endless ping keepalives with zero meaningful progress -> watchdog must abort & retry.
+                    0 => {
+                        let stream = futures_util::stream::unfold(0u32, |tick| async move {
+                            if tick > 15 {
+                                return None;
+                            }
+                            if tick > 0 {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            }
+                            let chunk = Bytes::from_static(b"event: ping\ndata: {\"type\":\"ping\"}\n\n");
+                            Some((Ok::<Bytes, std::io::Error>(chunk), tick + 1))
+                        });
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(axum::body::Body::from_stream(stream))
+                            .unwrap()
+                    }
+                    // Attempt 1: succeeds with strong cache hit + one read-only bash call.
+                    1 => {
+                        let sse = concat!(
+                            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":6000,\"cache_creation_input_tokens\":0}}}\n\n",
+                            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"bash\",\"input\":{}}}\n\n",
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}\n\n",
+                            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":25}}\n\n",
+                            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                        );
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            sse,
+                        )
+                            .into_response()
+                    }
+                    // Attempt 2: cache unexpectedly drops to 0 despite unchanged prompt/tools/model.
+                    _ => {
+                        let sse = concat!(
+                            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":7500,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":7500}}}\n\n",
+                            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done after retry!\"}}\n\n",
+                            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n",
+                            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                        );
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            sse,
+                        )
+                            .into_response()
+                    }
+                }
+            }
+        }),
+    );
+
+    let base = spawn_mock_server(app).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = FreehandConfig {
+        model: "claude-sonnet-4-5".to_string(),
+        provider: ProviderKind::Anthropic,
+        api_base: base,
+        api_key: Some("sk-ant-test".to_string()),
+        stream: true,
+        stream_idle_timeout_ms: 1_000,
+        permission_policy: BashPermissionPolicy::AutoApprove,
+        workdir: tmp.path().to_path_buf(),
+        ..Default::default()
+    };
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let mut agent = FreehandAgent::open(tmp.path().join("session"), Some(cfg)).unwrap();
+    agent.set_observer(Arc::new(BreakCapture(captured.clone())));
+
+    let out = agent.submit("Check pwd", vec![], None).await.unwrap();
+    assert_eq!(out, TurnOutcome::Replied("Done after retry!".to_string()));
+    assert_eq!(counter.load(Ordering::SeqCst), 3, "ping stall must trigger retry before turn 2");
+
+    let breaks = captured.lock().unwrap();
+    assert_eq!(breaks.len(), 1);
+    assert_eq!(breaks[0].0, 6_000);
+    assert_eq!(breaks[0].1, 0);
+    assert_eq!(breaks[0].2, "unexpected_prefix_invalidation");
+
+    let journal = std::fs::read_to_string(agent.log_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"kind\":\"cache_break\""));
+}

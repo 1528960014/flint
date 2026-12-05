@@ -75,7 +75,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
                 },
                 "icon": {
                     "type": "string",
-                    "description": "Emoji or Lucide icon identifier (e.g. 'sparkles', 'code', 'clock', 'image'). Default '📦'."
+                    "description": "Spark icon identifier. Prefer built-in skeuomorphic icons with 'skeuo:<id>' (e.g. 'skeuo:calculator', 'skeuo:pomodoro_todo', 'skeuo:terminal', 'skeuo:gallery', 'skeuo:polaroid', 'skeuo:notes', 'skeuo:todo_list', 'skeuo:clock', 'skeuo:calendar', 'skeuo:weather', 'skeuo:fing_network', 'skeuo:weiqi_gomoku', 'skeuo:junqi', 'skeuo:chinese_chess', 'skeuo:ms_ppt', 'skeuo:figma', 'skeuo:github', 'skeuo:chatgpt', 'skeuo:bilibili', 'skeuo:youtube', 'skeuo:spotify', 'skeuo:toolbox'). Also supports Emoji or Lucide icon names. Default 'skeuo:toolbox'."
                 },
                 "category": {
                     "type": "string",
@@ -150,7 +150,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
         let icon = input
             .get("icon")
             .and_then(|v| v.as_str())
-            .unwrap_or("📦")
+            .unwrap_or("skeuo:toolbox")
             .to_string();
         let category = input
             .get("category")

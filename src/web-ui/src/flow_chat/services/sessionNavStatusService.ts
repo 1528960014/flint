@@ -14,6 +14,7 @@ import { deriveSessionNavStatus, type SessionNavStatus } from '../utils/sessionN
 import { SessionNavOrdering } from '../utils/sessionNavOrdering';
 import { isUnmaterializedSessionDraft } from '../utils/sessionDraft';
 import type { Session } from '../types/flow-chat';
+import { getRunningBgJobSessionIds, subscribeBgJobs } from '@/core/orchestration/useOrchestrationStore';
 import { ensureActivePermissionMailbox, liveSessionInteractionStore } from './liveSessionInteractionStore';
 import { SessionActivitySync, type ActivityTarget } from './sessionActivitySync';
 
@@ -72,6 +73,7 @@ function publish(sessionId: string): void {
     permissions: source === 'live' ? permissionsBySession.get(sessionId) ?? []
       : source.getSnapshot() as readonly PermissionRequest[],
     reachability: navigationStatus?.reachability,
+    hasRunningBackgroundJob: getRunningBgJobSessionIds(surfaceId).has(sessionId),
   });
   if (session && ordering.observe(surfaceId, session, next)) publishOrdering();
   if (!row) return;
@@ -247,6 +249,21 @@ export function installSessionNavStatusService(): () => void {
       }
     }));
   }
+  let priorRunningBgJobSessions = getRunningBgJobSessionIds();
+  disposers.push(subscribeBgJobs(bgSurfaceId => {
+    const activeSurface = getActiveSurfaceId();
+    if (bgSurfaceId !== activeSurface) return;
+    const nextRunning = getRunningBgJobSessionIds(activeSurface);
+    const changed = new Set<string>();
+    for (const sessionId of priorRunningBgJobSessions) {
+      if (!nextRunning.has(sessionId)) changed.add(sessionId);
+    }
+    for (const sessionId of nextRunning) {
+      if (!priorRunningBgJobSessions.has(sessionId)) changed.add(sessionId);
+    }
+    priorRunningBgJobSessions = nextRunning;
+    for (const sessionId of changed) publish(sessionId);
+  }));
   let refreshAfterOpen: boolean | null = null;
   const refreshAll = (force = true) => {
     if (!rows.size) return;
@@ -266,6 +283,7 @@ export function installSessionNavStatusService(): () => void {
     failed.clear();
     retry.clear();
     machineTurns.clear();
+    priorRunningBgJobSessions = getRunningBgJobSessionIds();
     for (const sessionId of new Set([...rows.keys(), ...flowChatStore.getState().sessions.keys()])) publish(sessionId);
     publishOrdering();
     refreshAll();

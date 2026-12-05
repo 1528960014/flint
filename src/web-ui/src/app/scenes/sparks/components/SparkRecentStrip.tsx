@@ -6,7 +6,7 @@ import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import {
   formatSparkRelativeTime,
-  isSparkEmojiIcon,
+  resolveSparkIconKind,
   resolveSparkIconPalette,
 } from '../utils/sparkCardVisuals';
 import './SparkRecentStrip.scss';
@@ -63,7 +63,7 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
             const isBusy = busyAppIds.includes(app.id);
             const openedAt = lastOpenedMap[app.id];
             const palette = resolveSparkIconPalette(app);
-            const iconKind = isSparkEmojiIcon(app.icon) ? 'emoji' : 'glyph';
+            const iconKind = resolveSparkIconKind(app.icon);
             const subLabel = isRunning
               ? t('running')
               : openedAt
@@ -88,7 +88,7 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
                     data-icon-kind={iconKind}
                     aria-hidden="true"
                   >
-                    {renderMiniAppIcon(app.icon || 'box', 18)}
+                    {renderMiniAppIcon(app.icon || 'box', iconKind === 'skeuo' ? 34 : 18)}
                   </span>
                   <span className="spark-recent__info">
                     <span className="spark-recent__name">{name}</span>

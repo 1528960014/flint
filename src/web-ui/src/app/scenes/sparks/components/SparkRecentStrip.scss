@@ -103,6 +103,12 @@
       background: var(--tile-soft-bg);
     }
 
+    &[data-icon-kind='skeuo'] {
+      background: transparent;
+      box-shadow: none;
+      filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.14));
+    }
+
     &[data-palette='indigo'] { --tile-gradient: linear-gradient(135deg, #6366f1, #4338ca); --tile-soft-bg: rgba(99, 102, 241, 0.12); }
     &[data-palette='sky'] { --tile-gradient: linear-gradient(135deg, #38bdf8, #0284c7); --tile-soft-bg: rgba(14, 165, 233, 0.12); }
     &[data-palette='emerald'] { --tile-gradient: linear-gradient(135deg, #34d399, #059669); --tile-soft-bg: rgba(16, 185, 129, 0.12); }

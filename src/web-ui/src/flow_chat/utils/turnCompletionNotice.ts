@@ -12,6 +12,7 @@ export interface TurnCompletionNotice {
 interface TurnCompletionNoticeConfig {
   tone: TurnCompletionNoticeTone;
   titleKey: string;
+  bodyKey?: string;
 }
 
 interface NormalizedTurnCompletionNoticeState {
@@ -38,6 +39,11 @@ const TURN_COMPLETION_NOTICE_CONFIG: Record<string, TurnCompletionNoticeConfig> 
     tone: 'warning',
     titleKey: 'turnCompletionNotice.interrupted.title',
   },
+  interrupted_by_restart: {
+    tone: 'warning',
+    titleKey: 'turnCompletionNotice.interruptedByRestart.title',
+    bodyKey: 'turnCompletionNotice.interruptedByRestart.body',
+  },
 };
 
 const DEFAULT_TURN_COMPLETION_NOTICE: TurnCompletionNoticeConfig = {
@@ -52,6 +58,33 @@ function normalizeFinishReason(finishReason?: string): string | null {
 
   const normalized = finishReason.trim();
   return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Returns true when a turn was cut short because the desktop app exited or
+ * restarted (including legacy persisted ACP turns recorded as `acp_outcome_unknown`
+ * / `acp_stop_unconfirmed`). These should be presented as a resumable restart
+ * interruption rather than a network/model error with a struck-through prompt.
+ */
+export function isRestartInterruptedTurn(
+  turn: Pick<DialogTurn, 'status' | 'finishReason' | 'errorDetail'> | null | undefined,
+): boolean {
+  if (!turn) {
+    return false;
+  }
+
+  const reason = normalizeFinishReason(turn.finishReason);
+  if (reason === 'interrupted_by_restart') {
+    return turn.status === 'cancelled' || turn.status === 'error';
+  }
+
+  const recoveryConstraint = (turn.errorDetail as { recoveryConstraint?: unknown } | undefined)
+    ?.recoveryConstraint;
+  if (reason === 'acp_outcome_unknown' || recoveryConstraint === 'acp_stop_unconfirmed') {
+    return turn.status === 'error' || turn.status === 'cancelled';
+  }
+
+  return false;
 }
 
 function normalizeNoticeState(
@@ -79,8 +112,31 @@ function normalizeNoticeState(
 }
 
 export function getTurnCompletionNotice(
-  turn: Pick<DialogTurn, 'status' | 'finishReason' | 'hasFinalResponse'>,
+  turn: Pick<DialogTurn, 'status' | 'finishReason' | 'hasFinalResponse' | 'errorDetail' | 'recovery'>,
 ): TurnCompletionNotice | null {
+  if (isRestartInterruptedTurn(turn)) {
+    const config = TURN_COMPLETION_NOTICE_CONFIG.interrupted_by_restart;
+    return {
+      reasonCode: 'interrupted_by_restart',
+      tone: config.tone,
+      titleKey: config.titleKey,
+      bodyKey: config.bodyKey,
+    };
+  }
+
+  if (
+    turn.status === 'cancelled'
+    && normalizeFinishReason(turn.finishReason) === 'interrupted'
+    && turn.recovery?.status === 'interrupted'
+  ) {
+    return {
+      reasonCode: 'interrupted',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.interrupted.title',
+      bodyKey: 'turnCompletionNotice.interruptedByRestart.body',
+    };
+  }
+
   if (turn.status !== 'completed') {
     return null;
   }
@@ -99,6 +155,6 @@ export function getTurnCompletionNotice(
     bodyKey:
       normalized.hasFinalResponse === true
         ? 'turnCompletionNotice.finalResponseProvided'
-        : undefined,
+        : config.bodyKey,
   };
 }

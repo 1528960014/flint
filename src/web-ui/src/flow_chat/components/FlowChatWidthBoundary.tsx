@@ -31,10 +31,14 @@ export function FlowChatWidthBoundary({
   const { t } = useI18n('flow-chat');
   const preferredWidth = useStore(flowChatWidthStore, state => state.preferredWidth);
   const [maxWidth, setMaxWidth] = useState(0);
+  const [paneWidth, setPaneWidth] = useState(0);
   const [draftWidth, setDraftWidth] = useState<number | null>(null);
   const drag = useRef<Drag | null>(null);
   const frame = useRef<number | null>(null);
-  const width = clamp(draftWidth ?? preferredWidth, maxWidth);
+  const canResizeWidth = maxWidth > MIN_FLOW_CHAT_WIDTH;
+  const width = canResizeWidth
+    ? clamp(draftWidth ?? preferredWidth, maxWidth)
+    : Math.max(0, paneWidth);
 
   const finish = useCallback((commit = false) => {
     const current = drag.current;
@@ -62,8 +66,14 @@ export function FlowChatWidthBoundary({
 
   useLayoutEffect(() => {
     const pane = paneRef.current;
-    if (pane && maxWidth > 0) pane.style.setProperty(WIDTH_TOKEN, `${width}px`);
-  }, [paneRef, maxWidth, width]);
+    if (!pane) return;
+    if (canResizeWidth && maxWidth > 0) {
+      pane.style.setProperty(WIDTH_TOKEN, `${width}px`);
+    } else if (paneWidth > 0) {
+      // Narrow / floating panes do not display resize rails; give the column full width.
+      pane.style.setProperty(WIDTH_TOKEN, `${paneWidth}px`);
+    }
+  }, [paneRef, canResizeWidth, maxWidth, paneWidth, width]);
 
   useEffect(() => {
     const pane = paneRef.current;
@@ -78,7 +88,9 @@ export function FlowChatWidthBoundary({
       const gap = px('control.flowChat.turnRailOffset', '--openbitfun-control-flow-chat-turn-rail-offset')
         + px('control.flowChat.turnRailWidth', '--openbitfun-control-flow-chat-turn-rail-width')
         + px('space.2', '--openbitfun-space-2');
+      const nextPaneWidth = Math.max(0, Math.floor(pane.clientWidth));
       const next = Math.max(0, Math.floor(pane.clientWidth - 2 * gap));
+      setPaneWidth(previous => previous === nextPaneWidth ? previous : nextPaneWidth);
       setMaxWidth(previous => previous === next ? previous : next);
     };
     measure();

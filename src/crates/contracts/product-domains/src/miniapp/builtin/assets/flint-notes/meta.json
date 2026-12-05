@@ -1,0 +1,45 @@
+{
+  "id": "builtin-flint-notes",
+  "name": "Flint Notes · 灵感草稿纸",
+  "description": "随手记录想法与代码草稿的分屏便签，自动持久化，一键发给当前助理或存入记忆 2.0，并支持 AI 直接读写追加。",
+  "icon": "StickyNote",
+  "category": "productivity",
+  "tags": ["便签", "草稿", "记忆", "Spark 3.0", "内置"],
+  "version": 1,
+  "created_at": 0,
+  "updated_at": 0,
+  "permissions": {
+    "node": { "enabled": false, "max_memory_mb": 64, "timeout_ms": 5000 }
+  },
+  "ai_context": null,
+  "spark_surfaces": {
+    "surfaces": ["stage", "tile", "command"],
+    "commands": [
+      { "id": "open-tile", "title": "在分屏打开便签", "description": "将灵感草稿纸拆进当前工作台分屏", "action": "notes.focus", "surface": "tile", "keywords": ["便签", "草稿", "notes"] }
+    ],
+    "agent_tools": [
+      { "name": "notes.read", "description": "读取当前灵感草稿纸全文" },
+      { "name": "notes.append", "description": "向灵感草稿纸末尾追加一段文本" },
+      { "name": "notes.replace", "description": "替换灵感草稿纸内容" }
+    ]
+  },
+  "i18n": {
+    "locales": {
+      "zh-CN": {
+        "name": "Flint Notes · 灵感草稿纸",
+        "description": "随手记录想法与代码草稿的分屏便签，自动持久化，一键发给当前助理或存入记忆 2.0，并支持 AI 直接读写追加。",
+        "tags": ["便签", "草稿", "记忆", "Spark 3.0", "内置"]
+      },
+      "en-US": {
+        "name": "Flint Notes",
+        "description": "Auto-saving scratchpad tile with one-click Send to Assistant, Save to Memory 2.0, and bidirectional AI note editing.",
+        "tags": ["notes", "scratchpad", "memory", "spark-3", "built-in"]
+      },
+      "zh-TW": {
+        "name": "Flint Notes · 靈感草稿紙",
+        "description": "隨手記錄想法與程式碼草稿的分屏便籤，自動持久化，一鍵發給當前助理或存入記憶 2.0，並支援 AI 直接讀寫追加。",
+        "tags": ["便籤", "草稿", "記憶", "Spark 3.0", "內置"]
+      }
+    }
+  }
+}

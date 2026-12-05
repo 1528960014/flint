@@ -13,7 +13,8 @@ import { useDeviceDirectory, resolveDeviceName } from '@/infrastructure/account/
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Circle, Shield, ShieldAlert, ShieldCheck, Square, SquareCheck } from 'lucide-react';
+import { Circle, Square, SquareCheck } from 'lucide-react';
+import { PERMISSION_MODE_ICONS } from './composer/ComposerFooterControls';
 import { subscribeOverlayInteraction, createOverlayPortal, OverflowText, Menu, MenuItem, MenuSection } from '@openbitfun/ui';
 import { Tooltip, Icon } from '@openbitfun/ui';
 import { BranchQuickSwitch } from '@/tools/git/components/BranchQuickSwitch';
@@ -186,16 +187,9 @@ const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'r
 ];
 
 /**
- * Risk ramp shared by the trigger and the menu rows: the shield gains a mark as
- * the mode gives up more confirmation, and its color follows the same ramp.
+ * Risk ramp icons are shared with ComposerFooterControls so the workspace strip
+ * and composer footer display identical permission glyphs.
  */
-const PERMISSION_MODE_ICONS: Record<ChatInputPermissionMode, typeof Shield> = {
-  ask: Shield,
-  auto: ShieldCheck,
-  full_access: ShieldAlert,
-  reject: Shield,
-  acp: Shield,
-};
 
 export const ChatInputWorkspaceStrip: React.FC<ChatInputWorkspaceStripProps> = ({
   repositoryPath,

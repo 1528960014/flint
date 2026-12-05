@@ -115,11 +115,11 @@ test('application icons preserve the submitted artwork independently from the st
 
   assert.equal(
     createHash('sha256').update(applicationMark).digest('hex'),
-    'aa7a0dadbb99aa91ebc283fe92a4896f144f6efa939068a0e3e6894986591bdc',
+    '530c8a6a179cd105c0f194dd0e7820881be1e87cfd562fbd55306fb493c83022',
   );
   assert.equal(
     createHash('sha256').update(generatedIcon).digest('hex'),
-    'aa7a0dadbb99aa91ebc283fe92a4896f144f6efa939068a0e3e6894986591bdc',
+    '530c8a6a179cd105c0f194dd0e7820881be1e87cfd562fbd55306fb493c83022',
   );
   assert.notDeepEqual(applicationMark, startupMark);
 

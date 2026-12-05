@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Pin, Search, Sparkles, X } from 'lucide-react';
-import { createOverlayPortal, subscribeOverlayInteraction } from '@openbitfun/ui';
+import { createOverlayPortal, Icon, subscribeOverlayInteraction, Tooltip } from '@openbitfun/ui';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getWorkspaceDisplayName } from '@/infrastructure/contexts/WorkspaceContext';
@@ -329,29 +329,30 @@ export const SceneTabArchiveDrawer: React.FC<SceneTabArchiveDrawerProps> = ({
 
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`openbitfun-scene-bar__archive-btn${open ? ' is-open' : ''}`}
-        aria-label={t('sceneBar.archiveButtonTitle')}
-        title={t('sceneBar.archiveButtonTitle')}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        data-openbitfun-component="scene-bar"
-        data-openbitfun-part="archiveButton"
-        data-testid="scene-bar-archive-trigger"
-        onClick={toggleDrawer}
-      >
-        <Archive size={13} aria-hidden="true" />
-        {archivedTabs.length > 0 && (
-          <span
-            className={`openbitfun-scene-bar__archive-count${bump ? ' is-bump' : ''}`}
-            data-testid="scene-bar-archive-count"
-          >
-            {archivedTabs.length}
-          </span>
-        )}
-      </button>
+      <Tooltip content={t('sceneBar.archiveButtonTitle')} placement="bottom">
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`openbitfun-scene-bar__archive-btn${open ? ' is-open' : ''}${archivedTabs.length > 0 ? ' has-count' : ''}`}
+          aria-label={t('sceneBar.archiveButtonTitle')}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          data-openbitfun-component="scene-bar"
+          data-openbitfun-part="archiveButton"
+          data-testid="scene-bar-archive-trigger"
+          onClick={toggleDrawer}
+        >
+          <Icon glyph={Archive} size="sm" />
+          {archivedTabs.length > 0 && (
+            <span
+              className={`openbitfun-scene-bar__archive-count${bump ? ' is-bump' : ''}`}
+              data-testid="scene-bar-archive-count"
+            >
+              {archivedTabs.length}
+            </span>
+          )}
+        </button>
+      </Tooltip>
       {drawerNode}
       {undoNode}
     </>

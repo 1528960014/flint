@@ -11,7 +11,7 @@
 //!   cross-provider live model switching, opt-in rolling compaction, live cancellation, and
 //!   mid-turn steering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,10 +20,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fs2::FileExt;
+use futures_util::future::join_all;
 use rand::Rng;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::calltrace::{trace_dir_for_session, CallTrace};
@@ -116,6 +118,15 @@ pub enum AgentEvent {
         archive: PathBuf,
     },
     CompactionFailed { error: String },
+    /// Observational diagnostic emitted when prompt cache read tokens drop unexpectedly
+    /// despite no model switch, compaction, or transcript edit.
+    CacheBreak {
+        turn: u64,
+        prev_cached_tokens: u64,
+        curr_cached_tokens: u64,
+        drop_tokens: u64,
+        reason: String,
+    },
 }
 
 /// Non-blocking observer sink attached by CLI or ACP transport.
@@ -296,6 +307,91 @@ struct ToolBatchCheckpoint {
     items: Vec<Value>,
 }
 
+const CACHE_BREAK_MIN_PREV_TOKENS: u64 = 2_048;
+const CACHE_BREAK_MIN_DROP_TOKENS: u64 = 2_000;
+const CACHE_TTL_ASSUMED_SECS: f64 = 300.0;
+
+#[derive(Debug, Default)]
+struct CacheBreakTracker {
+    prev_cached_tokens: u64,
+    prev_prompt_sha: String,
+    prev_tools_sha: String,
+    prev_model: String,
+    prev_provider: Option<ProviderKind>,
+    prev_call_unix_s: Option<f64>,
+    expected_reset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheBreakReport {
+    prev_cached_tokens: u64,
+    curr_cached_tokens: u64,
+    drop_tokens: u64,
+    reason: String,
+    elapsed_since_prev_s: Option<u64>,
+}
+
+impl CacheBreakTracker {
+    fn mark_expected_reset(&mut self) {
+        self.expected_reset = true;
+    }
+
+    fn observe(
+        &mut self,
+        prompt_sha: String,
+        tools_sha: String,
+        model: &str,
+        provider: ProviderKind,
+        input_tokens: u64,
+        cached_tokens: u64,
+        now_unix_s: f64,
+    ) -> Option<CacheBreakReport> {
+        let mut report = None;
+        let elapsed_s = self
+            .prev_call_unix_s
+            .map(|prev| (now_unix_s - prev).max(0.0));
+
+        if !self.expected_reset
+            && self.prev_cached_tokens >= CACHE_BREAK_MIN_PREV_TOKENS
+            && input_tokens >= self.prev_cached_tokens
+            && cached_tokens < self.prev_cached_tokens / 2
+        {
+            let drop_tokens = self.prev_cached_tokens.saturating_sub(cached_tokens);
+            if drop_tokens >= CACHE_BREAK_MIN_DROP_TOKENS {
+                let reason = if !self.prev_prompt_sha.is_empty() && self.prev_prompt_sha != prompt_sha {
+                    "system_prompt_changed"
+                } else if !self.prev_tools_sha.is_empty() && self.prev_tools_sha != tools_sha {
+                    "tools_schema_changed"
+                } else if !self.prev_model.is_empty()
+                    && (self.prev_model != model || self.prev_provider != Some(provider))
+                {
+                    "model_or_provider_changed"
+                } else if elapsed_s.is_some_and(|s| s >= CACHE_TTL_ASSUMED_SECS) {
+                    "cache_ttl_expired"
+                } else {
+                    "unexpected_prefix_invalidation"
+                };
+                report = Some(CacheBreakReport {
+                    prev_cached_tokens: self.prev_cached_tokens,
+                    curr_cached_tokens: cached_tokens,
+                    drop_tokens,
+                    reason: reason.to_string(),
+                    elapsed_since_prev_s: elapsed_s.map(|s| s.round() as u64),
+                });
+            }
+        }
+
+        self.prev_cached_tokens = cached_tokens;
+        self.prev_prompt_sha = prompt_sha;
+        self.prev_tools_sha = tools_sha;
+        self.prev_model = model.to_string();
+        self.prev_provider = Some(provider);
+        self.prev_call_unix_s = Some(now_unix_s);
+        self.expected_reset = false;
+        report
+    }
+}
+
 /// The Rust-native Flint-Freehand agent runtime.
 pub struct FreehandAgent {
     pub root: PathBuf,
@@ -314,6 +410,8 @@ pub struct FreehandAgent {
     notes: Vec<String>,
     request_ends: Vec<usize>,
     no_stream_options: bool,
+    unsupported_reasoning_fields: HashSet<String>,
+    cache_tracker: CacheBreakTracker,
     shell: ResolvedShell,
     user_name: String,
     extra_path_dirs: Vec<PathBuf>,
@@ -358,6 +456,8 @@ impl FreehandAgent {
             notes: Vec::new(),
             request_ends: Vec::new(),
             no_stream_options: false,
+            unsupported_reasoning_fields: HashSet::new(),
+            cache_tracker: CacheBreakTracker::default(),
             shell,
             user_name,
             extra_path_dirs: Vec::new(),
@@ -812,6 +912,7 @@ impl FreehandAgent {
         self.saved_len = after_len;
         self.transcript_sha = disk_sha;
         self.edited_pending = true;
+        self.cache_tracker.mark_expected_reset();
         self.meta.transcript_edits += 1;
 
         let kept_note = if !tail.is_empty() {
@@ -897,6 +998,8 @@ impl FreehandAgent {
         self.cfg = new_cfg;
         self.request_ends.clear();
         self.no_stream_options = false;
+        self.unsupported_reasoning_fields.clear();
+        self.cache_tracker.mark_expected_reset();
         self.edited_pending = false;
         self.save_config();
 
@@ -1461,156 +1564,14 @@ impl FreehandAgent {
                 }
             }
 
-            // Execute tool calls in order.
-            for (idx, call) in calls.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return TurnOutcome::Cancelled;
-                }
-                let k = idx + 1;
-                let parsed_args: Result<Value, String> =
-                    serde_json::from_str(&call.arguments).map_err(|e| {
-                        format!("{}: arguments are not valid JSON ({e})", call.name)
-                    });
-                let (args_obj, mut validation_err) = match parsed_args {
-                    Ok(val) => {
-                        let invalid = call
-                            .invalid
-                            .clone()
-                            .or_else(|| validate_tool_args(&call.name, &val));
-                        (val, invalid)
-                    }
-                    Err(err_msg) => (json!({}), Some(err_msg)),
-                };
-
-                self.meta.tool_calls += 1;
-                let mut jc = Map::new();
-                jc.insert("tool".to_string(), json!(call.name));
-                jc.insert("args".to_string(), json!(args_obj.to_string()));
-                self.journal("tool_call", jc);
-
-                let read = if call.name == read_files::NAME && validation_err.is_none() {
-                    if !self.cfg.batch_read_files {
-                        validation_err = Some("read_files: disabled in this session".into());
-                        None
-                    } else {
-                        match read_files::parse(&args_obj) {
-                            Ok(paths) => Some(paths),
-                            Err(err) => {
-                                validation_err = Some(err.into());
-                                None
-                            }
-                        }
-                    }
-                } else {
-                    None
-                };
-                let cmd_str = if let Some(paths) = &read {
-                    format!("read_files {}", json!(paths))
-                } else {
-                    args_obj.get("command").and_then(Value::as_str).unwrap_or("").to_string()
-                };
-                let desc_str = args_obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        if cmd_str.is_empty() {
-                            format!("Run {}", call.name)
-                        } else {
-                            let short: String = cmd_str.chars().take(80).collect();
-                            format!("Run `{short}`")
-                        }
-                    });
-                let timeout_s = extract_timeout_arg(&args_obj);
-                let out_path = if call.name == "bash" && validation_err.is_none() {
-                    Some(self.out_path(k))
-                } else {
-                    None
-                };
-
-                self.observer.on_event(AgentEvent::ToolStart {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    command: cmd_str.clone(),
-                    description: desc_str.clone(),
-                    timeout_s,
-                    output_path: out_path.clone(),
-                });
-
-                if let Some(batch) = batch.as_mut() {
-                    batch.in_flight = true;
-                    if let Err(err) = self.write_tool_batch(batch) {
-                        return TurnOutcome::Error(format!("Cannot checkpoint before tool execution: {err}"));
-                    }
-                }
-
-                let (result_text, exit_code, duration_s, blocked) = if let Some(err) =
-                    validation_err.take()
-                {
-                    (err, None, 0.0, false)
-                } else if let Some(paths) = read {
-                    let start = std::time::Instant::now();
-                    let decision = self.approval_gate.check_bash(
-                        &call.call_id, &cmd_str, &desc_str, &self.cfg.workdir,
-                        CommandSafety::SafeReadOnly, self.cfg.permission_policy,
-                    ).await;
-                    if let ApprovalDecision::Deny(reason) = decision {
-                        (format!("read_files: rejected: {reason}"), None, 0.0, true)
-                    } else {
-                        let Some(result) = read_files::run(self.cfg.workdir.clone(), paths, &cancel).await else {
-                            return TurnOutcome::Cancelled;
-                        };
-                        let code = i32::from(result.get("error").is_some() || result["files"]
-                            .as_array().is_some_and(|files| files.iter().all(|f| f.get("error").is_some())));
-                        (result.to_string(), Some(code), start.elapsed().as_secs_f64(), false)
-                    }
-                } else if call.name == "bash" {
-                    match self
-                        .execute_bash_tool(
-                            &call.call_id,
-                            &cmd_str,
-                            &desc_str,
-                            timeout_s,
-                            k,
-                            &cancel,
-                        )
-                        .await
-                    {
-                        BashExecOutcome::Finished {
-                            output,
-                            exit_code,
-                            duration_s,
-                            blocked,
-                        } => (output, exit_code, duration_s, blocked),
-                        BashExecOutcome::Cancelled => return TurnOutcome::Cancelled,
-                    }
-                } else {
-                    (format!("unknown tool {}", call.name), None, 0.0, false)
-                };
-
-                let tool_item = self.provider().tool_result(&call.call_id, &result_text);
-                if let Some(batch) = batch.as_mut() {
-                    batch.items.push(tool_item.clone());
-                    batch.completed += 1;
-                    batch.in_flight = false;
-                    if let Err(err) = self.write_tool_batch(batch) {
-                        return TurnOutcome::Error(format!("Cannot checkpoint tool result; inspect the workspace before retrying: {err}"));
-                    }
-                }
-                self.items.push(tool_item);
-                self.observer.on_event(AgentEvent::ToolEnd {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    command: cmd_str,
-                    description: desc_str,
-                    exit_code,
-                    duration_s,
-                    result: result_text,
-                    output_path: out_path,
-                    blocked,
-                });
+            // Execute tool calls: consecutive strictly read-only calls run concurrently
+            // (bounded by `max_concurrent_tools`) while mutating/unknown calls act as
+            // exclusive serial barriers. Results are always committed in exact model order.
+            if let Some(early) = self
+                .execute_tool_calls(&calls, &mut batch, &cancel)
+                .await
+            {
+                return early;
             }
 
             // Adopt mid-turn transcript edits performed through bash (keeping current turn's tail).
@@ -1654,6 +1615,580 @@ impl FreehandAgent {
     fn out_path(&self, k: usize) -> PathBuf {
         self.out_dir
             .join(format!("t{:03}_c{k}.txt", self.meta.turn))
+    }
+
+    fn build_shell_env(&self) -> HashMap<String, String> {
+        let base_env: HashMap<String, String> = std::env::vars().collect();
+        let mut env = filter_env(&base_env, self.cfg.shell_environment_policy.as_ref());
+        env.insert(
+            "FREEHAND_SESSION".to_string(),
+            self.root.to_string_lossy().into_owned(),
+        );
+        for (ek, ev) in &self.extra_env {
+            env.insert(ek.clone(), ev.clone());
+        }
+        if !self.extra_path_dirs.is_empty() {
+            let path_key = env
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case("PATH"))
+                .cloned()
+                .unwrap_or_else(|| "PATH".to_string());
+            let mut dirs = self.extra_path_dirs.clone();
+            if let Some(existing) = env.get(&path_key) {
+                dirs.extend(std::env::split_paths(existing));
+            }
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                env.insert(path_key, joined.to_string_lossy().into_owned());
+            }
+        }
+        env
+    }
+
+    fn prepare_tool_call(&self, idx: usize, call: &crate::providers::ExtractedToolCall) -> PreparedToolCall {
+        let k = idx + 1;
+        let parsed_args: Result<Value, String> = serde_json::from_str(&call.arguments)
+            .map_err(|e| format!("{}: arguments are not valid JSON ({e})", call.name));
+        let (args_obj, mut validation_err) = match parsed_args {
+            Ok(val) => {
+                let invalid = call
+                    .invalid
+                    .clone()
+                    .or_else(|| validate_tool_args(&call.name, &val));
+                (val, invalid)
+            }
+            Err(err_msg) => (json!({}), Some(err_msg)),
+        };
+
+        let read_paths = if call.name == read_files::NAME && validation_err.is_none() {
+            if !self.cfg.batch_read_files {
+                validation_err = Some("read_files: disabled in this session".into());
+                None
+            } else {
+                match read_files::parse(&args_obj) {
+                    Ok(paths) => Some(paths),
+                    Err(err) => {
+                        validation_err = Some(err.into());
+                        None
+                    }
+                }
+            }
+        } else {
+            None
+        };
+
+        let cmd_str = if let Some(paths) = &read_paths {
+            format!("read_files {}", json!(paths))
+        } else {
+            args_obj
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let desc_str = args_obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if cmd_str.is_empty() {
+                    format!("Run {}", call.name)
+                } else {
+                    let short: String = cmd_str.chars().take(80).collect();
+                    format!("Run `{short}`")
+                }
+            });
+        let timeout_s = extract_timeout_arg(&args_obj);
+        let effective_timeout_s = timeout_s.unwrap_or(self.cfg.bash_timeout_s.max(1));
+        let out_path = if call.name == "bash" && validation_err.is_none() {
+            Some(self.out_path(k))
+        } else {
+            None
+        };
+        let is_read_only_concurrent = self.cfg.parallel_tool_calls
+            && validation_err.is_none()
+            && (read_paths.is_some()
+                || (call.name == "bash"
+                    && (1..=86_400).contains(&effective_timeout_s)
+                    && classify_command_safety(&cmd_str) == CommandSafety::SafeReadOnly));
+
+        PreparedToolCall {
+            k,
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            args_json: args_obj.to_string(),
+            cmd_str,
+            desc_str,
+            timeout_s,
+            effective_timeout_s,
+            out_path,
+            read_paths,
+            validation_err,
+            is_read_only_concurrent,
+        }
+    }
+
+    async fn execute_tool_calls(
+        &mut self,
+        calls: &[crate::providers::ExtractedToolCall],
+        batch: &mut Option<ToolBatchCheckpoint>,
+        cancel: &CancellationToken,
+    ) -> Option<TurnOutcome> {
+        if calls.is_empty() {
+            return None;
+        }
+        let prepared: Vec<PreparedToolCall> = calls
+            .iter()
+            .enumerate()
+            .map(|(idx, call)| self.prepare_tool_call(idx, call))
+            .collect();
+
+        let mut i = 0usize;
+        while i < prepared.len() {
+            if cancel.is_cancelled() {
+                return Some(TurnOutcome::Cancelled);
+            }
+            if prepared[i].is_read_only_concurrent {
+                let start = i;
+                while i < prepared.len() && prepared[i].is_read_only_concurrent {
+                    i += 1;
+                }
+                if i - start > 1 {
+                    if let Some(early) = self
+                        .execute_readonly_wave(&prepared[start..i], batch, cancel)
+                        .await
+                    {
+                        return Some(early);
+                    }
+                    continue;
+                }
+                // Single read-only call: run via standard path with minimal overhead.
+                if let Some(early) = self
+                    .execute_single_tool_call(&prepared[start], batch, cancel)
+                    .await
+                {
+                    return Some(early);
+                }
+            } else {
+                if let Some(early) = self
+                    .execute_single_tool_call(&prepared[i], batch, cancel)
+                    .await
+                {
+                    return Some(early);
+                }
+                i += 1;
+            }
+        }
+        None
+    }
+
+    async fn execute_single_tool_call(
+        &mut self,
+        prep: &PreparedToolCall,
+        batch: &mut Option<ToolBatchCheckpoint>,
+        cancel: &CancellationToken,
+    ) -> Option<TurnOutcome> {
+        if cancel.is_cancelled() {
+            return Some(TurnOutcome::Cancelled);
+        }
+        self.meta.tool_calls += 1;
+        let mut jc = Map::new();
+        jc.insert("tool".to_string(), json!(prep.name));
+        jc.insert("args".to_string(), json!(prep.args_json));
+        self.journal("tool_call", jc);
+
+        self.observer.on_event(AgentEvent::ToolStart {
+            call_id: prep.call_id.clone(),
+            name: prep.name.clone(),
+            command: prep.cmd_str.clone(),
+            description: prep.desc_str.clone(),
+            timeout_s: prep.timeout_s,
+            output_path: prep.out_path.clone(),
+        });
+
+        if let Some(batch) = batch.as_mut() {
+            batch.in_flight = true;
+            if let Err(err) = self.write_tool_batch(batch) {
+                return Some(TurnOutcome::Error(format!(
+                    "Cannot checkpoint before tool execution: {err}"
+                )));
+            }
+        }
+
+        let (result_text, exit_code, duration_s, blocked) = if let Some(err) =
+            prep.validation_err.as_ref()
+        {
+            (err.clone(), None, 0.0, false)
+        } else if let Some(paths) = prep.read_paths.as_ref() {
+            let start = std::time::Instant::now();
+            let decision = self
+                .approval_gate
+                .check_bash(
+                    &prep.call_id,
+                    &prep.cmd_str,
+                    &prep.desc_str,
+                    &self.cfg.workdir,
+                    CommandSafety::SafeReadOnly,
+                    self.cfg.permission_policy,
+                )
+                .await;
+            if let ApprovalDecision::Deny(reason) = decision {
+                (format!("read_files: rejected: {reason}"), None, 0.0, true)
+            } else {
+                let Some(result) =
+                    read_files::run(self.cfg.workdir.clone(), paths.clone(), cancel).await
+                else {
+                    return Some(TurnOutcome::Cancelled);
+                };
+                let code = i32::from(
+                    result.get("error").is_some()
+                        || result["files"]
+                            .as_array()
+                            .is_some_and(|files| files.iter().all(|f| f.get("error").is_some())),
+                );
+                (
+                    result.to_string(),
+                    Some(code),
+                    start.elapsed().as_secs_f64(),
+                    false,
+                )
+            }
+        } else if prep.name == "bash" {
+            match self
+                .execute_bash_tool(
+                    &prep.call_id,
+                    &prep.cmd_str,
+                    &prep.desc_str,
+                    prep.timeout_s,
+                    prep.k,
+                    cancel,
+                )
+                .await
+            {
+                BashExecOutcome::Finished {
+                    output,
+                    exit_code,
+                    duration_s,
+                    blocked,
+                } => (output, exit_code, duration_s, blocked),
+                BashExecOutcome::Cancelled => return Some(TurnOutcome::Cancelled),
+            }
+        } else {
+            (format!("unknown tool {}", prep.name), None, 0.0, false)
+        };
+
+        let tool_item = self.provider().tool_result(&prep.call_id, &result_text);
+        if let Some(batch) = batch.as_mut() {
+            batch.items.push(tool_item.clone());
+            batch.completed += 1;
+            batch.in_flight = false;
+            if let Err(err) = self.write_tool_batch(batch) {
+                return Some(TurnOutcome::Error(format!(
+                    "Cannot checkpoint tool result; inspect the workspace before retrying: {err}"
+                )));
+            }
+        }
+        self.items.push(tool_item);
+        self.observer.on_event(AgentEvent::ToolEnd {
+            call_id: prep.call_id.clone(),
+            name: prep.name.clone(),
+            command: prep.cmd_str.clone(),
+            description: prep.desc_str.clone(),
+            exit_code,
+            duration_s,
+            result: result_text,
+            output_path: prep.out_path.clone(),
+            blocked,
+        });
+        None
+    }
+
+    /// Execute a contiguous wave of strictly read-only tool calls concurrently,
+    /// preserving ordered approval prompts, ordered transcript commits, and
+    /// crash-recovery checkpoint integrity.
+    async fn execute_readonly_wave(
+        &mut self,
+        wave: &[PreparedToolCall],
+        batch: &mut Option<ToolBatchCheckpoint>,
+        cancel: &CancellationToken,
+    ) -> Option<TurnOutcome> {
+        enum WaveTaskPlan {
+            Denied(String),
+            ReadFiles(Vec<String>),
+            Bash {
+                command: String,
+                outfile: PathBuf,
+                timeout_s: u64,
+            },
+        }
+
+        enum WaveTaskOutcome {
+            Blocked(String),
+            ReadFiles {
+                output: String,
+                exit_code: i32,
+                duration_s: f64,
+            },
+            BashSuccess(crate::shell::ShellRunResult),
+            BashSpawnError(String),
+            Cancelled,
+        }
+
+        // Phase 1: Journal, emit ToolStart, and run approval/pre_bash gates in deterministic order.
+        let mut plans = Vec::with_capacity(wave.len());
+        for prep in wave {
+            if cancel.is_cancelled() {
+                return Some(TurnOutcome::Cancelled);
+            }
+            self.meta.tool_calls += 1;
+            let mut jc = Map::new();
+            jc.insert("tool".to_string(), json!(prep.name));
+            jc.insert("args".to_string(), json!(prep.args_json));
+            self.journal("tool_call", jc);
+
+            self.observer.on_event(AgentEvent::ToolStart {
+                call_id: prep.call_id.clone(),
+                name: prep.name.clone(),
+                command: prep.cmd_str.clone(),
+                description: prep.desc_str.clone(),
+                timeout_s: prep.timeout_s,
+                output_path: prep.out_path.clone(),
+            });
+
+            let decision = self
+                .approval_gate
+                .check_bash(
+                    &prep.call_id,
+                    &prep.cmd_str,
+                    &prep.desc_str,
+                    &self.cfg.workdir,
+                    CommandSafety::SafeReadOnly,
+                    self.cfg.permission_policy,
+                )
+                .await;
+            if let ApprovalDecision::Deny(reason) = decision {
+                let prefix = if prep.read_paths.is_some() {
+                    "read_files: rejected"
+                } else {
+                    "bash: command rejected"
+                };
+                plans.push(WaveTaskPlan::Denied(format!("{prefix}: {reason}")));
+                continue;
+            }
+
+            if let Some(paths) = prep.read_paths.as_ref() {
+                plans.push(WaveTaskPlan::ReadFiles(paths.clone()));
+            } else {
+                let mut hook_payload = Map::new();
+                hook_payload.insert("session".to_string(), json!(self.meta.session_id));
+                hook_payload.insert(
+                    "cwd".to_string(),
+                    json!(self.cfg.workdir.to_string_lossy()),
+                );
+                hook_payload.insert("command".to_string(), json!(prep.cmd_str));
+                if let Some(reason) = run_hooks(
+                    &self.cfg.hooks,
+                    HookEvent::PreBash,
+                    hook_payload,
+                    Some(&self.cfg.workdir),
+                    true,
+                )
+                .await
+                {
+                    plans.push(WaveTaskPlan::Denied(format!(
+                        "bash: blocked by hook: {reason}"
+                    )));
+                } else {
+                    plans.push(WaveTaskPlan::Bash {
+                        command: prep.cmd_str.clone(),
+                        outfile: prep.out_path.clone().unwrap_or_else(|| self.out_path(prep.k)),
+                        timeout_s: prep.effective_timeout_s,
+                    });
+                }
+            }
+        }
+
+        if let Some(batch) = batch.as_mut() {
+            batch.in_flight = true;
+            if let Err(err) = self.write_tool_batch(batch) {
+                return Some(TurnOutcome::Error(format!(
+                    "Cannot checkpoint before concurrent tool wave: {err}"
+                )));
+            }
+        }
+
+        // Phase 2: Execute all approved read-only tasks concurrently with bounded parallelism.
+        let concurrency = self.cfg.max_concurrent_tools.max(1);
+        let semaphore = Arc::new(Semaphore::new(concurrency));
+        let shared_env = self.build_shell_env();
+        let workdir = self.cfg.workdir.clone();
+        let max_output_chars = self.cfg.tool_output_max_chars;
+        let shell = self.shell.clone();
+
+        let futures = plans.into_iter().map(|plan| {
+            let sem = semaphore.clone();
+            let env = shared_env.clone();
+            let workdir = workdir.clone();
+            let shell = shell.clone();
+            let cancel = cancel.clone();
+            async move {
+                match plan {
+                    WaveTaskPlan::Denied(msg) => WaveTaskOutcome::Blocked(msg),
+                    WaveTaskPlan::ReadFiles(paths) => {
+                        let Ok(_permit) = sem.acquire_owned().await else {
+                            return WaveTaskOutcome::Cancelled;
+                        };
+                        let start = std::time::Instant::now();
+                        match read_files::run(workdir, paths, &cancel).await {
+                            Some(result) => {
+                                let code = i32::from(
+                                    result.get("error").is_some()
+                                        || result["files"].as_array().is_some_and(|files| {
+                                            files.iter().all(|f| f.get("error").is_some())
+                                        }),
+                                );
+                                WaveTaskOutcome::ReadFiles {
+                                    output: result.to_string(),
+                                    exit_code: code,
+                                    duration_s: start.elapsed().as_secs_f64(),
+                                }
+                            }
+                            None => WaveTaskOutcome::Cancelled,
+                        }
+                    }
+                    WaveTaskPlan::Bash {
+                        command,
+                        outfile,
+                        timeout_s,
+                    } => {
+                        let Ok(_permit) = sem.acquire_owned().await else {
+                            return WaveTaskOutcome::Cancelled;
+                        };
+                        let req = ShellRunRequest {
+                            command: &command,
+                            workdir: &workdir,
+                            outfile: &outfile,
+                            timeout_s,
+                            max_output_chars,
+                            shell: &shell,
+                            env,
+                            cancel: cancel.clone(),
+                        };
+                        match run_shell_command(req).await {
+                            Ok(res) if res.cancelled || cancel.is_cancelled() => {
+                                WaveTaskOutcome::Cancelled
+                            }
+                            Ok(res) => WaveTaskOutcome::BashSuccess(res),
+                            Err(err) => WaveTaskOutcome::BashSpawnError(format!(
+                                "bash: failed to execute command ({err})"
+                            )),
+                        }
+                    }
+                }
+            }
+        });
+
+        let outcomes = join_all(futures).await;
+        if cancel.is_cancelled()
+            || outcomes
+                .iter()
+                .any(|o| matches!(o, WaveTaskOutcome::Cancelled))
+        {
+            return Some(TurnOutcome::Cancelled);
+        }
+
+        // Phase 3: Commit results strictly in original model call order.
+        for (prep, outcome) in wave.iter().zip(outcomes) {
+            let (result_text, exit_code, duration_s, blocked) = match outcome {
+                WaveTaskOutcome::Blocked(msg) => (msg, None, 0.0, true),
+                WaveTaskOutcome::ReadFiles {
+                    output,
+                    exit_code,
+                    duration_s,
+                } => (output, Some(exit_code), duration_s, false),
+                WaveTaskOutcome::BashSpawnError(msg) => {
+                    let mut je = Map::new();
+                    je.insert("tool".to_string(), json!("bash"));
+                    je.insert("error".to_string(), json!(msg));
+                    self.journal("tool_error", je);
+                    (msg, None, 0.0, false)
+                }
+                WaveTaskOutcome::BashSuccess(res) => {
+                    let mut post_payload = Map::new();
+                    post_payload.insert("session".to_string(), json!(self.meta.session_id));
+                    post_payload.insert(
+                        "cwd".to_string(),
+                        json!(self.cfg.workdir.to_string_lossy()),
+                    );
+                    post_payload.insert("command".to_string(), json!(prep.cmd_str));
+                    post_payload.insert("exit_code".to_string(), json!(res.exit_code));
+                    post_payload.insert(
+                        "duration_s".to_string(),
+                        json!((res.duration_s * 1000.0).round() / 1000.0),
+                    );
+                    let _ = run_hooks(
+                        &self.cfg.hooks,
+                        HookEvent::PostBash,
+                        post_payload,
+                        Some(&self.cfg.workdir),
+                        false,
+                    )
+                    .await;
+
+                    self.meta.bash_calls += 1;
+                    let mut jr = Map::new();
+                    jr.insert("tool".to_string(), json!("bash"));
+                    jr.insert("exit_code".to_string(), json!(res.exit_code));
+                    jr.insert("killed".to_string(), json!(res.killed_by_timeout));
+                    jr.insert(
+                        "duration_s".to_string(),
+                        json!((res.duration_s * 10.0).round() / 10.0),
+                    );
+                    jr.insert("chars".to_string(), json!(res.total_chars));
+                    jr.insert(
+                        "output".to_string(),
+                        json!(prep
+                            .out_path
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default()),
+                    );
+                    jr.insert("concurrent_wave".to_string(), json!(true));
+                    self.journal("tool_result", jr);
+                    (res.formatted_output, Some(res.exit_code), res.duration_s, false)
+                }
+                WaveTaskOutcome::Cancelled => return Some(TurnOutcome::Cancelled),
+            };
+
+            let tool_item = self.provider().tool_result(&prep.call_id, &result_text);
+            if let Some(batch) = batch.as_mut() {
+                batch.items.push(tool_item.clone());
+                batch.completed += 1;
+            }
+            self.items.push(tool_item);
+            self.observer.on_event(AgentEvent::ToolEnd {
+                call_id: prep.call_id.clone(),
+                name: prep.name.clone(),
+                command: prep.cmd_str.clone(),
+                description: prep.desc_str.clone(),
+                exit_code,
+                duration_s,
+                result: result_text,
+                output_path: prep.out_path.clone(),
+                blocked,
+            });
+        }
+
+        if let Some(batch) = batch.as_mut() {
+            batch.in_flight = false;
+            if let Err(err) = self.write_tool_batch(batch) {
+                return Some(TurnOutcome::Error(format!(
+                    "Cannot checkpoint concurrent tool wave results; inspect the workspace before retrying: {err}"
+                )));
+            }
+        }
+        None
     }
 
     async fn execute_bash_tool(
@@ -1721,29 +2256,7 @@ impl FreehandAgent {
             };
         }
 
-        let base_env: HashMap<String, String> = std::env::vars().collect();
-        let mut env = filter_env(&base_env, self.cfg.shell_environment_policy.as_ref());
-        env.insert(
-            "FREEHAND_SESSION".to_string(),
-            self.root.to_string_lossy().into_owned(),
-        );
-        for (ek, ev) in &self.extra_env {
-            env.insert(ek.clone(), ev.clone());
-        }
-        if !self.extra_path_dirs.is_empty() {
-            let path_key = env
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case("PATH"))
-                .cloned()
-                .unwrap_or_else(|| "PATH".to_string());
-            let mut dirs = self.extra_path_dirs.clone();
-            if let Some(existing) = env.get(&path_key) {
-                dirs.extend(std::env::split_paths(existing));
-            }
-            if let Ok(joined) = std::env::join_paths(dirs) {
-                env.insert(path_key, joined.to_string_lossy().into_owned());
-            }
-        }
+        let env = self.build_shell_env();
 
         let outfile = self.out_path(k);
         let run_req = ShellRunRequest {
@@ -1985,6 +2498,7 @@ impl FreehandAgent {
             .record_edit(self.meta.turn, "compaction", &original_items, &replacement);
         self.items = replacement;
         self.request_ends.clear();
+        self.cache_tracker.mark_expected_reset();
         self.meta.compaction_usage = None;
         let after_est = estimate_context_tokens(&self.cfg, &self.prompt, &tools, &self.items, None);
         self.context_est = Some(after_est);
@@ -2117,6 +2631,41 @@ impl FreehandAgent {
         self.journal("model_call", j);
 
         if !compacting {
+            let prompt_sha = sha256_hex(self.prompt.as_bytes());
+            let tools_bytes = serde_json::to_vec(&self.tools()).unwrap_or_default();
+            let tools_sha = sha256_hex(&tools_bytes);
+            if let Some(report) = self.cache_tracker.observe(
+                prompt_sha,
+                tools_sha,
+                &self.cfg.model,
+                self.cfg.provider,
+                u.input_tokens,
+                u.cached_tokens,
+                unix_now_secs(),
+            ) {
+                let mut cb = Map::new();
+                cb.insert("prev_cached_tokens".to_string(), json!(report.prev_cached_tokens));
+                cb.insert("curr_cached_tokens".to_string(), json!(report.curr_cached_tokens));
+                cb.insert("drop_tokens".to_string(), json!(report.drop_tokens));
+                cb.insert("reason".to_string(), json!(report.reason));
+                cb.insert("elapsed_since_prev_s".to_string(), json!(report.elapsed_since_prev_s));
+                self.journal("cache_break", cb);
+                self.log_line(&format!(
+                    "prompt cache break detected ({}): cached {} -> {} (-{} tokens)",
+                    report.reason,
+                    format_commas(report.prev_cached_tokens),
+                    format_commas(report.curr_cached_tokens),
+                    format_commas(report.drop_tokens),
+                ));
+                self.observer.on_event(AgentEvent::CacheBreak {
+                    turn: self.meta.turn,
+                    prev_cached_tokens: report.prev_cached_tokens,
+                    curr_cached_tokens: report.curr_cached_tokens,
+                    drop_tokens: report.drop_tokens,
+                    reason: report.reason,
+                });
+            }
+
             self.observer.on_event(AgentEvent::UsageUpdated {
                 context_tokens: self.meta.last_context_tokens,
                 context_window: self.cfg.context_window,
@@ -2272,13 +2821,8 @@ impl FreehandAgent {
                     if is_non_retryable_code(err.code.as_deref()) {
                         return Err(CallOutcome::Failed(err));
                     }
-                    let rate_limit = matches!(
-                        err.code.as_deref(),
-                        Some("rate_limit_exceeded" | "rate_limit_error")
-                    );
-                    let retryable = matches!(status, 408 | 409)
-                        || (status == 429 && rate_limit)
-                        || ((status == 429 || status >= 500) && retry_after_s.is_some());
+                    let retryable = matches!(status, 408 | 409 | 429)
+                        || (status >= 500 && retry_after_s.is_some());
                     if !retryable || stream_retries >= stream_limit {
                         return Err(CallOutcome::Failed(err));
                     }
@@ -2527,6 +3071,7 @@ impl FreehandAgent {
             self.request_ends.clone()
         };
         let mut no_stream_options = self.no_stream_options;
+        let mut unsupported_reasoning_fields = self.unsupported_reasoning_fields.clone();
 
         let mut send_ctx = SendContext {
             cfg,
@@ -2537,6 +3082,7 @@ impl FreehandAgent {
             api_key: api_key.as_deref(),
             request_ends: &mut request_ends,
             no_stream_options: &mut no_stream_options,
+            unsupported_reasoning_fields: &mut unsupported_reasoning_fields,
             cancel: cancel.clone(),
             before_send: &mut before_send,
             on_stream: &mut on_stream,
@@ -2550,6 +3096,7 @@ impl FreehandAgent {
             self.request_ends = request_ends;
         }
         self.no_stream_options = no_stream_options;
+        self.unsupported_reasoning_fields = unsupported_reasoning_fields;
 
         match result {
             Ok(resp) => {
@@ -2646,6 +3193,21 @@ impl FreehandAgent {
             s => format!("{host} answered HTTP {s}: {detail}"),
         }
     }
+}
+
+struct PreparedToolCall {
+    k: usize,
+    call_id: String,
+    name: String,
+    args_json: String,
+    cmd_str: String,
+    desc_str: String,
+    timeout_s: Option<u64>,
+    effective_timeout_s: u64,
+    out_path: Option<PathBuf>,
+    read_paths: Option<Vec<String>>,
+    validation_err: Option<String>,
+    is_read_only_concurrent: bool,
 }
 
 enum CallOutcome {
@@ -2775,4 +3337,104 @@ pub fn format_commas(n: u64) -> String {
         out.push(b as char);
     }
     out
+}
+
+#[cfg(test)]
+mod physical_layer_tests {
+    use super::*;
+
+    #[test]
+    fn cache_break_tracker_distinguishes_expected_resets_from_unexpected_drops() {
+        let mut tracker = CacheBreakTracker::default();
+        // Turn 1: establishes cache baseline.
+        assert!(tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                10_000,
+                8_000,
+                100.0,
+            )
+            .is_none());
+
+        // Turn 2: healthy cache growth -> no break.
+        assert!(tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                12_000,
+                9_500,
+                110.0,
+            )
+            .is_none());
+
+        // Turn 3: unexpected drop within TTL -> unexpected_prefix_invalidation.
+        let report = tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                13_000,
+                500,
+                120.0,
+            )
+            .expect("expected unexpected cache break");
+        assert_eq!(report.reason, "unexpected_prefix_invalidation");
+        assert_eq!(report.drop_tokens, 9_000);
+
+        // Turn 4: rebuild cache, then mark expected reset (e.g. compaction/edit/switch).
+        assert!(tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                14_000,
+                10_000,
+                130.0,
+            )
+            .is_none());
+        tracker.mark_expected_reset();
+        assert!(tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                14_000,
+                0,
+                140.0,
+            )
+            .is_none());
+
+        // Turn 5: rebuild cache, then drop after >300s -> cache_ttl_expired.
+        assert!(tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                14_000,
+                6_000,
+                150.0,
+            )
+            .is_none());
+        let ttl = tracker
+            .observe(
+                "p1".into(),
+                "t1".into(),
+                "claude-sonnet".into(),
+                ProviderKind::Anthropic,
+                14_500,
+                0,
+                500.0,
+            )
+            .expect("expected ttl cache break");
+        assert_eq!(ttl.reason, "cache_ttl_expired");
+    }
 }

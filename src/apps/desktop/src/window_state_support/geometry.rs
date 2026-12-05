@@ -156,6 +156,51 @@ impl Desktop {
         })
     }
 
+    /// Pulls a normal frameless window back inside the work area when its top
+    /// edge hangs into dead space above every display it horizontally intersects
+    /// (for example, a legacy/maximized Windows `-8px` invisible-frame offset).
+    pub(super) fn clamp_visible_top_edge(&self, geometry: Geometry) -> Geometry {
+        let win_left = i64::from(geometry.x);
+        let win_right = win_left + i64::from(geometry.width);
+        let win_top = i64::from(geometry.y);
+        let win_bottom = win_top + i64::from(geometry.height);
+
+        let overlapping: Vec<&Display> = self
+            .0
+            .iter()
+            .filter(|display| {
+                let d_left = i64::from(display.bounds.x);
+                let d_right = d_left + i64::from(display.bounds.width);
+                let d_top = i64::from(display.bounds.y);
+                let d_bottom = d_top + i64::from(display.bounds.height);
+                win_right > d_left && win_left < d_right && win_bottom > d_top && d_bottom > win_top
+            })
+            .collect();
+
+        let Some(min_top) = overlapping.iter().map(|d| i64::from(d.bounds.y)).min() else {
+            return geometry;
+        };
+
+        if win_top >= min_top {
+            return geometry;
+        }
+
+        let mut clamped = geometry;
+        clamped.y = min_top as i32;
+
+        if let Some(min_left_display) = overlapping.iter().min_by_key(|d| d.bounds.x) {
+            let min_left = i64::from(min_left_display.bounds.x);
+            let overhang = (16.0 * min_left_display.scale).ceil() as i64;
+            let full_width_like =
+                i64::from(geometry.width) >= i64::from(min_left_display.bounds.width) - overhang;
+            if win_left < min_left && (min_left - win_left) <= overhang && full_width_like {
+                clamped.x = min_left as i32;
+            }
+        }
+
+        clamped
+    }
+
     pub(super) fn default_geometry(&self, previous: Option<Geometry>) -> Geometry {
         let display = self.display(previous);
         let width = ((crate::MAIN_WINDOW_DEFAULT_WIDTH * display.scale).round() as u32)

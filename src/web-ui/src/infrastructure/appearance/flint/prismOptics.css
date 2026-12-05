@@ -228,18 +228,47 @@
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__end-actions {
-  align-self: flex-end;
-  margin-bottom: 5px;
-  padding-inline-start: 6px;
+  align-self: center;
+  margin-bottom: 0;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__drop-hint {
   border-radius: var(--openbitfun-radius-base);
 }
 
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-global-page-header__back {
+  background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 76%, transparent);
+  border-color: var(--prism-border-etched);
+  box-shadow: var(--prism-specular-soft), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-global-page-header__back:hover {
+  background: var(--openbitfun-color-surface-scene);
+  border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 36%, var(--prism-border-elevated));
+  box-shadow: var(--prism-specular-soft), 0 2px 6px -2px rgba(15, 23, 42, 0.1);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-global-page-header__sep {
+  background: var(--prism-border-elevated);
+}
+
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] {
   color: var(--openbitfun-color-content-muted);
   transition: color var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+/* Keep the attached document tab shell anchored to the bottom seam while giving
+ * inner artwork and label a crisp tactile depression on press. */
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] > :is([data-openbitfun-part='icon'], [data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
+  transition: transform var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) > :is([data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
+  transform: translateY(0.5px) scale(0.985);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) > [data-openbitfun-part='icon'] {
+  transform: translateY(0.5px) scale(0.95);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before {
@@ -253,14 +282,22 @@
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='false'],
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover {
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:active:not(:disabled) {
   color: var(--openbitfun-color-content-primary);
 }
 
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='false']::before,
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover::before {
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item:hover [role='tab'][aria-selected='false']:not(:active)::before,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:hover:not(:active)::before {
   background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 52%, transparent);
   border-color: transparent;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar__item [role='tab'][aria-selected='false']:active:not(:disabled)::before,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='false']:active:not(:disabled)::before {
+  background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 78%, transparent);
+  border-color: color-mix(in srgb, var(--flint-hairline) 65%, transparent);
+  border-bottom: 0;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'][aria-selected='true'] {
@@ -414,10 +451,11 @@
     inset 0 0 0 1px var(--prism-border-etched);
 }
 
-:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-chat-input__send-button:not(:disabled) {
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-part='sendButton']:not([data-openbitfun-action='cancel']) .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:not(:disabled) {
   box-shadow:
-    var(--prism-specular-soft),
-    0 2px 10px -2px color-mix(in srgb, var(--openbitfun-color-accent-default) 46%, transparent);
+    inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 26%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent),
+    0 2px 8px -1px color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, transparent);
 }
 
 /* ==================== Prism Home / Overview Optical Glass Cards ==================== */
@@ -698,6 +736,7 @@
   :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']::after,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-workspace-body__scene-surface::after,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'],
+  :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] > :is([data-openbitfun-part='icon'], [data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']),
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']::before,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__inline-item,
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-nav-panel__top-action-btn,

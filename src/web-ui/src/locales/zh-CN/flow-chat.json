@@ -3887,6 +3887,25 @@
     "orderChanged": "队列已变化，请刷新后重新调整顺序。",
     "reorderUnsupported": "升级执行端后可调整排队消息的顺序。"
   },
+  "backgroundJobs": {
+    "regionLabel": "后台任务",
+    "runningCount": "{{count}} 个后台任务运行中",
+    "chatStaysFree": "不影响对话，可随时发消息",
+    "emptyOutput": "暂无输出，等待日志写入…",
+    "status": {
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "失败 (exit {{code}})",
+      "cancelled": "已停止"
+    },
+    "actions": {
+      "viewLog": "展开日志",
+      "hideLog": "收起日志",
+      "stop": "停止后台任务",
+      "stopTooltip": "仅停止该后台任务，不中断当前对话",
+      "dismiss": "关闭提示"
+    }
+  },
   "steering": {
     "title": "立即引导",
     "injectedAt": "已在第 {{round}} 轮前插入",
@@ -3906,6 +3925,12 @@
     "interrupted": {
       "title": "该轮已中断"
     },
+    "interruptedByRestart": {
+      "title": "对话因应用退出或重启中断",
+      "body": "已完成步骤已保留，可继续执行。"
+    },
+    "continueAction": "继续执行",
+    "continuePrompt": "继续刚才未完成的任务，直接接着执行并给出结果。",
     "maxRounds": {
       "title": "该轮触达 round 上限"
     },

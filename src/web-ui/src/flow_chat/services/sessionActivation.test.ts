@@ -51,11 +51,17 @@ vi.mock('./storeSync', () => ({
 }));
 
 import { openMainSession } from './sessionActivation';
+import {
+  hasPendingMainSessionActivation,
+  isEphemeralMainSessionActivation,
+  resetMainSessionActivationIntentsForTest,
+} from './mainSessionActivationIntent';
 import { openBackgroundWorkerSession } from './openBackgroundWorkerSession';
 import { syncSessionToModernStore } from './storeSync';
 
 describe('openMainSession resource activation', () => {
   beforeEach(() => {
+    resetMainSessionActivationIntentsForTest();
     mocks.flowChatState.activeSessionId = null;
     mocks.flowChatState.sessions = new Map();
     vi.clearAllMocks();
@@ -239,6 +245,52 @@ describe('openMainSession resource activation', () => {
     expect(mocks.switchChatSession.mock.calls.map(([id]) => id)).toEqual(['b']);
     expect(mocks.workspaceState.activeWorkspaceId).toBe('b');
     expect(mocks.sceneState.openScene).toHaveBeenCalledTimes(1);
+    expect(hasPendingMainSessionActivation()).toBe(false);
+  });
+
+  it('holds a local activation intent across rapid workspace switches so background bootstrap cannot leak tabs', async () => {
+    const a = { id: 'a', rootPath: '/a' };
+    const b = { id: 'b', rootPath: '/b' };
+    mocks.workspaceState.openedWorkspaces = new Map([['a', a], ['b', b]]);
+    mocks.workspaceState.activeWorkspaceId = 'b';
+    mocks.flowChatState.sessions.set('a', { sessionId: 'a', workspaceId: 'a', workspacePath: '/a' });
+    mocks.flowChatState.sessions.set('b', { sessionId: 'b', workspaceId: 'b', workspacePath: '/b' });
+    const pendingDuringWorkspaceSwitch: boolean[] = [];
+    let releaseA!: () => void;
+    const pendingA = new Promise<void>(resolve => { releaseA = resolve; });
+    mocks.setActiveWorkspace.mockImplementation(async (id: string) => {
+      pendingDuringWorkspaceSwitch.push(hasPendingMainSessionActivation());
+      if (id === 'a') await pendingA;
+      mocks.workspaceState.activeWorkspaceId = id;
+      pendingDuringWorkspaceSwitch.push(hasPendingMainSessionActivation());
+    });
+    mocks.switchChatSession.mockImplementation(async (id: string) => {
+      mocks.flowChatState.activeSessionId = id;
+    });
+
+    const first = openMainSession('a');
+    await Promise.resolve();
+    const second = openMainSession('b');
+    releaseA();
+    await Promise.all([first, second]);
+
+    expect(pendingDuringWorkspaceSwitch).toEqual([true, true, true, true]);
+    expect(hasPendingMainSessionActivation()).toBe(false);
+  });
+
+  it('opens an ephemeral session scene when requested with ephemeral: true', async () => {
+    mocks.flowChatState.sessions.set('browse', { sessionId: 'browse' });
+    let ephemeralDuringSwitch = false;
+    mocks.switchChatSession.mockImplementation(async (id: string) => {
+      ephemeralDuringSwitch = isEphemeralMainSessionActivation(undefined, id);
+      mocks.flowChatState.activeSessionId = id;
+    });
+
+    await openMainSession('browse', { ephemeral: true });
+
+    expect(ephemeralDuringSwitch).toBe(true);
+    expect(mocks.sceneState.openScene).toHaveBeenCalledWith('session', { ephemeral: true });
+    expect(isEphemeralMainSessionActivation()).toBe(false);
   });
 });
 

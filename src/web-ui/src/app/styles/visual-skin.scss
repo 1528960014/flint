@@ -178,7 +178,7 @@
       background-image: none !important;
       // The frame's existing foreground paint owns image contrast. IconButton
       // otherwise replaces it with the page's primary text color in light mode.
-      :is(.openbitfun-scene-top-bar__actions, .openbitfun-scene-top-bar__panel-region) [data-openbitfun-component='icon-button']:not(:disabled):not([aria-disabled='true']) {
+      :is(.openbitfun-scene-bar__end-actions, .openbitfun-scene-top-bar__actions, .openbitfun-scene-top-bar__panel-region) :is([data-openbitfun-component='icon-button'], .openbitfun-scene-bar__archive-btn):not(:disabled):not([aria-disabled='true']) {
         color: inherit !important;
       }
     }

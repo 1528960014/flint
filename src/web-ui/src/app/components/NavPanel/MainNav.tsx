@@ -58,6 +58,11 @@ import {
   subscribeGlobalSearchShortcut,
 } from '@/app/global-search/globalSearchShortcut';
 
+import {
+  beginOptimisticTopActionSelection,
+  scheduleOptimisticTopAction,
+  useOptimisticNavSelection,
+} from './optimisticNavSelection';
 import './NavPanel.scss';
 import type { WorkspaceConnectionPreset } from '@/features/ssh-remote/useWorkspaceSourceOptions';
 
@@ -81,10 +86,15 @@ const MainNav: React.FC = () => {
   const { openScene } = useSceneManager();
   const activeTabId = useSceneStore(s => s.activeTabId);
   const sidebarNavigation = useSidebarNavigation();
-  const isOverviewActive = !sidebarNavigation.selectedId && typeof activeTabId === 'string' && (
-    ['personal-overview', 'profile', 'agents', 'skills', 'miniapps'].includes(activeTabId)
-    || activeTabId.startsWith('miniapp:')
-  );
+  const optimisticNav = useOptimisticNavSelection();
+  const isOverviewActive = optimisticNav.workspaceId || optimisticNav.sessionId
+    ? false
+    : optimisticNav.topActionId
+      ? optimisticNav.topActionId === 'personal-overview'
+      : !sidebarNavigation.selectedId && typeof activeTabId === 'string' && (
+          ['personal-overview', 'profile', 'agents', 'skills', 'miniapps'].includes(activeTabId)
+          || activeTabId.startsWith('miniapp:')
+        );
   const { t } = useI18n('common');
   const searchShortcutLabel = useSyncExternalStore(
     subscribeGlobalSearchShortcut,
@@ -288,7 +298,10 @@ const MainNav: React.FC = () => {
               data-openbitfun-part="topAction"
               data-openbitfun-action="personal-overview"
               data-openbitfun-state={isOverviewActive ? 'active' : ''}
-              onClick={() => openScene('personal-overview')}
+              onClick={() => {
+                const token = beginOptimisticTopActionSelection('personal-overview');
+                scheduleOptimisticTopAction(token, () => openScene('personal-overview'));
+              }}
               aria-label={t('nav.items.personalOverview')}
               data-testid="nav-personal-overview"
               leading={<span className="openbitfun-nav-panel__top-action-icon-slot"><Icon glyph={House} size="sm" /></span>}

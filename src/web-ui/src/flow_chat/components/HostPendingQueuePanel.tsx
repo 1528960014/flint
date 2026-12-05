@@ -9,6 +9,7 @@ import { hostQueueErrorKey } from '../utils/hostQueueErrors';
 import { createLogger } from '@/shared/utils/logger';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { getActiveSurfaceScope, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
+import { isSystemWakeupOrigin } from '@/core/orchestration/types';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import { hostQueuePresentation, observePresentedHostQueue } from '../services/hostQueuePresentation';
 import { HostDialogQueue, type QueueOutboxRecord, type QueueItem, type QueueSnapshot } from '../../../../shared/dialog-queue/HostDialogQueue';
@@ -110,7 +111,7 @@ export function HostPendingQueuePanel({ queue, onRestore }: { queue: HostDialogQ
     await queue.dismiss(saved);
   };
   const items = (view.snapshot?.items ?? [])
-    .filter(item => item.origin !== 'flint_item')
+    .filter(item => !isSystemWakeupOrigin(item.origin))
     .filter(item => item.status === 'blocked' || !projected.has(item.turnId));
   const errorKey = error ? error.key : hostQueueErrorKey(view.error);
   const suppressPreviewPollError = !isTauriRuntime() && !error && !items.length && !view.pending.length;

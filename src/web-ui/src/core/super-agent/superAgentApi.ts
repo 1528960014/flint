@@ -537,13 +537,17 @@ export const superAgentApi = {
         assistantId: request.assistantId,
         displayName: request.displayName ?? existing?.displayName ?? request.assistantId,
         engine: request.engine ?? existing?.engine ?? DEFAULT_CHIEF_ENGINE,
+        modelId: request.modelId !== undefined ? (request.modelId || null) : (existing?.modelId ?? null),
+        personaSummary: existing?.personaSummary ?? '',
         specialties: request.specialties ?? existing?.specialties ?? [],
+        activeFocus: request.activeFocus ?? existing?.activeFocus ?? [],
         preferredWorkerEngines: request.preferredWorkerEngines ?? existing?.preferredWorkerEngines ?? [],
         totalCompleted: existing?.totalCompleted ?? 0,
         totalFailed: existing?.totalFailed ?? 0,
         totalRejected: existing?.totalRejected ?? 0,
         recentPitfalls: existing?.recentPitfalls ?? [],
         notes: request.notes ?? existing?.notes ?? '',
+        lastActiveAt: existing?.lastActiveAt ?? null,
         updatedAt: now,
       };
       const profiles = existing

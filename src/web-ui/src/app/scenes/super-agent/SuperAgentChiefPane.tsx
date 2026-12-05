@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
@@ -10,7 +10,13 @@ import {
 } from '@/flow_chat/utils/sessionOrdering';
 import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
+import type { ContextItem } from '@/shared/types/context';
+import type { ComposerPresentation } from '@/flow_chat/utils/composerPresentation';
 import type { SuperAgentOverview } from '@/core/super-agent';
+import {
+  announceSuperAgentMessageSubmitted,
+  prepareSuperAgentSubmission,
+} from './superAgentSubmission';
 import {
   buildChiefFirstTurnPrompt,
   isActiveDelegationStatus,
@@ -51,6 +57,7 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
   const surfaceId = getActiveSurfaceId();
   const sendingRef = useRef(false);
   const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
+  const [briefingDismissed, setBriefingDismissed] = useState(false);
   const lastNewChatNonceRef = useRef(newChatNonce);
 
   // When hostWorkspace is ready:
@@ -136,21 +143,22 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 
   const activeSessionId = chiefSessionId || draftSessionId;
 
-  const sendChiefMessage = useCallback(async (rawText: string, displayOverride?: string) => {
+  const sendChiefMessage = useCallback(async (
+    rawText: string,
+    displayOverride?: string,
+    contexts: readonly ContextItem[] = [],
+    composerPresentation: ComposerPresentation | null = null,
+  ) => {
     const trimmed = rawText.trim();
-    if (!trimmed || sendingRef.current) return;
+    if ((!trimmed && contexts.length === 0) || sendingRef.current) return;
     if (!hostWorkspace) {
-      notificationService.error('未找到可用的 Chief 助理工作区，请稍候或在配置中启用。');
-      return;
+      const error = new Error('未找到可用的 Chief 助理工作区，请稍候或在配置中启用。');
+      notificationService.error(error.message);
+      throw error;
     }
 
     const activeQuote = quoteDraft;
-    const baseDisplay = (displayOverride ?? trimmed).trim();
-    const displayText = activeQuote ? `[引用: ${activeQuote.label}]\n${baseDisplay}` : baseDisplay;
-    const modelText = activeQuote ? `[引用上下文: ${activeQuote.text}]\n${trimmed}` : trimmed;
-
     sendingRef.current = true;
-    if (activeQuote) onClearQuote();
 
     try {
       let sessionId = activeSessionId;
@@ -169,22 +177,46 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 
       const currentSession = flowChatStore.getState().sessions.get(sessionId);
       const isFirstTurn = (currentSession?.dialogTurns.length ?? 0) === 0;
-      const promptToSend = isFirstTurn
-        ? buildChiefFirstTurnPrompt({
-            chiefDisplayName,
-            overview,
-            assistants,
-            userText: modelText,
-          })
-        : modelText;
+      const prepared = await prepareSuperAgentSubmission({
+        sessionId,
+        rawText,
+        displayOverride,
+        contexts,
+        composerPresentation,
+        transformDisplayText: (base) => (activeQuote ? `[引用: ${activeQuote.label}]\n${base}` : base),
+        transformModelText: (baseModelText) => {
+          const quotedModelText = activeQuote
+            ? `[引用上下文: ${activeQuote.text}]\n${baseModelText}`
+            : baseModelText;
+          return isFirstTurn
+            ? buildChiefFirstTurnPrompt({
+                chiefDisplayName,
+                overview,
+                assistants,
+                userText: quotedModelText,
+              })
+            : quotedModelText;
+        },
+      });
+      if (!prepared) return;
 
-      await flowChatManager.sendMessage(promptToSend, sessionId, displayText);
+      await flowChatManager.sendMessage(
+        prepared.modelMessage,
+        sessionId,
+        prepared.displayMessage,
+        undefined,
+        undefined,
+        prepared.options,
+      );
+      if (activeQuote) onClearQuote();
+      announceSuperAgentMessageSubmitted(sessionId);
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(
           error instanceof Error ? error.message : '发送消息失败，请稍后重试。',
         );
       }
+      throw error;
     } finally {
       sendingRef.current = false;
     }
@@ -201,7 +233,12 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
   ]);
 
   const handleComposerSubmit = useCallback(async (submission: ChatInputSubmission) => {
-    await sendChiefMessage(submission.text, submission.displayText);
+    await sendChiefMessage(
+      submission.text,
+      submission.displayText,
+      submission.contexts,
+      submission.composerPresentation,
+    );
   }, [sendChiefMessage]);
 
   const chatInputRegistration = useMemo<ChatInputRegistration>(() => ({
@@ -228,12 +265,77 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 
   const pendingApprovals = overview?.pendingApprovals.filter((a) => a.status === 'pending').length ?? 0;
 
+  // Stage 3: Proactive 3-line continuity briefing whenever live work, approvals, alerts,
+  // or recent deliveries exist so the user can resume in 3 seconds flat.
+  const continuityBriefing = useMemo(() => {
+    if (!overview) return null;
+    const activeDelegations = (overview.delegations ?? []).filter((d) => isActiveDelegationStatus(d.status));
+    const activeWorkers = overview.workers.filter((w) => isActiveWorkerStatus(w.status));
+    const alerts = overview.activeAlerts.filter((a) => a.status === 'active');
+    const interrupted = overview.workers.filter((w) => w.status === 'interrupted' && !w.supersededBy);
+    const recentDone = (overview.delegations ?? [])
+      .filter((d) => d.status === 'completed' || d.status === 'failed')
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+
+    const hasSignal =
+      runningCount > 0
+      || pendingApprovals > 0
+      || alerts.length > 0
+      || interrupted.length > 0
+      || Boolean(recentDone);
+    if (!hasSignal) return null;
+
+    const ownerName = (id: string) =>
+      assistants.find((a) => a.id === id || a.workspaceId === id)?.displayLabel ?? id;
+
+    const line1Parts: string[] = [];
+    if (runningCount > 0) {
+      const activeOwners = Array.from(
+        new Set([
+          ...activeDelegations.map((d) => ownerName(d.targetAssistantId)),
+          ...activeWorkers.map((w) => ownerName(w.leadAssistantId)),
+        ]),
+      ).slice(0, 3);
+      line1Parts.push(
+        `${runningCount} 项进行中${activeOwners.length ? `（${activeOwners.join('、')}）` : ''}`,
+      );
+    }
+    if (recentDone) {
+      const icon = recentDone.status === 'failed' ? '异常' : '已交付';
+      line1Parts.push(`最近${icon}：${ownerName(recentDone.targetAssistantId)} · ${recentDone.title}`);
+    }
+    const line1 = line1Parts.join(' · ') || '当前无在途异步任务';
+
+    const line2Parts: string[] = [];
+    if (pendingApprovals > 0) line2Parts.push(`${pendingApprovals} 项待你拍板`);
+    if (alerts.length > 0) line2Parts.push(`${alerts.length} 条预警（${alerts[0].title}）`);
+    if (interrupted.length > 0) line2Parts.push(`${interrupted.length} 项中断待恢复`);
+    const line2 = line2Parts.length > 0 ? line2Parts.join(' · ') : '暂无阻塞项或冲突预警';
+
+    const nextPrompt =
+      pendingApprovals > 0
+        ? '请帮我逐项梳理当前待拍板交付的核心改动与风险，给出建议拍板顺序。'
+        : alerts.length > 0
+          ? '请基于当前活跃预警与在途任务，给我一份简洁的处理建议。'
+          : '请基于最近的交付回流和团队状态，用三句话帮我接续下一步最值得推进的事。';
+
+    return {
+      line1,
+      line2,
+      hasUrgent: pendingApprovals > 0 || alerts.length > 0 || interrupted.length > 0,
+      nextPrompt,
+    };
+  }, [assistants, overview, pendingApprovals, runningCount]);
+
   const quickPrompts = useMemo(() => {
     const firstAssistant = assistants[0]?.name ?? '助理';
-    const secondAssistant = assistants[1]?.name;
-    const parallelPrompt = secondAssistant
-      ? `请帮我拆解一下当前重点任务，按专长分别派给${firstAssistant}和${secondAssistant}同步推进，完成后汇总给我确认。`
-      : `请帮我梳理当前待办，并安排${firstAssistant}优先推进最重要的一项。`;
+    const secondAssistant = assistants.find((a) => a.engine !== assistants[0]?.engine)?.name ?? assistants[1]?.name;
+    const reviewPrompt = secondAssistant
+      ? `请帮我安排「实现 + 异构独立挑刺」接力：先让 ${firstAssistant} 实现目标，完成后用 dependsOnMissionIds 自动接力给 ${secondAssistant} 做只读评审挑刺，全流程结束后汇总给我。目标：……`
+      : `请帮我梳理当前待办，并安排 ${firstAssistant} 优先推进最重要的一项。`;
+    const racePrompt = secondAssistant
+      ? `请发起「多模型赛马」：用同一 workflowId 同时派给 ${firstAssistant} 和 ${secondAssistant} 独立给出方案，双方完成后横向对照优缺点并推荐一个落地方向。题目：……`
+      : `请帮我对比两个实现思路的利弊，给出推荐方案。`;
 
     return [
       {
@@ -242,14 +344,19 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
         prompt: '给我一份当前所有助理的全局进度简报，重点标出待我拍板和近期要注意的风险。',
       },
       {
-        title: '一键全局巡检',
-        desc: '排查停滞任务、写冲突与异常提醒',
-        prompt: '请立刻执行一次全局巡检（super_agent_patrol），检查有没有停滞任务、跨助理冲突或临期提醒。',
+        title: '实现 + 异构挑刺',
+        desc: '一位落地、另一位不同引擎自动接力评审',
+        prompt: reviewPrompt,
       },
       {
-        title: '跨助理并行派活',
-        desc: '直接用自然语言拆解并分派给团队',
-        prompt: parallelPrompt,
+        title: '多模型并行赛马',
+        desc: '多位异构助理同步解题，完成后横向对照',
+        prompt: racePrompt,
+      },
+      {
+        title: '一键全局巡检',
+        desc: '排查停滞任务、跨助理冲突与异常提醒',
+        prompt: '请立刻执行一次全局巡检（super_agent_patrol），检查有没有停滞任务、跨助理冲突或临期提醒。',
       },
     ];
   }, [assistants]);
@@ -273,7 +380,7 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
               key={item.title}
               type="button"
               className="sa2-prompt-chip"
-              onClick={() => void sendChiefMessage(item.prompt)}
+              onClick={() => { void sendChiefMessage(item.prompt).catch(() => {}); }}
             >
               <strong>{item.title}</strong>
               <span>{item.desc}</span>
@@ -287,6 +394,41 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
 
   return (
     <div className="sa2-chief-pane" data-testid="sa-chief-pane">
+      {continuityBriefing && !briefingDismissed && (
+        <div
+          className={`sa2-briefing ${continuityBriefing.hasUrgent ? 'sa2-briefing--urgent' : ''}`}
+          data-testid="sa-continuity-briefing"
+        >
+          <div className="sa2-briefing__rows">
+            <div className="sa2-briefing__row">
+              <Sparkles size={12} className="sa2-briefing__icon" aria-hidden="true" />
+              <span className="sa2-briefing__text">{continuityBriefing.line1}</span>
+            </div>
+            <div className="sa2-briefing__row sa2-briefing__row--muted">
+              <span className="sa2-briefing__text">{continuityBriefing.line2}</span>
+            </div>
+            <div className="sa2-briefing__actions">
+              <button
+                type="button"
+                className="sa2-briefing__cta"
+                onClick={() => { void sendChiefMessage(continuityBriefing.nextPrompt).catch(() => {}); }}
+              >
+                让 {chiefDisplayName} 接续复盘
+              </button>
+              <button
+                type="button"
+                className="sa2-icon-btn"
+                title="收起简报"
+                aria-label="收起简报"
+                onClick={() => setBriefingDismissed(true)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {quoteDraft && (
         <div className="sa2-quote-banner" data-testid="sa-quote-banner">
           <span className="sa2-quote-banner__text">已引用 · {quoteDraft.label}</span>

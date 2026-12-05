@@ -3,12 +3,14 @@ import { resolveExternalEngineDisplayName } from './composerEngineBadge';
 
 describe('resolveExternalEngineDisplayName', () => {
   it('maps canonical external engine IDs to crisp names without any ACP suffix', () => {
+    expect(resolveExternalEngineDisplayName('freehand')).toBe('Freehand');
     expect(resolveExternalEngineDisplayName('omp')).toBe('OMP');
     expect(resolveExternalEngineDisplayName('antigravity')).toBe('Antigravity');
     expect(resolveExternalEngineDisplayName('claude-code')).toBe('Claude Code');
     expect(resolveExternalEngineDisplayName('codex')).toBe('Codex');
     expect(resolveExternalEngineDisplayName('opencode')).toBe('OpenCode');
     expect(resolveExternalEngineDisplayName('cursor')).toBe('Cursor');
+    expect(resolveExternalEngineDisplayName('dsh')).toBe('DeepSeek');
   });
 
   it('strips trailing ACP suffixes from configured display names and raw ids', () => {

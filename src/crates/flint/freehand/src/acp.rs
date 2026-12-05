@@ -981,6 +981,23 @@ impl AgentObserver for AcpEventObserver {
                     &format!("\n[Flint Freehand] Compaction skipped: {error}\n"),
                 );
             }
+            AgentEvent::CacheBreak {
+                turn,
+                prev_cached_tokens,
+                curr_cached_tokens,
+                drop_tokens,
+                reason,
+            } => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    turn,
+                    prev_cached_tokens,
+                    curr_cached_tokens,
+                    drop_tokens,
+                    reason = %reason,
+                    "flint-freehand prompt cache break detected"
+                );
+            }
             _ => {}
         }
     }

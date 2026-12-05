@@ -4,6 +4,14 @@
  */
 @use '../../styles/workspace-shell-surfaces' as shell-surfaces;
 
+@font-face {
+  font-family: 'Flint Outfit';
+  src: url('../../../assets/fonts/outfit/Outfit-SemiBold.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
 .openbitfun-nav-bar {
   @include shell-surfaces.sidebar-background;
 
@@ -29,9 +37,25 @@
     padding-right: 2px;
     transition: padding-left var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
 
+    .openbitfun-nav-bar__brand {
+      padding-inline-start: 2px;
+    }
+
+    .openbitfun-nav-bar__title {
+      margin-inline-start: 2px;
+    }
+
     // AppKit drives this independently of resize/command completion.
     .openbitfun-app-layout--fullscreen-chrome & {
       padding-left: var(--openbitfun-space-2);
+
+      .openbitfun-nav-bar__brand {
+        padding-inline-start: var(--openbitfun-space-2);
+      }
+
+      .openbitfun-nav-bar__title {
+        margin-inline-start: var(--openbitfun-space-2);
+      }
     }
   }
 
@@ -43,10 +67,11 @@
   &__brand {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--openbitfun-space-2);
     flex: 1 1 0;
     min-width: 0;
-    padding-inline-start: var(--openbitfun-space-1);
+    // Align with sidebar rows: NavBar padding-inline 8px + 8px = 16px icon column.
+    padding-inline-start: var(--openbitfun-space-2);
     color: var(--openbitfun-color-content-primary);
   }
 
@@ -54,19 +79,33 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
+    width: 22px;
+    height: 22px;
     flex-shrink: 0;
-    overflow: hidden;
+    filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent));
+
+    > svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
   }
 
   &__brand-name {
-    font-family: var(--openbitfun-type-body-sm-font-family);
-    font-size: var(--openbitfun-type-label-md-font-size);
-    font-weight: var(--openbitfun-type-heading-page-font-weight);
-    letter-spacing: var(--openbitfun-type-heading-compact-page-letter-spacing);
-    line-height: var(--openbitfun-type-body-sm-line-height);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: 'Flint Outfit', var(--openbitfun-type-heading-navigation-font-family);
+    font-size: var(--openbitfun-font-size-xl);
+    font-weight: var(--openbitfun-font-weight-semibold);
+    letter-spacing: -0.015em;
+    line-height: var(--openbitfun-line-height-none);
     color: var(--openbitfun-color-content-primary);
+    font-kerning: normal;
+    -webkit-font-smoothing: antialiased;
+    // Optical lift for ascender-only wordmark so cap-height centers cleanly against the 22px mark.
+    transform: translateY(-0.5px);
   }
 
   &__controls {
@@ -80,12 +119,12 @@
   &__title {
     flex: 1 1 0;
     min-width: 0;
-    margin-inline-start: var(--openbitfun-space-1);
+    margin-inline-start: var(--openbitfun-space-2);
     overflow: hidden;
     white-space: nowrap;
     text-align: start;
     color: var(--openbitfun-color-content-primary);
-    font-family: var(--openbitfun-type-body-sm-font-family);
+    font-family: var(--openbitfun-type-heading-navigation-font-family);
     font-size: var(--openbitfun-type-label-md-font-size);
     font-weight: var(--openbitfun-type-label-selected-font-weight);
     line-height: var(--openbitfun-type-body-sm-line-height);
@@ -93,11 +132,11 @@
 
   &__btn,
   &__panel-toggle {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     flex-shrink: 0;
     padding: 0;
     border: none;
@@ -105,7 +144,6 @@
     background: transparent;
     color: var(--openbitfun-color-content-muted);
     cursor: pointer;
-    flex-shrink: 0;
     transition:
       color var(--flint-dur-fast) var(--flint-ease-snappy),
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
@@ -122,39 +160,6 @@
     }
 
     &:active:not(.is-inactive) {
-      background: var(--openbitfun-color-action-neutral-surface-hover);
-      transform: scale(var(--flint-press-scale));
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: -1px;
-    }
-  }
-
-  &__panel-toggle {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: none;
-    border-radius: var(--openbitfun-radius-sm);
-    background: transparent;
-    color: var(--openbitfun-color-content-muted);
-    cursor: pointer;
-    transition:
-      color var(--flint-dur-fast) var(--flint-ease-snappy),
-      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
-      transform var(--flint-dur-fast) var(--flint-ease-snappy);
-
-    &:hover {
-      color: var(--openbitfun-color-content-primary);
-      background: var(--openbitfun-color-action-quiet-hover);
-    }
-
-    &:active {
       background: var(--openbitfun-color-action-neutral-surface-hover);
       transform: scale(var(--flint-press-scale));
     }

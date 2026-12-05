@@ -89,6 +89,10 @@ const HtmlPreviewPanel = lazyWithRecovery(() =>
   import('@/app/scenes/browser/HtmlPreviewPanel')
 );
 
+const SparkTilePanel = lazyWithRecovery(() =>
+  import('@/app/scenes/sparks/components/SparkTilePanel')
+);
+
 const GenerativeWidgetPanel = lazyWithRecovery(() =>
   import('@/tools/generative-widget/GenerativeWidgetPanel')
 );
@@ -878,6 +882,18 @@ const FlexiblePanel: React.FC<ExtendedFlexiblePanelProps> = memo(({
               isActive={isActive}
               filePath={content.data?.filePath || ''}
               workspaceId={content.data?.workspaceId ?? content.metadata?.resourceScope?.workspaceId ?? ''}
+            />
+          </React.Suspense>
+        );
+
+      case 'spark-tile':
+        return (
+          <React.Suspense fallback={<div className="openbitfun-flexible-panel__loading" data-openbitfun-component="flexible-panel" data-openbitfun-part="loading" data-openbitfun-state="loading">Loading Spark...</div>}>
+            <SparkTilePanel
+              key={content.data?.appId ?? 'spark-tile'}
+              appId={String(content.data?.appId ?? '')}
+              isActive={isActive}
+              workspacePath={content.data?.workspacePath || workspacePath}
             />
           </React.Suspense>
         );

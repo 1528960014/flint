@@ -45,11 +45,11 @@ $model-mode-dust-sizes: ();
     font-weight: var(--openbitfun-type-body-sm-font-weight);
     cursor: pointer;
     transition:
-      color 140ms ease,
-      background-color 140ms ease,
-      border-color 140ms ease,
-      opacity 140ms ease,
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
     outline: none;
     opacity: 1;
     white-space: nowrap;
@@ -59,6 +59,11 @@ $model-mode-dust-sizes: ();
       border-color: var(--openbitfun-color-border-default);
       background: var(--openbitfun-color-action-quiet-hover);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale, 0.97));
+      background: var(--openbitfun-color-action-neutral-surface-hover);
     }
 
     &:focus-visible {

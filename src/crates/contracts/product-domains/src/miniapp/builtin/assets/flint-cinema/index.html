@@ -1,0 +1,31 @@
+<div class="cinema-app sk-app">
+  <div class="cinema-bar">
+    <input class="sk-input cinema-url" id="cinema-url" type="url" value="https://www.bilibili.com" placeholder="输入 B 站 / YouTube 或任意在线视频链接…" />
+    <button class="sk-btn sk-btn-primary sk-btn-sm" id="btn-pip">四角 PiP</button>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-media">原生视口</button>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm sk-full-only" id="btn-tile">塞进分屏</button>
+  </div>
+
+  <div class="cinema-stage sk-card">
+    <video id="cinema-video" class="cinema-video" controls playsinline hidden></video>
+    <div id="cinema-empty" class="cinema-empty">
+      <div class="cinema-empty-title">Flint Cinema · 沉浸影院</div>
+      <div class="cinema-empty-desc">打开本地 MP4 / WebM 直接播放，或上方输入链接用原生视口 / 四角磁吸 PiP 浮窗观看。</div>
+      <label class="sk-btn sk-btn-ghost sk-btn-sm">
+        打开本地视频
+        <input type="file" id="video-file" accept="video/*" hidden />
+      </label>
+    </div>
+  </div>
+
+  <div class="cinema-footer">
+    <div class="cinema-corners">
+      <span class="cinema-label">PiP 磁吸角落</span>
+      <button class="sk-btn sk-btn-ghost sk-btn-sm" data-snap="tl">↖ 左上</button>
+      <button class="sk-btn sk-btn-ghost sk-btn-sm" data-snap="tr">↗ 右上</button>
+      <button class="sk-btn sk-btn-ghost sk-btn-sm" data-snap="bl">↙ 左下</button>
+      <button class="sk-btn sk-btn-ghost sk-btn-sm" data-snap="br">↘ 右下</button>
+    </div>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-speed">倍速 1.0x</button>
+  </div>
+</div>

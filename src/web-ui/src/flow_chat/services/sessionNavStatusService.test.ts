@@ -79,6 +79,7 @@ vi.mock('./liveSessionInteractionStore', () => ({
 }));
 import { installSessionNavStatusService, sessionNavStatusService } from './sessionNavStatusService';
 import { sessionActivityStore } from '../store/sessionActivityStore';
+import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 
 let sequence = 0;
 const disposers: Array<() => void> = [];
@@ -434,5 +435,56 @@ describe('navigation status synchronization', () => {
     sources.reachability.set(id, 'unreachable');
     sources.navigationListeners.forEach(listener => listener());
     expect(sessionNavStatusService.getSnapshot(id).kind).toBe('syncing');
+  });
+
+  it('keeps a session running while a detached background job is active and settles when it finishes', () => {
+    const id = 'bg-job-session';
+    sources.sessions.set(id, row(id));
+    sources.read.mockResolvedValue(response([activity(id, 'idle')]));
+    install(id);
+    expect(sessionNavStatusService.getSnapshot(id).kind).toBe('idle');
+
+    const notified = vi.fn();
+    disposers.push(sessionNavStatusService.subscribe(id, notified));
+
+    useOrchestrationStore.getState().applyBgJobUpsert({
+      id: 'job-1',
+      sessionId: id,
+      workspacePath: '/workspace',
+      title: 'Preview build',
+      command: 'build.ps1',
+      cwd: '/workspace',
+      status: 'running',
+      startedAt: '2026-12-06T01:00:00Z',
+      updatedAt: '2026-12-06T01:00:00Z',
+      logPath: '/logs/job-1.log',
+      wakeOnComplete: true,
+      dismissed: false,
+      lineCount: 10,
+    });
+    expect(sessionNavStatusService.getSnapshot(id).kind).toBe('running');
+    expect(sessionNavStatusService.isRunning(id)).toBe(true);
+    expect(notified).toHaveBeenCalledTimes(1);
+
+    useOrchestrationStore.getState().applyBgJobUpsert({
+      id: 'job-1',
+      sessionId: id,
+      workspacePath: '/workspace',
+      title: 'Preview build',
+      command: 'build.ps1',
+      cwd: '/workspace',
+      status: 'completed',
+      exitCode: 0,
+      startedAt: '2026-12-06T01:00:00Z',
+      updatedAt: '2026-12-06T01:05:00Z',
+      finishedAt: '2026-12-06T01:05:00Z',
+      logPath: '/logs/job-1.log',
+      wakeOnComplete: true,
+      dismissed: false,
+      lineCount: 20,
+    });
+    expect(sessionNavStatusService.getSnapshot(id).kind).toBe('idle');
+    expect(sessionNavStatusService.isRunning(id)).toBe(false);
+    expect(notified).toHaveBeenCalledTimes(2);
   });
 });

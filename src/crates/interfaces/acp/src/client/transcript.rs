@@ -332,6 +332,41 @@ pub(super) fn apply_event(turn: &mut DialogTurnData, event: &AgenticEvent, time:
     }
 }
 
+/// Settle an in-progress ACP turn that was interrupted because the desktop host
+/// exited or restarted before the turn finished. Unlike a transport/model error,
+/// this preserves completed rounds and marks in-flight tools as interrupted by
+/// restart so the UI presents a clean resumable notice instead of a failure.
+pub(super) fn mark_interrupted_by_restart(turn: &mut DialogTurnData, time: u64) {
+    turn.status = TurnStatus::Cancelled;
+    turn.finish_reason = Some("interrupted_by_restart".into());
+    turn.error = None;
+    turn.error_detail = None;
+    for round in &mut turn.model_rounds {
+        if round.status == "streaming" {
+            round.status = "cancelled".into();
+            round.end_time = Some(time);
+            round.duration_ms = Some(time.saturating_sub(round.start_time));
+        }
+        for tool in &mut round.tool_items {
+            if matches!(
+                tool.status.as_deref(),
+                Some("running" | "confirming" | "pending" | "preparing" | "streaming")
+            ) {
+                tool.status = Some("cancelled".into());
+                tool.interruption_reason = Some("app_restart".into());
+                tool.end_time = Some(time);
+            }
+        }
+    }
+    turn.end_time = Some(time);
+    turn.duration_ms = Some(time.saturating_sub(turn.start_time));
+    turn.has_final_response = Some(
+        turn.model_rounds
+            .last()
+            .is_some_and(|r| !r.text_items.is_empty()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +430,69 @@ mod tests {
         assert_eq!(item.status.as_deref(), Some("completed"));
         assert_eq!(item.tool_call.input, json!({ "DurationSeconds": 240 }));
         assert!(item.tool_result.as_ref().is_some_and(|r| r.success));
+    }
+
+    #[test]
+    fn mark_interrupted_by_restart_cancels_inflight_tools_without_erroring_turn() {
+        let mut turn = start_turn("sess-1", "turn-1", 0, "antigravity", "check bug", None);
+        start_round(&mut turn, "round-1", 0, 100);
+        update_tool_in_turn(
+            &mut turn,
+            &ToolEventData::Started {
+                identity: openbitfun_events::ToolEventIdentity::direct("tool-done", "Read"),
+                params: json!({ "path": "a.ts" }),
+                timeout_seconds: None,
+            },
+            101,
+        );
+        update_tool_in_turn(
+            &mut turn,
+            &ToolEventData::Completed {
+                identity: openbitfun_events::ToolEventIdentity::direct("tool-done", "Read"),
+                result: json!({ "ok": true }),
+                result_for_assistant: None,
+                image_attachments: None,
+                duration_ms: 10,
+                queue_wait_ms: None,
+                preflight_ms: None,
+                confirmation_wait_ms: None,
+                execution_ms: None,
+            },
+            111,
+        );
+        update_tool_in_turn(
+            &mut turn,
+            &ToolEventData::Started {
+                identity: openbitfun_events::ToolEventIdentity::direct(
+                    "tool-inflight",
+                    "ExecCommand",
+                ),
+                params: json!({ "command": "cargo test" }),
+                timeout_seconds: None,
+            },
+            120,
+        );
+
+        mark_interrupted_by_restart(&mut turn, 250);
+
+        assert_eq!(turn.status, TurnStatus::Cancelled);
+        assert_eq!(turn.finish_reason.as_deref(), Some("interrupted_by_restart"));
+        assert!(turn.error.is_none());
+        assert!(turn.error_detail.is_none());
+        assert_eq!(turn.model_rounds[0].status, "cancelled");
+        assert_eq!(
+            turn.model_rounds[0].tool_items[0].status.as_deref(),
+            Some("completed")
+        );
+        assert_eq!(
+            turn.model_rounds[0].tool_items[1].status.as_deref(),
+            Some("cancelled")
+        );
+        assert_eq!(
+            turn.model_rounds[0].tool_items[1]
+                .interruption_reason
+                .as_deref(),
+            Some("app_restart")
+        );
     }
 }

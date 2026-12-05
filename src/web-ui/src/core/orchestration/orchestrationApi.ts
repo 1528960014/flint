@@ -15,6 +15,8 @@ import { isTauriRuntime } from '@/infrastructure/runtime';
 import { getActiveSurfaceId, getActiveSurfaceScope, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { createLogger } from '@/shared/utils/logger';
 import type {
+  FlintBackgroundJob,
+  FlintBackgroundJobDetail,
   FlintBackgroundWorker,
   FlintItem,
   FlintItemCommentImage,
@@ -30,11 +32,13 @@ const log = createLogger('orchestrationApi');
 const STORAGE_PREFIX = 'flint.orchestration.v1.';
 const EVENT_ITEM = 'flint://item-updated';
 const EVENT_WORKER = 'flint://worker-updated';
+const EVENT_BG_JOB = 'flint://bg-job-updated';
 const EVENT_QUEUE = 'flint://turn-queue-updated';
 
 export const FLINT_ORCHESTRATION_EVENTS = {
   itemUpdated: EVENT_ITEM,
   workerUpdated: EVENT_WORKER,
+  bgJobUpdated: EVENT_BG_JOB,
   turnQueueUpdated: EVENT_QUEUE,
 } as const;
 
@@ -570,6 +574,23 @@ export const orchestrationApi = {
     });
   },
 
+  // Detached Background Jobs --------------------------------------------------
+  bgJobList(request?: { sessionId?: string; workspacePath?: string; includeDismissed?: boolean }): Promise<FlintBackgroundJob[]> {
+    return withFallback('flint_bg_job_list', { request: request ?? {} }, async () => []);
+  },
+
+  bgJobRead(jobId: string, tailLines = 60): Promise<FlintBackgroundJobDetail | null> {
+    return withFallback('flint_bg_job_read', { request: { jobId, tailLines } }, async () => null);
+  },
+
+  bgJobCancel(jobId: string): Promise<FlintBackgroundJob | null> {
+    return withFallback('flint_bg_job_cancel', { request: { jobId } }, async () => null);
+  },
+
+  bgJobDismiss(jobId: string): Promise<FlintBackgroundJob | null> {
+    return withFallback('flint_bg_job_dismiss', { request: { jobId } }, async () => null);
+  },
+
   // Events --------------------------------------------------------------------
   /**
    * Subscribe to a backend push event. In browser preview / tests there is no
@@ -582,6 +603,10 @@ export const orchestrationApi = {
 
   listenWorkerUpdated(callback: (worker: FlintBackgroundWorker) => void): () => void {
     return this.listen(EVENT_WORKER, callback);
+  },
+
+  listenBgJobUpdated(callback: (job: FlintBackgroundJob) => void): () => void {
+    return this.listen(EVENT_BG_JOB, callback);
   },
 
   listenTurnQueueUpdated(callback: (messages: QueuedPromptMessage[]) => void): () => void {

@@ -53,6 +53,7 @@ mod openbitfun_control_host;
 pub mod runtime;
 pub mod sleep_prevention;
 pub mod slipwing_runtime;
+pub mod spark_pip_host;
 pub mod spark_protocol;
 pub mod startup_trace;
 pub mod tray;
@@ -410,10 +411,12 @@ pub(crate) fn set_main_window_transient_geometry(
             )
         })?;
         MAIN_WINDOW_USES_TRANSIENT_GEOMETRY.store(true, Ordering::SeqCst);
+        window_material::set_main_window_floating_material(app, true);
         return Ok(());
     }
 
     MAIN_WINDOW_USES_TRANSIENT_GEOMETRY.store(false, Ordering::SeqCst);
+    window_material::set_main_window_floating_material(app, false);
     persist_main_window_state(app, "transient_geometry_exit_persist").map_err(|error| {
         format!(
             "Failed to save restored main window state after transient geometry: {}",
@@ -859,6 +862,7 @@ pub async fn run() {
         .manage(window_state_support::MainWindowState::default())
         .manage(app_state)
         .manage(api::flint_api::turns::TurnState::default())
+        .manage(api::flint_api::jobs::BackgroundJobState::default())
         .manage(api::flint_api::workers::BackgroundWorkerManager::default())
         .manage(channel_sync_service)
         .manage(automation_service)
@@ -1755,6 +1759,10 @@ pub async fn run() {
             api::flint_api::workers::flint_worker_dispatch,
             api::flint_api::workers::flint_worker_steer,
             api::flint_api::workers::flint_worker_stop,
+            api::flint_api::jobs::flint_bg_job_list,
+            api::flint_api::jobs::flint_bg_job_read,
+            api::flint_api::jobs::flint_bg_job_cancel,
+            api::flint_api::jobs::flint_bg_job_dismiss,
             api::flint_api::mcp::flint_mcp_server_status,
             api::flint_api::mcp::flint_mcp_build_injection,
             api::flint_super_agent_api::flint_super_agent_overview,
@@ -1810,6 +1818,9 @@ pub async fn run() {
             api::flint_spark_runtime_api::spark_bundle_inspect,
             api::flint_spark_runtime_api::spark_bundle_import,
             api::flint_spark_runtime_api::spark_flint_bus_authorize,
+            spark_pip_host::spark_pip_open,
+            spark_pip_host::spark_pip_snap,
+            spark_pip_host::spark_pip_close,
             generate_commit_message,
             quick_commit_message,
             preview_commit_message,
@@ -2020,6 +2031,7 @@ pub async fn run() {
             api::miniapp_api::create_miniapp,
             api::miniapp_api::update_miniapp,
             api::miniapp_api::miniapp_rename,
+            api::miniapp_api::miniapp_set_icon,
             api::miniapp_api::delete_miniapp,
             api::miniapp_api::get_miniapp_versions,
             api::miniapp_api::rollback_miniapp,

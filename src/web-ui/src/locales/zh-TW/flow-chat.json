@@ -3887,6 +3887,25 @@
     "orderChanged": "佇列已變更，請重新整理後再調整順序。",
     "reorderUnsupported": "升級執行端後可調整排隊訊息的順序。"
   },
+  "backgroundJobs": {
+    "regionLabel": "背景任務",
+    "runningCount": "{{count}} 個背景任務執行中",
+    "chatStaysFree": "不影響對話，可隨時傳送訊息",
+    "emptyOutput": "暫無輸出，等待日誌寫入…",
+    "status": {
+      "running": "執行中",
+      "completed": "已完成",
+      "failed": "失敗 (exit {{code}})",
+      "cancelled": "已停止"
+    },
+    "actions": {
+      "viewLog": "展開日誌",
+      "hideLog": "收起日誌",
+      "stop": "停止背景任務",
+      "stopTooltip": "僅停止此背景任務，不中斷目前對話",
+      "dismiss": "關閉提示"
+    }
+  },
   "steering": {
     "title": "立即引導",
     "injectedAt": "已在第 {{round}} 輪前插入",
@@ -3906,6 +3925,12 @@
     "interrupted": {
       "title": "該輪已中斷"
     },
+    "interruptedByRestart": {
+      "title": "對話因應用退出或重啟中斷",
+      "body": "已完成步驟已保留，可繼續執行。"
+    },
+    "continueAction": "繼續執行",
+    "continuePrompt": "繼續剛才未完成的任務，直接接著執行並給出結果。",
     "maxRounds": {
       "title": "該輪觸達 round 上限"
     },

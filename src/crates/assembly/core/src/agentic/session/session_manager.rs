@@ -6578,25 +6578,53 @@ impl SessionManager {
             );
         }
 
-        // A process exit can happen after the recovering Turn write but before
-        // the Processing Session write, or after both. No execution survives
-        // restart, so normalize from the durable Turn fact independently of
-        // the stale Session state.
+        // A process exit can happen while a Turn is still in progress (either
+        // during a normal execution or during an interrupted recovery run). No
+        // execution survives restart, so normalize from the durable Turn fact
+        // independently of the stale Session state.
         if let Some(turn) = persisted_turns.last_mut().filter(|turn| {
             turn.status == TurnStatus::InProgress
-                && turn
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|recovery| recovery.status == DialogTurnRecoveryStatus::Recovering)
+                && (!is_acp_session
+                    || turn.recovery.as_ref().is_some_and(|recovery| {
+                        recovery.status == DialogTurnRecoveryStatus::Recovering
+                    }))
         }) {
             let now = SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
+            let was_recovering = turn
+                .recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.status == DialogTurnRecoveryStatus::Recovering);
             turn.status = TurnStatus::Cancelled;
-            turn.finish_reason = Some("interrupted".to_string());
+            turn.finish_reason = Some(
+                if was_recovering {
+                    "interrupted"
+                } else {
+                    "interrupted_by_restart"
+                }
+                .to_string(),
+            );
             turn.end_time = Some(now);
             turn.duration_ms = Some(now.saturating_sub(turn.start_time));
+            for round in &mut turn.model_rounds {
+                if round.status == "streaming" {
+                    round.status = "cancelled".to_string();
+                    round.end_time = Some(now);
+                    round.duration_ms = Some(now.saturating_sub(round.start_time));
+                }
+                for tool in &mut round.tool_items {
+                    if matches!(
+                        tool.status.as_deref(),
+                        Some("running" | "confirming" | "pending" | "preparing" | "streaming")
+                    ) {
+                        tool.status = Some("cancelled".to_string());
+                        tool.interruption_reason = Some("app_restart".to_string());
+                        tool.end_time = Some(now);
+                    }
+                }
+            }
             if let Some(recovery) = turn.recovery.as_mut() {
                 recovery.status = DialogTurnRecoveryStatus::Interrupted;
                 recovery.interrupted_at = Some(now);
@@ -6605,8 +6633,8 @@ impl SessionManager {
             interrupted_recovery_restored_turn = Some(turn.clone());
             should_persist_restored_session = true;
             info!(
-                "Restored abandoned recovery generation as interrupted: session_id={}, turn_id={}",
-                session_id, turn.turn_id
+                "Restored abandoned in-progress turn as interrupted: session_id={}, turn_id={}, was_recovering={}",
+                session_id, turn.turn_id, was_recovering
             );
         }
 

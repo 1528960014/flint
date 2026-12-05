@@ -6,6 +6,7 @@
  */
 
 const CANONICAL_ENGINE_NAMES: Readonly<Record<string, string>> = {
+  freehand: 'Freehand',
   omp: 'OMP',
   'oh-my-pi': 'OMP',
   antigravity: 'Antigravity',
@@ -15,7 +16,7 @@ const CANONICAL_ENGINE_NAMES: Readonly<Record<string, string>> = {
   codex: 'Codex',
   opencode: 'OpenCode',
   cursor: 'Cursor',
-  dsh: 'DeepSeek Harness',
+  dsh: 'DeepSeek',
   pi: 'Pi',
   grok: 'Grok',
   hermes: 'Hermes',

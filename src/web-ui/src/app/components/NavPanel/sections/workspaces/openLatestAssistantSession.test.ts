@@ -28,6 +28,11 @@ vi.mock('@/infrastructure/services/business/workspaceManager', () => ({ workspac
 vi.mock('./assistantSessionPreferences', () => ({ readAssistantDefaultSession: mocks.readDefault }));
 
 import { openLatestAssistantSession } from './openLatestAssistantSession';
+import {
+  hasPendingMainSessionActivation,
+  isEphemeralMainSessionActivation,
+  resetMainSessionActivationIntentsForTest,
+} from '@/flow_chat/services/mainSessionActivationIntent';
 
 const workspace = {
   id: 'assistant', name: 'Assistant', rootPath: '/peer/assistant',
@@ -46,6 +51,7 @@ const page = (sessions: Session[], extra = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   resetDeviceSurfaceForTest();
+  resetMainSessionActivationIntentsForTest();
   mocks.sessions.clear();
   mocks.loadPage.mockReset().mockResolvedValue(page([]));
   mocks.createDraft.mockResolvedValue('new-draft');
@@ -153,5 +159,50 @@ describe('assistant latest session navigation', () => {
     await openLatestAssistantSession(workspace, activateWorkspace);
     expect(mocks.loadPage).toHaveBeenLastCalledWith(workspace.id, 1, 'older', 'assistant_nav_latest');
     expect(mocks.open).toHaveBeenCalledWith('main', expect.anything());
+    expect(hasPendingMainSessionActivation()).toBe(false);
+  });
+
+  it('keeps local activation intent active while resolving assistant metadata and releases it afterward', async () => {
+    const observed: boolean[] = [];
+    mocks.readDefault.mockImplementationOnce(async () => {
+      observed.push(hasPendingMainSessionActivation());
+      return { supported: true, sessionId: null };
+    });
+    mocks.loadPage.mockImplementationOnce(async () => {
+      observed.push(hasPendingMainSessionActivation());
+      const latest = session('latest', 20);
+      mocks.sessions.set(latest.sessionId, latest);
+      return page([latest]);
+    });
+    mocks.open.mockImplementationOnce(async () => {
+      observed.push(hasPendingMainSessionActivation());
+    });
+
+    await openLatestAssistantSession(workspace, activateWorkspace);
+
+    expect(observed).toEqual([true, true, true]);
+    expect(hasPendingMainSessionActivation()).toBe(false);
+  });
+
+  it('forwards ephemeral browse mode and marks the activation intent ephemeral', async () => {
+    let ephemeralDuringOpen = false;
+    mocks.loadPage.mockImplementationOnce(async () => {
+      const latest = session('latest', 20);
+      mocks.sessions.set(latest.sessionId, latest);
+      return page([latest]);
+    });
+    mocks.open.mockImplementationOnce(async () => {
+      ephemeralDuringOpen = isEphemeralMainSessionActivation();
+    });
+
+    await openLatestAssistantSession(workspace, activateWorkspace, undefined, undefined, { ephemeral: true });
+
+    expect(ephemeralDuringOpen).toBe(true);
+    expect(mocks.open).toHaveBeenCalledWith('latest', expect.objectContaining({
+      workspaceId: workspace.id,
+      activateWorkspace,
+      ephemeral: true,
+    }));
+    expect(isEphemeralMainSessionActivation()).toBe(false);
   });
 });

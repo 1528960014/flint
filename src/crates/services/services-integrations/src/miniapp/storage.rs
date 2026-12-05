@@ -492,6 +492,7 @@ impl MiniAppStorage {
             runtime_profile: meta.runtime_profile,
             i18n: meta.i18n,
             display_name: meta.display_name,
+            spark_surfaces: meta.spark_surfaces,
         })
     }
 
@@ -754,6 +755,7 @@ impl MiniAppStorage {
             runtime_profile: meta.runtime_profile,
             i18n: meta.i18n,
             display_name: meta.display_name,
+            spark_surfaces: meta.spark_surfaces,
         })
     }
 
@@ -1720,6 +1722,7 @@ mod tests {
             runtime_profile: Default::default(),
             i18n: None,
             display_name: None,
+            spark_surfaces: None,
         }
     }
 }

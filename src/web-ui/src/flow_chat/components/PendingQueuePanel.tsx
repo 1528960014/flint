@@ -1,6 +1,7 @@
 import { HostPendingQueuePanel } from './HostPendingQueuePanel';
 import { hostQueueSupported, hostDialogQueue } from '../services/hostDialogQueue';
 import { getActiveSurfaceScope, isSurfaceChangedError, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
+import { isSystemWakeupOrigin } from '@/core/orchestration/types';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 /**
  * Pending queue panel (Scheme A)
@@ -194,7 +195,7 @@ function LegacyPendingQueuePanel({
     [recoveryInFlight, sessionId, t],
   );
 
-  const pendingHostItems = hostItems?.filter(item => item.status === 'pending' && item.origin !== 'flint_item') ?? [];
+  const pendingHostItems = hostItems?.filter(item => item.status === 'pending' && !isSystemWakeupOrigin(item.origin)) ?? [];
   const hostIds = new Set(pendingHostItems.map(item => item.id));
   const visibleItems: QueuedMessage[] = [...items, ...pendingHostItems.map(item => ({
     id: item.id,

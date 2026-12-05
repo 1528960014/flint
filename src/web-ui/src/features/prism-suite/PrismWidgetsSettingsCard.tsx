@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon, Trash2, Upload } from 'lucide-react';
 import {
+  PRISM_HABITAT_LABELS,
+  PRISM_HABITAT_MODES,
   PRISM_PERIODIC_PICKER_MODES,
   usePrismPreferences,
+  type PrismHabitatMode,
   type PrismPeriodicPickerMode,
 } from '@/infrastructure/appearance';
 import {
@@ -90,7 +93,7 @@ export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> =
     {
       key: 'mascot',
       title: '像素伙伴（Dual Mascot Rig）',
-      desc: '输入框顶缘可拖拽叠叠乐的小螃蟹与小紫猫 + 昼夜摆件',
+      desc: '输入框顶缘可拖拽叠叠乐的小螃蟹与小紫猫 + 可点击切换的昼夜摆件',
       checked: prefs.mascot,
     },
     {
@@ -144,23 +147,48 @@ export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> =
 
         {/* Standard boolean toggles */}
         {toggleRows.map(row => (
-          <div key={row.key} className="prism-widgets-card__row">
-            <div className="prism-widgets-card__copy">
-              <span className="prism-widgets-card__label">{row.title}</span>
-              <span className="prism-widgets-card__desc">{row.desc}</span>
+          <React.Fragment key={row.key}>
+            <div className="prism-widgets-card__row">
+              <div className="prism-widgets-card__copy">
+                <span className="prism-widgets-card__label">{row.title}</span>
+                <span className="prism-widgets-card__desc">{row.desc}</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={row.checked}
+                aria-label={row.title}
+                data-testid={`prism-widget-toggle-${row.key}`}
+                className={`appearance-package-config__switch${row.checked ? ' is-checked' : ''}`}
+                onClick={() => prefs.updatePreferences({ [row.key]: !row.checked })}
+              >
+                <span className="appearance-package-config__switch-thumb" aria-hidden="true" />
+              </button>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={row.checked}
-              aria-label={row.title}
-              data-testid={`prism-widget-toggle-${row.key}`}
-              className={`appearance-package-config__switch${row.checked ? ' is-checked' : ''}`}
-              onClick={() => prefs.updatePreferences({ [row.key]: !row.checked })}
-            >
-              <span className="appearance-package-config__switch-thumb" aria-hidden="true" />
-            </button>
-          </div>
+            {row.key === 'mascot' && prefs.mascot && (
+              <div className="prism-widgets-card__row prism-widgets-card__row--sub">
+                <div className="prism-widgets-card__copy">
+                  <span className="prism-widgets-card__label">角落像素摆件</span>
+                  <span className="prism-widgets-card__desc">
+                    也可直接点击输入框右上角的摆件切换，右键恢复自动轮换
+                  </span>
+                </div>
+                <select
+                  className="prism-widgets-card__select"
+                  aria-label="角落像素摆件"
+                  data-testid="prism-widget-habitat-select"
+                  value={prefs.habitatMode}
+                  onChange={e => prefs.updatePreferences({ habitatMode: e.target.value as PrismHabitatMode })}
+                >
+                  {PRISM_HABITAT_MODES.map(mode => (
+                    <option key={mode} value={mode}>
+                      {mode === 'auto' ? '自动（按时段轮换）' : PRISM_HABITAT_LABELS[mode]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </React.Fragment>
         ))}
 
         {/* Custom Wallpaper Studio (Beta) */}

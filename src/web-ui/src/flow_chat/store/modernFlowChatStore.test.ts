@@ -1198,6 +1198,42 @@ describe('projectSession explore grouping', () => {
     });
   });
 
+  it('projects restart-interrupted and legacy acp_outcome_unknown turns as completion notices instead of failure banners', () => {
+    const projectSession = createSessionVirtualItemProjector();
+    const session = makeSession({
+      dialogTurns: [{
+        id: 'turn-restart-legacy',
+        sessionId: 'session-1',
+        userMessage: {
+          id: 'user-1',
+          content: 'Check the sidebar bug',
+          timestamp: 900,
+        },
+        modelRounds: [],
+        status: 'error',
+        finishReason: 'acp_outcome_unknown',
+        error: 'Operation outcome is unknown: The ACP connection ended before the agent confirmed the result.',
+        errorDetail: {
+          category: 'unknown',
+        },
+        startTime: 900,
+        endTime: 1200,
+      }],
+    });
+
+    const items = projectSession(session);
+
+    expect(items.map(item => item.type)).toEqual(['user-message', 'turn-completion-notice']);
+    expect(items[1]).toMatchObject({
+      type: 'turn-completion-notice',
+      data: {
+        reasonCode: 'interrupted_by_restart',
+        tone: 'warning',
+        titleKey: 'turnCompletionNotice.interruptedByRestart.title',
+      },
+    });
+  });
+
   it('keeps a quiet tail group collecting until the Turn is terminal', () => {
     const session = makeSession();
     session.dialogTurns[0].status = 'processing';

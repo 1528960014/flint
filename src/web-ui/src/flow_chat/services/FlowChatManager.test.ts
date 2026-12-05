@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FlowChatManager } from './FlowChatManager';
 import { beginDeviceOpen, endDeviceOpen } from '@/infrastructure/peer-device/deviceOpenIntent';
 import {
+  beginMainSessionActivationIntent,
+  resetMainSessionActivationIntentsForTest,
+} from './mainSessionActivationIntent';
+import {
   activateSurface,
   isSurfaceChangedError,
   resetDeviceSurfaceForTest,
@@ -201,8 +205,54 @@ describe('FlowChatManager initialization', () => {
       endDeviceOpen(intent);
     }
   });
+
+  it('leaves session selection to an in-flight local assistant/session activation', async () => {
+    const sessions = new Map([['history-1', createHistoricalSession()]]);
+    storeMocks.store = {
+      registerPersistUnreadCompletionCallback: vi.fn(),
+      getSurfaceGeneration: vi.fn(() => 0),
+      loadSessionMetadataPage: vi.fn(async () => ({ sessions: [], totalTopLevelCount: 1, hasMore: false })),
+      getState: vi.fn(() => ({ sessions, activeSessionId: null })),
+      loadSessionHistory: vi.fn(),
+      switchSession: vi.fn(),
+    };
+    const release = beginMainSessionActivationIntent('local');
+    try {
+      const manager = FlowChatManager.getInstance();
+      await expect(manager.initialize(workspaceFixture('D:/workspace/OpenBitFun', undefined, undefined))).resolves.toBe(true);
+      expect(storeMocks.store.loadSessionHistory).not.toHaveBeenCalled();
+      expect(storeMocks.switchChatSession).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it('aborts auto-selection if a local session activation begins while metadata is loading', async () => {
+    const sessions = new Map([['history-1', createHistoricalSession()]]);
+    let release!: () => void;
+    storeMocks.store = {
+      registerPersistUnreadCompletionCallback: vi.fn(),
+      getSurfaceGeneration: vi.fn(() => 0),
+      loadSessionMetadataPage: vi.fn(async () => {
+        release = beginMainSessionActivationIntent('local');
+        return { sessions: [], totalTopLevelCount: 1, hasMore: false };
+      }),
+      getState: vi.fn(() => ({ sessions, activeSessionId: null })),
+      loadSessionHistory: vi.fn(),
+      switchSession: vi.fn(),
+    };
+    try {
+      const manager = FlowChatManager.getInstance();
+      await expect(manager.initialize(workspaceFixture('D:/workspace/OpenBitFun', undefined, undefined))).resolves.toBe(true);
+      expect(storeMocks.store.loadSessionHistory).not.toHaveBeenCalled();
+      expect(storeMocks.switchChatSession).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+    }
+  });
   beforeEach(() => {
     resetDeviceSurfaceForTest();
+    resetMainSessionActivationIntentsForTest();
     (FlowChatManager as any).instance = undefined;
     vi.clearAllMocks();
     storeMocks.eventBatchers.length = 0;

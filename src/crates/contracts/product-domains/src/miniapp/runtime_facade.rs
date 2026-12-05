@@ -310,6 +310,17 @@ impl<'a> MiniAppRuntimeFacade<'a> {
         Ok(app)
     }
 
+    /// Update the Spark icon without recompiling, snapshotting a version, or restarting workers.
+    pub async fn set_icon(&self, app_id: String, icon: String) -> MiniAppPortResult<MiniApp> {
+        let mut app = self.storage.load(app_id).await?;
+        let trimmed = icon.trim();
+        if !trimmed.is_empty() && app.icon != trimmed {
+            app.icon = trimmed.to_string();
+            self.storage.save(app.clone()).await?;
+        }
+        Ok(app)
+    }
+
     pub async fn clear_worker_restart_required(
         &self,
         app_id: String,
@@ -681,6 +692,7 @@ mod tests {
             runtime_profile: Default::default(),
             i18n: None,
             display_name: None,
+            spark_surfaces: None,
         }
     }
 

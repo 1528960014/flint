@@ -341,3 +341,47 @@ fn failed_atomic_replacement_leaves_existing_target_untouched() {
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "preserve");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn clamps_windows_negative_top_overhang_back_into_work_area() {
+    let document = json!({"main": {
+        "width": 1920, "height": 1039, "x": -8, "y": -8, "prev_x": -8, "prev_y": -8,
+        "maximized": false, "visible": true, "decorated": true, "fullscreen": false,
+    }});
+    let plan = restore_plan(&document, &desktop());
+    assert!(plan.repair);
+    assert_eq!(
+        plan.geometry,
+        Geometry {
+            width: 1920,
+            height: 1039,
+            x: 0,
+            y: 0,
+        }
+    );
+}
+
+#[test]
+fn preserves_negative_y_when_spanning_stacked_upper_monitor() {
+    let mut stacked = desktop();
+    stacked.0.push(Display {
+        bounds: Geometry {
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: -1080,
+        },
+        scale: 1.0,
+    });
+    let spanning = Geometry {
+        width: 1200,
+        height: 800,
+        x: 100,
+        y: -8,
+    };
+    let mut document = json!({});
+    update_document(&mut document, spanning, Some((false, false)));
+    let plan = restore_plan(&document, &stacked);
+    assert!(!plan.repair);
+    assert_eq!(plan.geometry, spanning);
+}

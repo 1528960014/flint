@@ -100,6 +100,10 @@ export async function loadDualMascotCore() {
     mountDualMascotStage: (host: HTMLElement, state: Record<string, any>) => {
       setState?: (state: Record<string, any>) => void;
       notify?: (event: string, payload?: Record<string, any>) => void;
+      setHabitatPreview?: (mode?: string) => string;
+      getDebugState?: () => { habitat?: { mode?: string; preview?: string } };
+      park?: (on?: boolean) => void;
+      resume?: () => void;
       dispose?: () => void;
       destroy?: () => void;
     };

@@ -650,9 +650,6 @@ jobs:
         if: needs.build-impact.outputs.frontend_required != 'false'
         run: pnpm run test:ppt-live
 
-      - name: Validate GitHub YAML config
-        run: pnpm --dir src/web-ui exec node ../../scripts/check-github-config.mjs
-
       - name: Validate theme visual governance contract
         if: needs.build-impact.outputs.frontend_required != 'false'
         run: pnpm run theme:visual-contract

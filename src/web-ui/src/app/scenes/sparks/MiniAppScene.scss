@@ -16,7 +16,7 @@
     height: 100%;
     display: flex;
     align-items: center;
-    gap: var(--openbitfun-space-1);
+    gap: var(--openbitfun-scene-top-bar-action-gap, var(--openbitfun-space-1));
     flex-shrink: 0;
   }
 

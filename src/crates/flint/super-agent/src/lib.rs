@@ -12,8 +12,8 @@ mod tests;
 
 pub use memory_bridge::{ChiefMemoryBridge, CHIEF_VECTOR_SECRET_NAME};
 pub use orchestrator::{
-    LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
-    WorkerLaunchHook,
+    build_live_chief_context_prompt, LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome,
+    MergeRequest, SuperAgentCoordinator, WorkerLaunchHook,
 };
 pub use store::SuperAgentStore;
 pub use types::*;

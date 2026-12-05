@@ -222,6 +222,67 @@ pub enum MiniAppRuntimeProfile {
     MarketStrict,
 }
 
+/// Supported Spark 3.0 host surfaces declared by a Spark manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SparkSurfaceKind {
+    Stage,
+    Tile,
+    Pip,
+    Island,
+    SidebarWidget,
+    Command,
+}
+
+/// Declarative command exposed by a Spark to the host Command / Global Search palette.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SparkCommandSpec {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Action name delivered to the Spark bridge when triggered.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SparkSurfaceKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+}
+
+/// Tool schema exposed by a Spark for bidirectional AI agent control (`agent_tools`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SparkAgentToolSpec {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+}
+
+/// Spark 3.0 multi-surface & capability manifest (100% optional for backward compatibility).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SparkSurfaceManifest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<SparkSurfaceKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<SparkCommandSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_tools: Vec<SparkAgentToolSpec>,
+    /// Keep Spark alive in a hidden audio host slot when switching scenes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub background_audio: bool,
+    /// Allow embedding a controlled native child WebView / PiP media viewport.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub media_webview: bool,
+    /// Optional domain allowlist for `media_webview` / PiP external URLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_domains: Vec<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Full MiniApp entity (in-memory / API).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MiniApp {
@@ -263,6 +324,9 @@ pub struct MiniApp {
     /// version, and survives builtin reseeds and rollbacks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Optional Spark 3.0 multi-surface and extended capability manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
 }
 
 /// MiniApp metadata only (for list views; no source/compiled_html).
@@ -294,6 +358,9 @@ pub struct MiniAppMeta {
     /// User-chosen display name (see [`MiniApp::display_name`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Optional Spark 3.0 multi-surface and extended capability manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
 }
 
 impl From<&MiniApp> for MiniAppMeta {
@@ -315,6 +382,7 @@ impl From<&MiniApp> for MiniAppMeta {
             i18n: app.i18n.clone(),
             chrome: app.chrome.clone(),
             display_name: app.display_name.clone(),
+            spark_surfaces: app.spark_surfaces.clone(),
         }
     }
 }

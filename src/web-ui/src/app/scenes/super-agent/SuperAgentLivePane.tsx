@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowUp, ExternalLink, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
+import { ArrowLeft, ArrowUp, ExternalLink, Eye, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { openBackgroundWorkerSession } from '@/flow_chat/services/openBackgroundWorkerSession';
+import {
+  announceSuperAgentMessageSubmitted,
+  prepareSuperAgentSubmission,
+} from './superAgentSubmission';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import {
   compareSessionsForDisplay,
@@ -45,6 +49,8 @@ export interface SuperAgentLivePaneProps {
   onClearSteerDraft: (workerId: string, expected: string) => void;
   onBackToOps: () => void;
   onOpenLiveTarget?: (target: LiveTarget) => void;
+  hasMissionArtifacts?: boolean;
+  onOpenPreviewForMission?: (missionId: string) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onOpenFullScreenAssistant: (workspaceId: string) => void;
   onSteerWorker: (workerId: string, content: string) => Promise<boolean>;
@@ -65,6 +71,8 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   onClearSteerDraft,
   onBackToOps,
   onOpenLiveTarget,
+  hasMissionArtifacts = false,
+  onOpenPreviewForMission,
   onQuoteToChief,
   onOpenFullScreenAssistant,
   onSteerWorker,
@@ -253,10 +261,12 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
 
   const handleLiveSubmit = useCallback(async (submission: ChatInputSubmission) => {
     const trimmed = submission.text.trim();
-    if (!trimmed || sendingRef.current) return;
+    const contexts = submission.contexts ?? [];
+    if ((!trimmed && contexts.length === 0) || sendingRef.current) return;
     if (!ownerWorkspaceId || !ownerWorkspacePath) {
-      notificationService.error('该助理未绑定本地工作区，暂时无法直接发起对话。');
-      return;
+      const error = new Error('该助理未绑定本地工作区，暂时无法直接发起对话。');
+      notificationService.error(error.message);
+      throw error;
     }
     sendingRef.current = true;
     try {
@@ -270,11 +280,29 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
         setForceDraftKey(null);
         setCreatedSessionByKey((prev) => ({ ...prev, [targetKey]: sid! }));
       }
-      await flowChatManager.sendMessage(trimmed, sid, submission.displayText);
+      const prepared = await prepareSuperAgentSubmission({
+        sessionId: sid,
+        rawText: submission.text,
+        displayOverride: submission.displayText,
+        contexts,
+        composerPresentation: submission.composerPresentation,
+      });
+      if (!prepared) return;
+
+      await flowChatManager.sendMessage(
+        prepared.modelMessage,
+        sid,
+        prepared.displayMessage,
+        undefined,
+        undefined,
+        prepared.options,
+      );
+      announceSuperAgentMessageSubmitted(sid);
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(error instanceof Error ? error.message : '发送消息失败');
       }
+      throw error;
     } finally {
       sendingRef.current = false;
     }
@@ -371,6 +399,18 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
         </div>
 
         <div className="sa2-live-header__actions">
+          {resolved.mission && hasMissionArtifacts && onOpenPreviewForMission && (
+            <button
+              type="button"
+              className="sa2-ghost-btn"
+              data-testid="sa-live-preview-btn"
+              onClick={() => onOpenPreviewForMission(resolved.mission!.id)}
+              title="查看该任务的产物预览"
+            >
+              <Eye size={11} />
+              预览
+            </button>
+          )}
           {resolved.mission && resolved.effectiveStatus === 'running' && onCancelMission && (
             <button
               type="button"

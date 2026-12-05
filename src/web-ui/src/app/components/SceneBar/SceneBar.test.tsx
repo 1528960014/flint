@@ -15,6 +15,7 @@ import { clearAgentCanvasForPeerSwitch, switchAgentCanvasScope, useAgentCanvasSt
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { useDeviceDirectory } from '@/infrastructure/account/deviceDirectory';
 import { useContextMenuStore } from '@/shared/context-menu-system/store/ContextMenuStore';
+import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -126,6 +127,77 @@ describe('SceneBar overflow navigation', () => {
     expect(sceneHarness.activateScene).toHaveBeenCalledWith('session');
     expect(trigger.hasAttribute('aria-haspopup')).toBe(false);
     expect(container.querySelector('[data-openbitfun-part="tabDevice"]')).toBeNull();
+  });
+
+  it('activates an inactive tab on primary pointerdown without double-firing on click', () => {
+    sceneHarness.state.activeTabId = 'git';
+    renderSceneBar();
+    const trigger = container.querySelector<HTMLButtonElement>('[role="tab"][data-openbitfun-value="session"]')!;
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }));
+    });
+    expect(sceneHarness.activateScene).toHaveBeenCalledTimes(1);
+    expect(sceneHarness.activateScene).toHaveBeenCalledWith('session');
+
+    act(() => {
+      trigger.click();
+    });
+    expect(sceneHarness.activateScene).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores non-primary and close-button pointerdown and blocks accidental drag from close button', () => {
+    sceneHarness.state.activeTabId = 'git';
+    renderSceneBar();
+    const item = container.querySelector<HTMLElement>('[data-scene-tab-id="session"]')!;
+    const trigger = item.querySelector<HTMLButtonElement>('[role="tab"]')!;
+    const closeBtn = item.querySelector<HTMLButtonElement>('[data-scene-bar-part="closeTab"]')!;
+
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { button: 1, bubbles: true, cancelable: true }));
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { button: 2, bubbles: true, cancelable: true }));
+      closeBtn.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }));
+    });
+    expect(sceneHarness.activateScene).not.toHaveBeenCalled();
+
+    const dragStart = new MouseEvent('dragstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(dragStart, 'dataTransfer', {
+      value: { setData: vi.fn(), types: [] },
+    });
+    act(() => {
+      item.dispatchEvent(dragStart);
+    });
+    expect(dragStart.defaultPrevented).toBe(true);
+  });
+
+  it('prewarms an inactive local session tab on hover dwell and cancels on pointer leave', () => {
+    vi.useFakeTimers();
+    const prewarmSpy = vi.spyOn(flowChatManager, 'prewarmHistoricalSession').mockImplementation(() => {});
+    try {
+      sceneHarness.state.activeTabId = 'git';
+      sceneHarness.state.openTabs[0].session = {
+        surfaceId: 'local',
+        workspaceKey: 'workspace-a',
+        sessionId: 'session-hover-1',
+      };
+      renderSceneBar();
+      const item = container.querySelector<HTMLElement>('[data-scene-tab-id="session"]')!;
+
+      act(() => {
+        item.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(40);
+        item.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+        vi.advanceTimersByTime(100);
+      });
+      expect(prewarmSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        item.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(85);
+      });
+      expect(prewarmSpy).toHaveBeenCalledWith('session-hover-1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('brings a grown last tab fully into view so its close action stays reachable', () => {
@@ -458,7 +530,13 @@ describe('SceneBar overflow navigation', () => {
     useSceneStore.getState().archiveSceneTabs(['terminal'], 'auto', { terminal: 'Terminal' });
 
     renderSceneBar();
+    const newTabBtn = container.querySelector<HTMLButtonElement>('[data-testid="scene-bar-new-tab"]')!;
+    expect(newTabBtn.getAttribute('data-openbitfun-component')).toBe('icon-button');
+    expect(newTabBtn.querySelector('[data-openbitfun-component="icon"]')?.getAttribute('data-size')).toBe('sm');
+
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="scene-bar-archive-trigger"]')!;
+    expect(trigger.querySelector('[data-openbitfun-component="icon"]')?.getAttribute('data-size')).toBe('sm');
+    expect(trigger.classList.contains('has-count')).toBe(true);
     expect(container.querySelector('[data-testid="scene-bar-archive-count"]')?.textContent).toBe('1');
 
     act(() => trigger.click());
@@ -469,6 +547,7 @@ describe('SceneBar overflow navigation', () => {
     expect(archivedRow).not.toBeNull();
     act(() => archivedRow.click());
     expect(useSceneStore.getState().archivedTabs).toHaveLength(0);
+    expect(trigger.classList.contains('has-count')).toBe(false);
     expect(useSceneStore.getState().openTabs.some(tab => tab.id === 'terminal')).toBe(true);
   });
 

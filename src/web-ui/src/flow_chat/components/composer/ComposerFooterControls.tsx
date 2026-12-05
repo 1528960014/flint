@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Circle, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ChevronDown, Circle, Shield, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react';
 import {
   createOverlayPortal,
   Icon,
@@ -28,10 +28,33 @@ const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'r
   'full_access',
 ];
 
-const PERMISSION_MODE_ICONS: Record<ChatInputPermissionMode, typeof Shield> = {
-  ask: Shield,
+export const ShieldZapIcon = forwardRef<SVGSVGElement, React.SVGProps<SVGSVGElement>>(
+  function ShieldZapIcon({ width = 24, height = 24, strokeWidth = 2, ...props }, ref) {
+    return (
+      <svg
+        ref={ref}
+        xmlns="http://www.w3.org/2000/svg"
+        width={width}
+        height={height}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        {...props}
+      >
+        <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+        <path d="m13 8-3 4h4l-3 4" />
+      </svg>
+    );
+  },
+) as unknown as LucideIcon;
+
+export const PERMISSION_MODE_ICONS: Record<ChatInputPermissionMode, LucideIcon> = {
+  ask: ShieldAlert,
   auto: ShieldCheck,
-  full_access: ShieldAlert,
+  full_access: ShieldZapIcon,
   reject: Shield,
   acp: Shield,
 };
@@ -128,7 +151,19 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
     );
   })();
 
-  if (!permissionControl) return engineBadge;
+  if (!permissionControl) {
+    if (!engineBadge) return null;
+    return (
+      <div
+        className="openbitfun-chat-input__engine-perm-dock"
+        data-openbitfun-component="chat-input"
+        data-openbitfun-part="enginePermDock"
+        data-dock-mode="single"
+      >
+        {engineBadge}
+      </div>
+    );
+  }
 
   const permissionCopy = {
     ask: {
@@ -184,9 +219,22 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
   const PermissionIcon = PERMISSION_MODE_ICONS[permissionDisplayMode];
   const permissionScopeLabel = permissionControl.scopeLabel ?? t('chatInput.permissionMode.globalScope');
 
+  const dockMode = engineBadge ? 'twin' : 'single';
+
   return (
-    <>
+    <div
+      className="openbitfun-chat-input__engine-perm-dock"
+      data-openbitfun-component="chat-input"
+      data-openbitfun-part="enginePermDock"
+      data-dock-mode={dockMode}
+    >
       {engineBadge}
+      {engineBadge ? (
+        <span
+          className="openbitfun-chat-input__engine-perm-divider"
+          aria-hidden="true"
+        />
+      ) : null}
       <div
         ref={permissionRootRef}
         className="openbitfun-chat-input__permission"
@@ -233,6 +281,13 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
             <span
               className="openbitfun-chat-input__permission-next-turn-dot"
               data-testid="chat-input-permission-next-turn-dot"
+              aria-hidden
+            />
+          ) : null}
+          {!permissionDisabled ? (
+            <ChevronDown
+              size={11}
+              className="openbitfun-chat-input__permission-chevron"
               aria-hidden
             />
           ) : null}
@@ -317,7 +372,7 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
         getAppearanceOverlayHost(),
       ) : null}
       </div>
-    </>
+    </div>
   );
 };
 

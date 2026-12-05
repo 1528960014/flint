@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use base64::Engine;
 use eventsource_stream::Eventsource;
@@ -27,8 +27,8 @@ use crate::pricing::TurnUsage;
 use crate::providers::{
     apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
     parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url, ExtractedToolCall,
-    ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus,
-    SendContext, StreamEvent,
+    ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent,
+    StreamWatchdog,
 };
 use crate::transcript::{parse_data_url, sniff_image_mime, IMAGE_REMOVED_MARKER};
 
@@ -288,10 +288,28 @@ pub fn digest(
                     text.push_str(t);
                 }
             } else if kind == "tool_use" {
+                let mut cleaned = cleaned;
+                let malformed_json = cleaned
+                    .as_object_mut()
+                    .and_then(|m| m.remove("_flint_invalid_json"))
+                    .and_then(|v| v.as_str().map(ToString::to_string));
                 let args = cleaned
                     .get("input")
                     .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()))
                     .unwrap_or_else(|| "{}".to_string());
+                let invalid = if cut {
+                    Some(
+                        "the response was cut off before this call was complete; it was not run"
+                            .to_string(),
+                    )
+                } else {
+                    malformed_json.map(|raw| {
+                        format!(
+                            "streamed tool input JSON was malformed or truncated; it was not run ({})",
+                            raw.chars().take(200).collect::<String>()
+                        )
+                    })
+                };
                 calls.push(ExtractedToolCall {
                     call_id: cleaned
                         .get("id")
@@ -304,11 +322,10 @@ pub fn digest(
                         .unwrap_or("")
                         .to_string(),
                     arguments: args,
-                    invalid: cut.then(|| {
-                        "the response was cut off before this call was complete; it was not run"
-                            .to_string()
-                    }),
+                    invalid,
                 });
+                blocks.push(cleaned);
+                continue;
             }
             blocks.push(cleaned);
         }
@@ -666,7 +683,16 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
     let written = u
         .get("cache_creation_input_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .filter(|&v| v > 0)
+        .unwrap_or_else(|| {
+            let cc = u.get("cache_creation").unwrap_or(&Value::Null);
+            cc.get("ephemeral_5m_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                + cc.get("ephemeral_1h_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+        });
     let out = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
 
     let stop = stop_reason.as_deref().unwrap_or("");
@@ -808,7 +834,7 @@ pub(super) async fn send_with_pool(
     }
 
     // Stream SSE events and assemble exact native Anthropic content blocks
-    let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
+    let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
     let mut body = Box::pin(resp.bytes_stream());
     let mut stream = (&mut body).eventsource();
     let mut model: Option<String> = None;
@@ -820,13 +846,16 @@ pub(super) async fn send_with_pool(
     let mut tool_json_bufs: BTreeMap<usize, String> = BTreeMap::new();
 
     loop {
+        if let Some(err) = watchdog.check_expired() {
+            return Err(err);
+        }
         let next = tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            item = tokio::time::timeout(idle, stream.next()) => {
+            item = tokio::time::timeout_at(watchdog.next_deadline(), stream.next()) => {
                 match item {
                     Ok(v) => v,
-                    Err(_) => return Err(ProviderError::StreamInterrupted("stream idle timeout".to_string())),
+                    Err(_) => return Err(watchdog.timeout_error()),
                 }
             }
         };
@@ -847,7 +876,11 @@ pub(super) async fn send_with_pool(
             .unwrap_or(ev.event.as_str());
 
         match kind {
+            "ping" => {
+                // Keepalive pings must not reset the semantic progress watchdog.
+            }
             "message_start" => {
+                watchdog.mark_progress();
                 if let Some(msg) = d.get("message") {
                     if let Some(m) = msg.get("model").and_then(Value::as_str) {
                         model = Some(m.to_string());
@@ -870,7 +903,10 @@ pub(super) async fn send_with_pool(
                         (ctx.on_stream)(StreamEvent::ReasoningPartAdded);
                     }
                     if cb_type == "tool_use" {
+                        watchdog.mark_tool_input_progress();
                         tool_json_bufs.insert(idx, String::new());
+                    } else {
+                        watchdog.mark_progress();
                     }
                     blocks.insert(idx, cb);
                 }
@@ -888,6 +924,7 @@ pub(super) async fn send_with_pool(
                                 blk["text"] = Value::String(format!("{prev}{piece}"));
                             }
                             if !piece.is_empty() {
+                                watchdog.mark_progress();
                                 (ctx.on_stream)(StreamEvent::TextDelta(piece.to_string()));
                             }
                         }
@@ -899,12 +936,16 @@ pub(super) async fn send_with_pool(
                                 blk["thinking"] = Value::String(format!("{prev}{piece}"));
                             }
                             if !piece.is_empty() {
+                                watchdog.mark_progress();
                                 (ctx.on_stream)(StreamEvent::ReasoningDelta(piece.to_string()));
                             }
                         }
                     }
                     "signature_delta" => {
                         if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
+                            if !sig.is_empty() {
+                                watchdog.mark_progress();
+                            }
                             if let Some(blk) = blocks.get_mut(&idx) {
                                 let prev =
                                     blk.get("signature").and_then(Value::as_str).unwrap_or("");
@@ -914,6 +955,9 @@ pub(super) async fn send_with_pool(
                     }
                     "input_json_delta" => {
                         if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                            if !partial.is_empty() {
+                                watchdog.mark_tool_input_progress();
+                            }
                             tool_json_bufs.entry(idx).or_default().push_str(partial);
                         }
                     }
@@ -923,13 +967,23 @@ pub(super) async fn send_with_pool(
             "content_block_stop" => {
                 let idx = d.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(buf) = tool_json_bufs.remove(&idx) {
+                    watchdog.mark_tool_input_done();
                     if !buf.trim().is_empty() {
-                        if let Ok(parsed) = serde_json::from_str::<Value>(&buf) {
-                            if let Some(blk) = blocks.get_mut(&idx) {
-                                blk["input"] = parsed;
+                        match serde_json::from_str::<Value>(&buf) {
+                            Ok(parsed) => {
+                                if let Some(blk) = blocks.get_mut(&idx) {
+                                    blk["input"] = parsed;
+                                }
+                            }
+                            Err(_) => {
+                                if let Some(blk) = blocks.get_mut(&idx) {
+                                    blk["_flint_invalid_json"] = Value::String(buf);
+                                }
                             }
                         }
                     }
+                } else {
+                    watchdog.mark_progress();
                 }
                 let is_thinking = blocks
                     .get(&idx)
@@ -943,6 +997,7 @@ pub(super) async fn send_with_pool(
                 }
             }
             "message_delta" => {
+                watchdog.mark_progress();
                 if let Some(delta) = d.get("delta") {
                     if let Some(sr) = delta.get("stop_reason").and_then(Value::as_str) {
                         stop_reason = Some(sr.to_string());
@@ -958,6 +1013,7 @@ pub(super) async fn send_with_pool(
                 }
             }
             "message_stop" => {
+                watchdog.mark_tool_input_done();
                 (ctx.on_stream)(StreamEvent::Completed);
                 drop(stream);
                 http.finish_sse_body(body, &ctx.cancel);

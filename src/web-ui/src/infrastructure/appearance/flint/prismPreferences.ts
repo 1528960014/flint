@@ -18,6 +18,38 @@ export const PRISM_PERIODIC_PICKER_MODES = Object.freeze([
 
 export type PrismPeriodicPickerMode = typeof PRISM_PERIODIC_PICKER_MODES[number];
 
+export const PRISM_HABITAT_MODES = Object.freeze([
+  'auto',
+  'lamp',
+  'lantern',
+  'candle',
+  'campfire',
+  'crystal',
+  'starjar',
+  'cactus',
+  'hourglass',
+  'coffee',
+  'books',
+  'vinyl',
+] as const);
+
+export type PrismHabitatMode = typeof PRISM_HABITAT_MODES[number];
+
+export const PRISM_HABITAT_LABELS: Readonly<Record<PrismHabitatMode, string>> = Object.freeze({
+  auto: '自动轮换',
+  lamp: '台灯',
+  lantern: '提灯',
+  candle: '蜡烛',
+  campfire: '篝火',
+  crystal: '水晶',
+  starjar: '星星瓶',
+  cactus: '仙人掌',
+  hourglass: '沙漏',
+  coffee: '咖啡',
+  books: '书堆',
+  vinyl: '黑胶唱片',
+});
+
 export const PRISM_ACCENT_TONE_SWATCHES: Readonly<Record<PrismAccentTone, string>> = Object.freeze({
   follow: 'conic-gradient(from 210deg, #4c8df6, #9b72cb, #e06c75, #f2b84b, #4c8df6)',
   cobalt: '#4e7fd1',
@@ -39,6 +71,8 @@ export interface PrismPreferences {
   periodicPicker: PrismPeriodicPickerMode;
   /** Ch10: Dual pixel mascot rig & day/night props above composer */
   mascot: boolean;
+  /** Ch10: Corner habitat prop mode ('auto' by time-of-day, or a pinned prop) */
+  habitatMode: PrismHabitatMode;
   /** Ch7: Custom static / video wallpaper (Beta, default off) */
   wallpaperEnabled: boolean;
   wallpaperOpacity: number;
@@ -64,6 +98,7 @@ export const DEFAULT_PRISM_PREFERENCES: Readonly<PrismPreferences> = Object.free
   effortCrystal: true,
   periodicPicker: '2d',
   mascot: true,
+  habitatMode: 'auto',
   wallpaperEnabled: false,
   wallpaperOpacity: 0.42,
   wallpaperBlur: 2,
@@ -78,6 +113,10 @@ function isPrismAccentTone(value: unknown): value is PrismAccentTone {
 
 function isPrismPeriodicPickerMode(value: unknown): value is PrismPeriodicPickerMode {
   return typeof value === 'string' && (PRISM_PERIODIC_PICKER_MODES as readonly string[]).includes(value);
+}
+
+function isPrismHabitatMode(value: unknown): value is PrismHabitatMode {
+  return typeof value === 'string' && (PRISM_HABITAT_MODES as readonly string[]).includes(value);
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -102,6 +141,7 @@ function readStoredPreferences(): PrismPreferences {
       effortCrystal: typeof parsed.effortCrystal === 'boolean' ? parsed.effortCrystal : DEFAULT_PRISM_PREFERENCES.effortCrystal,
       periodicPicker: isPrismPeriodicPickerMode(parsed.periodicPicker) ? parsed.periodicPicker : DEFAULT_PRISM_PREFERENCES.periodicPicker,
       mascot: typeof parsed.mascot === 'boolean' ? parsed.mascot : DEFAULT_PRISM_PREFERENCES.mascot,
+      habitatMode: isPrismHabitatMode(parsed.habitatMode) ? parsed.habitatMode : DEFAULT_PRISM_PREFERENCES.habitatMode,
       wallpaperEnabled: typeof parsed.wallpaperEnabled === 'boolean' ? parsed.wallpaperEnabled : DEFAULT_PRISM_PREFERENCES.wallpaperEnabled,
       wallpaperOpacity: clampNumber(parsed.wallpaperOpacity, 0.1, 1, DEFAULT_PRISM_PREFERENCES.wallpaperOpacity),
       wallpaperBlur: clampNumber(parsed.wallpaperBlur, 0, 24, DEFAULT_PRISM_PREFERENCES.wallpaperBlur),
@@ -170,6 +210,9 @@ export function updatePrismPreferences(patch: Partial<PrismPreferences>): void {
     periodicPicker: patch.periodicPicker !== undefined && isPrismPeriodicPickerMode(patch.periodicPicker)
       ? patch.periodicPicker
       : currentPreferences.periodicPicker,
+    habitatMode: patch.habitatMode !== undefined && isPrismHabitatMode(patch.habitatMode)
+      ? patch.habitatMode
+      : currentPreferences.habitatMode,
     wallpaperOpacity: patch.wallpaperOpacity !== undefined
       ? clampNumber(patch.wallpaperOpacity, 0.1, 1, currentPreferences.wallpaperOpacity)
       : currentPreferences.wallpaperOpacity,

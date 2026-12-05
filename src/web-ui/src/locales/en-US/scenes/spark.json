@@ -97,12 +97,28 @@
     "delete": "Delete",
     "details": "Details",
     "rename": "Rename",
+    "changeIcon": "Change Icon",
     "resetName": "Restore default name",
     "renamePlaceholder": "Enter a new name",
     "renameFailed": "Could not rename Spark: {{error}}",
     "renameHint": "Press Enter to save, Esc to cancel",
     "launchApp": "Launch {{name}}",
     "switchToAppTitle": "Switch to {{name}}"
+  },
+  "iconPicker": {
+    "title": "Change Spark Icon",
+    "searchPlaceholder": "Search icons (name / keyword)...",
+    "clearSearch": "Clear search",
+    "categoriesLabel": "Icon categories",
+    "allTab": "All",
+    "customTab": "Custom Emoji / Name",
+    "customHint": "Enter any Emoji, Lucide icon name, or skeuo:<id> identifier:",
+    "recommended": "Suggested",
+    "empty": "No matching icons.",
+    "doubleClickHint": "Double-click an icon to apply immediately",
+    "cancel": "Cancel",
+    "apply": "Apply Icon",
+    "saveFailed": "Could not update Spark icon: {{error}}"
   },
   "bundleImport": {
     "menuLabel": "Import .spark bundle",

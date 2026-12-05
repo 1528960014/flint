@@ -52,6 +52,7 @@ const SURFACE_SCOPED_EVENTS = new Set<string>([
   'cron://jobs-changed',
   'flint://item-updated',
   'flint://worker-updated',
+  'flint://bg-job-updated',
   'flint://turn-queue-updated',
   'flint://super-agent-updated',
   'flint://chief-alert',

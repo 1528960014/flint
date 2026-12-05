@@ -4,7 +4,7 @@
  * and handles all postMessage RPC via useMiniAppBridge.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { MiniApp, SparkSurfaceKind } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { useMiniAppBridge } from '../hooks/useMiniAppBridge';
 import type { MiniAppRunScope } from '../customization/miniAppCustomizationTypes';
@@ -13,9 +13,11 @@ import {
   registerMiniAppAgentSurface,
   updateMiniAppAgentSurfaceStatus,
 } from '../agent/miniAppAgentSurfaceRegistry';
+import { registerSparkSurfaceDispatcher } from '../sparkSurfaceStore';
 
 interface MiniAppRunnerProps {
   app: MiniApp;
+  surface?: SparkSurfaceKind;
   runScope?: MiniAppRunScope;
   strictRuntime?: boolean;
   workspacePath?: string | null;
@@ -23,7 +25,15 @@ interface MiniAppRunnerProps {
   chromeActionRef?: React.MutableRefObject<((actionId: string) => void) | null>;
 }
 
-const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({ app, runScope, strictRuntime = false, workspacePath, onReady, chromeActionRef }) => {
+const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
+  app,
+  surface = 'stage',
+  runScope,
+  strictRuntime = false,
+  workspacePath,
+  onReady,
+  chromeActionRef,
+}) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   // Each compiled document gets a fresh frame and bridge. Messages queued by
   // the retired window cannot answer requests for its replacement.
@@ -64,6 +74,20 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({ app, runScope, strictRunt
       instanceId: agentInstanceId,
     });
   }, [agentInstanceId, app.id, bridgeReady, loadedFrame, runKind, surfaceFrame]);
+
+  useEffect(() => {
+    if (runKind !== 'active' || !surfaceFrame) return undefined;
+    return registerSparkSurfaceDispatcher(app.id, (event) => {
+      surfaceFrame.contentWindow?.postMessage(
+        {
+          type: 'openbitfun:event',
+          event: 'spark:surface-action',
+          payload: event,
+        },
+        '*',
+      );
+    });
+  }, [app.id, runKind, surfaceFrame]);
 
   useEffect(() => {
     if (!chromeActionRef) return;
@@ -110,7 +134,8 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({ app, runScope, strictRunt
     if (useIsolatedSparkOrigin && sparkOriginBase) {
       notified.current = false;
       const version = encodeURIComponent(String(app.updated_at ?? app.version ?? 1));
-      setDocumentUrl(`${sparkOriginBase}?v=${version}&surface=tab`);
+      const surfaceParam = encodeURIComponent(surface);
+      setDocumentUrl(`${sparkOriginBase}?v=${version}&surface=${surfaceParam}`);
       return undefined;
     }
 
@@ -127,7 +152,7 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({ app, runScope, strictRunt
     return () => {
       URL.revokeObjectURL(url);
     };
-  }, [app.id, app.compiled_html, app.updated_at, app.version, bridgeReady, sparkOriginBase, useIsolatedSparkOrigin]);
+  }, [app.id, app.compiled_html, app.updated_at, app.version, bridgeReady, sparkOriginBase, surface, useIsolatedSparkOrigin]);
 
   const sandboxPermissions = useIsolatedSparkOrigin
     ? (strictRuntime
@@ -145,6 +170,7 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({ app, runScope, strictRunt
       onLoad={() => { if (documentUrl && bridgeReady) notifyReady(); }}
       data-app-id={app.id}
       data-run-scope={runScope?.kind ?? 'active'}
+      data-spark-surface={surface}
       data-runtime-profile={strictRuntime ? 'market-strict' : undefined}
       data-spark-origin={sparkOriginBase}
       sandbox={sandboxPermissions}

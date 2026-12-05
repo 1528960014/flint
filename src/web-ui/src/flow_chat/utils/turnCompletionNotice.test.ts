@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getTurnCompletionNotice } from './turnCompletionNotice';
+import { getTurnCompletionNotice, isRestartInterruptedTurn } from './turnCompletionNotice';
 
 describe('getTurnCompletionNotice', () => {
   it('returns null for normal completed turns', () => {
@@ -77,6 +77,38 @@ describe('getTurnCompletionNotice', () => {
   });
   it('treats an admitted empty background ending as normal completion', () => {
     expect(getTurnCompletionNotice({ status: 'completed', finishReason: 'background_quiet', hasFinalResponse: false })).toBeNull();
+  });
+
+  it('produces a restart-interrupted notice for cancelled restart turns and legacy acp_outcome_unknown turns', () => {
+    expect(isRestartInterruptedTurn({
+      status: 'cancelled',
+      finishReason: 'interrupted_by_restart',
+    })).toBe(true);
+    expect(getTurnCompletionNotice({
+      status: 'cancelled',
+      finishReason: 'interrupted_by_restart',
+    })).toMatchObject({
+      reasonCode: 'interrupted_by_restart',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.interruptedByRestart.title',
+      bodyKey: 'turnCompletionNotice.interruptedByRestart.body',
+    });
+
+    expect(isRestartInterruptedTurn({
+      status: 'error',
+      finishReason: 'acp_outcome_unknown',
+      errorDetail: { category: 'unknown' },
+    })).toBe(true);
+    expect(getTurnCompletionNotice({
+      status: 'error',
+      finishReason: 'acp_outcome_unknown',
+      errorDetail: { category: 'unknown' },
+    })).toMatchObject({
+      reasonCode: 'interrupted_by_restart',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.interruptedByRestart.title',
+      bodyKey: 'turnCompletionNotice.interruptedByRestart.body',
+    });
   });
 
 });

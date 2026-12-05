@@ -84,6 +84,42 @@ pub(crate) fn configure_main_window<'a, R: tauri::Runtime, M: tauri::Manager<R>>
     }
 }
 
+/// Toggle Windows live Acrylic off while the main window is in floating
+/// toolbar mode (opaque surface + always-on-top) so DWM does not continuously
+/// re-blur active applications behind it during drags, resizes, or animations.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_main_window_floating_material(app: &tauri::AppHandle, floating: bool) {
+    if !native_sidebar_material_available() {
+        return;
+    }
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let effects = if floating {
+        None
+    } else {
+        Some(
+            tauri::window::EffectsBuilder::new()
+                .effects([
+                    tauri::window::Effect::Acrylic,
+                    tauri::window::Effect::Sidebar,
+                ])
+                .build(),
+        )
+    };
+    if let Err(error) = window.set_effects(effects) {
+        log::warn!(
+            "Failed to update main window floating material (floating={}): {}",
+            floating,
+            error
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn set_main_window_floating_material(_app: &tauri::AppHandle, _floating: bool) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

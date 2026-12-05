@@ -393,12 +393,159 @@
     }
 
     &[data-openbitfun-layout='expanded'] {
+      // Give the left static action buttons their natural width and let the
+      // right track absorb the remaining space so truncatable controls (account
+      // email chip, model name) shrink smoothly instead of colliding with left pills.
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: var(--openbitfun-space-2);
+
+      > [data-openbitfun-part='startActions'] {
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+      }
+
+      > [data-openbitfun-part='endActions'] {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        justify-self: stretch;
+      }
+
+      .openbitfun-chat-input__actions-right {
+        width: 100%;
+        min-width: 0;
+      }
+
+      .openbitfun-chat-input__model-action,
+      .openbitfun-model-selector {
+        flex: 0 1 auto;
+        min-width: 0;
+      }
+
+      .openbitfun-model-selector__trigger {
+        max-width: 100%;
+      }
+
       .openbitfun-harness-selector__trigger {
         height: var(--openbitfun-control-chat-composer-control-height);
         // The idle label's inset adds to the action gap and the add icon's
         // own inset. Keep that visible spacing compact in every interaction state.
         padding-inline: var(--openbitfun-space-1);
         border-radius: var(--openbitfun-radius-pill);
+      }
+
+      // L1.5 Medium-Wide (e.g. Super Agent default split pane / narrower main window):
+      // drop the static engine text badge first so left & right controls never crowd.
+      @container chat-input (max-width: 860px) {
+        .openbitfun-chat-input__engine-badge {
+          display: none;
+        }
+
+        .openbitfun-antigravity-chip {
+          max-width: 11rem;
+        }
+
+        .openbitfun-chat-input__actions-right {
+          gap: var(--openbitfun-space-1);
+        }
+      }
+
+      // L2 Medium (split pane / narrow main window): collapse permission label
+      // to its status-tinted shield icon and tighten right-hand capsule budgets.
+      @container chat-input (max-width: 700px) {
+        .openbitfun-chat-input__permission-label {
+          display: none;
+        }
+
+        .openbitfun-chat-input__permission-trigger {
+          padding-inline: 7px;
+        }
+
+        .openbitfun-antigravity-chip {
+          max-width: 8.5rem;
+        }
+
+        .openbitfun-model-selector__name {
+          max-width: min(132px, 24cqi);
+        }
+
+        .openbitfun-model-selector__trigger-reasoning {
+          max-width: min(68px, 14cqi);
+        }
+      }
+
+      // L2.5 Compact-Medium (501px-570px): collapse Plan label to icon-only and
+      // keep the account chip compact so controls never collide before L3.
+      @container chat-input (max-width: 570px) {
+        .openbitfun-chat-input__plan-toggle-label {
+          display: none;
+        }
+
+        .openbitfun-chat-input__plan-toggle {
+          padding-inline: 7px;
+        }
+
+        .openbitfun-antigravity-chip {
+          max-width: 6.5rem;
+        }
+
+        .openbitfun-model-selector__name {
+          max-width: min(116px, 24cqi);
+        }
+
+        .openbitfun-model-selector__trigger-reasoning {
+          max-width: min(60px, 13cqi);
+        }
+      }
+
+      // L3 Narrow / Floating window (Mode 1 compact single-row):
+      // keep only the editor, unified model + effort selector, and send button
+      // so controls never overlap at floating-window widths.
+      @container chat-input (max-width: 500px) {
+        grid-template-areas:
+          'content content'
+          'end end';
+        grid-template-columns: minmax(0, 1fr) auto;
+
+        > [data-openbitfun-part='startActions'] {
+          display: none;
+        }
+
+        > [data-openbitfun-part='endActions'] {
+          width: 100%;
+          justify-self: stretch;
+        }
+
+        .openbitfun-chat-input__actions-right {
+          width: 100%;
+          justify-content: space-between;
+          gap: var(--openbitfun-space-2);
+        }
+
+        .openbitfun-antigravity-chip,
+        .openbitfun-chat-input__context-ring-btn {
+          display: none;
+        }
+
+        .openbitfun-chat-input__model-action,
+        .openbitfun-model-selector {
+          flex: 0 1 auto;
+          min-width: 0;
+        }
+
+        .openbitfun-model-selector__trigger {
+          max-width: 100%;
+        }
+
+        .openbitfun-model-selector__name {
+          max-width: min(210px, 50cqi);
+        }
+
+        .openbitfun-model-selector__trigger-reasoning {
+          display: inline-block;
+          max-width: min(92px, 26cqi);
+        }
       }
     }
   }
@@ -547,8 +694,10 @@
     justify-content: center;
     cursor: pointer;
     transition:
-      opacity 140ms ease,
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
     padding: 0;
     opacity: 0.3;
 
@@ -560,6 +709,10 @@
       background: var(--openbitfun-color-action-neutral-surface-hover);
       color: var(--openbitfun-color-content-primary);
       opacity: 1;
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
     }
 
     &:focus-visible {
@@ -604,11 +757,11 @@
     line-height: var(--openbitfun-type-modifier-leading-none-line-height);
     cursor: pointer;
     transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      transform var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);
@@ -617,7 +770,7 @@
     }
 
     &:active:not(:disabled) {
-      transform: scale(0.97);
+      transform: scale(var(--flint-press-scale, 0.97));
     }
 
     &:focus-visible {
@@ -704,14 +857,19 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:hover:not(:disabled),
     &--open:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-hover);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale, 0.97));
     }
 
     &:focus-visible {
@@ -825,10 +983,10 @@
     font-variant-numeric: tabular-nums;
     cursor: pointer;
     transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      transform var(--openbitfun-motion-duration-instant) var(--openbitfun-motion-easing-standard);
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:hover:not(:disabled),
     &[aria-expanded='true']:not(:disabled) {
@@ -843,7 +1001,7 @@
 
     &:active:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-pressed);
-      transform: scale(0.96);
+      transform: scale(var(--flint-press-scale, 0.97));
     }
 
     &:focus-visible {
@@ -1184,17 +1342,19 @@
   }
 
   &__send-button[data-openbitfun-component='icon-button'] {
-    inline-size: calc(var(--openbitfun-space-8) + var(--openbitfun-space-1));
-    block-size: calc(var(--openbitfun-space-8) + var(--openbitfun-space-1));
+    inline-size: 30px;
+    block-size: 30px;
+    min-inline-size: 30px;
+    min-block-size: 30px;
 
     [data-openbitfun-part='icon'] {
-      inline-size: var(--openbitfun-control-icon-size-md);
-      block-size: var(--openbitfun-control-icon-size-md);
+      inline-size: 15px;
+      block-size: 15px;
     }
 
     svg.lucide-square {
-      inline-size: var(--openbitfun-space-3);
-      block-size: var(--openbitfun-space-3);
+      inline-size: 10px;
+      block-size: 10px;
     }
   }
 

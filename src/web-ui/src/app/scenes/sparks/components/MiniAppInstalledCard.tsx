@@ -1,5 +1,5 @@
 import { Icon, MenuPopover, StatusPill, type StatusPillTone } from '@openbitfun/ui';
-import { ExternalLink, Info, MonitorDown, MoreHorizontal, Pencil, Pin, RotateCcw } from 'lucide-react';
+import { ExternalLink, Image as ImageIcon, Info, MonitorDown, MoreHorizontal, Pencil, Pin, RotateCcw } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { useI18n } from '@/infrastructure/i18n';
@@ -8,7 +8,7 @@ import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import {
   formatSparkRelativeTime,
-  isSparkEmojiIcon,
+  resolveSparkIconKind,
   resolveSparkIconPalette,
 } from '../utils/sparkCardVisuals';
 import { useSparkLibraryPin } from '../useSparkLibraryPin';
@@ -32,6 +32,7 @@ interface MiniAppInstalledCardProps {
   onLaunch: (trigger?: HTMLElement) => void;
   onLaunchWindow?: (trigger?: HTMLElement) => void;
   onRename?: (nextName: string | null) => Promise<void> | void;
+  onChangeIcon?: () => void;
   onAddToSystem: () => Promise<void>;
   onDelete: (trigger?: HTMLElement) => void;
   systemAppSupported: boolean;
@@ -52,6 +53,7 @@ export default function MiniAppInstalledCard({
   onLaunch,
   onLaunchWindow,
   onRename,
+  onChangeIcon,
   onAddToSystem,
   onDelete,
   systemAppSupported,
@@ -81,7 +83,10 @@ export default function MiniAppInstalledCard({
       && !(isRunning && status.tone === 'info'),
   );
   const palette = resolveSparkIconPalette(app);
-  const iconKind = isSparkEmojiIcon(app.icon) ? 'emoji' : 'glyph';
+  const iconKind = resolveSparkIconKind(app.icon);
+  const iconRenderSize = iconKind === 'skeuo'
+    ? (viewMode === 'list' ? 36 : 44)
+    : (viewMode === 'list' ? 20 : 22);
   const metaLabel = lastOpenedAt
     ? formatSparkRelativeTime(lastOpenedAt, currentLanguage)
     : `v${app.version ?? 1}`;
@@ -170,7 +175,7 @@ export default function MiniAppInstalledCard({
             data-icon-kind={iconKind}
             aria-hidden="true"
           >
-            {renderMiniAppIcon(app.icon || 'box', viewMode === 'list' ? 20 : 22)}
+            {renderMiniAppIcon(app.icon || 'box', iconRenderSize)}
           </span>
 
           <span
@@ -317,6 +322,13 @@ export default function MiniAppInstalledCard({
             icon: <Icon glyph={Pencil} size="sm" />,
             disabled: actionsDisabled,
             onSelect: startRename,
+          }] : []),
+          ...(onChangeIcon ? [{
+            id: 'change-icon',
+            label: t('card.changeIcon'),
+            icon: <Icon glyph={ImageIcon} size="sm" />,
+            disabled: actionsDisabled,
+            onSelect: onChangeIcon,
           }] : []),
           ...(onRename && hasCustomName ? [{
             id: 'reset-name',

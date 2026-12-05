@@ -20,7 +20,13 @@ export type GlobalSearchGroupId =
 
 export type GlobalSearchTarget =
   | { kind: 'action'; actionId: ProductActionId }
-  | { kind: 'spark'; appId: string }
+  | {
+      kind: 'spark';
+      appId: string;
+      surface?: 'stage' | 'tile' | 'pip' | 'island' | 'sidebar_widget' | 'command';
+      commandAction?: string;
+      title?: string;
+    }
   | { kind: 'orchestration-item'; itemId: string }
   | { kind: 'theme'; themeId: string }
   | { kind: 'workspace'; workspaceId: string }

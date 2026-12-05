@@ -44,9 +44,9 @@ const restoreMainWindowFromToolbarMode = async (
     } catch (error) {
       log.debug('Failed to restore macOS overlay title bar (early, ignored)', error);
     }
-  } else {
+  } else if (saved?.isDecorated === true) {
     try {
-      await win.setDecorations(saved?.isDecorated ?? false);
+      await win.setDecorations(true);
     } catch (error) {
       log.debug('Failed to restore window decorations (ignored)', error);
     }
@@ -168,23 +168,22 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
         minSize: TOOLBAR_EXPANDED_MIN,
       });
       await win.setMinSize(new PhysicalSize(geometry.minWidth, geometry.minHeight));
+      await win.setSize(new PhysicalSize(geometry.width, geometry.height));
+      await win.setPosition(new PhysicalPosition(geometry.x, geometry.y));
+      await win.setResizable(true);
       await win.setAlwaysOnTop(true);
+      await win.setSkipTaskbar(true);
 
-      const toolbarWindowOps: Array<Promise<unknown>> = [
-        win.setSize(new PhysicalSize(geometry.width, geometry.height)),
-        win.setPosition(new PhysicalPosition(geometry.x, geometry.y)),
-        win.setResizable(true),
-        win.setSkipTaskbar(true),
-      ];
-      if (!isMacOS) {
-        toolbarWindowOps.push(win.setDecorations(false));
-      } else {
+      if (isMacOS) {
         try {
           await win.setTitleBarStyle('overlay');
         } catch {
         }
+      } else if (isDecorated === true) {
+        // Windows main window is already created undecorated; avoid redundant
+        // SetWindowLong/SWP_FRAMECHANGED frame rebuilds when already false.
+        await win.setDecorations(false);
       }
-      await Promise.all(toolbarWindowOps);
     } catch (error) {
       log.error('Failed to enable toolbar mode', error);
       setIsToolbarMode(false);

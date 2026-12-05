@@ -96,7 +96,7 @@
 
     &--incoming {
       opacity: 1;
-      transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+      transition: opacity 120ms cubic-bezier(0.2, 0, 0, 1);
     }
 
     // The scene being left covers the incoming one and fades away above it,
@@ -128,7 +128,7 @@
   &:not(.openbitfun-scene-viewport--paned) &__clip[data-scene-motion-phase='running'] {
     .openbitfun-scene-viewport__scene--outgoing.openbitfun-scene-viewport__scene--visible {
       opacity: 0;
-      transition: opacity 130ms cubic-bezier(0.16, 1, 0.3, 1);
+      transition: opacity 110ms cubic-bezier(0.2, 0, 0, 1);
     }
   }
 }
@@ -160,7 +160,7 @@
 }
 
 .openbitfun-scene-viewport--paned .openbitfun-scene-viewport__scene--incoming[data-pane-motion-phase='preparing'] {
-  opacity: 0.5;
+  opacity: 0.92;
   transition: none;
 }
 .openbitfun-workbench-layout__body [data-layout='overlay'] [data-split-surface='secondary'] { z-index: 2; }

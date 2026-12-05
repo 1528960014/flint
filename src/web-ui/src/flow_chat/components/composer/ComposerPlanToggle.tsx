@@ -5,7 +5,7 @@
  * removes it. The toggle never submits a turn by itself.
  */
 import { Tooltip } from '@openbitfun/ui';
-import { CalendarClock } from 'lucide-react';
+import { CalendarClock, X } from 'lucide-react';
 import {
   createSkillPromptReferenceToken,
   getSkillPromptReferenceMatches,
@@ -59,8 +59,9 @@ export function ComposerPlanToggle({ armed, disabled, onToggle, t }: ComposerPla
         data-openbitfun-state={armed ? 'armed' : disabled ? 'disabled' : 'idle'}
         onClick={onToggle}
       >
-        <CalendarClock size={13} aria-hidden />
+        <CalendarClock size={12.5} aria-hidden />
         <span className="openbitfun-chat-input__plan-toggle-label">Plan</span>
+        {armed ? <X size={11} className="openbitfun-chat-input__plan-toggle-close" aria-hidden /> : null}
       </button>
     </Tooltip>
   );

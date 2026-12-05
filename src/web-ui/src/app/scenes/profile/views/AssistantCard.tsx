@@ -1,4 +1,5 @@
 import { resolveAssistantName } from '@/shared/utils/assistantName';
+import { resolveHarnessBadge } from '@/app/utils/harnessBadge';
 import React from 'react';
 import { EyeOff, MessageSquare } from 'lucide-react';
 import {
@@ -33,23 +34,6 @@ interface AssistantCardProps {
   style?: React.CSSProperties;
 }
 
-const HARNESS_LABELS: Record<string, string> = {
-  builtin: 'Flint 内置',
-  antigravity: 'Antigravity',
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  opencode: 'OpenCode',
-  cursor: 'Cursor',
-  omp: 'Oh My Pi',
-  dsh: 'DeepSeek Harness',
-};
-
-function resolveHarnessLabel(harnessType?: string | null): string | null {
-  const raw = harnessType?.trim();
-  if (!raw) return null;
-  return HARNESS_LABELS[raw.toLowerCase()] ?? raw;
-}
-
 const AssistantCard: React.FC<AssistantCardProps> = ({
   workspace,
   onClick,
@@ -75,7 +59,10 @@ const AssistantCard: React.FC<AssistantCardProps> = ({
   const emoji = identity?.emoji?.trim() ?? '';
   const creature = identity?.creature?.trim() || '';
   const vibe = identity?.vibe?.trim() || '';
-  const harnessLabel = resolveHarnessLabel(workspace.harnessType);
+  const harnessBadge = resolveHarnessBadge(workspace.harnessType, {
+    includeBuiltin: true,
+    builtinLabel: t('settings.harnesses.builtin', { defaultValue: 'Flint 内置' }),
+  });
   const isBusy = isDeleting || isSettingPrimary || isOpening || isClosing;
   const hasActions = Boolean(onChat || onOpen || onClose || onSetPrimary || onDelete);
   const isOpened = Boolean(onClose);
@@ -141,9 +128,15 @@ const AssistantCard: React.FC<AssistantCardProps> = ({
                   <StatusPill tone="accent">{t('nursery.card.leadingBadge', { count: activeWorkerCount })}</StatusPill>
                 </span>
               )}
-              {harnessLabel && (
-                <span className="assistant-card__engine-pill" data-openbitfun-component="assistant-card" data-openbitfun-part="engineBadge">
-                  {harnessLabel}
+              {harnessBadge && (
+                <span
+                  className="assistant-card__engine-pill"
+                  data-harness={harnessBadge.tone}
+                  data-openbitfun-component="assistant-card"
+                  data-openbitfun-part="engineBadge"
+                  title={harnessBadge.fullLabel}
+                >
+                  {harnessBadge.label}
                 </span>
               )}
             </span>

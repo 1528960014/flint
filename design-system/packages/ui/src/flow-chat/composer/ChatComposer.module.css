@@ -125,6 +125,7 @@
     box-sizing: border-box;
     display: inline-flex;
     min-inline-size: 0;
+    max-inline-size: 100%;
     min-block-size: var(--openbitfun-control-chat-composer-control-height);
     align-items: center;
   }

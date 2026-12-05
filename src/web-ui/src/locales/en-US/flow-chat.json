@@ -3887,6 +3887,25 @@
     "orderChanged": "The queue changed. Refresh it and try moving the message again.",
     "reorderUnsupported": "Update the execution host to reorder queued messages."
   },
+  "backgroundJobs": {
+    "regionLabel": "Background jobs",
+    "runningCount": "{{count}} background job(s) running",
+    "chatStaysFree": "Chat stays free while running",
+    "emptyOutput": "No output yet…",
+    "status": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed (exit {{code}})",
+      "cancelled": "Stopped"
+    },
+    "actions": {
+      "viewLog": "Show log",
+      "hideLog": "Hide log",
+      "stop": "Stop background job",
+      "stopTooltip": "Stop only this background job without interrupting chat",
+      "dismiss": "Dismiss"
+    }
+  },
   "steering": {
     "title": "Steer",
     "injectedAt": "Injected before round {{round}}",
@@ -3906,6 +3925,12 @@
     "interrupted": {
       "title": "Turn was interrupted"
     },
+    "interruptedByRestart": {
+      "title": "Conversation interrupted by app exit or restart",
+      "body": "Completed steps were preserved and you can continue from here."
+    },
+    "continueAction": "Continue",
+    "continuePrompt": "Continue the previous interrupted task from where it stopped and provide the result.",
     "maxRounds": {
       "title": "Turn hit the round limit"
     },

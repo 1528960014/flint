@@ -468,11 +468,13 @@ const WorkspaceListSection: React.FC<WorkspaceListSectionProps> = ({ variant, sc
   const renderGroupRow = (group: WorkspaceBackedSessionGroup, pinned: boolean) => {
     const workspace = group.workspace;
     const isActive = isWorkspaceBackedSessionGroupActive(workspace, activeWorkspace);
-    const isSelected = optimisticNav.workspaceId
-      ? optimisticNav.workspaceId === workspace.id
-      : isWorkspaceBackedSessionGroupSelected(workspace, {
-          activeTab, contentScope, surfaceId, activeWorkspaceId,
-        });
+    const isSelected = optimisticNav.topActionId
+      ? false
+      : optimisticNav.workspaceId
+        ? optimisticNav.workspaceId === workspace.id
+        : isWorkspaceBackedSessionGroupSelected(workspace, {
+            activeTab, contentScope, surfaceId, activeWorkspaceId,
+          });
     const draggable = !pinned && canReorderGroups;
     return (
       <div

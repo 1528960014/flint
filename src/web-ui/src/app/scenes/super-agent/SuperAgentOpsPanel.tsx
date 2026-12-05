@@ -1,6 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw, RotateCcw, Search, Square, Trash2, X, EyeOff } from 'lucide-react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Link2,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { Button, Select, type SelectOption } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import {
@@ -17,8 +31,11 @@ import {
   type MissionRecord,
   type ProactiveAlert,
   type SuperAgentOverview,
+  type UpdateAssistantProfileRequest,
   type WorkerRunRecord,
 } from '@/core/super-agent';
+import SuperAgentPreviewPane from './SuperAgentPreviewPane';
+import type { SuperAgentArtifact } from './superAgentArtifacts';
 import {
   deriveMissionEffectiveStatus,
   formatRelativeTime,
@@ -38,10 +55,21 @@ export interface SuperAgentOpsPanelProps {
   hiddenMissionIds?: string[];
   rightTab: RightOpsTab;
   onRightTabChange: (tab: RightOpsTab) => void;
+  artifacts?: SuperAgentArtifact[];
+  artifactCountByMission?: Map<string, number>;
+  selectedArtifactId?: string | null;
+  isActive?: boolean;
+  isDraggingSplit?: boolean;
+  rightExpanded?: boolean;
+  onToggleRightExpanded?: () => void;
+  onSelectArtifact?: (id: string) => void;
+  onPinPreviewTarget?: (target: string) => void;
+  onUnpinPreviewTarget?: (pinId: string) => void;
   busyAction: string | null;
   searching: boolean;
   searchResult: ChiefMemorySearchResponse | null;
   onOpenLiveTarget: (target: LiveTarget) => void;
+  onOpenPreviewForMission?: (missionId: string, approvalId?: string) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
   onApproveAll: (items: ApprovalItem[]) => void;
@@ -55,6 +83,7 @@ export interface SuperAgentOpsPanelProps {
   onDismissAlert: (alertId: string, snoozeSecs?: number) => void;
   onSearchMemory: (query: string, includeSuperseded: boolean) => void;
   onClearMemorySearch: () => void;
+  onUpdateAssistantProfile?: (request: UpdateAssistantProfileRequest) => Promise<void>;
 }
 
 function canApprove(item: ApprovalItem): boolean {
@@ -93,10 +122,21 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   hiddenMissionIds = [],
   rightTab,
   onRightTabChange,
+  artifacts = [],
+  artifactCountByMission,
+  selectedArtifactId = null,
+  isActive = true,
+  isDraggingSplit = false,
+  rightExpanded = false,
+  onToggleRightExpanded,
+  onSelectArtifact,
+  onPinPreviewTarget,
+  onUnpinPreviewTarget,
   busyAction,
   searching,
   searchResult,
   onOpenLiveTarget,
+  onOpenPreviewForMission,
   onQuoteToChief,
   onApproveSingle,
   onApproveAll,
@@ -110,6 +150,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onDismissAlert,
   onSearchMemory,
   onClearMemorySearch,
+  onUpdateAssistantProfile,
 }) => {
   const { t } = useTranslation('scenes/profile');
   const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
@@ -117,6 +158,11 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   const [memoryQuery, setMemoryQuery] = useState('');
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
   const [overrideEngineByWorker, setOverrideEngineByWorker] = useState<Record<string, string>>({});
+  const [editingAssistantId, setEditingAssistantId] = useState<string | null>(null);
+  const [profileSpecialtiesDraft, setProfileSpecialtiesDraft] = useState('');
+  const [profileFocusDraft, setProfileFocusDraft] = useState('');
+  const [profileNotesDraft, setProfileNotesDraft] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const allWorkers = overview?.workers ?? [];
   const allMissions = overview?.missions ?? [];
@@ -131,6 +177,21 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     () => new Map<string, DelegationRecord>((overview?.delegations ?? []).map((d) => [d.missionId, d])),
     [overview?.delegations],
   );
+
+  const missionById = useMemo(
+    () => new Map<string, MissionRecord>(allMissions.map((m) => [m.id, m])),
+    [allMissions],
+  );
+
+  const downstreamCountByMission = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const mission of allMissions) {
+      for (const depId of mission.dependsOnMissionIds ?? []) {
+        counts.set(depId, (counts.get(depId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [allMissions]);
 
   const findAssistant = (candidateId: string): AssistantViewItem | undefined =>
     lookupPool.find((a) => matchesAssistantId(candidateId, a));
@@ -192,7 +253,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
 
   const filteredMissions = useMemo(() => {
     return missionCards.filter((item) => {
-      if (missionFilter === 'running') return item.effectiveStatus === 'running';
+      if (missionFilter === 'running') {
+        return item.effectiveStatus === 'running' || item.effectiveStatus === 'planned';
+      }
       if (missionFilter === 'approval') return item.effectiveStatus === 'needs_approval';
       if (missionFilter === 'done') return item.effectiveStatus === 'completed';
       if (missionFilter === 'failed') {
@@ -210,6 +273,62 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     () => missionCards.filter((m) => m.effectiveStatus === 'completed').length,
     [missionCards],
   );
+
+  // Group multi-step workflows (serial relays & parallel races) into compact linear strips.
+  const workflowStrips = useMemo(() => {
+    const groups = new Map<string, typeof missionCards>();
+    for (const card of missionCards) {
+      const wfId = card.mission.workflowId?.trim();
+      if (!wfId) continue;
+      const list = groups.get(wfId);
+      if (list) list.push(card);
+      else groups.set(wfId, [card]);
+    }
+    const strips: Array<{
+      workflowId: string;
+      isParallel: boolean;
+      label: string;
+      steps: typeof missionCards;
+      completedCount: number;
+      latestUpdatedAt: number;
+    }> = [];
+    for (const [workflowId, list] of groups.entries()) {
+      if (list.length < 2) continue;
+      const depDepth = (id: string, seen = new Set<string>()): number => {
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        const target = list.find((item) => item.mission.id === id);
+        const deps = target?.mission.dependsOnMissionIds ?? [];
+        if (deps.length === 0) return 0;
+        return 1 + Math.max(...deps.map((d) => depDepth(d, seen)));
+      };
+      const sorted = [...list].sort((a, b) => {
+        const diff = depDepth(a.mission.id) - depDepth(b.mission.id);
+        if (diff !== 0) return diff;
+        return Date.parse(a.mission.createdAt) - Date.parse(b.mission.createdAt);
+      });
+      const isParallel = sorted.every((item) => !(item.mission.dependsOnMissionIds?.length));
+      const done = sorted.filter((item) => item.effectiveStatus === 'completed').length;
+      const latestUpdatedAt = Math.max(...sorted.map((item) => Date.parse(item.mission.updatedAt) || 0));
+      const label = workflowId.includes('implement_review')
+        ? '实现 + 独立挑刺'
+        : workflowId.includes('three_stage_relay')
+          ? '三段接力'
+          : isParallel
+            ? '多模型赛马'
+            : '异构接力';
+      strips.push({
+        workflowId,
+        isParallel,
+        label,
+        steps: sorted,
+        completedCount: done,
+        latestUpdatedAt,
+      });
+    }
+    strips.sort((a, b) => b.latestUpdatedAt - a.latestUpdatedAt);
+    return strips.slice(0, 3);
+  }, [missionCards]);
 
   const opsSummaryText = useMemo(() => {
     if (runningCount > 0) return `${runningCount} 项进行中`;
@@ -242,6 +361,43 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     onSearchMemory(q, includeSuperseded);
   };
 
+  const startEditingProfile = (assistant: AssistantViewItem) => {
+    if (editingAssistantId === assistant.id) {
+      setEditingAssistantId(null);
+      return;
+    }
+    setEditingAssistantId(assistant.id);
+    setProfileSpecialtiesDraft((assistant.profile?.specialties ?? []).join(', '));
+    setProfileFocusDraft((assistant.profile?.activeFocus ?? []).join(', '));
+    setProfileNotesDraft(assistant.profile?.notes ?? '');
+  };
+
+  const handleSaveProfile = async (event: React.FormEvent, assistant: AssistantViewItem) => {
+    event.preventDefault();
+    if (!onUpdateAssistantProfile || savingProfile) return;
+    const splitTags = (raw: string) =>
+      raw
+        .split(/[,，、;；]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    setSavingProfile(true);
+    try {
+      await onUpdateAssistantProfile({
+        assistantId: assistant.id,
+        displayName: assistant.name,
+        engine: assistant.engine,
+        specialties: splitTags(profileSpecialtiesDraft),
+        activeFocus: splitTags(profileFocusDraft),
+        notes: profileNotesDraft.trim(),
+      });
+      setEditingAssistantId(null);
+    } catch {
+      // Error toast is already surfaced by the parent handler.
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   return (
     <div className="sa2-ops" data-testid="sa-ops-panel">
       <div className="sa2-ops-tabs">
@@ -258,6 +414,18 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             {pendingApprovals.length > 0 && (
               <span className="sa2-badge sa2-badge--warn">{pendingApprovals.length}</span>
             )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightTab === 'preview'}
+            className={`sa2-tab-btn ${rightTab === 'preview' ? 'is-active' : ''}`}
+            data-testid="sa-tab-preview"
+            onClick={() => onRightTabChange('preview')}
+          >
+            <span>产物</span>
+            {artifacts.length > 0 && <span className="sa2-badge">{artifacts.length}</span>}
           </button>
 
           <button
@@ -284,12 +452,43 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
           </button>
         </div>
 
-        <span className="sa2-ops-summary">
-          {opsSummaryText}
-        </span>
+        <div className="sa2-ops-tabs__right">
+          {rightTab === 'preview' && onToggleRightExpanded ? (
+            <button
+              type="button"
+              className="sa2-icon-btn"
+              data-testid="sa-preview-expand-btn"
+              onClick={onToggleRightExpanded}
+              title={rightExpanded ? '恢复默认分栏' : '宽屏预览'}
+              aria-label={rightExpanded ? '恢复默认分栏' : '宽屏预览'}
+            >
+              {rightExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          ) : (
+            <span className="sa2-ops-summary">{opsSummaryText}</span>
+          )}
+        </div>
       </div>
 
-      <div className="sa2-ops-body">
+      <div className={`sa2-ops-body ${rightTab === 'preview' ? 'sa2-ops-body--preview' : ''}`}>
+        {rightTab === 'preview' && (
+          <SuperAgentPreviewPane
+            artifacts={artifacts}
+            overview={overview}
+            assistants={lookupPool}
+            selectedArtifactId={selectedArtifactId}
+            isActive={isActive}
+            isDraggingSplit={isDraggingSplit}
+            busyAction={busyAction}
+            onSelectArtifact={(id) => onSelectArtifact?.(id)}
+            onPinTarget={(target) => onPinPreviewTarget?.(target)}
+            onUnpinTarget={(pinId) => onUnpinPreviewTarget?.(pinId)}
+            onQuoteToChief={onQuoteToChief}
+            onOpenLiveTarget={onOpenLiveTarget}
+            onApproveSingle={onApproveSingle}
+          />
+        )}
+
         {rightTab === 'board' && (
           <>
             {/* 1. Pending Approvals (only rendered when items exist) */}
@@ -395,6 +594,16 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                                 看现场
                               </button>
                             )}
+                            {item.missionId && onOpenPreviewForMission && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                data-testid={`sa-approval-preview-${item.id}`}
+                                onClick={() => onOpenPreviewForMission(item.missionId, item.id)}
+                              >
+                                预览
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="sa2-ghost-btn"
@@ -476,6 +685,72 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                 </div>
               </div>
 
+              {workflowStrips.length > 0 && (
+                <div className="sa2-workflow-list" data-testid="sa-workflow-strips">
+                  {workflowStrips.map((strip) => (
+                    <div
+                      key={strip.workflowId}
+                      className="sa2-workflow-strip"
+                      data-testid={`sa-workflow-strip-${strip.workflowId}`}
+                    >
+                      <div className="sa2-workflow-strip__head">
+                        <span className="sa2-workflow-strip__label">
+                          {strip.label}
+                          <span className="sa2-workflow-strip__count">
+                            {strip.completedCount}/{strip.steps.length}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="sa2-ghost-btn"
+                          onClick={() => {
+                            const digest = strip.steps
+                              .map((s, idx) => `${idx + 1}. ${s.owner?.displayLabel ?? s.mission.leadAssistantId} · ${s.mission.title} (${localizeMissionStatus(s.effectiveStatus, t)}): ${s.summary}`)
+                              .join('\n');
+                            onQuoteToChief(`${strip.label}（${strip.completedCount}/${strip.steps.length}）`, digest);
+                          }}
+                        >
+                          汇总给 Super Agent
+                        </button>
+                      </div>
+                      <div className="sa2-workflow-strip__steps">
+                        {strip.steps.map((step, idx) => {
+                          const glyph =
+                            step.effectiveStatus === 'completed'
+                              ? '✓'
+                              : step.effectiveStatus === 'running'
+                                ? '●'
+                                : step.effectiveStatus === 'failed' || step.effectiveStatus === 'cancelled'
+                                  ? '✗'
+                                  : '○';
+                          return (
+                            <React.Fragment key={step.mission.id}>
+                              {idx > 0 && (
+                                <span className="sa2-workflow-strip__sep" aria-hidden="true">
+                                  {strip.isParallel ? '‖' : '→'}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className={`sa2-workflow-node sa2-workflow-node--${step.effectiveStatus}`}
+                                data-testid={`sa-workflow-node-${step.mission.id}`}
+                                title={`${step.mission.title} · 点击进入现场`}
+                                onClick={() => onOpenLiveTarget({ type: 'mission', missionId: step.mission.id })}
+                              >
+                                <span className="sa2-workflow-node__glyph">{glyph}</span>
+                                <span className="sa2-workflow-node__name">
+                                  {step.owner?.displayLabel ?? step.mission.leadAssistantId}
+                                </span>
+                              </button>
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="sa2-card-stack">
                 {filteredMissions.length === 0 ? (
                   <div className="sa2-empty-mini">
@@ -486,7 +761,13 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                 ) : (
                   filteredMissions.map(({ mission, delegation, effectiveStatus, owner, summary, latestWorker }) => {
                     const isRunning = effectiveStatus === 'running';
+                    const isQueuedRelay = effectiveStatus === 'planned';
                     const isRetryable = effectiveStatus === 'failed' || effectiveStatus === 'cancelled';
+                    const upstreamMissions = (mission.dependsOnMissionIds ?? [])
+                      .map((id) => missionById.get(id))
+                      .filter((m): m is MissionRecord => Boolean(m));
+                    const downstreamCount = downstreamCountByMission.get(mission.id) ?? 0;
+                    const missionArtifactCount = artifactCountByMission?.get(mission.id) ?? 0;
                     return (
                       <article
                         key={mission.id}
@@ -513,13 +794,38 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                               {owner?.displayLabel ?? mission.leadAssistantId}
                             </span>
                             <span>· {formatRelativeTime(mission.updatedAt)}</span>
+                            {downstreamCount > 0 && (
+                              <span className="sa2-chain-suffix">· 后续 {downstreamCount} 项接力</span>
+                            )}
                           </div>
                           <span className={statusPillClass(effectiveStatus)}>
-                            {localizeMissionStatus(effectiveStatus, t)}
+                            {isQueuedRelay ? '待接力' : localizeMissionStatus(effectiveStatus, t)}
                           </span>
                         </div>
 
                         <h4 className="sa2-card-title">{mission.title}</h4>
+                        {upstreamMissions.length > 0 && (
+                          <div className="sa2-chain-hint" data-testid={`sa-mission-chain-${mission.id}`}>
+                            <Link2 size={11} />
+                            <span>{isQueuedRelay ? '等待前置完成：' : '接力自：'}</span>
+                            {upstreamMissions.map((up, idx) => {
+                              const upOwner = findAssistant(up.leadAssistantId);
+                              return (
+                                <React.Fragment key={up.id}>
+                                  {idx > 0 && <span>、</span>}
+                                  <button
+                                    type="button"
+                                    className="sa2-chain-link"
+                                    onClick={() => onOpenLiveTarget({ type: 'mission', missionId: up.id })}
+                                  >
+                                    {upOwner ? `${upOwner.displayLabel} · ` : ''}
+                                    {up.title}
+                                  </button>
+                                </React.Fragment>
+                              );
+                            })}
+                          </div>
+                        )}
                         <p className="sa2-card-summary sa2-card-summary--clamp" title={summary}>
                           {summary}
                         </p>
@@ -531,7 +837,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                               ?? (latestWorker ? shortEngineBadge(latestWorker.engine) : '')}
                           </span>
                           <div className="sa2-card-foot-actions">
-                            {isRunning && onCancelMission && (
+                            {(isRunning || isQueuedRelay) && onCancelMission && (
                               <button
                                 type="button"
                                 className="sa2-ghost-btn sa2-ghost-btn--danger"
@@ -567,6 +873,17 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
                                 aria-label="从列表隐藏此失败记录"
                               >
                                 <EyeOff size={12} />
+                              </button>
+                            )}
+                            {onOpenPreviewForMission && missionArtifactCount > 0 && (
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                data-testid={`sa-mission-preview-${mission.id}`}
+                                onClick={() => onOpenPreviewForMission(mission.id)}
+                              >
+                                <Eye size={11} />
+                                预览
                               </button>
                             )}
                             <button
@@ -607,67 +924,191 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             {/* 3. Team Compact List */}
             <section className="sa2-section" data-testid="sa-team-section">
               <div className="sa2-section-head">
-                <span className="sa2-section-title">助理团队（点一下在右侧直连现场）</span>
+                <span className="sa2-section-title">助理团队（点一下直连现场 · 可微调画像）</span>
               </div>
               <div className="sa2-card-stack">
                 {assistants.length === 0 ? (
                   <div className="sa2-empty-mini">暂无已启用的个人助理。</div>
                 ) : (
-                  assistants.map((assistant) => (
-                    <button
-                      key={assistant.id}
-                      type="button"
-                      className="sa2-team-row"
-                      data-testid={`sa-team-row-${assistant.id}`}
-                      onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: assistant.id })}
-                    >
-                      <div className="sa2-team-row__left">
-                        <span className="sa2-team-row__avatar" aria-hidden="true">
-                          <AssistantAvatar
-                            size={28}
-                            presetId={assistant.avatarPresetId}
-                            emoji={assistant.avatarEmoji}
-                            stableKey={assistant.id}
-                            name={assistant.name}
-                            status={
-                              assistant.status === 'running'
-                                ? 'running'
+                  assistants.map((assistant) => {
+                    const isEditing = editingAssistantId === assistant.id;
+                    const profile = assistant.profile;
+                    const totalDone = profile?.totalCompleted ?? 0;
+                    const totalFail = profile?.totalFailed ?? 0;
+                    const modelShort = profile?.modelId
+                      ? profile.modelId.split('/').pop() ?? profile.modelId
+                      : '';
+                    const focusTags = (profile?.activeFocus ?? []).slice(0, 3);
+                    const specialtyTags = (profile?.specialties ?? []).slice(0, 3);
+                    const hasTags = specialtyTags.length > 0 || focusTags.length > 0;
+                    return (
+                      <div key={assistant.id} className={`sa2-team-card ${isEditing ? 'is-editing' : ''}`}>
+                        <div className="sa2-team-row">
+                          <button
+                            type="button"
+                            className="sa2-team-row__trigger"
+                            data-testid={`sa-team-row-${assistant.id}`}
+                            onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: assistant.id })}
+                          >
+                            <div className="sa2-team-row__left">
+                              <span className="sa2-team-row__avatar" aria-hidden="true">
+                                <AssistantAvatar
+                                  size={28}
+                                  presetId={assistant.avatarPresetId}
+                                  emoji={assistant.avatarEmoji}
+                                  stableKey={assistant.id}
+                                  name={assistant.name}
+                                  status={
+                                    assistant.status === 'running'
+                                      ? 'running'
+                                      : assistant.status === 'warn'
+                                        ? 'attention'
+                                        : 'idle'
+                                  }
+                                />
+                              </span>
+                              <div className="sa2-team-row__info">
+                                <div className="sa2-team-row__name">
+                                  <span>{assistant.displayLabel}</span>
+                                  <span className={`sa2-dot sa2-dot--${assistant.status}`} />
+                                  <span
+                                    className="sa2-team-row__engine"
+                                    title={profile?.modelId ? `${assistant.engineLabel} · ${profile.modelId}` : assistant.engineLabel}
+                                  >
+                                    {assistant.engineLabel}
+                                    {modelShort ? ` · ${modelShort}` : ''}
+                                  </span>
+                                  {(totalDone > 0 || totalFail > 0) && (
+                                    <span
+                                      className="sa2-team-row__stats"
+                                      title={`累计完成 ${totalDone} 次，失败 ${totalFail} 次`}
+                                    >
+                                      ✓{totalDone}
+                                      {totalFail > 0 ? ` / ✗${totalFail}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="sa2-team-row__sub">
+                                  {assistant.status === 'running'
+                                    ? assistant.currentTask
+                                    : profile?.notes?.trim()
+                                      || profile?.personaSummary?.trim()
+                                      || assistant.specialty
+                                      || '随时待命，点击直连 1v1 现场'}
+                                </div>
+                                {hasTags && assistant.status !== 'running' && (
+                                  <div className="sa2-team-row__tags">
+                                    {specialtyTags.map((tag) => (
+                                      <span key={`sp-${tag}`} className="sa2-profile-tag">
+                                        {tag}
+                                      </span>
+                                    ))}
+                                    {focusTags
+                                      .filter((f) => !specialtyTags.some((s) => s.toLowerCase() === f.toLowerCase()))
+                                      .slice(0, 2)
+                                      .map((tag) => (
+                                        <span key={`fc-${tag}`} className="sa2-profile-tag sa2-profile-tag--focus">
+                                          近期 · {tag}
+                                        </span>
+                                      ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="sa2-team-row__right">
+                            <span
+                              className={`sa2-pill ${
+                                assistant.status === 'running'
+                                  ? 'sa2-pill--accent'
+                                  : assistant.status === 'warn'
+                                    ? 'sa2-pill--warn'
+                                    : 'sa2-pill--muted'
+                              }`}
+                            >
+                              {assistant.status === 'running'
+                                ? '执行中'
                                 : assistant.status === 'warn'
-                                  ? 'attention'
-                                  : 'idle'
-                            }
-                          />
-                        </span>
-                        <div className="sa2-team-row__info">
-                          <div className="sa2-team-row__name">
-                            <span>{assistant.displayLabel}</span>
-                            <span className={`sa2-dot sa2-dot--${assistant.status}`} />
-                            <span className="sa2-team-row__engine">{assistant.engineLabel}</span>
-                          </div>
-                          <div className="sa2-team-row__sub">
-                            {assistant.status === 'running'
-                              ? assistant.currentTask
-                              : assistant.specialty || '随时待命，点击直连 1v1 现场'}
+                                  ? `${assistant.pendingApprovalCount} 待拍板`
+                                  : '空闲'}
+                            </span>
+                            {onUpdateAssistantProfile && (
+                              <button
+                                type="button"
+                                className={`sa2-icon-btn ${isEditing ? 'is-active' : ''}`}
+                                data-testid={`sa-team-edit-${assistant.id}`}
+                                title="微调助理画像与选人备注"
+                                aria-label={`编辑 ${assistant.displayLabel} 画像`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  startEditingProfile(assistant);
+                                }}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
                           </div>
                         </div>
+
+                        {isEditing && onUpdateAssistantProfile && (
+                          <form
+                            className="sa2-profile-editor"
+                            data-testid={`sa-profile-editor-${assistant.id}`}
+                            onSubmit={(e) => void handleSaveProfile(e, assistant)}
+                          >
+                            <label className="sa2-profile-field">
+                              <span>擅长领域（逗号分隔）</span>
+                              <input
+                                type="text"
+                                value={profileSpecialtiesDraft}
+                                onChange={(e) => setProfileSpecialtiesDraft(e.target.value)}
+                                placeholder="例如：Rust 架构、前端视觉、深度调研"
+                              />
+                            </label>
+                            <label className="sa2-profile-field">
+                              <span>近期聚焦（逗号分隔）</span>
+                              <input
+                                type="text"
+                                value={profileFocusDraft}
+                                onChange={(e) => setProfileFocusDraft(e.target.value)}
+                                placeholder="例如：Super Agent、Shell v2 原型"
+                              />
+                            </label>
+                            <label className="sa2-profile-field">
+                              <span>选人备注（注入给 Super Agent 参考）</span>
+                              <input
+                                type="text"
+                                value={profileNotesDraft}
+                                onChange={(e) => setProfileNotesDraft(e.target.value)}
+                                placeholder="例如：视觉打磨和交互体验优先派给他"
+                              />
+                            </label>
+                            <div className="sa2-profile-editor__actions">
+                              <button
+                                type="button"
+                                className="sa2-ghost-btn"
+                                onClick={() => setEditingAssistantId(null)}
+                                disabled={savingProfile}
+                              >
+                                取消
+                              </button>
+                              <Button
+                                type="submit"
+                                variant="primary"
+                                size="xs"
+                                disabled={savingProfile}
+                                data-testid={`sa-profile-save-${assistant.id}`}
+                              >
+                                <Check size={12} />
+                                {savingProfile ? '保存中…' : '保存画像'}
+                              </Button>
+                            </div>
+                          </form>
+                        )}
                       </div>
-                      <span
-                        className={`sa2-pill ${
-                          assistant.status === 'running'
-                            ? 'sa2-pill--accent'
-                            : assistant.status === 'warn'
-                              ? 'sa2-pill--warn'
-                              : 'sa2-pill--muted'
-                        }`}
-                      >
-                        {assistant.status === 'running'
-                          ? '执行中'
-                          : assistant.status === 'warn'
-                            ? `${assistant.pendingApprovalCount} 待拍板`
-                            : '空闲'}
-                      </span>
-                    </button>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </section>

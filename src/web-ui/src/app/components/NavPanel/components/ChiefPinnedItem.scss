@@ -2,12 +2,22 @@
   position: relative;
   border-radius: var(--openbitfun-radius-base);
 
-  &:hover {
-    background: var(--openbitfun-color-action-quiet-hover);
+  > .openbitfun-nav-panel__top-action-btn {
+    padding-inline-end: 34px;
   }
 
-  &[data-selected='true'] {
-    background: var(--openbitfun-color-selection-surface);
+  &:has(.openbitfun-nav-panel__chief-badge) > .openbitfun-nav-panel__top-action-btn {
+    padding-inline-end: 56px;
+  }
+
+  // Paint hover/press/selected feedback solely on the full-width trigger button,
+  // matching miniapp rows so trailing actions float cleanly without double boxes.
+  > [data-openbitfun-part='actions'] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: var(--openbitfun-space-1);
+    display: inline-flex;
+    align-items: center;
   }
 }
 
@@ -35,14 +45,6 @@
   position: relative;
   margin-bottom: 2px;
   border-radius: var(--openbitfun-radius-base);
-
-  &:hover {
-    background: var(--openbitfun-color-action-quiet-hover);
-  }
-
-  &[data-selected='true'] {
-    background: var(--openbitfun-color-selection-surface);
-  }
 }
 
 .openbitfun-nav-panel__chief-assistant-avatar {
@@ -80,18 +82,20 @@
 .openbitfun-nav-panel__chief-engine-pill {
   display: inline-flex;
   align-items: center;
-  max-width: 82px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 1px 6px;
+  padding: 0 6.5px;
   height: 18px;
   border: 1px solid var(--openbitfun-color-border-subtle);
-  border-radius: var(--openbitfun-radius-pill);
+  border-radius: 6px;
   background: var(--openbitfun-color-surface-subtle);
   color: var(--openbitfun-color-content-secondary);
   font-size: 10.5px;
   font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
   cursor: pointer;
 
   &:hover {

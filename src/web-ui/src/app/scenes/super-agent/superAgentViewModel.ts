@@ -33,7 +33,7 @@ export type LiveTarget =
   | { type: 'mission'; missionId: string }
   | { type: 'worker'; workerId: string };
 
-export type RightOpsTab = 'board' | 'alerts' | 'memory';
+export type RightOpsTab = 'board' | 'preview' | 'alerts' | 'memory';
 export type MissionFilter = 'all' | 'running' | 'approval' | 'done' | 'failed';
 
 export interface QuoteDraft {
@@ -137,6 +137,7 @@ export function deriveMissionEffectiveStatus(
   );
   if (hasPendingApproval) return 'needs_approval';
   if (delegation) {
+    if (delegation.status === 'queued') return 'planned';
     if (delegation.status === 'running' || delegation.status === 'starting' || delegation.status === 'waiting') {
       return 'running';
     }
@@ -180,6 +181,9 @@ export function humanizeMissionSummary(
   if (missionSummary && missionSummary !== mission.title.trim()) return missionSummary;
 
   if (delegation) {
+    if (delegation.status === 'queued') {
+      return '等待前置任务完成后自动接力启动。';
+    }
     if (delegation.status === 'completed') {
       return '执行已完成，点击「看现场」查看完整输出。';
     }
@@ -284,7 +288,20 @@ export function buildChiefFirstTurnPrompt(params: {
   const { chiefDisplayName, overview, assistants, userText } = params;
   const roster = assistants.length
     ? assistants
-      .map((a) => `- ${a.displayLabel} (id=${a.id}, engine=${a.engineLabel}, status=${a.status}${a.specialty ? `, 擅长=${a.specialty}` : ''})`)
+      .map((a) => {
+        const parts: string[] = [
+          `id=${a.id}`,
+          `engine=${a.engineLabel}${a.profile?.modelId ? `/${a.profile.modelId}` : ''}`,
+          `status=${a.status}`,
+        ];
+        if (a.specialty) parts.push(`擅长=${a.specialty}`);
+        if (a.profile?.activeFocus?.length) parts.push(`近期聚焦=${a.profile.activeFocus.slice(0, 3).join('/')}`);
+        if (a.profile?.personaSummary?.trim()) parts.push(`风格="${a.profile.personaSummary.trim()}"`);
+        if (a.profile && (a.profile.totalCompleted > 0 || a.profile.totalFailed > 0)) {
+          parts.push(`战绩=${a.profile.totalCompleted}成/${a.profile.totalFailed}败`);
+        }
+        return `- ${a.displayLabel} (${parts.join(', ')})`;
+      })
       .join('\n')
     : '- 暂无已注册助理';
 
@@ -302,6 +319,7 @@ export function buildChiefFirstTurnPrompt(params: {
     `调度指引：`,
     `- 你可以直接回答用户问题，也可以主动调用 super_agent_* 工具协同团队。`,
     `- 需要把任务分派给某位助理时，调用 super_agent_dispatch，传 callerTier="chief"、leadAssistantId（上述 id 或名字）、title、summary（完整要求）即可直接在该助理会话中启动执行；普通目录或无项目时也可直接委派（可选传 workspacePath）；仅需只读调研时再传 templateIds=["researcher"]。`,
+    `- 需要多位助理按先后顺序接力协作时，可在后续任务的 super_agent_dispatch 中传入 dependsOnMissionIds=[前置任务ID]（及可选 workflowId），系统会在前置任务完成后自动启动下游助理；若前置失败或中止，下游排队任务会自动取消。`,
     `- 需要汇报团队进度或巡检异常时，优先调用 super_agent_overview / super_agent_patrol / super_agent_chief_search 获取实时数据后再答复。`,
     `- 回复简洁清晰、避免内部术语。`,
     ``,

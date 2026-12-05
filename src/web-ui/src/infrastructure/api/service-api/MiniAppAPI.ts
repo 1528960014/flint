@@ -197,6 +197,38 @@ export interface MiniAppI18n {
   locales: Record<string, MiniAppLocaleStrings>;
 }
 
+export type SparkSurfaceKind =
+  | 'stage'
+  | 'tile'
+  | 'pip'
+  | 'island'
+  | 'sidebar_widget'
+  | 'command';
+
+export interface SparkCommandSpec {
+  id: string;
+  title: string;
+  description?: string;
+  action: string;
+  surface?: SparkSurfaceKind;
+  keywords?: string[];
+}
+
+export interface SparkAgentToolSpec {
+  name: string;
+  description: string;
+  parameters?: Record<string, unknown>;
+}
+
+export interface SparkSurfaceManifest {
+  surfaces?: SparkSurfaceKind[];
+  commands?: SparkCommandSpec[];
+  agent_tools?: SparkAgentToolSpec[];
+  background_audio?: boolean;
+  media_webview?: boolean;
+  media_domains?: string[];
+}
+
 export interface MiniAppMeta {
   chrome?: MiniAppChrome;
   id: string;
@@ -215,6 +247,8 @@ export interface MiniAppMeta {
   i18n?: MiniAppI18n;
   /** User rename override; wins over `name` and every locale name. */
   display_name?: string;
+  /** Optional Spark 3.0 multi-surface and capability declaration. */
+  spark_surfaces?: SparkSurfaceManifest;
 }
 
 export interface MiniApp extends MiniAppMeta {
@@ -372,6 +406,23 @@ export class MiniAppAPI {
       return await api.invoke('miniapp_rename', { request: { appId, displayName } });
     } catch (error) {
       throw createTauriCommandError('miniapp_rename', error, { appId });
+    }
+  }
+
+  /**
+   * Update a Spark icon. Prefers the metadata-only `miniapp_set_icon` command
+   * and falls back to `update_miniapp` when running against an older backend binary.
+   */
+  async setMiniAppIcon(appId: string, icon: string): Promise<MiniAppMeta> {
+    const trimmed = icon.trim();
+    try {
+      return await api.invoke('miniapp_set_icon', { request: { appId, icon: trimmed } });
+    } catch (error) {
+      const msg = String(error).toLowerCase();
+      if (msg.includes('not found') || msg.includes('unknown command') || msg.includes('unimplemented')) {
+        return await this.updateMiniApp(appId, { icon: trimmed });
+      }
+      throw createTauriCommandError('miniapp_set_icon', error, { appId });
     }
   }
 

@@ -21,6 +21,52 @@
     overflow: visible;
   }
 
+  &__icon-trigger {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 4px;
+    border: 0;
+    border-radius: 14px;
+    background: transparent;
+    cursor: pointer;
+    transition: transform 160ms ease, background-color 140ms ease;
+
+    &:hover {
+      transform: scale(1.04);
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+
+  &__icon-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transform: scale(0.85);
+    transition: opacity 140ms ease, transform 140ms ease;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+
+    .miniapp-detail-page__icon-trigger:hover &,
+    .miniapp-detail-page__icon-trigger:focus-visible & {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
   &__identity {
     display: grid;
     gap: var(--openbitfun-space-2);

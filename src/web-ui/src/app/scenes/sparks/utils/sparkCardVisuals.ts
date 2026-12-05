@@ -1,5 +1,7 @@
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
-import { isEmojiIcon } from './miniAppIcons';
+import { isEmojiIcon, isSkeuoIcon } from './miniAppIcons';
+
+export type SparkIconKind = 'skeuo' | 'emoji' | 'glyph';
 
 export type SparkIconPalette =
   | 'indigo'
@@ -42,6 +44,12 @@ export function resolveSparkIconPalette(app: Pick<MiniAppMeta, 'id' | 'icon'>): 
 
 export function isSparkEmojiIcon(icon?: string): boolean {
   return isEmojiIcon(icon || '');
+}
+
+export function resolveSparkIconKind(icon?: string): SparkIconKind {
+  if (isSkeuoIcon(icon)) return 'skeuo';
+  if (isEmojiIcon(icon || '')) return 'emoji';
+  return 'glyph';
 }
 
 /**

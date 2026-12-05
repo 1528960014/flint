@@ -633,6 +633,14 @@ impl MiniAppManager {
             .map_err(map_miniapp_port_error)
     }
 
+    /// Update the Spark icon. Metadata-only: never recompiles, snapshots a version, or stops a worker.
+    pub async fn set_icon(&self, app_id: &str, icon: String) -> OpenBitFunResult<MiniApp> {
+        self.runtime_facade()
+            .set_icon(app_id.to_string(), icon)
+            .await
+            .map_err(map_miniapp_port_error)
+    }
+
     pub async fn clear_worker_restart_required(&self, app_id: &str) -> OpenBitFunResult<MiniApp> {
         self.runtime_facade()
             .clear_worker_restart_required(app_id.to_string())
@@ -928,6 +936,7 @@ mod tests {
             runtime_profile: Default::default(),
             i18n: None,
             display_name: None,
+            spark_surfaces: None,
         };
         tokio::fs::write(
             root.join(META_JSON),

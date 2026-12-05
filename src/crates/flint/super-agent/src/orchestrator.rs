@@ -21,12 +21,13 @@ use uuid::Uuid;
 use crate::memory_bridge::ChiefMemoryBridge;
 use crate::store::{require_non_empty, SuperAgentStore};
 use crate::types::{
-    builtin_subagent_templates, item_claim_key, now_rfc3339, resolve_worker_engine,
-    validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision,
-    ApprovalItem, ApprovalKind, ApprovalResolutionItem, ApprovalStatus, BatchApprovalResult,
-    ChiefConfig, ChiefConfigPatch, DelegationRecord, DelegationStatus, DigestCategory,
-    DispatchMissionRequest, DispatchMissionResult, HandoffOutcome, MergeReview, MissionKind,
-    MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
+    build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key, now_rfc3339,
+    resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
+    AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
+    ApprovalStatus, BatchApprovalResult, ChiefConfig, ChiefConfigPatch, DelegationRecord,
+    DelegationStatus, DigestCategory, DispatchMissionRequest, DispatchMissionResult,
+    HandoffOutcome, MergeReview, MissionArtifact, MissionKind, MissionRecord, MissionStatus,
+    ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, RecordMissionArtifactRequest,
     ReinforceSquadRequest, ResumeWorkerRequest, SubagentTemplate, SuperAgentOverview,
     WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
 };
@@ -164,6 +165,16 @@ impl SuperAgentCoordinator {
         self.store.claim_runnable_workers(&EXECUTION_EPOCH)
     }
 
+    pub fn claim_runnable_delegations(
+        &self,
+    ) -> Result<Vec<(DelegationRecord, Option<String>, WorkerMandate)>> {
+        self.store.claim_runnable_delegations(&EXECUTION_EPOCH)
+    }
+
+    pub fn schedule_unlocked(&self) {
+        self.schedule();
+    }
+
     fn schedule(&self) {
         if let Some(launch) = &self.launch {
             match self.claim_runnable_workers() {
@@ -177,6 +188,165 @@ impl SuperAgentCoordinator {
                 }
             }
         }
+        if let Some(launch_delegation) = &self.launch_delegation {
+            match self.claim_runnable_delegations() {
+                Ok(claimed) => {
+                    for (delegation, workspace, mandate) in claimed {
+                        launch_delegation(delegation, workspace, mandate);
+                    }
+                }
+                Err(error) => {
+                    log::error!("Super-Agent could not claim runnable delegations: {error:#}")
+                }
+            }
+        }
+    }
+
+    fn cascade_blocked_downstream(&self, upstream_mission_id: &str, reason: &str) {
+        let affected = match self
+            .store
+            .cascade_blocked_downstream_missions(upstream_mission_id, reason)
+        {
+            Ok(list) => list,
+            Err(error) => {
+                log::warn!(
+                    "Super-Agent failed to cascade downstream missions for {upstream_mission_id}: {error:#}"
+                );
+                return;
+            }
+        };
+        if affected.is_empty() {
+            return;
+        }
+        let upstream_title = self
+            .store
+            .get_mission(upstream_mission_id)
+            .ok()
+            .flatten()
+            .map(|m| m.title)
+            .unwrap_or_else(|| upstream_mission_id.to_string());
+        let cooldown = self
+            .store
+            .get_chief_config()
+            .map(|c| c.patrol_cooldown_secs)
+            .unwrap_or(300);
+        let now_dt = Utc::now();
+        let now_str = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let cooldown_until = (now_dt + Duration::seconds(cooldown))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let downstream_titles: Vec<String> = affected.iter().map(|m| m.title.clone()).collect();
+        let leads: Vec<String> = affected
+            .iter()
+            .map(|m| m.lead_assistant_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let item_ids: Vec<String> = affected
+            .iter()
+            .filter_map(|m| m.item_id.clone())
+            .collect();
+        let alert = ProactiveAlert {
+            id: format!("alt_{}", Uuid::new_v4().simple()),
+            kind: ProactiveAlertKind::StalledWorker,
+            dedup_key: format!("downstream_cancelled:{upstream_mission_id}"),
+            severity: "warning".to_string(),
+            title: format!(
+                "{} chained downstream task(s) cancelled after upstream stopped",
+                affected.len()
+            ),
+            summary: format!(
+                "Upstream mission '{}' did not complete ({}). Auto-cancelled queued downstream task(s): {}.",
+                upstream_title,
+                reason.trim(),
+                downstream_titles.join(", ")
+            ),
+            related_assistant_ids: leads,
+            related_item_ids: item_ids,
+            requires_user_approval: false,
+            draft_action: Some(json!({
+                "action": "inspect_cancelled_chain",
+                "upstreamMissionId": upstream_mission_id,
+                "cancelledMissionIds": affected.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            })),
+            status: ProactiveAlertStatus::Active,
+            created_at: now_str,
+            cooldown_until,
+        };
+        if let Err(error) = self.store.upsert_proactive_alert(&alert) {
+            log::warn!("Super-Agent failed to emit downstream cancellation alert: {error:#}");
+        }
+    }
+
+    pub fn transition_delegation(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+    ) -> Result<bool> {
+        let changed = self
+            .store
+            .transition_delegation(delegation_id, status, report)?;
+        if changed {
+            if let Ok(Some(delegation)) = self.store.get_delegation(delegation_id) {
+                let mission = self.store.get_mission(&delegation.mission_id).ok().flatten();
+                if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) {
+                    let workspace_path = mission.as_ref().and_then(|m| m.workspace_path.as_deref());
+                    if let Err(error) =
+                        self.memory
+                            .apply_delegation_to_profile(&delegation, workspace_path, None)
+                    {
+                        log::warn!(
+                            "Super-Agent failed to roll delegation {delegation_id} into profile: {error:#}"
+                        );
+                    }
+                }
+                if status == DelegationStatus::Completed {
+                    self.schedule();
+                } else if matches!(status, DelegationStatus::Failed | DelegationStatus::Cancelled) {
+                    let reason = report.unwrap_or(match status {
+                        DelegationStatus::Failed => "upstream delegation failed",
+                        _ => "upstream delegation cancelled",
+                    });
+                    self.cascade_blocked_downstream(&delegation.mission_id, reason);
+                }
+            } else if status == DelegationStatus::Completed {
+                self.schedule();
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Builds the live Chief-of-Staff orchestration & dynamic assistant roster prompt
+    /// injected into L2 Chief sessions.
+    pub fn build_chief_context_prompt(&self) -> Result<String> {
+        build_chief_context_prompt_from_store(&self.store)
+    }
+
+    pub fn record_mission_artifact(
+        &self,
+        req: RecordMissionArtifactRequest,
+    ) -> Result<MissionRecord> {
+        let mission_id = require_non_empty("missionId", &req.mission_id)?;
+        let title = require_non_empty("title", &req.title)?;
+        let artifact = MissionArtifact {
+            id: format!("art_{}", Uuid::new_v4().simple()),
+            kind: req.kind,
+            title,
+            path: req
+                .path
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            url: req
+                .url
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty()),
+            summary: req
+                .summary
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            created_at: now_rfc3339(),
+        };
+        self.store.append_mission_artifact(&mission_id, artifact)
     }
 
     pub fn begin_worker(&self, worker_id: &str) -> Result<bool> {
@@ -202,6 +372,7 @@ impl SuperAgentCoordinator {
 
     pub fn cancel_mission(&self, mission_id: &str) -> Result<Vec<String>> {
         let cancelled = self.store.cancel(mission_id, None)?;
+        self.cascade_blocked_downstream(mission_id, "upstream mission cancelled");
         self.schedule();
         Ok(cancelled)
     }
@@ -318,16 +489,83 @@ impl SuperAgentCoordinator {
 
         let now = now_rfc3339();
         let mission_id = format!("msn_{}", Uuid::new_v4().simple());
+
+        // Validate cross-assistant upstream mission dependencies (DAG)
+        let mut depends_on_mission_ids = Vec::new();
+        let mut seen_deps = HashSet::new();
+        let mut upstream_blocked = false;
+        let mut inherited_workflow_id: Option<String> = None;
+        for raw_dep in &req.depends_on_mission_ids {
+            let dep_id = raw_dep.trim();
+            if dep_id.is_empty() || !seen_deps.insert(dep_id.to_string()) {
+                continue;
+            }
+            let upstream = self
+                .store
+                .get_mission(dep_id)?
+                .ok_or_else(|| anyhow!("Upstream mission not found: {dep_id}"))?;
+            if matches!(
+                upstream.status,
+                MissionStatus::Failed | MissionStatus::Cancelled
+            ) {
+                bail!(
+                    "Cannot depend on upstream mission {dep_id} in terminal state {}",
+                    upstream.status.as_str()
+                );
+            }
+            if inherited_workflow_id.is_none() {
+                inherited_workflow_id = upstream
+                    .workflow_id
+                    .clone()
+                    .or_else(|| Some(upstream.id.clone()));
+            }
+            if upstream.status != MissionStatus::Completed {
+                upstream_blocked = true;
+            }
+            depends_on_mission_ids.push(dep_id.to_string());
+        }
+
+        let workflow_id = req
+            .workflow_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(inherited_workflow_id);
+
+        let initial_artifacts: Vec<MissionArtifact> = req
+            .artifacts
+            .into_iter()
+            .map(|mut artifact| {
+                if artifact.id.trim().is_empty() {
+                    artifact.id = format!("art_{}", Uuid::new_v4().simple());
+                }
+                if artifact.created_at.trim().is_empty() {
+                    artifact.created_at = now.clone();
+                }
+                artifact
+            })
+            .collect();
+
+        let initial_mission_status = if upstream_blocked {
+            MissionStatus::Planned
+        } else {
+            MissionStatus::Running
+        };
+
         let mission = MissionRecord {
             id: mission_id.clone(),
             lead_assistant_id: lead_assistant_id.clone(),
             delegated_by_chief: caller == AgentTier::Chief,
+            workflow_id,
+            depends_on_mission_ids,
+            artifacts: initial_artifacts,
             item_id: req.item_id.clone(),
             workspace_path: req.workspace_path.clone(),
             title: title.clone(),
             summary: req.summary.unwrap_or_default(),
             kind,
-            status: MissionStatus::Running,
+            status: initial_mission_status,
             retry_count: 0,
             max_retries: cfg.max_retry_rounds,
             created_at: now.clone(),
@@ -359,6 +597,11 @@ impl SuperAgentCoordinator {
                 readonly,
                 ..mandate
             };
+            let initial_delegation_status = if upstream_blocked {
+                DelegationStatus::Queued
+            } else {
+                DelegationStatus::Starting
+            };
             let delegation = DelegationRecord {
                 delegation_id: format!("dlg_{}", Uuid::new_v4().simple()),
                 mission_id,
@@ -368,7 +611,7 @@ impl SuperAgentCoordinator {
                 session_id: None,
                 turn_id: None,
                 engine: None,
-                status: DelegationStatus::Starting,
+                status: initial_delegation_status,
                 title,
                 summary: mission.summary.clone(),
                 last_report: None,
@@ -381,7 +624,12 @@ impl SuperAgentCoordinator {
                 &mandate,
                 &EXECUTION_EPOCH,
             )?;
-            launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+            if !upstream_blocked {
+                launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+            } else {
+                // Re-check in case upstream completed concurrently during insert
+                self.schedule();
+            }
             return Ok(DispatchMissionResult {
                 mission,
                 workers: Vec::new(),
@@ -712,6 +960,16 @@ impl SuperAgentCoordinator {
         if !self.store.settle_active_worker(&worker, Some(&approval))? {
             bail!("Worker {} already settled its handoff", worker.id);
         }
+        if outcome != HandoffOutcome::Succeeded {
+            if let Ok(Some(updated_mission)) = self.store.get_mission(&mission.id) {
+                if matches!(
+                    updated_mission.status,
+                    MissionStatus::Failed | MissionStatus::Cancelled
+                ) {
+                    self.cascade_blocked_downstream(&mission.id, &handoff.summary);
+                }
+            }
+        }
         self.schedule();
         if outcome != HandoffOutcome::Succeeded {
             if let Err(error) = self.memory.apply_handoff_to_profile(&handoff) {
@@ -1005,6 +1263,16 @@ impl SuperAgentCoordinator {
                 retry.as_ref(),
                 escalation.as_ref(),
             )?;
+            if approval.status == ApprovalStatus::Rejected {
+                if let Ok(Some(updated_mission)) = self.store.get_mission(&approval.mission_id) {
+                    if matches!(
+                        updated_mission.status,
+                        MissionStatus::Failed | MissionStatus::Cancelled
+                    ) {
+                        self.cascade_blocked_downstream(&approval.mission_id, &message);
+                    }
+                }
+            }
             self.schedule();
             if let Some(w) = &worker {
                 match approval.status {
@@ -1157,15 +1425,38 @@ impl SuperAgentCoordinator {
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         let workers = self.store.list_workers(false)?;
+        let delegations = self.store.list_delegations()?;
         let mut surfaced = Vec::new();
+
+        // 0. Self-heal any zombie running missions whose workers and delegations already settled
+        let active_missions_snapshot = self.store.list_missions(false)?;
+        for m in &active_missions_snapshot {
+            if m.status != MissionStatus::Running {
+                continue;
+            }
+            let has_live_worker = workers.iter().any(|w| {
+                w.mission_id == m.id && w.superseded_by.is_none() && !w.status.is_terminal()
+            });
+            let has_live_delegation = delegations
+                .iter()
+                .any(|d| d.mission_id == m.id && d.status.is_active());
+            if !has_live_worker && !has_live_delegation {
+                if let Err(error) = self.store.refresh_mission(&m.id) {
+                    log::debug!("Super-Agent patrol skipped refresh for mission {}: {error:#}", m.id);
+                }
+            }
+        }
 
         // 1. Cross-assistant overlapping file scope detection
         let mut path_owners: HashMap<_, Vec<&WorkerRunRecord>> = HashMap::new();
         let mut roots = HashMap::new();
-        for mission in self.store.list_missions(false)? {
-            if let Some(path) = mission.workspace_path {
-                if let Ok(root) = repository_root(Path::new(&path)) {
-                    roots.insert(mission.id, root);
+        let active_missions = self.store.list_missions(false)?;
+        let active_mission_map: HashMap<&str, &MissionRecord> =
+            active_missions.iter().map(|m| (m.id.as_str(), m)).collect();
+        for mission in &active_missions {
+            if let Some(path) = &mission.workspace_path {
+                if let Ok(root) = repository_root(Path::new(path)) {
+                    roots.insert(mission.id.clone(), root);
                 }
             }
         }
@@ -1243,7 +1534,112 @@ impl SuperAgentCoordinator {
             }
         }
 
-        // 2. Stalled workers detection
+        // 1b. Cross-assistant overlapping workspace directory detection for active delegations
+        // (ignores intentional same-workflow parallel races so playbooks do not trigger false alarms)
+        let mut dir_delegations: HashMap<String, Vec<(&DelegationRecord, &MissionRecord)>> =
+            HashMap::new();
+        for d in &delegations {
+            if !matches!(
+                d.status,
+                DelegationStatus::Starting | DelegationStatus::Running | DelegationStatus::Waiting
+            ) {
+                continue;
+            }
+            let Some(mission) = active_mission_map.get(d.mission_id.as_str()).copied() else {
+                continue;
+            };
+            let Some(raw_path) = mission
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            else {
+                continue;
+            };
+            let norm = raw_path
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_string();
+            let key = if cfg!(windows) {
+                norm.to_ascii_lowercase()
+            } else {
+                norm
+            };
+            if !key.is_empty() {
+                dir_delegations.entry(key).or_default().push((d, mission));
+            }
+        }
+        for (dir_key, group) in dir_delegations {
+            let distinct_assistants: HashSet<&str> = group
+                .iter()
+                .map(|(d, _)| d.target_assistant_id.as_str())
+                .collect();
+            if distinct_assistants.len() <= 1 {
+                continue;
+            }
+            let distinct_workflows: HashSet<Option<&str>> = group
+                .iter()
+                .map(|(_, m)| m.workflow_id.as_deref())
+                .collect();
+            if distinct_workflows.len() == 1
+                && distinct_workflows.iter().next().is_some_and(|w| w.is_some())
+            {
+                continue;
+            }
+            let mut assistant_list: Vec<String> =
+                distinct_assistants.into_iter().map(String::from).collect();
+            assistant_list.sort();
+            let display_dir = group
+                .first()
+                .and_then(|(_, m)| m.workspace_path.as_deref())
+                .unwrap_or(&dir_key);
+            let item_ids: Vec<String> = group
+                .iter()
+                .filter_map(|(_, m)| m.item_id.clone())
+                .collect();
+            let thread = ActiveThreadEntry {
+                id: format!(
+                    "thr_dir_conflict_{}",
+                    flint_memory2::text::short_hash(&dir_key, 12)
+                ),
+                title: format!("Concurrent delegations in {display_dir}"),
+                assistant_ids: assistant_list.clone(),
+                item_ids: item_ids.clone(),
+                status: ActiveThreadStatus::Conflict,
+                conflict_note: Some(format!(
+                    "Assistants ({}) are concurrently working on {display_dir}",
+                    assistant_list.join(", ")
+                )),
+                updated_at: now_str.clone(),
+            };
+            self.store.upsert_active_thread(&thread)?;
+            let alert = ProactiveAlert {
+                id: format!("alt_{}", Uuid::new_v4().simple()),
+                kind: ProactiveAlertKind::CrossAssistantConflict,
+                dedup_key: format!("dir_conflict:{dir_key}:{}", assistant_list.join("+")),
+                severity: "warning".to_string(),
+                title: format!("Cross-assistant workspace overlap on {display_dir}"),
+                summary: format!(
+                    "Assistants {} are running independent delegations in the same directory ({display_dir}). Coordinate file ownership to avoid overwrites.",
+                    assistant_list.join(" & ")
+                ),
+                related_assistant_ids: assistant_list,
+                related_item_ids: item_ids,
+                requires_user_approval: false,
+                draft_action: Some(json!({
+                    "action": "align_scope",
+                    "path": display_dir,
+                })),
+                status: ProactiveAlertStatus::Active,
+                created_at: now_str.clone(),
+                cooldown_until: cooldown_until.clone(),
+            };
+            if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                surfaced.push(created);
+            }
+        }
+
+        // 2. Stalled workers & delegations detection
         let stall_cutoff = now_dt - Duration::seconds(cfg.stall_threshold_secs);
         for w in &workers {
             if w.status != WorkerRunStatus::Running {
@@ -1267,6 +1663,44 @@ impl SuperAgentCoordinator {
                         draft_action: Some(json!({
                             "action": "steer_or_restart",
                             "workerId": w.id,
+                        })),
+                        status: ProactiveAlertStatus::Active,
+                        created_at: now_str.clone(),
+                        cooldown_until: cooldown_until.clone(),
+                    };
+                    if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                        surfaced.push(created);
+                    }
+                }
+            }
+        }
+        for d in &delegations {
+            if !matches!(d.status, DelegationStatus::Starting | DelegationStatus::Running) {
+                continue;
+            }
+            if let Ok(updated) = DateTime::parse_from_rfc3339(&d.updated_at) {
+                if updated.with_timezone(&Utc) < stall_cutoff {
+                    let alert = ProactiveAlert {
+                        id: format!("alt_{}", Uuid::new_v4().simple()),
+                        kind: ProactiveAlertKind::StalledWorker,
+                        dedup_key: format!("stalled_delegation:{}", d.delegation_id),
+                        severity: "warning".to_string(),
+                        title: format!("Delegation '{}' appears stalled", d.title),
+                        summary: format!(
+                            "Delegation to {} has had no update since {}. Inspect the live session or cancel/retry.",
+                            d.target_assistant_id, d.updated_at
+                        ),
+                        related_assistant_ids: vec![d.target_assistant_id.clone()],
+                        related_item_ids: active_mission_map
+                            .get(d.mission_id.as_str())
+                            .and_then(|m| m.item_id.clone())
+                            .into_iter()
+                            .collect(),
+                        requires_user_approval: false,
+                        draft_action: Some(json!({
+                            "action": "inspect_delegation",
+                            "missionId": d.mission_id,
+                            "delegationId": d.delegation_id,
                         })),
                         status: ProactiveAlertStatus::Active,
                         created_at: now_str.clone(),
@@ -1311,11 +1745,59 @@ impl SuperAgentCoordinator {
                     "approvalIds": ids,
                 })),
                 status: ProactiveAlertStatus::Active,
-                created_at: now_str,
-                cooldown_until,
+                created_at: now_str.clone(),
+                cooldown_until: cooldown_until.clone(),
             };
             if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
                 surfaced.push(created);
+            }
+        }
+
+        // 4. Safety net: detect any planned downstream mission blocked by a failed/cancelled/missing upstream
+        let all_missions = self.store.list_missions(true)?;
+        let mission_map: HashMap<&str, &MissionRecord> =
+            all_missions.iter().map(|m| (m.id.as_str(), m)).collect();
+        for m in &all_missions {
+            if m.status != MissionStatus::Planned || m.depends_on_mission_ids.is_empty() {
+                continue;
+            }
+            let broken_upstreams: Vec<&str> = m
+                .depends_on_mission_ids
+                .iter()
+                .filter(|dep_id| {
+                    mission_map.get(dep_id.as_str()).is_none_or(|up| {
+                        matches!(up.status, MissionStatus::Failed | MissionStatus::Cancelled)
+                    })
+                })
+                .map(String::as_str)
+                .collect();
+            if !broken_upstreams.is_empty() {
+                let alert = ProactiveAlert {
+                    id: format!("alt_{}", Uuid::new_v4().simple()),
+                    kind: ProactiveAlertKind::StalledWorker,
+                    dedup_key: format!("blocked_downstream:{}", m.id),
+                    severity: "warning".to_string(),
+                    title: format!("Queued mission '{}' is blocked by stopped upstream", m.title),
+                    summary: format!(
+                        "Mission '{}' is still planned, but upstream dependency ({}) failed, was cancelled, or no longer exists.",
+                        m.title,
+                        broken_upstreams.join(", ")
+                    ),
+                    related_assistant_ids: vec![m.lead_assistant_id.clone()],
+                    related_item_ids: m.item_id.clone().into_iter().collect(),
+                    requires_user_approval: true,
+                    draft_action: Some(json!({
+                        "action": "cancel_blocked_downstream",
+                        "missionId": m.id,
+                        "upstreamMissionIds": broken_upstreams,
+                    })),
+                    status: ProactiveAlertStatus::Active,
+                    created_at: now_str.clone(),
+                    cooldown_until: cooldown_until.clone(),
+                };
+                if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                    surfaced.push(created);
+                }
             }
         }
 
@@ -1425,4 +1907,32 @@ fn require_git_workspace(workspace_path: Option<&str>) -> Result<()> {
         bail!("写任务需要有效的 Git 工作区 / Write tasks require a valid Git worktree: {path}");
     }
     Ok(())
+}
+
+fn build_chief_context_prompt_from_store(store: &SuperAgentStore) -> Result<String> {
+    let profiles = store.list_assistant_profiles()?;
+    let pool_stats = store.global_pool_stats()?;
+    let active_missions = store.list_missions(false)?;
+    let pending_approvals = store.list_approvals(Some(ApprovalStatus::Pending))?;
+    let active_alerts = store.list_alerts(Some(ProactiveAlertStatus::Active))?;
+    Ok(build_chief_orchestration_prompt(
+        &profiles,
+        &pool_stats,
+        &active_missions,
+        &pending_approvals,
+        &active_alerts,
+    ))
+}
+
+/// Convenience helper for host prompt builders to inject L2 Chief-of-Staff
+/// live roster & orchestration context directly from the product ledger.
+pub fn build_live_chief_context_prompt() -> Option<String> {
+    let store = SuperAgentStore::product().ok()?;
+    let prompt = build_chief_context_prompt_from_store(&store).ok()?;
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(prompt)
+    }
 }

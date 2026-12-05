@@ -94,6 +94,13 @@
       border: 0;
     }
 
+    &[data-icon-kind='skeuo'] {
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+      filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.14));
+    }
+
     &[data-palette='indigo'] {
       --tile-gradient: linear-gradient(135deg, #6366f1 0%, #4338ca 100%);
       --tile-glow: rgba(79, 70, 229, 0.45);

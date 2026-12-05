@@ -15,10 +15,11 @@ use crate::types::{
     item_claim_key, validate_delegation_edge, ActiveThreadStatus, AgentTier, ApprovalDecision,
     ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard, ChiefConfig,
     ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus, DigestCategory,
-    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview, MissionKind,
-    MissionStatus, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, ReinforceSquadRequest,
-    ResumeWorkerRequest, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
-    VectorProviderKind, WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
+    MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
+    ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
+    UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite, VectorProviderKind,
+    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
 };
 
 fn init_git(dir: &std::path::Path) -> String {
@@ -1044,6 +1045,7 @@ async fn three_tier_memory_distillation_superseding_and_vector_switch_work_end_t
             specialties: Some(vec!["Rust backend".into(), "Architecture".into()]),
             preferred_worker_engines: None,
             notes: Some("Always prefers strict tests before merge".into()),
+            ..Default::default()
         })
         .expect("update profile");
     assert_eq!(profile.display_name, "Hakimi");
@@ -1375,4 +1377,323 @@ fn l1_subagent_delegation_prompt_guides_proactive_dispatch_without_breaking_topo
 
     let without_id = crate::types::build_l1_subagent_delegation_prompt(Some("   "));
     assert!(without_id.contains("your own `leadAssistantId`"));
+}
+
+#[tokio::test]
+async fn cross_assistant_mission_dag_auto_unlocks_and_records_artifacts() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&launched);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _path, _mandate| {
+                capture.lock().unwrap().push(record.mission_id);
+            }));
+
+    let upstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Build dashboard prototype".into(),
+            summary: Some("Create initial web page".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(upstream.mission.status, MissionStatus::Running);
+    let upstream_del = upstream.delegation.unwrap();
+    assert_eq!(upstream_del.status, DelegationStatus::Starting);
+    assert_eq!(
+        launched.lock().unwrap().as_slice(),
+        std::slice::from_ref(&upstream.mission.id)
+    );
+
+    let downstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Run QA & preview verification".into(),
+            summary: Some("Verify UI after assistant A completes".into()),
+            depends_on_mission_ids: vec![upstream.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(downstream.mission.status, MissionStatus::Planned);
+    assert_eq!(
+        downstream.mission.workflow_id.as_deref(),
+        Some(upstream.mission.id.as_str())
+    );
+    assert_eq!(
+        downstream.mission.depends_on_mission_ids,
+        vec![upstream.mission.id.clone()]
+    );
+    let downstream_del = downstream.delegation.unwrap();
+    assert_eq!(downstream_del.status, DelegationStatus::Queued);
+    assert_eq!(launched.lock().unwrap().len(), 1);
+
+    let updated = coord
+        .record_mission_artifact(RecordMissionArtifactRequest {
+            mission_id: upstream.mission.id.clone(),
+            kind: MissionArtifactKind::Web,
+            title: "Live Prototype".into(),
+            url: Some("http://localhost:5173/demo".into()),
+            summary: Some("Interactive prototype preview".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.artifacts.len(), 1);
+    let deduped = coord
+        .record_mission_artifact(RecordMissionArtifactRequest {
+            mission_id: upstream.mission.id.clone(),
+            kind: MissionArtifactKind::Web,
+            title: "Duplicate URL".into(),
+            url: Some("http://localhost:5173/demo".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(deduped.artifacts.len(), 1);
+
+    assert!(sb
+        .store
+        .bind_delegation(
+            &upstream_del.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws-a",
+                project_workspace_id: None,
+                session_id: "sess-a",
+                turn_id: "turn-a",
+                engine: "acp:antigravity",
+            },
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(
+            &upstream_del.delegation_id,
+            DelegationStatus::Completed,
+            Some("Prototype ready"),
+        )
+        .unwrap());
+
+    assert_eq!(
+        launched.lock().unwrap().as_slice(),
+        &[upstream.mission.id.clone(), downstream.mission.id.clone()]
+    );
+    let unlocked_mission = sb
+        .store
+        .get_mission(&downstream.mission.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unlocked_mission.status, MissionStatus::Running);
+    let unlocked_del = sb
+        .store
+        .get_delegation(&downstream_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unlocked_del.status, DelegationStatus::Starting);
+}
+
+#[tokio::test]
+async fn upstream_failure_and_cancellation_cascades_queued_downstream_chain_and_alerts() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&launched);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _path, _mandate| {
+                capture.lock().unwrap().push(record.mission_id);
+            }));
+
+    // Chain 1: A -> B -> C, then A fails while running.
+    let step_a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Step A: Fetch dataset".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let del_a = step_a.delegation.unwrap();
+    let step_b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Step B: Analyze dataset".into(),
+            depends_on_mission_ids: vec![step_a.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let del_b = step_b.delegation.unwrap();
+    let step_c = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-c".into(),
+            title: "Step C: Publish summary".into(),
+            depends_on_mission_ids: vec![step_b.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let del_c = step_c.delegation.unwrap();
+
+    assert!(coord
+        .transition_delegation(
+            &del_a.delegation_id,
+            DelegationStatus::Failed,
+            Some("API timeout"),
+        )
+        .unwrap());
+
+    // B and C must both be auto-cancelled rather than hanging in planned/queued.
+    assert_eq!(
+        sb.store.get_mission(&step_b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store.get_mission(&step_c.mission.id).unwrap().unwrap().status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store.get_delegation(&del_b.delegation_id).unwrap().unwrap().status,
+        DelegationStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store.get_delegation(&del_c.delegation_id).unwrap().unwrap().status,
+        DelegationStatus::Cancelled
+    );
+    assert_eq!(launched.lock().unwrap().as_slice(), &[step_a.mission.id.clone()]);
+
+    let alerts = sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap();
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a.dedup_key == format!("downstream_cancelled:{}", step_a.mission.id)),
+        "expected proactive alert for cascaded downstream cancellation"
+    );
+
+    // Chain 2: X -> Y, then X is cancelled manually via cancel_mission.
+    let step_x = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Step X".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let step_y = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Step Y".into(),
+            depends_on_mission_ids: vec![step_x.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let del_y = step_y.delegation.unwrap();
+
+    coord.cancel_mission(&step_x.mission.id).unwrap();
+    assert_eq!(
+        sb.store.get_mission(&step_y.mission.id).unwrap().unwrap().status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store.get_delegation(&del_y.delegation_id).unwrap().unwrap().status,
+        DelegationStatus::Cancelled
+    );
+}
+
+#[test]
+fn patrol_detects_cross_assistant_delegation_dir_conflict_without_flagging_same_workflow_race() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let shared_dir = sb._dir.path().join("shared-project");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    let shared_dir_str = shared_dir.to_string_lossy().into_owned();
+
+    // 1. Intentional parallel race (same workflow_id) should NOT trigger conflict alert
+    let race_a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-race-1".into(),
+            title: "Race A".into(),
+            workflow_id: Some("wf_race_001".into()),
+            workspace_path: Some(shared_dir_str.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let race_b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-race-2".into(),
+            title: "Race B".into(),
+            workflow_id: Some("wf_race_001".into()),
+            workspace_path: Some(shared_dir_str.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let del_a = race_a.delegation.unwrap();
+    let del_b = race_b.delegation.unwrap();
+    coord
+        .transition_delegation(&del_a.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+    coord
+        .transition_delegation(&del_b.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    let race_alerts = coord.run_chief_patrol().unwrap();
+    assert!(
+        !race_alerts
+            .iter()
+            .any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict),
+        "same-workflow parallel race must not trigger false conflict alerts"
+    );
+
+    // Finish the race
+    coord
+        .transition_delegation(&del_a.delegation_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+    coord
+        .transition_delegation(&del_b.delegation_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+
+    // 2. Two independent delegations on the same directory MUST trigger a conflict alert
+    let ind_a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-ind-1".into(),
+            title: "Edit header".into(),
+            workspace_path: Some(shared_dir_str.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let ind_b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-ind-2".into(),
+            title: "Edit sidebar".into(),
+            workspace_path: Some(shared_dir_str),
+            ..Default::default()
+        })
+        .unwrap();
+    let del_ind_a = ind_a.delegation.unwrap();
+    let del_ind_b = ind_b.delegation.unwrap();
+    coord
+        .transition_delegation(&del_ind_a.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+    coord
+        .transition_delegation(&del_ind_b.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    let conflict_alerts = coord.run_chief_patrol().unwrap();
+    assert!(
+        conflict_alerts
+            .iter()
+            .any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict),
+        "expected cross-assistant workspace overlap alert"
+    );
 }

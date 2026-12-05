@@ -42,7 +42,10 @@ import { flowChatSessionConfigForWorkspace } from '../utils/projectSessionWorksp
 import { startSessionSceneLifecycle } from '../services/sessionSceneLifecycle';
 import { clearTransientGenerativeWidgetResources } from '@/shared/services/workbenchContentService';
 import { openMainSession } from '@/flow_chat/services/sessionActivation';
+import { hasPendingMainSessionActivation } from '@/flow_chat/services/mainSessionActivationIntent';
 import { AcpSessionNotifications } from './AcpSessionNotifications';
+import SparkIsland from '../scenes/sparks/components/SparkIsland';
+import SparkKeepAliveHost from '../scenes/sparks/components/SparkKeepAliveHost';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { AppearanceBackgroundMediaLayer, appearanceRuntime, useAppearance } from '@/infrastructure/appearance';
 import { PrismWallpaperLayer } from '@/features/prism-suite/PrismWallpaperLayer';
@@ -283,6 +286,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     const initializeFlowChat = async () => {
       if (!currentWorkspace?.rootPath) return;
       const explicitOpen = getDeviceOpenIntent();
+      const hadPendingLocalActivation = hasPendingMainSessionActivation(getActiveSurfaceId());
 
       // Remote session index and turns live under ~/.openbitfun/remote_ssh/... (local disk).
       // Always initialize FlowChat so historical sessions list even when SSH is not connected yet.
@@ -304,10 +308,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         if (cancelled) {
           return;
         }
-        // The explicit device action opens or creates its own session, even
-        // when this workspace's metadata page is empty.
+        // An explicit device or local session activation owns session selection,
+        // even when this workspace's metadata page is empty.
         if (selectsDeviceSession(explicitOpen, getActiveSurfaceId())
-          || selectsDeviceSession(getDeviceOpenIntent(), getActiveSurfaceId())) return;
+          || selectsDeviceSession(getDeviceOpenIntent(), getActiveSurfaceId())
+          || hadPendingLocalActivation
+          || hasPendingMainSessionActivation(getActiveSurfaceId())) return;
 
         let sessionId: string | undefined;
         const { flowChatStore } = await import('@/flow_chat/store/FlowChatStore');
@@ -661,6 +667,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     return (
       <>
         <AcpSessionNotifications />
+        <WindowResizeLayout />
         {aboutDialog}
         <div
           className={`${containerClassName} openbitfun-app-layout--toolbar-mode`}
@@ -689,6 +696,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   return (
     <>
       <AcpSessionNotifications />
+      <SparkKeepAliveHost />
+      <SparkIsland />
       <WindowResizeLayout />
       <div
         className={containerClassName}

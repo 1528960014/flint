@@ -1347,3 +1347,66 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
     let patrol = call(&tools, "super_agent_patrol", json!({}));
     assert!(patrol["surfacedAlerts"].is_array());
 }
+
+#[test]
+fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
+    struct FakeJobs;
+    impl crate::BackgroundJobBackend for FakeJobs {
+        fn job_start(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({
+                "id": "job-test1",
+                "sessionId": arguments["sessionId"],
+                "title": arguments["title"],
+                "workspacePath": arguments["workspacePath"],
+                "status": "running",
+            }))
+        }
+        fn job_status(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({
+                "id": arguments["jobId"],
+                "status": "running",
+                "tailLines": ["compiling..."],
+            }))
+        }
+        fn job_list(&self, _arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!([{ "id": "job-test1", "status": "running" }]))
+        }
+        fn job_cancel(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "id": arguments["jobId"], "status": "cancelled" }))
+        }
+    }
+
+    let tools = tools()
+        .with_background_jobs(Arc::new(FakeJobs))
+        .with_default_workspace_root("/tmp/ws");
+
+    let names: Vec<String> = tools.list_tools().into_iter().map(|t| t.name).collect();
+    for expected in ["job_start", "job_status", "job_list", "job_cancel"] {
+        assert!(names.iter().any(|n| n == expected), "missing {expected}");
+    }
+
+    let missing = call_error(&tools, "job_start", json!({ "title": "Build" }));
+    assert_eq!(missing.code, error_code::INVALID_PARAMS);
+
+    let started = call(
+        &tools,
+        "job_start",
+        json!({
+            "sessionId": "sess-1",
+            "title": "Remote build",
+            "command": "python build.py --stage",
+            "onCompletePrompt": "report build result"
+        }),
+    );
+    assert_eq!(started["id"], json!("job-test1"));
+    assert_eq!(started["workspacePath"], json!("/tmp/ws"));
+
+    let status = call(&tools, "job_status", json!({ "jobId": "job-test1", "tailLines": 20 }));
+    assert_eq!(status["tailLines"][0], json!("compiling..."));
+
+    let list = call(&tools, "job_list", json!({ "sessionId": "sess-1" }));
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+
+    let cancelled = call(&tools, "job_cancel", json!({ "jobId": "job-test1" }));
+    assert_eq!(cancelled["status"], json!("cancelled"));
+}

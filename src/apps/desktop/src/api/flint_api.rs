@@ -325,6 +325,7 @@ pub(crate) fn start(app: AppHandle) {
         while let Some((name, payload)) = incoming.recv().await {
             workers::on_event(&handle, name, &payload).await;
             turns::on_event(&handle, name, &payload).await;
+            jobs::on_event(&handle, name, &payload).await;
         }
     });
     // Loopback MCP server is started once in `init_mcp_servers` (lib.rs).

@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   beginOptimisticSessionSelection,
+  beginOptimisticTopActionSelection,
   beginOptimisticWorkspaceSelection,
   clearOptimisticNavSelection,
   getOptimisticNavSelectionSnapshot,
+  scheduleOptimisticTopAction,
   subscribeOptimisticNavSelection,
 } from './optimisticNavSelection';
 
@@ -21,6 +23,7 @@ describe('optimisticNavSelection', () => {
     expect(getOptimisticNavSelectionSnapshot()).toMatchObject({
       workspaceId: 'assistant-a',
       sessionId: null,
+      topActionId: null,
       token: firstToken,
     });
 
@@ -28,6 +31,7 @@ describe('optimisticNavSelection', () => {
     expect(getOptimisticNavSelectionSnapshot()).toMatchObject({
       workspaceId: 'assistant-b',
       sessionId: 'session-2',
+      topActionId: null,
       token: secondToken,
     });
 
@@ -42,6 +46,29 @@ describe('optimisticNavSelection', () => {
     expect(listener).toHaveBeenCalledTimes(3);
 
     unsub();
+  });
+
+  it('tracks top-action optimistic selection, clears prior workspace selection, and settles scheduled work', async () => {
+    beginOptimisticWorkspaceSelection('assistant-a');
+    const firstToken = beginOptimisticTopActionSelection('personal-overview');
+    expect(getOptimisticNavSelectionSnapshot()).toMatchObject({
+      workspaceId: null,
+      sessionId: null,
+      topActionId: 'personal-overview',
+      token: firstToken,
+    });
+
+    const staleRun = vi.fn();
+    const latestRun = vi.fn();
+    const secondToken = beginOptimisticTopActionSelection('super-agent');
+    scheduleOptimisticTopAction(firstToken, staleRun);
+    scheduleOptimisticTopAction(secondToken, latestRun);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(staleRun).not.toHaveBeenCalled();
+    expect(latestRun).toHaveBeenCalledTimes(1);
+    expect(getOptimisticNavSelectionSnapshot().topActionId).toBeNull();
   });
 
   it('auto-clears lingering optimistic selection after safety timeout', () => {

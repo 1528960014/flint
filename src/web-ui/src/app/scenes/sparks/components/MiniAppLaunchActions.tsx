@@ -4,6 +4,7 @@ import { useI18n } from '@/infrastructure/i18n';
 
 interface MiniAppLaunchActionsProps {
   onOpenTab: (trigger?: HTMLElement) => void;
+  onOpenTile?: (trigger?: HTMLElement) => void;
   onOpenWindow: (trigger?: HTMLElement) => void;
   disabled?: boolean;
   windowSupported: boolean;
@@ -20,7 +21,7 @@ const LaunchMenuItem = forwardRef<HTMLButtonElement, MenuItemProps & { 'data-men
 
 const launchMenuParts = { item: LaunchMenuItem };
 
-export function MiniAppLaunchActions({ onOpenTab, onOpenWindow, disabled, windowSupported, busy, presentation = 'buttons' }: MiniAppLaunchActionsProps) {
+export function MiniAppLaunchActions({ onOpenTab, onOpenTile, onOpenWindow, disabled, windowSupported, busy, presentation = 'buttons' }: MiniAppLaunchActionsProps) {
   const { t } = useI18n('scenes/spark');
   const anchorRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -34,6 +35,7 @@ export function MiniAppLaunchActions({ onOpenTab, onOpenWindow, disabled, window
     <MenuPopover anchorRef={anchorRef} open={open} onClose={() => setMenuOpen(false)}
       aria-label={t('detail.start')} parts={launchMenuParts} items={[
         { id: 'tab', label: t('presentation.openTab'), onSelect: onOpenTab },
+        ...(onOpenTile ? [{ id: 'tile', label: '在分屏中打开', onSelect: onOpenTile }] : []),
         { id: 'window', label: t('presentation.openWindow'), disabled: !windowSupported, onSelect: onOpenWindow },
       ]} />
   </>;
@@ -41,6 +43,11 @@ export function MiniAppLaunchActions({ onOpenTab, onOpenWindow, disabled, window
     <Button size="sm" variant="outline" disabled={disabled || busy} onClick={event => onOpenTab(event.currentTarget)}>
       {t('presentation.openTab')}
     </Button>
+    {onOpenTile && (
+      <Button size="sm" variant="outline" disabled={disabled || busy} onClick={event => onOpenTile(event.currentTarget)}>
+        在分屏中打开
+      </Button>
+    )}
     <Tooltip content={t('presentation.unsupported')} disabled={windowSupported}>
       <Button size="sm" variant="outline" disabled={disabled || busy || !windowSupported} onClick={event => onOpenWindow(event.currentTarget)}>
         {t('presentation.openWindow')}

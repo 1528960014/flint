@@ -277,7 +277,7 @@ describe('SceneViewport transitions', () => {
       'openbitfun-scene-viewport__scene--incoming',
     )).toBe(true);
 
-    act(() => vi.advanceTimersByTime(479));
+    act(() => vi.advanceTimersByTime(119));
     expect(container.querySelector('[data-scene-id="agents"]')?.classList.contains(
       'openbitfun-scene-viewport__scene--incoming',
     )).toBe(true);

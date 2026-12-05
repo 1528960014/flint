@@ -122,7 +122,13 @@ export const VirtualItemRenderer = React.memo<VirtualItemRendererProps>(
           );
 
         case 'turn-completion-notice':
-          return <TurnCompletionNoticeItem notice={item.data} />;
+          return (
+            <TurnCompletionNoticeItem
+              notice={item.data}
+              turnId={item.turnId}
+              isLatestTurn={isLatestTurn}
+            />
+          );
 
         case 'turn-failure-notice':
           return <TurnFailureNoticeItem error={item.data.error} errorDetail={item.data.errorDetail} />;

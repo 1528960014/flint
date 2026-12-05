@@ -27,9 +27,30 @@ import {
 export interface AssistantDispatchOption {
   id: string;
   label: string;
+  engine?: string;
   workspaceId?: string;
   workspacePath?: string;
   avatar?: string;
+}
+
+export type PlaybookKind = 'single' | 'implement_review' | 'parallel_race' | 'three_stage_relay';
+
+export interface PlaybookStepSpec {
+  leadAssistantId: string;
+  title: string;
+  summary?: string;
+  doneMeans?: string;
+  readonly?: boolean;
+  /** Indices into previous steps in this plan that must finish before this step launches. */
+  dependsOnStepIndices?: number[];
+}
+
+export interface PlaybookDispatchPlan {
+  kind: Exclude<PlaybookKind, 'single'>;
+  label: string;
+  workspacePath?: string;
+  projectWorkspaceId?: string;
+  steps: PlaybookStepSpec[];
 }
 
 export interface ProjectRepoOption {
@@ -44,11 +65,17 @@ export interface DispatchPreset {
   titlePlaceholder?: string;
 }
 
+export interface UpstreamMissionOption {
+  id: string;
+  label: string;
+}
+
 interface DispatchMissionModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   assistants: AssistantDispatchOption[];
   projectRepos: ProjectRepoOption[];
+  upstreamMissions?: UpstreamMissionOption[];
   defaultLeadId: string;
   defaultCallerTier: AgentTier;
   templates: SubagentTemplate[];
@@ -56,6 +83,22 @@ interface DispatchMissionModalProps {
   poolHint?: string;
   submitting: boolean;
   onSubmit: (request: DispatchMissionRequest) => Promise<void>;
+  onSubmitPlaybook?: (plan: PlaybookDispatchPlan) => Promise<void>;
+}
+
+function pickDistinctAssistantId(
+  assistants: AssistantDispatchOption[],
+  usedIds: string[],
+  preferDifferentEngineFrom?: string,
+): string {
+  const candidates = assistants.filter((a) => !usedIds.includes(a.id));
+  if (preferDifferentEngineFrom) {
+    const diffEngine = candidates.find(
+      (a) => a.engine && a.engine.toLowerCase() !== preferDifferentEngineFrom.toLowerCase(),
+    );
+    if (diffEngine) return diffEngine.id;
+  }
+  return candidates[0]?.id ?? assistants[0]?.id ?? 'assistant-default';
 }
 
 function normalizeSelect(value: string | number | (string | number)[]): string {
@@ -68,6 +111,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   onOpenChange,
   assistants,
   projectRepos,
+  upstreamMissions = [],
   defaultLeadId,
   defaultCallerTier,
   templates,
@@ -75,10 +119,15 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   poolHint,
   submitting,
   onSubmit,
+  onSubmitPlaybook,
 }) => {
   const { t } = useTranslation('scenes/profile');
   const isDelegation = defaultCallerTier === 'chief';
+  const [playbook, setPlaybook] = useState<PlaybookKind>('single');
   const [leadAssistantId, setLeadAssistantId] = useState(defaultLeadId);
+  const [reviewerAssistantId, setReviewerAssistantId] = useState('');
+  const [plannerAssistantId, setPlannerAssistantId] = useState('');
+  const [raceAssistantIds, setRaceAssistantIds] = useState<string[]>([]);
   const [targetRepoId, setTargetRepoId] = useState('');
   const [customWorkspacePath, setCustomWorkspacePath] = useState('');
   const [mode, setMode] = useState<MissionKind>('solo');
@@ -87,13 +136,24 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const [doneMeans, setDoneMeans] = useState('');
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>(['coder']);
   const [delegationReadonly, setDelegationReadonly] = useState(false);
+  const [dependsOnMissionId, setDependsOnMissionId] = useState('');
   const wasOpenRef = useRef(false);
 
   // Only reset form state when modal transitions from closed -> open
   // so background Super-Agent overview refreshes never wipe unsaved edits.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      setLeadAssistantId(defaultLeadId || assistants[0]?.id || 'assistant-default');
+      const primaryId = defaultLeadId || assistants[0]?.id || 'assistant-default';
+      const primaryEngine = assistants.find((a) => a.id === primaryId)?.engine;
+      const secondaryId = pickDistinctAssistantId(assistants, [primaryId], primaryEngine);
+      const tertiaryId = pickDistinctAssistantId(assistants, [primaryId, secondaryId], primaryEngine);
+      setPlaybook('single');
+      setLeadAssistantId(primaryId);
+      setReviewerAssistantId(secondaryId);
+      setPlannerAssistantId(tertiaryId);
+      setRaceAssistantIds(
+        Array.from(new Set([primaryId, secondaryId].filter(Boolean))),
+      );
       setTargetRepoId(isDelegation ? '' : (projectRepos[0]?.id ?? ''));
       setCustomWorkspacePath('');
       const initialMode = preset?.mode ?? 'solo';
@@ -111,6 +171,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       setTitle('');
       setSummary('');
       setDoneMeans('');
+      setDependsOnMissionId('');
     }
     wasOpenRef.current = open;
   }, [assistants, defaultLeadId, isDelegation, open, preset, projectRepos]);
@@ -134,6 +195,11 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     }
     return projectRepos.map((repo) => ({ value: repo.id, label: repo.label }));
   }, [isDelegation, projectRepos, t]);
+
+  const upstreamOptions = useMemo<SelectOption[]>(() => [
+    { value: '', label: '立即启动（不等待前置任务）' },
+    ...upstreamMissions.map((m) => ({ value: m.id, label: m.label })),
+  ], [upstreamMissions]);
 
   const targetRepo = projectRepos.find((repo) => repo.id === targetRepoId);
   // Only L1 -> L0 isolated worktree write workers require an opened Git project repo.
@@ -167,14 +233,118 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     });
   }, [mode]);
 
+  const toggleRaceAssistant = useCallback((assistantId: string) => {
+    setRaceAssistantIds((prev) => {
+      if (prev.includes(assistantId)) {
+        return prev.length > 2 ? prev.filter((id) => id !== assistantId) : prev;
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), assistantId];
+      }
+      return [...prev, assistantId];
+    });
+  }, []);
+
+  const canUsePlaybooks = isDelegation && Boolean(onSubmitPlaybook) && assistants.length >= 2;
+  const raceInvalid = isDelegation && playbook === 'parallel_race' && raceAssistantIds.length < 2;
+
   const handleSubmit = useCallback(async (event?: React.FormEvent) => {
     event?.preventDefault();
     const trimmedTitle = title.trim();
-    if (!trimmedTitle || !leadAssistantId || submitting || missingWriteRepo) return;
+    if (!trimmedTitle || !leadAssistantId || submitting || missingWriteRepo || raceInvalid) return;
+    const effectiveWorkspacePath = targetRepo?.rootPath ?? (customWorkspacePath.trim() || undefined);
+    const trimmedSummary = summary.trim();
+    const trimmedDoneMeans = doneMeans.trim();
+
+    if (isDelegation && playbook !== 'single' && onSubmitPlaybook) {
+      try {
+        if (playbook === 'implement_review') {
+          const revId = reviewerAssistantId || leadAssistantId;
+          await onSubmitPlaybook({
+            kind: 'implement_review',
+            label: '实现 + 独立挑刺',
+            workspacePath: effectiveWorkspacePath,
+            projectWorkspaceId: targetRepo?.id,
+            steps: [
+              {
+                leadAssistantId,
+                title: `[实现] ${trimmedTitle}`,
+                summary: trimmedSummary || trimmedTitle,
+                doneMeans: trimmedDoneMeans || '完成实现并附带验证结果与改动摘要',
+                readonly: false,
+              },
+              {
+                leadAssistantId: revId,
+                title: `[独立挑刺] ${trimmedTitle}`,
+                summary: `请独立审查并挑刺上一步「${trimmedTitle}」的改动与方案${trimmedSummary ? `\n原需求：${trimmedSummary}` : ''}，重点指出边界缺陷、回归风险与可简化之处。`,
+                doneMeans: '输出客观审查结论、风险清单与改进建议',
+                readonly: true,
+                dependsOnStepIndices: [0],
+              },
+            ],
+          });
+        } else if (playbook === 'parallel_race') {
+          await onSubmitPlaybook({
+            kind: 'parallel_race',
+            label: `多模型赛马（${raceAssistantIds.length} 路）`,
+            workspacePath: effectiveWorkspacePath,
+            projectWorkspaceId: targetRepo?.id,
+            steps: raceAssistantIds.map((aid) => {
+              const label = assistants.find((a) => a.id === aid)?.label ?? aid;
+              return {
+                leadAssistantId: aid,
+                title: `[赛马 · ${label}] ${trimmedTitle}`,
+                summary: trimmedSummary || trimmedTitle,
+                doneMeans: trimmedDoneMeans || '给出完整可执行方案与关键理由，便于横向对比',
+                readonly: delegationReadonly,
+              };
+            }),
+          });
+        } else if (playbook === 'three_stage_relay') {
+          const planId = plannerAssistantId || leadAssistantId;
+          const revId = reviewerAssistantId || leadAssistantId;
+          await onSubmitPlaybook({
+            kind: 'three_stage_relay',
+            label: '三段接力（调研 → 实现 → 验收）',
+            workspacePath: effectiveWorkspacePath,
+            projectWorkspaceId: targetRepo?.id,
+            steps: [
+              {
+                leadAssistantId: planId,
+                title: `[1/3 调研规划] ${trimmedTitle}`,
+                summary: `请先调研现状并输出清晰实施方案：${trimmedSummary || trimmedTitle}`,
+                doneMeans: '产出明确边界与落地步骤清单',
+                readonly: true,
+              },
+              {
+                leadAssistantId,
+                title: `[2/3 编码实现] ${trimmedTitle}`,
+                summary: `基于前置调研方案完成实现：${trimmedSummary || trimmedTitle}`,
+                doneMeans: trimmedDoneMeans || '完成代码实现并通过基础检查',
+                readonly: false,
+                dependsOnStepIndices: [0],
+              },
+              {
+                leadAssistantId: revId,
+                title: `[3/3 独立验收] ${trimmedTitle}`,
+                summary: `独立验收「${trimmedTitle}」的实现质量、边界情况与测试覆盖。`,
+                doneMeans: '给出通过/打回结论与问题清单',
+                readonly: true,
+                dependsOnStepIndices: [1],
+              },
+            ],
+          });
+        }
+        onOpenChange(false);
+      } catch {
+        // Error toast is already surfaced by the caller.
+      }
+      return;
+    }
+
     const effectiveKind: MissionKind = isDelegation
       ? 'solo'
       : mode === 'squad' || selectedTemplates.length > 1 ? 'squad' : 'solo';
-    const effectiveWorkspacePath = targetRepo?.rootPath ?? (customWorkspacePath.trim() || undefined);
     const effectiveTemplates = isDelegation
       ? (delegationReadonly ? ['researcher'] : [])
       : selectedTemplates;
@@ -183,21 +353,24 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         callerTier: defaultCallerTier,
         leadAssistantId,
         title: trimmedTitle,
-        summary: summary.trim() || undefined,
+        summary: trimmedSummary || undefined,
         kind: effectiveKind,
+        dependsOnMissionIds: dependsOnMissionId ? [dependsOnMissionId] : undefined,
         workspacePath: effectiveWorkspacePath,
         projectWorkspaceId: targetRepo?.id,
         templateIds: effectiveTemplates,
-        doneMeans: doneMeans.trim() || undefined,
+        doneMeans: trimmedDoneMeans || undefined,
       });
       onOpenChange(false);
     } catch {
       // Error toast is already surfaced by the caller.
     }
   }, [
+    assistants,
     customWorkspacePath,
     defaultCallerTier,
     delegationReadonly,
+    dependsOnMissionId,
     doneMeans,
     isDelegation,
     leadAssistantId,
@@ -205,6 +378,12 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     mode,
     onOpenChange,
     onSubmit,
+    onSubmitPlaybook,
+    plannerAssistantId,
+    playbook,
+    raceAssistantIds,
+    raceInvalid,
+    reviewerAssistantId,
     selectedTemplates,
     submitting,
     summary,
@@ -226,18 +405,130 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       <form onSubmit={(e) => void handleSubmit(e)}>
         <DialogBody inset="none">
           <div className="sa-modal-form">
-            <div className="sa-modal-row-2">
-              <label className="sa-field">
-                <span className="sa-field__label">{t('superAgent.dispatch.leadLabel')}</span>
-                <Select
-                  size="sm"
-                  value={leadAssistantId}
-                  options={leadOptions}
-                  aria-label={t('superAgent.dispatch.leadLabel')}
-                  onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
-                />
-              </label>
+            {canUsePlaybooks && (
+              <div className="sa-playbook-bar" role="radiogroup" aria-label="协作套路" data-testid="sa-playbook-bar">
+                {([
+                  ['single', '单助理委派'],
+                  ['implement_review', '实现 + 独立挑刺'],
+                  ['parallel_race', '多模型赛马'],
+                  ['three_stage_relay', '三段接力'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`sa-playbook-chip${playbook === key ? ' is-active' : ''}`}
+                    data-testid={`sa-playbook-${key}`}
+                    onClick={() => setPlaybook(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
+            {isDelegation && playbook === 'implement_review' ? (
+              <div className="sa-modal-row-2">
+                <label className="sa-field">
+                  <span className="sa-field__label">① 实现助理</span>
+                  <Select
+                    size="sm"
+                    value={leadAssistantId}
+                    options={leadOptions}
+                    aria-label="实现助理"
+                    onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+                <label className="sa-field">
+                  <span className="sa-field__label">② 独立挑刺助理（自动接力）</span>
+                  <Select
+                    size="sm"
+                    value={reviewerAssistantId}
+                    options={leadOptions}
+                    aria-label="独立挑刺助理"
+                    onValueChange={(v) => setReviewerAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+              </div>
+            ) : isDelegation && playbook === 'three_stage_relay' ? (
+              <div className="sa-modal-row-3">
+                <label className="sa-field">
+                  <span className="sa-field__label">① 调研规划</span>
+                  <Select
+                    size="sm"
+                    value={plannerAssistantId}
+                    options={leadOptions}
+                    aria-label="调研规划助理"
+                    onValueChange={(v) => setPlannerAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+                <label className="sa-field">
+                  <span className="sa-field__label">② 编码实现</span>
+                  <Select
+                    size="sm"
+                    value={leadAssistantId}
+                    options={leadOptions}
+                    aria-label="编码实现助理"
+                    onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+                <label className="sa-field">
+                  <span className="sa-field__label">③ 独立验收</span>
+                  <Select
+                    size="sm"
+                    value={reviewerAssistantId}
+                    options={leadOptions}
+                    aria-label="独立验收助理"
+                    onValueChange={(v) => setReviewerAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+              </div>
+            ) : isDelegation && playbook === 'parallel_race' ? (
+              <div className="sa-field">
+                <span className="sa-field__label">选择 2-3 位异构助理并行赛马（已选 {raceAssistantIds.length} 位）</span>
+                <div className="sa-race-picker">
+                  {assistants.map((a) => {
+                    const checked = raceAssistantIds.includes(a.id);
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`sa-playbook-chip${checked ? ' is-active' : ''}`}
+                        data-testid={`sa-race-pick-${a.id}`}
+                        onClick={() => toggleRaceAssistant(a.id)}
+                      >
+                        {a.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="sa-modal-row-2">
+                <label className="sa-field">
+                  <span className="sa-field__label">{t('superAgent.dispatch.leadLabel')}</span>
+                  <Select
+                    size="sm"
+                    value={leadAssistantId}
+                    options={leadOptions}
+                    aria-label={t('superAgent.dispatch.leadLabel')}
+                    onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
+                  />
+                </label>
+
+                <label className="sa-field">
+                  <span className="sa-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
+                  <Select
+                    size="sm"
+                    value={targetRepoId}
+                    options={repoOptions}
+                    aria-label={t('superAgent.mc.targetRepoLabel')}
+                    onValueChange={(v) => setTargetRepoId(normalizeSelect(v))}
+                  />
+                </label>
+              </div>
+            )}
+
+            {isDelegation && playbook !== 'single' && (
               <label className="sa-field">
                 <span className="sa-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
                 <Select
@@ -248,7 +539,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                   onValueChange={(v) => setTargetRepoId(normalizeSelect(v))}
                 />
               </label>
-            </div>
+            )}
             {missingWriteRepo && (
               <p className="sa-agent-sub" role="status">{t('superAgent.mc.writeRepoRequired')}</p>
             )}
@@ -289,6 +580,19 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                 <span>{t('superAgent.mc.dispatchModeSquad')}</span>
               </label>
             </div>}
+
+            {upstreamMissions.length > 0 && playbook === 'single' && (
+              <label className="sa-field">
+                <span className="sa-field__label">前置依赖（可选，前置完成后自动接力）</span>
+                <Select
+                  size="sm"
+                  value={dependsOnMissionId}
+                  options={upstreamOptions}
+                  aria-label="前置依赖任务"
+                  onValueChange={(v) => setDependsOnMissionId(normalizeSelect(v))}
+                />
+              </label>
+            )}
 
             <label className="sa-field">
               <span className="sa-field__label">{t('superAgent.dispatch.missionTitleLabel')}</span>
@@ -388,12 +692,20 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             variant="primary"
             size="sm"
             loading={submitting}
-            disabled={!title.trim() || missingWriteRepo}
+            disabled={!title.trim() || missingWriteRepo || raceInvalid}
             data-testid="sa-dispatch-submit-btn"
           >
-            {isDelegation ? t('superAgent.dispatch.submitDelegation') : mode === 'squad' || selectedTemplates.length > 1
-              ? t('superAgent.dispatch.submitSquad', { count: selectedTemplates.length })
-              : t('superAgent.dispatch.submitSolo')}
+            {isDelegation
+              ? playbook === 'implement_review'
+                ? '发起实现 + 挑刺（2 步）'
+                : playbook === 'parallel_race'
+                  ? `发起 ${raceAssistantIds.length} 路赛马`
+                  : playbook === 'three_stage_relay'
+                    ? '发起三段接力（3 步）'
+                    : t('superAgent.dispatch.submitDelegation')
+              : mode === 'squad' || selectedTemplates.length > 1
+                ? t('superAgent.dispatch.submitSquad', { count: selectedTemplates.length })
+                : t('superAgent.dispatch.submitSolo')}
           </Button>
         </DialogFooter>
       </form>

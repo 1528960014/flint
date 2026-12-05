@@ -130,6 +130,10 @@
   }
 }
 
+.scroll-to-latest-bar[data-visible='true']:active .scroll-to-latest-bar__btn {
+  transform: scale(var(--flint-press-scale-icon, 0.92));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .scroll-to-latest-bar__content,
   .scroll-to-latest-bar__btn,

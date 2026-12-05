@@ -12,7 +12,7 @@ import { useContextMenuStore } from '@/shared/context-menu-system/store/ContextM
 import { ContextType } from '@/shared/context-menu-system/types/context.types';
 import type { MenuItem } from '@/shared/context-menu-system/types/menu.types';
 
-import { Icon, OverflowText, TabGroup, type TabGroupItem } from '@openbitfun/ui';
+import { Icon, IconButton, OverflowText, TabGroup, Tooltip, type TabGroupItem } from '@openbitfun/ui';
 import { useSceneTabNavigation } from './useSceneTabNavigation';
 import { useSceneManager } from '../../hooks/useSceneManager';
 import { useSessionTabLabels } from '../../hooks/useSessionTabLabels';
@@ -28,12 +28,16 @@ import { dropSceneTab, isSceneTabDrag, writeSceneTabDrag, endSceneTabDrag } from
 import type { WorkbenchPane } from '../../workbench/scenePaneModel';
 import { observeTabDragLifecycle } from '../../workbench/tabDragLifecycle';
 import { useOptionalWorkspaceContext, getWorkspaceDisplayName } from '@/infrastructure/contexts/WorkspaceContext';
+import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import type { WorkspaceInfo } from '@/shared/types';
 import { sessionSceneWorkspaceId, type SceneTab, type SceneTabDef, type SceneTabId } from './types';
 import { SessionTabBadge } from './SessionTabBadge';
 import { SceneTabArchiveDrawer } from './SceneTabArchiveDrawer';
 import { useSceneTabAutoArchive } from './useSceneTabAutoArchive';
 import './SceneBar.scss';
+
+const TAB_HOVER_PREWARM_MS = 80;
+const POINTER_CLICK_DEDUP_MS = 500;
 
 function getSceneIdFromTabTarget(target: EventTarget | null): SceneTabId | undefined {
   if (!(target instanceof HTMLElement)) return undefined;
@@ -125,7 +129,34 @@ const SceneBar: React.FC<SceneBarProps> = ({
   } = useSceneManager(pane);
   const latestSceneStateRef = useRef({ openTabs, activeTabId, tabDefs });
   latestSceneStateRef.current = { openTabs, activeTabId, tabDefs };
+  const hoverPrewarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPointerActivatedRef = useRef<{ tabId: SceneTabId; at: number } | null>(null);
+  const pointerDownOnCloseRef = useRef(false);
   const selectedTabId = pendingTabId ?? activeTabId;
+
+  const cancelTabHoverPrewarm = useCallback(() => {
+    if (hoverPrewarmTimerRef.current !== null) {
+      clearTimeout(hoverPrewarmTimerRef.current);
+      hoverPrewarmTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSessionTabPrewarm = useCallback((tab: SceneTab | undefined, immediate = false) => {
+    cancelTabHoverPrewarm();
+    if (!tab?.session || tab.id === selectedTabId) return;
+    if (tab.session.surfaceId !== getActiveSurfaceId()) return;
+    const sessionId = tab.session.sessionId;
+    if (immediate) {
+      flowChatManager.prewarmHistoricalSession?.(sessionId);
+      return;
+    }
+    hoverPrewarmTimerRef.current = setTimeout(() => {
+      hoverPrewarmTimerRef.current = null;
+      flowChatManager.prewarmHistoricalSession?.(sessionId);
+    }, TAB_HOVER_PREWARM_MS);
+  }, [cancelTabHoverPrewarm, selectedTabId]);
+
+  useEffect(() => cancelTabHoverPrewarm, [cancelTabHoverPrewarm]);
   const visibleTabs = useMemo(
     () => (hideInactiveGlobalTabs
       ? openTabs.filter(tab => tab.id === selectedTabId || tab.pinned || !isGlobalOverlaySceneId(tab.id))
@@ -211,7 +242,13 @@ const SceneBar: React.FC<SceneBarProps> = ({
   }, [tabsRef]);
 
   const handleTabValueChange = useCallback((value: string) => {
-    activateScene(value as SceneTabId);
+    const tabId = value as SceneTabId;
+    const recent = lastPointerActivatedRef.current;
+    if (recent && recent.tabId === tabId && performance.now() - recent.at < POINTER_CLICK_DEDUP_MS) {
+      lastPointerActivatedRef.current = null;
+      return;
+    }
+    activateScene(tabId);
   }, [activateScene]);
 
   useEffect(() => {
@@ -498,12 +535,37 @@ const SceneBar: React.FC<SceneBarProps> = ({
             const itemNode = <div className="openbitfun-scene-bar__item" draggable title={title}
               data-scene-tab-id={tabId}
               data-pinned={tab?.pinned ? 'true' : undefined}
+              data-ephemeral={tab?.ephemeral ? 'true' : undefined}
               data-pending={pendingTabId === tabId || undefined}
               data-canvas-drop-position={activeCanvasDrop?.target?.tabId === tabId ? activeCanvasDrop.target.placement : undefined}
+              onPointerDown={event => {
+                const isCloseTarget = event.target instanceof Element
+                  && Boolean(event.target.closest('[data-scene-bar-part="closeTab"]'));
+                pointerDownOnCloseRef.current = isCloseTarget;
+                if (isCloseTarget) return;
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                if (event.target instanceof Element && event.target.closest('[role="tab"]:disabled')) return;
+                scheduleSessionTabPrewarm(tab, true);
+                if (tabId !== selectedTabId) {
+                  lastPointerActivatedRef.current = { tabId, at: performance.now() };
+                  activateScene(tabId);
+                }
+              }}
+              onPointerUp={() => {
+                pointerDownOnCloseRef.current = false;
+              }}
+              onPointerCancel={() => {
+                pointerDownOnCloseRef.current = false;
+              }}
               onClick={event => {
                 // TabGroup falls back to its first item when the controlled
                 // value is empty. In the shell idle state that fallback must
                 // not swallow clicks on a retained background tab.
+                const recent = lastPointerActivatedRef.current;
+                if (recent && recent.tabId === tabId && performance.now() - recent.at < POINTER_CLICK_DEDUP_MS) {
+                  lastPointerActivatedRef.current = null;
+                  return;
+                }
                 if (selectedTabId !== null) return;
                 if (event.target instanceof Element
                   && event.target.closest('[data-scene-bar-part="closeTab"]')) return;
@@ -511,14 +573,29 @@ const SceneBar: React.FC<SceneBarProps> = ({
               }}
               onContextMenu={event => handleContextMenu(event, tabId)}
               onPointerEnter={event => {
+                scheduleSessionTabPrewarm(tab);
+                if (!tabScrollState.hasOverflow) return;
                 const item = event.currentTarget;
                 requestAnimationFrame(() => revealGrownTab(item));
+              }}
+              onPointerLeave={() => {
+                cancelTabHoverPrewarm();
               }}
               onTransitionEnd={event => {
                 if (event.propertyName === 'padding-inline-end') revealGrownTab(event.currentTarget);
               }}
-              onDragStart={event => { writeSceneTabDrag(event.dataTransfer, tabId); }}
-              onDragEnd={() => { endSceneTabDrag(); }}
+              onDragStart={event => {
+                if (pointerDownOnCloseRef.current) {
+                  pointerDownOnCloseRef.current = false;
+                  event.preventDefault();
+                  return;
+                }
+                writeSceneTabDrag(event.dataTransfer, tabId);
+              }}
+              onDragEnd={() => {
+                pointerDownOnCloseRef.current = false;
+                endSceneTabDrag();
+              }}
             >{node}</div>;
             if (!group) return itemNode;
             // Named once, ahead of the device's tabs; the tabs carry the name
@@ -550,16 +627,17 @@ const SceneBar: React.FC<SceneBarProps> = ({
 
         {pane === 'primary' && (
           <div className="openbitfun-scene-bar__end-actions">
-            <button
-              type="button"
-              className="openbitfun-scene-bar__new-tab"
-              aria-label={t('nav.sessions.newSession')}
-              title={t('nav.sessions.newSession')}
-              onClick={() => { void activateProductAction('session.new'); }}
-              data-testid="scene-bar-new-tab"
-            >
-              <Icon name="plus" size="xs" aria-hidden="true" />
-            </button>
+            <Tooltip content={t('nav.sessions.newSession')} placement="bottom">
+              <IconButton
+                className="openbitfun-scene-bar__new-tab"
+                size="xs"
+                variant="quiet"
+                aria-label={t('nav.sessions.newSession')}
+                onClick={() => { void activateProductAction('session.new'); }}
+                data-testid="scene-bar-new-tab"
+                icon={<Icon name="plus" size="sm" />}
+              />
+            </Tooltip>
             <SceneTabArchiveDrawer
               openTabs={shownTabs}
               archivedTabs={archivedTabs}

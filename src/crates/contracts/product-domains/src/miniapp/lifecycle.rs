@@ -154,6 +154,7 @@ pub fn build_created_app(
         runtime_profile: Default::default(),
         i18n: None,
         display_name: None,
+        spark_surfaces: None,
     };
     refresh_content_hash(&mut app);
     app
@@ -527,6 +528,7 @@ mod tests {
             runtime_profile: Default::default(),
             i18n: None,
             display_name: None,
+            spark_surfaces: None,
         };
 
         prepare_imported_meta(&mut meta, "new-id", 1234);

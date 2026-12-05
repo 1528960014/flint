@@ -964,8 +964,10 @@ async fn interrupted_output_is_reconciled_before_sending_the_next_turn() -> Open
         .await?
         .unwrap();
     assert_eq!(saved.model_rounds[0].text_items[0].content, "partial");
-    assert_eq!(saved.finish_reason.as_deref(), Some("acp_outcome_unknown"));
-    assert_eq!(saved.model_rounds[0].status, "error");
+    assert_eq!(saved.status, TurnStatus::Cancelled);
+    assert_eq!(saved.finish_reason.as_deref(), Some("interrupted_by_restart"));
+    assert_eq!(saved.model_rounds[0].status, "cancelled");
+    assert!(saved.error.is_none());
     assert!(session.needs_history().await?);
 
     let admit = || session.admit("next-turn", "next");
@@ -1040,7 +1042,7 @@ async fn interrupted_output_is_reconciled_before_sending_the_next_turn() -> Open
     assert_eq!(repaired[0].turn_id, "interrupted");
     assert_eq!(
         repaired[0].finish_reason.as_deref(),
-        Some("acp_outcome_unknown")
+        Some("interrupted_by_restart")
     );
     assert!(!session.needs_history().await?);
     Ok(())
@@ -1149,7 +1151,8 @@ async fn expect_legacy_checkpoint_preserved(replies: &[&str]) -> OpenBitFunResul
         .await?
         .unwrap();
     assert_eq!(saved.model_rounds[0].id, "old-round");
-    assert_eq!(saved.finish_reason.as_deref(), Some("acp_outcome_unknown"));
+    assert_eq!(saved.status, TurnStatus::Cancelled);
+    assert_eq!(saved.finish_reason.as_deref(), Some("interrupted_by_restart"));
     let mut agent = session.connect(None).await;
     let (recovered, ()) = tokio::join!(
         session.service.get_session_options(

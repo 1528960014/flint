@@ -32,7 +32,8 @@ export type PanelContentType =
   | 'terminal'
   | 'generative-widget'
   | 'browser'
-  | 'html-preview';
+  | 'html-preview'
+  | 'spark-tile';
 
 export interface PanelContent {
   type: PanelContentType;

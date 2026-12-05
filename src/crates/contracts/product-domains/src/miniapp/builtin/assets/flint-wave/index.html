@@ -1,0 +1,37 @@
+<div class="wave-app sk-app">
+  <div class="wave-hero sk-card">
+    <div class="wave-hero-top">
+      <div class="wave-cover" id="wave-cover"></div>
+      <div class="wave-meta">
+        <div class="wave-title" id="wave-title">Midnight Mica (Lo-Fi)</div>
+        <div class="wave-artist" id="wave-artist">Flint Ambient Lab</div>
+      </div>
+      <div class="wave-eq" id="wave-eq" aria-hidden="true"></div>
+    </div>
+
+    <div class="wave-progress" id="wave-progress">
+      <div class="wave-progress-fill" id="wave-progress-fill"></div>
+    </div>
+
+    <div class="wave-controls">
+      <span class="wave-time sk-mono" id="wave-time">0:00 / 3:18</span>
+      <div class="wave-btns">
+        <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-prev" title="上一首">⏮</button>
+        <button class="sk-btn sk-btn-primary sk-btn-sm" id="btn-toggle">▶ 播放</button>
+        <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-next" title="下一首">⏭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="wave-toolbar">
+    <label class="sk-btn sk-btn-ghost sk-btn-sm">
+      选本地音频
+      <input type="file" id="audio-file" accept="audio/*" hidden />
+    </label>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-island">灵动岛: 开</button>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-sidebar">侧栏条: 开</button>
+    <button class="sk-btn sk-btn-ghost sk-btn-sm sk-full-only" id="btn-tile">塞进分屏</button>
+  </div>
+
+  <div class="wave-tracks sk-list" id="wave-tracks"></div>
+</div>

@@ -17,10 +17,18 @@
     font-size: var(--openbitfun-type-flow-support-font-size);
     cursor: pointer;
     outline: none;
+    transition:
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:hover,
     &--open {
       background: var(--openbitfun-color-action-neutral-surface-hover);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
     }
 
     &:focus-visible {
@@ -38,6 +46,10 @@
     min-width: 0;
     padding-inline: 2px;
     border-radius: var(--openbitfun-radius-sm);
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale, 0.97));
+    }
   }
 
   &__trigger-label {

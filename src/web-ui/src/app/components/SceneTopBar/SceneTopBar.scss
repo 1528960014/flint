@@ -1,4 +1,10 @@
 .openbitfun-scene-top-bar {
+  // Unified topbar icon action geometry, tone, and group spacing across
+  // SceneBar end-actions, scene chrome actions, and workbench pane controls.
+  --openbitfun-scene-top-bar-action-size: 26px;
+  --openbitfun-scene-top-bar-action-radius: var(--openbitfun-radius-sm);
+  --openbitfun-scene-top-bar-action-gap: 2px;
+
   position: relative;
   z-index: 10;
   align-items: center;
@@ -97,9 +103,16 @@
   }
 
   &:not([data-panel-open='true']) &__panel-divider { display: none; }
-  &:not([data-panel-open='true']):has(.openbitfun-scene-top-bar__actions button, .openbitfun-scene-top-bar__actions [role='button']) &__panel-divider {
-    display: block;
-    position: static;
+  &:not([data-panel-open='true']):has(.openbitfun-scene-top-bar__actions button, .openbitfun-scene-top-bar__actions [role='button']),
+  &:not([data-panel-open='true']):has(.openbitfun-scene-bar__end-actions button) {
+    .openbitfun-scene-top-bar__panel-divider {
+      display: block;
+      position: static;
+    }
+
+    > [data-openbitfun-part='trailing'] {
+      padding-inline-start: 0;
+    }
   }
 
   &:has(.window-controls--windows) > [data-openbitfun-part='trailing'] {
@@ -113,19 +126,69 @@
     flex: 0 1 auto;
     min-width: 0;
     height: 100%;
+    gap: var(--openbitfun-space-2);
     overflow-x: auto;
     scrollbar-width: none;
     > * { flex: 0 0 auto; }
     &:empty { display: none; }
   }
 
-  &__actions-divider { margin-inline-start: var(--openbitfun-space-2); }
+  // Separate tab-strip actions (+, archive) from active scene actions with the
+  // same 16px hairline and symmetrical 8px breathing room used by ToolbarSeparator.
+  .openbitfun-workbench-layout__pane-tabs:has(.openbitfun-scene-bar__end-actions)
+    + &__actions:has(button, [role='button'])::before {
+    content: '';
+    flex: 0 0 var(--openbitfun-border-width-default);
+    inline-size: var(--openbitfun-border-width-default);
+    block-size: var(--openbitfun-layout-toolbar-separator-block-size);
+    background: var(--openbitfun-color-border-subtle);
+  }
+
+  &__panel-region > [data-openbitfun-part='group'] {
+    gap: var(--openbitfun-scene-top-bar-action-gap);
+  }
+
+  // Unify every topbar square icon button to the same hit box, glyph size, ink tone,
+  // corner radius, hover fill, and tactile press response (leaving inline circle search controls untouched).
+  :is(.openbitfun-scene-bar__end-actions, .openbitfun-scene-top-bar__actions, .openbitfun-scene-top-bar__panel-region)
+    [data-openbitfun-component='icon-button'][data-openbitfun-shape='square'] {
+    --_icon-button-size: var(--openbitfun-scene-top-bar-action-size);
+    --_icon-button-icon-size: var(--openbitfun-control-icon-size-sm);
+    --_icon-button-content: var(--openbitfun-color-content-secondary);
+    --_icon-button-background-hover: var(--openbitfun-color-action-quiet-hover);
+    --_icon-button-background-active: var(--openbitfun-color-action-quiet-hover);
+    border-radius: var(--openbitfun-scene-top-bar-action-radius);
+    transition:
+      color var(--flint-dur-fast, 120ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 120ms) var(--flint-ease-snappy, ease);
+
+    &:is(:hover, :focus-visible, [aria-pressed='true'], [aria-expanded='true']):not(:disabled) {
+      --_icon-button-content: var(--openbitfun-color-content-primary);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale, 0.97));
+    }
+  }
+
+  &__actions-divider {
+    margin-inline-start: 0;
+  }
 
   &__window-controls {
     display: flex;
     align-items: center;
     flex: 0 0 auto;
     height: 100%;
-    margin-inline-start: var(--openbitfun-space-2);
+    margin-inline-start: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-scene-top-bar
+    :is(.openbitfun-scene-bar__end-actions, .openbitfun-scene-top-bar__actions, .openbitfun-scene-top-bar__panel-region)
+    [data-openbitfun-component='icon-button'][data-openbitfun-shape='square'] {
+    transition: none;
+    transform: none;
   }
 }

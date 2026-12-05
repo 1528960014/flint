@@ -25,6 +25,8 @@ import {
 import type {
   BackgroundWorkerRow,
   BackgroundWorkerRowStatus,
+  FlintBackgroundJob,
+  FlintBackgroundJobDetail,
   FlintBackgroundWorker,
   FlintItem,
   FlintItemCommentImage,
@@ -52,6 +54,9 @@ export interface OrchestrationStoreState {
   /** Resume cursor per item id: present when the host still has earlier events. */
   hasEarlierEventsByItem: Record<string, string>;
   workers: FlintBackgroundWorker[];
+  /** Detached host-managed background jobs (session-scoped, never blocking chat). */
+  bgJobs: FlintBackgroundJob[];
+  bgJobsLoaded: boolean;
   /** Pending + in-flight prompts keyed by session id. */
   queueBySession: Record<string, QueuedPromptMessage[]>;
   /** Owner's default delivery mode while a turn is running. */
@@ -68,6 +73,7 @@ export interface OrchestrationStoreState {
 
   loadItems: () => Promise<void>;
   loadWorkers: () => Promise<void>;
+  loadBgJobs: (sessionId?: string) => Promise<void>;
   loadQueue: (sessionId: string) => Promise<void>;
   selectItem: (itemId: string | null) => void;
   setItemsFilter: (filter: FlintItemFilter) => void;
@@ -99,8 +105,13 @@ export interface OrchestrationStoreState {
   stopWorker: (workerId: string) => Promise<boolean>;
   dispatchWorker: (input: { title: string; itemId?: string | null; worktreePath?: string | null; branch?: string | null; engine?: string | null }) => Promise<void>;
 
+  cancelBgJob: (jobId: string) => Promise<FlintBackgroundJob | null>;
+  dismissBgJob: (jobId: string) => Promise<FlintBackgroundJob | null>;
+  readBgJobLog: (jobId: string, tailLines?: number) => Promise<FlintBackgroundJobDetail | null>;
+
   applyItemUpsert: (item: FlintItem) => void;
   applyWorkerUpsert: (worker: FlintBackgroundWorker) => void;
+  applyBgJobUpsert: (job: FlintBackgroundJob) => void;
   applyQueueSnapshot: (sessionId: string, messages: QueuedPromptMessage[]) => void;
   connectEvents: () => () => void;
 }
@@ -191,9 +202,18 @@ function createItemRequestId(): string {
 
 const answerInFlight = new Map<string, Promise<void>>();
 
+const bgJobListeners = new Set<(surfaceId: DeviceSurfaceId) => void>();
+
 function createOrchestrationStore(surfaceId: DeviceSurfaceId) {
   const itemEventsLoadSeq = new Map<string, number>();
-  return createStore<OrchestrationStoreState>(initialState(surfaceId, itemEventsLoadSeq));
+  const store = createStore<OrchestrationStoreState>(initialState(surfaceId, itemEventsLoadSeq));
+  let previousBgJobs = store.getState().bgJobs;
+  store.subscribe(state => {
+    if (state.bgJobs === previousBgJobs) return;
+    previousBgJobs = state.bgJobs;
+    for (const listener of bgJobListeners) listener(surfaceId);
+  });
+  return store;
 }
 
 const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string, number>): StateCreator<OrchestrationStoreState> => (set, get) => ({
@@ -201,6 +221,8 @@ const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string,
   eventsByItem: {},
   hasEarlierEventsByItem: {},
   workers: [],
+  bgJobs: [],
+  bgJobsLoaded: false,
   queueBySession: {},
   deliveryModeBySession: {},
   itemsFilter: 'open',
@@ -474,6 +496,64 @@ const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string,
     });
   },
 
+  loadBgJobs: async (sessionId) => {
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) return;
+    try {
+      const loaded = await orchestrationApi.bgJobList(sessionId ? { sessionId } : {});
+      if (!scope.isCurrent()) return;
+      set(state => {
+        if (!sessionId) {
+          return { bgJobs: loaded, bgJobsLoaded: true };
+        }
+        const otherSessions = state.bgJobs.filter(job => job.sessionId !== sessionId);
+        return { bgJobs: [...otherSessions, ...loaded], bgJobsLoaded: true };
+      });
+    } catch (error) {
+      log.warn('Failed to load background jobs', error);
+    }
+  },
+
+  cancelBgJob: async (jobId) => {
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) return null;
+    const updated = await orchestrationApi.bgJobCancel(jobId);
+    if (updated && scope.isCurrent()) get().applyBgJobUpsert(updated);
+    return updated;
+  },
+
+  dismissBgJob: async (jobId) => {
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) return null;
+    const updated = await orchestrationApi.bgJobDismiss(jobId);
+    if (updated && scope.isCurrent()) {
+      get().applyBgJobUpsert(updated);
+    } else if (scope.isCurrent()) {
+      set(state => ({ bgJobs: state.bgJobs.filter(job => job.id !== jobId) }));
+    }
+    return updated;
+  },
+
+  readBgJobLog: async (jobId, tailLines = 80) => {
+    return orchestrationApi.bgJobRead(jobId, tailLines);
+  },
+
+  applyBgJobUpsert: (job) => {
+    set(state => {
+      if (job.dismissed) {
+        return { bgJobs: state.bgJobs.filter(candidate => candidate.id !== job.id) };
+      }
+      const merged = upsertById(state.bgJobs, job);
+      merged.sort((left, right) => {
+        const leftRunning = left.status === 'running' ? 1 : 0;
+        const rightRunning = right.status === 'running' ? 1 : 0;
+        if (leftRunning !== rightRunning) return rightRunning - leftRunning;
+        return right.startedAt.localeCompare(left.startedAt);
+      });
+      return { bgJobs: merged };
+    });
+  },
+
   applyQueueSnapshot: (sessionId, messages) => {
     set(state => ({
       queueBySession: { ...state.queueBySession, [sessionId]: activeQueue(messages) },
@@ -488,6 +568,7 @@ const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string,
       state.loadItemEvents(item.id).catch(error => log.warn('Failed to refresh item events after upsert', error));
     }));
     unlisteners.push(orchestrationApi.listenWorkerUpdated(worker => useOrchestrationStore.getState().applyWorkerUpsert(worker)));
+    unlisteners.push(orchestrationApi.listenBgJobUpdated(job => useOrchestrationStore.getState().applyBgJobUpsert(job)));
     unlisteners.push(orchestrationApi.listenTurnQueueUpdated(messages => {
       const bySession = new Map<string, QueuedPromptMessage[]>();
       for (const message of messages) {
@@ -507,6 +588,7 @@ const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string,
       const refreshes: Array<Promise<void>> = [];
       if (state.itemsLoaded) refreshes.push(state.loadItems());
       if (state.workersLoaded) refreshes.push(state.loadWorkers());
+      if (state.bgJobsLoaded) refreshes.push(state.loadBgJobs());
       for (const sessionId of Object.keys(state.queueBySession)) refreshes.push(state.loadQueue(sessionId));
       for (const refresh of refreshes) {
         refresh.catch(error => log.warn('Failed to refresh orchestration state after surface activation', error));
@@ -537,6 +619,23 @@ export const useOrchestrationStore = Object.assign(
     setState: (state: Partial<OrchestrationStoreState>) => storeFor(getActiveSurfaceId()).setState(state),
   },
 );
+
+export function getRunningBgJobSessionIds(surfaceId: DeviceSurfaceId = getActiveSurfaceId()): Set<string> {
+  const ids = new Set<string>();
+  for (const job of storeFor(surfaceId).getState().bgJobs) {
+    if (job.status === 'running' && !job.dismissed && job.sessionId) {
+      ids.add(job.sessionId);
+    }
+  }
+  return ids;
+}
+
+export function subscribeBgJobs(listener: (surfaceId: DeviceSurfaceId) => void): () => void {
+  bgJobListeners.add(listener);
+  return () => {
+    bgJobListeners.delete(listener);
+  };
+}
 
 // Committed optimistic comments fold straight into the live log, so the
 // activity timeline renders the confirmed event immediately instead of

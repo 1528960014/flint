@@ -41,6 +41,28 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+
+    &--sub {
+      padding-left: 10px;
+      border-left: 2px solid var(--openbitfun-color-border-subtle);
+    }
+  }
+
+  &__select {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-raised);
+    color: var(--openbitfun-color-content-primary);
+    font-size: 11.5px;
+    cursor: pointer;
+    flex-shrink: 0;
+
+    &:focus-visible {
+      outline: 1px solid var(--openbitfun-color-accent-default);
+      outline-offset: 1px;
+    }
   }
 
   &__copy {

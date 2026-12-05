@@ -29,6 +29,13 @@ export const GlobalPageHeader: React.FC<GlobalPageHeaderProps> = ({
   const title = sceneDef?.labelKey ? t(sceneDef.labelKey) : (sceneDef?.label ?? sceneId);
   const SceneIcon = sceneDef?.Icon;
 
+  const returnLabel = t('sceneBar.returnToSessions', { defaultValue: isZh ? '返回会话' : 'Back to sessions' });
+  const returnTitleAttr = suspendedPaneCount > 1
+    ? `${returnLabel} (${isZh ? `${suspendedPaneCount} 栏保活` : `${suspendedPaneCount} panes`})`
+    : returnHintTitle
+      ? `${returnLabel} · ${returnHintTitle}`
+      : returnLabel;
+
   return (
     <div className="openbitfun-global-page-header" data-testid="workbench-global-page-header">
       {hasReturnTarget && (
@@ -37,10 +44,11 @@ export const GlobalPageHeader: React.FC<GlobalPageHeaderProps> = ({
             type="button"
             className="openbitfun-global-page-header__back"
             data-testid="workbench-return-button"
+            title={returnTitleAttr}
             onClick={onReturn}
           >
-            <ArrowLeft size={13} aria-hidden="true" />
-            <span>{t('sceneBar.returnToSessions', { defaultValue: isZh ? '返回会话' : 'Back to sessions' })}</span>
+            <ArrowLeft size={13} className="openbitfun-global-page-header__back-icon" aria-hidden="true" />
+            <span className="openbitfun-global-page-header__back-label">{returnLabel}</span>
             {suspendedPaneCount > 1 ? (
               <span className="openbitfun-global-page-header__meta">
                 {isZh ? `(${suspendedPaneCount} 栏保活)` : `(${suspendedPaneCount} panes)`}

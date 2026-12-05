@@ -6,7 +6,7 @@
 //! connection rejections.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
@@ -16,8 +16,8 @@ use crate::pricing::TurnUsage;
 use crate::providers::{
     apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
     format_session_uuid, parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url,
-    ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError,
-    ResponseStatus, SendContext, StreamEvent,
+    ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus,
+    SendContext, StreamEvent, StreamWatchdog,
 };
 use crate::transcript::IMAGE_REMOVED_MARKER;
 
@@ -434,20 +434,23 @@ pub(super) async fn send_with_pool(
         return Ok(normalize_final_response(checked, t0.elapsed().as_secs_f64()));
     }
 
-    let idle = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
+    let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
     let mut body = Box::pin(resp.bytes_stream());
     let mut stream = (&mut body).eventsource();
     let mut done_items: Vec<(usize, Value)> = Vec::new();
     let mut final_resp: Option<Value> = None;
 
     loop {
+        if let Some(err) = watchdog.check_expired() {
+            return Err(err);
+        }
         let next = tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            item = tokio::time::timeout(idle, stream.next()) => {
+            item = tokio::time::timeout_at(watchdog.next_deadline(), stream.next()) => {
                 match item {
                     Ok(v) => v,
-                    Err(_) => return Err(ProviderError::StreamInterrupted("stream idle timeout".to_string())),
+                    Err(_) => return Err(watchdog.timeout_error()),
                 }
             }
         };
@@ -456,7 +459,11 @@ pub(super) async fn send_with_pool(
         };
         let ev = ev.map_err(|e| ProviderError::StreamInterrupted(format!("SSE read error: {e}")))?;
         let data_trimmed = ev.data.trim();
+        if data_trimmed.is_empty() {
+            continue;
+        }
         if data_trimmed == "[DONE]" {
+            watchdog.mark_tool_input_done();
             break;
         }
         let Ok(d) = serde_json::from_str::<Value>(data_trimmed) else {
@@ -471,24 +478,51 @@ pub(super) async fn send_with_pool(
             "response.output_text.delta" => {
                 if let Some(delta) = d.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
+                        watchdog.mark_progress();
                         (ctx.on_stream)(StreamEvent::TextDelta(delta.to_string()));
                     }
                 }
             }
             "response.reasoning_summary_part.added" => {
+                watchdog.mark_progress();
                 (ctx.on_stream)(StreamEvent::ReasoningPartAdded);
             }
             "response.reasoning_summary_text.delta" => {
                 if let Some(delta) = d.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
+                        watchdog.mark_progress();
                         (ctx.on_stream)(StreamEvent::ReasoningDelta(delta.to_string()));
                     }
                 }
             }
             "response.reasoning_summary_part.done" => {
+                watchdog.mark_progress();
                 (ctx.on_stream)(StreamEvent::ReasoningPartDone);
             }
+            "response.function_call_arguments.delta" => {
+                if d.get("delta")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    watchdog.mark_tool_input_progress();
+                }
+            }
+            "response.function_call_arguments.done" => {
+                watchdog.mark_tool_input_done();
+            }
+            "response.output_item.added" => {
+                if d.get("item")
+                    .and_then(|it| it.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("function_call")
+                {
+                    watchdog.mark_tool_input_progress();
+                } else {
+                    watchdog.mark_progress();
+                }
+            }
             "response.output_item.done" => {
+                watchdog.mark_tool_input_done();
                 (ctx.on_stream)(StreamEvent::OutputItemDone);
                 if let Some(item) = d.get("item").filter(|v| v.is_object()) {
                     let idx = d
@@ -500,6 +534,7 @@ pub(super) async fn send_with_pool(
                 }
             }
             "response.completed" | "response.incomplete" => {
+                watchdog.mark_tool_input_done();
                 (ctx.on_stream)(StreamEvent::Completed);
                 let mut fin = d.get("response").cloned().unwrap_or_else(|| json!({}));
                 if !done_items.is_empty() {

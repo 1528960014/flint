@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  getPrismPreferences,
+  PRISM_HABITAT_MODES,
   resetPrismPreferences,
   updatePrismPreferences,
 } from '@/infrastructure/appearance/flint/prismPreferences';
@@ -13,7 +15,7 @@ import { usePrismSuite } from './usePrismSuite';
 import { PrismContextVialGlyph, PrismDualWindowQuota } from './PrismContextVial';
 import { PrismEffortSlider } from './PrismEffortSlider';
 import { PrismPeriodicModelPicker } from './PrismPeriodicModelPicker';
-import { PrismMascotRig } from './PrismMascotRig';
+import { PrismMascotRig, resolveNextHabitatMode } from './PrismMascotRig';
 import { PrismHomeStudio } from './PrismHomeStudio';
 import { PrismWorkbenchEnhancer } from './PrismWorkbenchEnhancer';
 import {
@@ -548,5 +550,111 @@ describe('Prism Optical Suite gating & widgets', () => {
     cafSpy.mockRestore();
     hasFocusSpy.mockRestore();
     host.remove();
+  });
+
+  it('resolveNextHabitatMode guarantees an immediate visual change from auto and visits all 11 props before returning to auto', () => {
+    const visited: string[] = [];
+    let mode: (typeof PRISM_HABITAT_MODES)[number] = 'auto';
+    let origin: Exclude<(typeof PRISM_HABITAT_MODES)[number], 'auto'> | null = null;
+
+    for (let i = 0; i < 12; i += 1) {
+      const step = resolveNextHabitatMode(mode, 'lantern', origin);
+      mode = step.nextMode;
+      origin = step.nextOrigin;
+      visited.push(mode);
+    }
+
+    expect(visited[0]).toBe('candle');
+    expect(visited[10]).toBe('lantern');
+    expect(visited[11]).toBe('auto');
+    expect(new Set(visited)).toEqual(new Set(PRISM_HABITAT_MODES));
+
+    // Restored pinned prop without a session cycle origin advances cleanly and wraps back to auto after vinyl.
+    expect(resolveNextHabitatMode('books', 'books', null)).toEqual({ nextMode: 'vinyl', nextOrigin: null });
+    expect(resolveNextHabitatMode('vinyl', 'vinyl', null)).toEqual({ nextMode: 'auto', nextOrigin: null });
+  });
+
+  it('PrismMascotRig supports click-to-cycle, right-click auto reset, and preference sync for corner habitat props', async () => {
+    setRootTheme('flint-prism-obsidian', 'dark');
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    let previewMode = 'auto';
+    const setHabitatPreview = vi.fn((nextMode = 'auto') => {
+      previewMode = nextMode;
+      return previewMode === 'auto' ? 'lantern' : previewMode;
+    });
+    const dispose = vi.fn();
+    const loadSpy = vi.spyOn(vendorLoader, 'loadDualMascotCore').mockResolvedValue({
+      mountDualMascotStage: () => ({
+        setState: vi.fn(),
+        setHabitatPreview,
+        getDebugState: () => ({
+          habitat: {
+            mode: previewMode === 'auto' ? 'lantern' : previewMode,
+            preview: previewMode,
+          },
+        }),
+        park: vi.fn(),
+        resume: vi.fn(),
+        dispose,
+      }),
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(<PrismMascotRig />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(setHabitatPreview).toHaveBeenCalledWith('auto');
+
+      const trigger = container.querySelector<HTMLButtonElement>('[data-testid="prism-habitat-switcher"]');
+      expect(trigger).not.toBeNull();
+      expect(trigger?.getAttribute('data-habitat-mode')).toBe('auto');
+      expect(trigger?.getAttribute('data-habitat-active')).toBe('lantern');
+
+      // Left-click from auto (lantern) switches immediately to candle and persists preference.
+      await act(async () => {
+        trigger?.click();
+      });
+      expect(getPrismPreferences().habitatMode).toBe('candle');
+      expect(setHabitatPreview).toHaveBeenLastCalledWith('candle');
+      expect(container.querySelector('[data-testid="prism-habitat-toast"]')?.textContent).toBe('蜡烛');
+
+      // Second left-click advances to campfire.
+      await act(async () => {
+        trigger?.click();
+      });
+      expect(getPrismPreferences().habitatMode).toBe('campfire');
+      expect(setHabitatPreview).toHaveBeenLastCalledWith('campfire');
+      expect(container.querySelector('[data-testid="prism-habitat-toast"]')?.textContent).toBe('篝火');
+
+      // External preference update (e.g. from Settings card) syncs rig immediately.
+      await act(async () => {
+        updatePrismPreferences({ habitatMode: 'coffee' });
+      });
+      expect(setHabitatPreview).toHaveBeenLastCalledWith('coffee');
+
+      // Right-click resets back to auto rotation.
+      await act(async () => {
+        trigger?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      expect(getPrismPreferences().habitatMode).toBe('auto');
+      expect(setHabitatPreview).toHaveBeenLastCalledWith('auto');
+      expect(container.querySelector('[data-testid="prism-habitat-toast"]')?.textContent).toBe('自动 · 提灯');
+
+      await act(async () => {
+        root.unmount();
+      });
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      loadSpy.mockRestore();
+      container.remove();
+    }
   });
 });

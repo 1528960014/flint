@@ -5,6 +5,7 @@ pub mod anthropic;
 pub mod openai_chat;
 pub mod openai_responses;
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -109,6 +110,7 @@ pub struct SendContext<'a> {
     pub api_key: Option<&'a str>,
     pub request_ends: &'a mut Vec<usize>,
     pub no_stream_options: &'a mut bool,
+    pub unsupported_reasoning_fields: &'a mut HashSet<String>,
     pub cancel: CancellationToken,
     pub before_send: BeforeSendCallback<'a>,
     pub on_stream: StreamCallback<'a>,
@@ -267,11 +269,51 @@ pub fn is_image_input_error(body: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)input_image image_url normalization error|\binvalid_image(?:_[a-z]+)?\b|\binvalid image\b|\bimage data\b.*\b(?:invalid|valid image|decode)\b",
+            r"(?i)input_image image_url normalization error|\binvalid_image(?:_[a-z]+)?\b|\binvalid image\b|\bimage data\b.*\b(?:invalid|valid image|decode)\b|does not support image|image_url.*not supported|multimodal.*not supported|vision.*not (?:enabled|supported)|unsupported.*(?:image|vision)",
         )
         .expect("valid regex")
     })
     .is_match(body)
+}
+
+/// Detect when an OpenAI-compatible gateway rejects one of our reasoning/thinking request fields
+/// (HTTP 400/422) so the adapter can drop only that field and retry cleanly.
+pub fn detect_unsupported_reasoning_field(body: &str) -> Option<&'static str> {
+    let lower = body.to_ascii_lowercase();
+    let looks_rejected = lower.contains("unknown")
+        || lower.contains("unrecognized")
+        || lower.contains("unexpected")
+        || lower.contains("not allowed")
+        || lower.contains("not supported")
+        || lower.contains("unsupported")
+        || lower.contains("extra inputs are not permitted")
+        || lower.contains("invalid parameter")
+        || lower.contains("invalid field")
+        || lower.contains("forbidden");
+    if !looks_rejected {
+        return None;
+    }
+    for field in [
+        "reasoning_effort",
+        "enable_thinking",
+        "reasoning_split",
+        "thinking",
+        "reasoning",
+    ] {
+        let quoted = format!("\"{field}\"");
+        let single_quoted = format!("'{field}'");
+        let backticked = format!("`{field}`");
+        let spaced = format!(" {field}");
+        if lower.contains(&quoted)
+            || lower.contains(&single_quoted)
+            || lower.contains(&backticked)
+            || lower.contains(&spaced)
+            || lower.starts_with(field)
+        {
+            return Some(field);
+        }
+    }
+    None
 }
 
 fn content_schema_re() -> &'static Regex {
@@ -471,6 +513,109 @@ impl FreehandConfig {
 const SSE_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
 const SSE_TAIL_CHUNKS: usize = 16;
 const SSE_TAIL_BYTES: usize = 16 * 1024;
+
+/// Three-layer transport watchdog shared by all SSE provider streams:
+/// 1. Semantic progress stall guard (keepalive `ping` / empty chunks do NOT reset it).
+/// 2. Continuous tool-argument assembly timeout guard (catches wedged JSON argument streams).
+/// 3. Optional total hard wall-clock duration guard (prevents endless slow-drip streams).
+#[derive(Debug, Clone)]
+pub(crate) struct StreamWatchdog {
+    started_at: tokio::time::Instant,
+    last_progress_at: tokio::time::Instant,
+    tool_input_started_at: Option<tokio::time::Instant>,
+    idle_timeout: Duration,
+    tool_input_timeout: Option<Duration>,
+    max_duration: Option<Duration>,
+}
+
+impl StreamWatchdog {
+    pub(crate) fn from_config(cfg: &FreehandConfig) -> Self {
+        let now = tokio::time::Instant::now();
+        let idle_timeout = Duration::from_millis(cfg.stream_idle_timeout_ms.max(1000));
+        let tool_input_timeout = (cfg.stream_tool_input_timeout_ms > 0)
+            .then(|| Duration::from_millis(cfg.stream_tool_input_timeout_ms.max(1000)));
+        let max_duration = cfg
+            .stream_max_duration_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| Duration::from_millis(ms.max(1000)));
+        Self {
+            started_at: now,
+            last_progress_at: now,
+            tool_input_started_at: None,
+            idle_timeout,
+            tool_input_timeout,
+            max_duration,
+        }
+    }
+
+    /// Earliest active deadline across all three watchdog timers.
+    pub(crate) fn next_deadline(&self) -> tokio::time::Instant {
+        let mut deadline = self.last_progress_at + self.idle_timeout;
+        if let (Some(tool_start), Some(tool_limit)) =
+            (self.tool_input_started_at, self.tool_input_timeout)
+        {
+            deadline = deadline.min(tool_start + tool_limit);
+        }
+        if let Some(max_dur) = self.max_duration {
+            deadline = deadline.min(self.started_at + max_dur);
+        }
+        deadline
+    }
+
+    /// Record meaningful content/protocol progress (resets stall timer).
+    pub(crate) fn mark_progress(&mut self) {
+        self.last_progress_at = tokio::time::Instant::now();
+    }
+
+    /// Record tool-call argument assembly progress (starts/keeps tool-input duration timer).
+    pub(crate) fn mark_tool_input_progress(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.last_progress_at = now;
+        self.tool_input_started_at.get_or_insert(now);
+    }
+
+    /// Mark completion of the current tool-call argument assembly phase.
+    pub(crate) fn mark_tool_input_done(&mut self) {
+        self.last_progress_at = tokio::time::Instant::now();
+        self.tool_input_started_at = None;
+    }
+
+    /// Return a retryable `StreamInterrupted` error if any watchdog budget is exhausted.
+    pub(crate) fn check_expired(&self) -> Option<ProviderError> {
+        let now = tokio::time::Instant::now();
+        if let Some(max_dur) = self.max_duration {
+            if now.saturating_duration_since(self.started_at) >= max_dur {
+                return Some(ProviderError::StreamInterrupted(format!(
+                    "stream exceeded max duration ({:.1}s)",
+                    max_dur.as_secs_f64()
+                )));
+            }
+        }
+        if let (Some(tool_start), Some(tool_limit)) =
+            (self.tool_input_started_at, self.tool_input_timeout)
+        {
+            if now.saturating_duration_since(tool_start) >= tool_limit {
+                return Some(ProviderError::StreamInterrupted(format!(
+                    "stream tool-input assembly timed out after {:.1}s",
+                    tool_limit.as_secs_f64()
+                )));
+            }
+        }
+        if now.saturating_duration_since(self.last_progress_at) >= self.idle_timeout {
+            return Some(ProviderError::StreamInterrupted(format!(
+                "stream stalled without meaningful progress for {:.1}s",
+                self.idle_timeout.as_secs_f64()
+            )));
+        }
+        None
+    }
+
+    /// Error returned when `tokio::time::timeout_at(self.next_deadline(), ...)` fires.
+    pub(crate) fn timeout_error(&self) -> ProviderError {
+        self.check_expired()
+            .unwrap_or_else(|| ProviderError::StreamInterrupted("stream idle timeout".to_string()))
+    }
+}
 
 async fn drain_sse_tail<S, B, E>(
     body: &mut S,
@@ -937,5 +1082,68 @@ mod model_http_pool_tests {
         assert_eq!(settings.proxy.as_ref().unwrap().2.as_deref(), Some("second"));
         assert!(settings.skip_ssl_verify);
         assert_eq!(settings.idle_timeout_ms, 1000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_watchdog_catches_ping_only_stall_tool_input_wedge_and_max_duration() {
+        let cfg = FreehandConfig {
+            stream_idle_timeout_ms: 2_000,
+            stream_tool_input_timeout_ms: 3_000,
+            stream_max_duration_ms: Some(10_000),
+            ..Default::default()
+        };
+        let wd = StreamWatchdog::from_config(&cfg);
+        assert!(wd.check_expired().is_none());
+
+        // Advancing without meaningful progress triggers the stall guard even if pings arrived.
+        tokio::time::advance(Duration::from_millis(2_100)).await;
+        let err = wd.check_expired().expect("should stall");
+        assert!(err.to_string().contains("stalled without meaningful progress"));
+
+        // Meaningful progress resets stall timer; continuous tool-input chunks still hit tool guard.
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        wd.mark_tool_input_progress();
+        tokio::time::advance(Duration::from_millis(1_500)).await;
+        wd.mark_tool_input_progress(); // resets idle, NOT tool_input_started_at
+        assert!(wd.check_expired().is_none());
+        tokio::time::advance(Duration::from_millis(1_600)).await;
+        let err = wd.check_expired().expect("should trigger tool-input timeout");
+        assert!(err.to_string().contains("tool-input assembly timed out"));
+
+        // Completing tool input clears the tool guard; max_duration still caps endless streams.
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        wd.mark_tool_input_progress();
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        wd.mark_tool_input_done();
+        for _ in 0..9 {
+            tokio::time::advance(Duration::from_millis(1_000)).await;
+            wd.mark_progress();
+        }
+        let err = wd.check_expired().expect("should trigger max duration");
+        assert!(err.to_string().contains("max duration"));
+    }
+
+    #[test]
+    fn detects_unsupported_reasoning_fields_and_vision_rejections() {
+        assert_eq!(
+            detect_unsupported_reasoning_field(r#"{"error":{"message":"Unknown field 'thinking'"}}"#),
+            Some("thinking")
+        );
+        assert_eq!(
+            detect_unsupported_reasoning_field(
+                r#"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}"#
+            ),
+            Some("reasoning_effort")
+        );
+        assert_eq!(
+            detect_unsupported_reasoning_field(r#"{"error":{"message":"Extra inputs are not permitted: `reasoning`"}}"#),
+            Some("reasoning")
+        );
+        assert_eq!(
+            detect_unsupported_reasoning_field(r#"{"error":{"message":"Rate limit exceeded for thinking model"}}"#),
+            None
+        );
+        assert!(is_image_input_error("This model does not support image inputs"));
+        assert!(is_image_input_error("vision is not enabled for this deployment"));
     }
 }

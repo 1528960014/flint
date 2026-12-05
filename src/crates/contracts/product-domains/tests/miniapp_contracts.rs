@@ -2332,6 +2332,7 @@ fn sample_miniapp_for_lifecycle(source: MiniAppSource) -> MiniApp {
         runtime_profile: Default::default(),
         i18n: None,
         display_name: None,
+        spark_surfaces: None,
     }
 }
 
@@ -2372,4 +2373,52 @@ fn miniapp_chrome_legacy_roundtrip_and_draft_rollback_keep_app_identity() {
     let rolled_back = prepare_rollback_app(&applied, legacy, 6000);
     assert_eq!(rolled_back.id, applied.id);
     assert!(rolled_back.chrome.is_none());
+}
+
+#[test]
+fn spark_surface_manifest_roundtrip_and_legacy_meta_compatibility() {
+    use openbitfun_product_domains::miniapp::types::{
+        SparkAgentToolSpec, SparkCommandSpec, SparkSurfaceKind, SparkSurfaceManifest,
+    };
+
+    let mut app = sample_miniapp_for_lifecycle(MiniAppSource::default());
+    // Legacy JSON without spark_surfaces deserializes cleanly.
+    let legacy_json = serde_json::to_value(&app).unwrap();
+    assert!(legacy_json.get("spark_surfaces").is_none());
+    let decoded_legacy: MiniApp = serde_json::from_value(legacy_json).unwrap();
+    assert!(decoded_legacy.spark_surfaces.is_none());
+
+    app.spark_surfaces = Some(SparkSurfaceManifest {
+        surfaces: vec![
+            SparkSurfaceKind::Stage,
+            SparkSurfaceKind::Tile,
+            SparkSurfaceKind::Island,
+            SparkSurfaceKind::SidebarWidget,
+            SparkSurfaceKind::Command,
+        ],
+        commands: vec![SparkCommandSpec {
+            id: "next-track".into(),
+            title: "下一首".into(),
+            description: Some("切换下一首曲目".into()),
+            action: "wave.next".into(),
+            surface: Some(SparkSurfaceKind::Island),
+            keywords: vec!["music".into(), "切歌".into()],
+        }],
+        agent_tools: vec![SparkAgentToolSpec {
+            name: "wave.play".into(),
+            description: "开始或恢复音乐播放".into(),
+            parameters: Some(serde_json::json!({ "type": "object", "properties": {} })),
+        }],
+        background_audio: true,
+        media_webview: false,
+        media_domains: vec![],
+    });
+
+    let meta = MiniAppMeta::from(&app);
+    let encoded = serde_json::to_value(&meta).unwrap();
+    assert_eq!(encoded["spark_surfaces"]["background_audio"], true);
+    assert_eq!(encoded["spark_surfaces"]["surfaces"][1], "tile");
+    assert_eq!(encoded["spark_surfaces"]["commands"][0]["action"], "wave.next");
+    let decoded_meta: MiniAppMeta = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded_meta.spark_surfaces, app.spark_surfaces);
 }

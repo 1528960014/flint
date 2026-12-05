@@ -40,6 +40,7 @@ import { openMainSession } from '@/flow_chat/services/sessionActivation';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { beginMiniAppOperation, isMiniAppClosing, trackMiniAppStream } from '../miniAppLifecycle';
 import type { ImageContextData } from '@/infrastructure/api/service-api/ImageContextTypes';
+import { handleSparkSurfaceRpc } from './sparkSurfaceRpcHandler';
 
 interface JSONRPC {
   jsonrpc?: string;
@@ -669,6 +670,10 @@ export function useMiniAppBridge(
             params.body == null ? undefined : String(params.body),
           );
           reply(null);
+          return;
+        }
+
+        if (await handleSparkSurfaceRpc({ app, method, params, reply, replyError })) {
           return;
         }
 

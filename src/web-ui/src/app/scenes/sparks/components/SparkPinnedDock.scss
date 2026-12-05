@@ -118,6 +118,12 @@
       background: var(--tile-soft-bg);
     }
 
+    &[data-icon-kind='skeuo'] {
+      background: transparent;
+      box-shadow: none;
+      filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.18));
+    }
+
     &[data-palette='indigo'] {
       --tile-gradient: linear-gradient(135deg, #6366f1 0%, #4338ca 100%);
       --tile-glow: rgba(79, 70, 229, 0.55);

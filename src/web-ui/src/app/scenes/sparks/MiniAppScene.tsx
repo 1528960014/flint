@@ -4,7 +4,7 @@
  */
 import { captureConfirmationAnchor, Button, ConfirmDialog, Icon, IconButton, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, AlertTriangle, SquareArrowOutUpRight, MessageSquare } from 'lucide-react';
+import { Loader2, AlertTriangle, SquareArrowOutUpRight, MessageSquare, Columns2, PictureInPicture2 } from 'lucide-react';
 import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import type { MiniApp, MiniAppDraft } from '@/infrastructure/api/service-api/MiniAppAPI';
@@ -36,6 +36,8 @@ import { renderMiniAppSystemIcon } from './utils/miniAppSystemIcon';
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
 import { MiniAppChromeActions } from './components/MiniAppChromeActions';
 import { MiniAppActionTooltip } from './components/MiniAppActionTooltip';
+import { openSparkInTile } from './sparkSurfaceLauncher';
+import { openSparkPipWindow } from './sparkPipClient';
 
 const log = createLogger('MiniAppScene');
 const MINIAPP_REFRESH_EVENTS = [
@@ -224,6 +226,24 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
               icon={<Icon glyph={MessageSquare} size="sm" />} onClick={() => openMiniAppConversation(appId)} />
           </MiniAppActionTooltip>}
           <MiniAppCustomizeEntry size="xs" disabled={!app || loading} onOpen={handleOpenCustomize} />
+          <MiniAppActionTooltip content="塞进分屏 (Tile)" disabled={!app || loading}>
+            <IconButton
+              size="xs"
+              disabled={!app || loading}
+              aria-label="塞进分屏 (Tile)"
+              icon={<Icon glyph={Columns2} size="sm" />}
+              onClick={() => openSparkInTile(appId, { title: appName })}
+            />
+          </MiniAppActionTooltip>
+          <MiniAppActionTooltip content="画中画 (PiP)" disabled={!app || loading}>
+            <IconButton
+              size="xs"
+              disabled={!app || loading}
+              aria-label="画中画 (PiP)"
+              icon={<Icon glyph={PictureInPicture2} size="sm" />}
+              onClick={() => void openSparkPipWindow({ appId, title: appName })}
+            />
+          </MiniAppActionTooltip>
           <MiniAppActionTooltip content={presentationSupported ? t('presentation.openWindow') : t('presentation.unsupported')} disabled={windowDisabled}>
             <IconButton size="xs" disabled={windowDisabled}
               loading={windowPending}

@@ -1,4 +1,5 @@
 import { resolveAssistantName } from '@/shared/utils/assistantName';
+import { resolveHarnessBadge } from '@/app/utils/harnessBadge';
 import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { subscribeOverlayInteraction, createOverlayPortal, ActionItem } from '@openbitfun/ui';
 import {
@@ -250,20 +251,10 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     workspace.workspaceKind === WorkspaceKind.Assistant
       ? resolveAssistantName(workspace, t('shared:agents.Claw'))
       : workspace.name;
-  const assistantHarnessBadge = useMemo(() => {
-    const raw = workspace.harnessType?.trim();
-    if (!raw || raw === 'builtin') return null;
-    const labels: Record<string, string> = {
-      antigravity: 'Antigravity',
-      'claude-code': 'Claude Code',
-      codex: 'Codex',
-      opencode: 'OpenCode',
-      cursor: 'Cursor',
-      omp: 'Oh My Pi',
-      dsh: 'DeepSeek Harness',
-    };
-    return labels[raw.toLowerCase()] ?? raw;
-  }, [workspace.harnessType]);
+  const assistantHarnessBadge = useMemo(
+    () => resolveHarnessBadge(workspace.harnessType),
+    [workspace.harnessType],
+  );
   const relatedPathCount = workspace.relatedPaths?.length ?? 0;
   const workspaceIsRemote = isRemoteWorkspace(workspace);
   const isUnavailable = isLocalWorkspaceUnavailable(workspace, unavailableWorkspaceIds);
@@ -870,6 +861,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
           notificationService.info(t('nav.sessions.defaultUnavailable'));
         },
         () => getOptimisticNavSelectionSnapshot().token === token,
+        { ephemeral: true },
       );
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
@@ -1020,8 +1012,13 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 </span>
               )}
               {assistantHarnessBadge && (
-                <span className="openbitfun-nav-panel__assistant-harness-badge" data-testid="nav-assistant-harness-badge">
-                  {assistantHarnessBadge}
+                <span
+                  className="openbitfun-nav-panel__assistant-harness-badge"
+                  data-harness={assistantHarnessBadge.tone}
+                  data-testid="nav-assistant-harness-badge"
+                  title={assistantHarnessBadge.fullLabel}
+                >
+                  {assistantHarnessBadge.label}
                 </span>
               )}
               {isUnavailable && (

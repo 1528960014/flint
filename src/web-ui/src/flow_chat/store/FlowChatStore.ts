@@ -298,6 +298,7 @@ export class FlowChatStore {
    */
   private metadataListRequests = new Map<string, MetadataListRequest>();
   private metadataPageRequests = new Map<string, MetadataPageRequest>();
+  private loadedMetadataWorkspaces = new Set<string>();
   /** Model context windows are shared by every metadata page on one surface. */
   private sessionMetadataModelConfigRequests = new Map<string, Promise<SessionMetadataModelConfig>>();
   private sessionMetadataModelConfigUnsubscribe?: () => void;
@@ -4332,6 +4333,11 @@ export class FlowChatStore {
       }
       this.metadataPageRequests.delete(requestKey);
     }
+    for (const requestKey of this.loadedMetadataWorkspaces) {
+      if (surfaceOfScopedKey(requestKey) === surfaceId) {
+        this.loadedMetadataWorkspaces.delete(requestKey);
+      }
+    }
   }
 
   /**
@@ -5929,6 +5935,11 @@ export class FlowChatStore {
     await this.initializeFromDisk(workspaceId, traceSource);
   }
 
+  public hasLoadedWorkspaceMetadata(workspaceId: string): boolean {
+    if (!workspaceId) return false;
+    return this.loadedMetadataWorkspaces.has(this.getMetadataListRequestKey(workspaceId));
+  }
+
   public async initializeFromDisk(
     workspaceId: string,
     traceSource = 'unknown'
@@ -6819,6 +6830,7 @@ export class FlowChatStore {
       } finally {
         this.endStateBatch(scope);
       }
+      this.loadedMetadataWorkspaces.add(this.getMetadataListRequestKey(workspaceId));
       startupTrace.markPhase('session_metadata_list_end', {
         remote,
         source: traceSource,

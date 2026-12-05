@@ -882,6 +882,7 @@ mod tests {
 
         let mut ends = Vec::new();
         let mut no_stream_opts = false;
+        let mut unsupported_reasoning = std::collections::HashSet::new();
         let mut before_send = |_: &crate::providers::OutgoingRequestInfo<'_>| {};
         let mut on_stream = |_: crate::providers::StreamEvent| {};
         let ctx = SendContext {
@@ -893,6 +894,7 @@ mod tests {
             api_key: None,
             request_ends: &mut ends,
             no_stream_options: &mut no_stream_opts,
+            unsupported_reasoning_fields: &mut unsupported_reasoning,
             cancel: CancellationToken::new(),
             before_send: &mut before_send,
             on_stream: &mut on_stream,
@@ -930,6 +932,7 @@ mod tests {
             api_key: None,
             request_ends: &mut ends,
             no_stream_options: &mut no_stream_opts,
+            unsupported_reasoning_fields: &mut unsupported_reasoning,
             cancel: CancellationToken::new(),
             before_send: &mut before_send,
             on_stream: &mut on_stream,
@@ -967,6 +970,7 @@ mod tests {
             api_key: None,
             request_ends: &mut ends,
             no_stream_options: &mut no_stream_opts,
+            unsupported_reasoning_fields: &mut unsupported_reasoning,
             cancel: CancellationToken::new(),
             before_send: &mut before_send,
             on_stream: &mut on_stream,

@@ -24,8 +24,10 @@ function readSessionTabLabels(
       ? activeSessions
       : flowChatStore.getSurfaceSessions(tab.session.surfaceId);
     const session = sessions.get(tab.session.sessionId);
-    if (!session) continue;
-    const title = resolveSessionTitle(session, translate);
+    const title = session
+      ? resolveSessionTitle(session, translate)
+      : tab.titleSnapshot;
+    if (!title) continue;
     // Reuse the previous label object when nothing changed so tab rows keep identity.
     const cached = previous?.[tab.id];
     labels[tab.id] = cached?.title === title ? cached : { title };

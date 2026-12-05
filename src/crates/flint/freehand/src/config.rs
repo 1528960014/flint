@@ -355,6 +355,16 @@ pub struct FreehandConfig {
     pub stream_max_retries: u32,
     pub unbounded_connection_retries: bool,
     pub stream_idle_timeout_ms: u64,
+    /// Maximum time (ms) allowed while continuously assembling streamed tool-call arguments
+    /// before treating the stream as wedged and retrying (`0` disables this guard).
+    #[serde(default = "default_stream_tool_input_timeout_ms")]
+    pub stream_tool_input_timeout_ms: u64,
+    /// Optional total hard wall-clock limit (ms) for a single model stream (`None` = disabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_max_duration_ms: Option<u64>,
+    /// Maximum number of concurrent strictly read-only tool calls executed in one wave.
+    #[serde(default = "default_max_concurrent_tools")]
+    pub max_concurrent_tools: usize,
     pub permission_policy: BashPermissionPolicy,
     /// Optional explicit shell executable override (otherwise auto-detected: Git Bash on Windows, bash/sh on Unix).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,6 +372,14 @@ pub struct FreehandConfig {
     /// Optional lifecycle hooks.
     #[serde(default, skip_serializing_if = "is_default_hooks")]
     pub hooks: HooksConfig,
+}
+
+fn default_stream_tool_input_timeout_ms() -> u64 {
+    120_000
+}
+
+fn default_max_concurrent_tools() -> usize {
+    8
 }
 
 fn is_default_hooks(h: &HooksConfig) -> bool {
@@ -414,6 +432,9 @@ impl Default for FreehandConfig {
             stream_max_retries: 5,
             unbounded_connection_retries: true,
             stream_idle_timeout_ms: 300_000,
+            stream_tool_input_timeout_ms: default_stream_tool_input_timeout_ms(),
+            stream_max_duration_ms: None,
+            max_concurrent_tools: default_max_concurrent_tools(),
             permission_policy: BashPermissionPolicy::Smart,
             shell_executable: None,
             hooks: HooksConfig::default(),

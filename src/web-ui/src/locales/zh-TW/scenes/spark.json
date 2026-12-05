@@ -94,7 +94,23 @@
   "card": {
     "start": "啟動",
     "stop": "停止",
-    "delete": "刪除"
+    "delete": "刪除",
+    "changeIcon": "更換圖示"
+  },
+  "iconPicker": {
+    "title": "更換 Spark 圖示",
+    "searchPlaceholder": "搜尋擬物圖示（中文 / 英文 / 關鍵字）...",
+    "clearSearch": "清除搜尋",
+    "categoriesLabel": "圖示分類",
+    "allTab": "全部",
+    "customTab": "自訂 Emoji / 名稱",
+    "customHint": "可直接輸入任意 Emoji、Lucide 名稱，或 skeuo:<id> 擬物圖示識別碼：",
+    "recommended": "智慧推薦",
+    "empty": "沒有匹配的擬物圖示。",
+    "doubleClickHint": "雙擊圖示可直接套用",
+    "cancel": "取消",
+    "apply": "套用圖示",
+    "saveFailed": "更換圖示失敗：{{error}}"
   },
   "bundleImport": {
     "menuLabel": "匯入 .spark 應用包",

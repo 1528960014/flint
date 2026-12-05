@@ -1,0 +1,46 @@
+{
+  "id": "builtin-flint-cinema",
+  "name": "Flint Cinema · 影院",
+  "description": "多表面视频影院：本地 MP4/WebM 硬解播放，支持 B 站 / YouTube 原生媒体视口、四角磁吸画中画（PiP）与分屏切换。",
+  "icon": "Film",
+  "category": "media",
+  "tags": ["视频", "画中画", "PiP", "Spark 3.0", "内置"],
+  "version": 1,
+  "created_at": 0,
+  "updated_at": 0,
+  "permissions": {
+    "node": { "enabled": false, "max_memory_mb": 64, "timeout_ms": 5000 }
+  },
+  "ai_context": null,
+  "spark_surfaces": {
+    "surfaces": ["stage", "tile", "pip", "command"],
+    "media_webview": true,
+    "commands": [
+      { "id": "open-pip", "title": "弹出四角画中画", "description": "将当前视频链接弹出到独立置顶 PiP 浮窗", "action": "cinema.openPip", "surface": "tile", "keywords": ["视频", "pip", "画中画"] }
+    ],
+    "agent_tools": [
+      { "name": "cinema.openUrl", "description": "在原生媒体视口或画中画中打开指定视频链接" },
+      { "name": "cinema.openPip", "description": "弹出独立四角磁吸画中画窗口" },
+      { "name": "cinema.snapPip", "description": "将画中画窗口磁吸到指定角落 (tl/tr/bl/br)" }
+    ]
+  },
+  "i18n": {
+    "locales": {
+      "zh-CN": {
+        "name": "Flint Cinema · 影院",
+        "description": "多表面视频影院：本地 MP4/WebM 硬解播放，支持 B 站 / YouTube 原生媒体视口、四角磁吸画中画（PiP）与分屏切换。",
+        "tags": ["视频", "画中画", "PiP", "Spark 3.0", "内置"]
+      },
+      "en-US": {
+        "name": "Flint Cinema",
+        "description": "Multi-surface video cinema for local MP4/WebM files and online video links with native media viewport and 4-corner magnetic PiP.",
+        "tags": ["video", "pip", "media", "spark-3", "built-in"]
+      },
+      "zh-TW": {
+        "name": "Flint Cinema · 影院",
+        "description": "多表面視訊影院：本地 MP4/WebM 硬解播放，支援 B 站 / YouTube 原生媒體視口、四角磁吸畫中畫（PiP）與分屏切換。",
+        "tags": ["視訊", "畫中畫", "PiP", "Spark 3.0", "內置"]
+      }
+    }
+  }
+}

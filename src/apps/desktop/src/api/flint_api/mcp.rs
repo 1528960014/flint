@@ -23,12 +23,13 @@ use openbitfun_core::flint_items::{
 use openbitfun_core::flint_mcp_orchestration::{
     authenticate_loopback_token, build_injection, generate_session_token,
     loopback_server_for_workspace, register_loopback_base, AcpHarness, AcpInjection,
-    BoardPostRequest, BoardPostResponse, FlintMcpTransport, FlintOrchestrationTools,
-    InjectionRequest, ItemAddRequest, ItemCloseRequest, ItemCommentRequest, ItemDetailView,
-    ItemEventView, ItemKey, ItemListFilter, ItemSetRequest, ItemSummary, ItemView, McpServer,
-    McpToolError, Memory2McpBackend, NewChatRequest, NewChatResponse, OrchestrationBackend,
-    StreamableHttpFraming, SuperAgentMcpBackend, WorkerListFilter, WorkerReadRequest,
-    WorkerReadResponse, WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView,
+    BackgroundJobBackend, BoardPostRequest, BoardPostResponse, FlintMcpTransport,
+    FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
+    ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey, ItemListFilter, ItemSetRequest,
+    ItemSummary, ItemView, McpServer, McpToolError, Memory2McpBackend, NewChatRequest,
+    NewChatResponse, OrchestrationBackend, StreamableHttpFraming, SuperAgentMcpBackend,
+    WorkerListFilter, WorkerReadRequest, WorkerReadResponse, WorkerSendRequest, WorkerStartRequest,
+    WorkerStopRequest, WorkerView,
 };
 use openbitfun_core::flint_orchestration::FlintBackgroundWorker;
 use openbitfun_core_types::WorkspaceKind;
@@ -37,7 +38,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::api::AppState;
 
-use super::{canonical_workspace_root, workers};
+use super::{canonical_workspace_root, jobs, workers};
 
 /// Canonical root of the workspace that owns `raw`, after proving it belongs
 /// to the same project as the MCP server's bound workspace. A worktree of the
@@ -716,10 +717,15 @@ impl FlintMcpServerState {
                 });
             })),
         );
+        let background_jobs = Arc::new(DesktopBackgroundJobBackend {
+            app: app.clone(),
+            workspace_root: PathBuf::from(&workspace),
+        });
         let provider = Arc::new(
             FlintOrchestrationTools::new(backend)
                 .with_memory(memory)
                 .with_super_agent(super_agent)
+                .with_background_jobs(background_jobs)
                 .with_default_workspace_root(workspace.clone()),
         );
         let server = Arc::new(
@@ -874,4 +880,61 @@ pub async fn flint_mcp_build_injection(
         injection.http_url = Some(endpoint.url);
     }
     build_injection(injection).map_err(|error| error.to_string())
+}
+
+struct DesktopBackgroundJobBackend {
+    app: AppHandle,
+    workspace_root: PathBuf,
+}
+
+impl BackgroundJobBackend for DesktopBackgroundJobBackend {
+    fn job_start(&self, arguments: serde_json::Value) -> Result<serde_json::Value, McpToolError> {
+        let mut request: jobs::StartJobRequest = serde_json::from_value(arguments)
+            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        if request.workspace_path.trim().is_empty() {
+            request.workspace_path = self.workspace_root.to_string_lossy().to_string();
+        }
+        let app = self.app.clone();
+        let view = block_on_tauri(async move {
+            jobs::start_job(app, request)
+                .await
+                .map_err(McpToolError::internal)
+        })??;
+        serde_json::to_value(&view).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn job_status(&self, arguments: serde_json::Value) -> Result<serde_json::Value, McpToolError> {
+        let request: jobs::ReadJobRequest = serde_json::from_value(arguments)
+            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let app = self.app.clone();
+        let detail = block_on_tauri(async move {
+            jobs::read_job(&app, request)
+                .await
+                .map_err(McpToolError::not_found)
+        })??;
+        serde_json::to_value(&detail).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn job_list(&self, arguments: serde_json::Value) -> Result<serde_json::Value, McpToolError> {
+        let mut request: jobs::ListJobsRequest = serde_json::from_value(arguments)
+            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        if request.session_id.is_none() && request.workspace_path.is_none() {
+            request.workspace_path = Some(self.workspace_root.to_string_lossy().to_string());
+        }
+        let app = self.app.clone();
+        let list = block_on_tauri(async move { jobs::list_jobs(&app, request).await })?;
+        serde_json::to_value(&list).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn job_cancel(&self, arguments: serde_json::Value) -> Result<serde_json::Value, McpToolError> {
+        let request: jobs::JobTargetRequest = serde_json::from_value(arguments)
+            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let app = self.app.clone();
+        let view = block_on_tauri(async move {
+            jobs::cancel_job(&app, &request.job_id)
+                .await
+                .map_err(McpToolError::not_found)
+        })??;
+        serde_json::to_value(&view).map_err(|error| McpToolError::internal(error.to_string()))
+    }
 }

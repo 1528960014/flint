@@ -387,12 +387,116 @@ fn select_windows_release(releases: Vec<GitHubRelease>) -> Option<RemoteReleaseI
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseToken {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for PrereleaseToken {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseToken {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedReleaseTag {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<PrereleaseToken>,
+}
+
+impl ParsedReleaseTag {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let without_prefix = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let without_build = without_prefix.split('+').next()?.trim();
+        let (core, pre_opt) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+        let mut core_parts = core.split('.');
+        let major = core_parts.next()?.parse::<u64>().ok()?;
+        let minor = core_parts.next()?.parse::<u64>().ok()?;
+        let patch = core_parts.next()?.parse::<u64>().ok()?;
+        if core_parts.next().is_some() {
+            return None;
+        }
+
+        let prerelease = match pre_opt {
+            Some(pre) if !pre.is_empty() => pre
+                .split(['.', '-'])
+                .filter(|part| !part.is_empty())
+                .map(|part| match part.parse::<u64>() {
+                    Ok(num) => PrereleaseToken::Numeric(num),
+                    Err(_) => PrereleaseToken::AlphaNumeric(part.to_ascii_lowercase()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        Some(Self {
+            major,
+            minor,
+            patch,
+            prerelease,
+        })
+    }
+}
+
+impl Ord for ParsedReleaseTag {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                // Stable release (no prerelease) takes precedence over prereleases of the same core version.
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.prerelease.cmp(&other.prerelease),
+            })
+    }
+}
+
+impl PartialOrd for ParsedReleaseTag {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 fn is_remote_release_newer(
     installed_release_tag: Option<&str>,
     remote: &RemoteReleaseInfo,
 ) -> bool {
+    let remote_tag = remote.tag_name.trim();
     match installed_release_tag.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(installed) => installed != remote.tag_name.trim(),
+        Some(installed) => {
+            if installed == remote_tag {
+                return false;
+            }
+            match (
+                ParsedReleaseTag::parse(installed),
+                ParsedReleaseTag::parse(remote_tag),
+            ) {
+                (Some(installed_ver), Some(remote_ver)) => remote_ver > installed_ver,
+                _ => true,
+            }
+        }
         None => true,
     }
 }
@@ -1205,5 +1309,65 @@ mod tests {
         assert_eq!(ver.as_deref(), Some("1.0.12"));
         assert_eq!(tag.as_deref(), Some("v1.0.12-preview.20261205-2"));
         assert_eq!(head.as_deref(), Some("f729ce831"));
+    }
+
+    #[test]
+    fn compares_release_tags_by_version_and_preview_sequence() {
+        let make_remote = |tag: &str| RemoteReleaseInfo {
+            tag_name: tag.to_string(),
+            name: tag.to_string(),
+            body: String::new(),
+            html_url: "https://example.com/release".to_string(),
+            published_at: None,
+            prerelease: tag.contains('-'),
+            asset_name: "Flint-Preview-win-x64.zip".to_string(),
+            asset_url: "https://example.com/release.zip".to_string(),
+            asset_size: 1024,
+            checksums_url: None,
+        };
+
+        // Newer local preview must NOT treat older GitHub preview as an update
+        assert!(!is_remote_release_newer(
+            Some("v1.0.12-preview.20261206-1"),
+            &make_remote("v1.0.12-preview.20261205-4"),
+        ));
+        // Equal tags are not updates
+        assert!(!is_remote_release_newer(
+            Some("v1.0.12-preview.20261206-1"),
+            &make_remote("v1.0.12-preview.20261206-1"),
+        ));
+        // Numeric sequence comparison (10 > 4)
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261205-4"),
+            &make_remote("v1.0.12-preview.20261205-10"),
+        ));
+        assert!(!is_remote_release_newer(
+            Some("v1.0.12-preview.20261205-10"),
+            &make_remote("v1.0.12-preview.20261205-4"),
+        ));
+        // Later preview date is newer
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261205-4"),
+            &make_remote("v1.0.12-preview.20261206-1"),
+        ));
+        // Stable release beats prerelease of the same core version, and not vice versa
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261206-1"),
+            &make_remote("v1.0.12"),
+        ));
+        assert!(!is_remote_release_newer(
+            Some("v1.0.12"),
+            &make_remote("v1.0.12-preview.20261206-1"),
+        ));
+        // Higher core version wins even when prerelease date is earlier
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261206-1"),
+            &make_remote("v1.0.13-preview.20261201-1"),
+        ));
+        // Missing installed tag still treats remote release as available
+        assert!(is_remote_release_newer(
+            None,
+            &make_remote("v1.0.12-preview.20261205-4"),
+        ));
     }
 }

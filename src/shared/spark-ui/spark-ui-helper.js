@@ -82,19 +82,233 @@
     });
   });
 
+  var VALID_SURFACES = {
+    inline: true,
+    tab: true,
+    window: true,
+    widget: true,
+    stage: true,
+    tile: true,
+    pip: true,
+    island: true,
+    sidebar_widget: true,
+    command: true,
+  };
+
   function resolveSurface() {
     var attr = document.documentElement.getAttribute('data-spark-surface');
-    if (attr) return attr;
+    if (attr && VALID_SURFACES[attr]) return attr;
     try {
       var param = new URLSearchParams(window.location.search).get('surface');
-      if (param === 'inline' || param === 'tab' || param === 'window' || param === 'widget') {
+      if (param && VALID_SURFACES[param]) {
         document.documentElement.setAttribute('data-spark-surface', param);
         return param;
       }
     } catch (_e) {}
-    return 'tab';
+    document.documentElement.setAttribute('data-spark-surface', 'stage');
+    return 'stage';
   }
   resolveSurface();
+
+  var _rpcSeq = 0;
+  var _pendingRpc = {};
+  var _surfaceActionListeners = [];
+
+  function callHostRpc(method, params) {
+    return new Promise(function (resolve, reject) {
+      if (!window.parent || window.parent === window) {
+        reject(new Error('Spark host bridge unavailable'));
+        return;
+      }
+      var id = 'spark_surface_' + (++_rpcSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        if (_pendingRpc[id]) {
+          delete _pendingRpc[id];
+          reject(new Error('Spark host RPC timed out: ' + method));
+        }
+      }, 15000);
+      _pendingRpc[id] = { resolve: resolve, reject: reject, timer: timer };
+      window.parent.postMessage(
+        { jsonrpc: '2.0', id: id, method: method, params: params || {} },
+        '*',
+      );
+    });
+  }
+
+  var _agentTools = {};
+  var _agentObserve = null;
+  var _agentAppId = '';
+
+  function resolveSparkAppId(explicitId) {
+    if (explicitId && String(explicitId).trim()) return String(explicitId).trim();
+    if (_agentAppId) return _agentAppId;
+    var attr = document.documentElement.getAttribute('data-spark-id');
+    if (attr && attr.trim()) return attr.trim();
+    try {
+      var host = String(window.location.hostname || '');
+      if (host.indexOf('spark.') === 0 && host.endsWith('.localhost')) {
+        return host.slice('spark.'.length, host.length - '.localhost'.length);
+      }
+      if (host.endsWith('.localhost')) {
+        var prefix = host.slice(0, host.length - '.localhost'.length);
+        if (prefix && prefix !== 'spark') return prefix;
+      }
+      var param = new URLSearchParams(window.location.search).get('appId');
+      if (param && param.trim()) return param.trim();
+    } catch (_e) {}
+    return '';
+  }
+
+  function announceAgentTools() {
+    if (!window.parent || window.parent === window) return;
+    var actionNames = Object.keys(_agentTools);
+    var caps = [];
+    if (typeof _agentObserve === 'function') caps.push('observe');
+    if (actionNames.length > 0) caps.push('act');
+    var appId = resolveSparkAppId();
+    if (caps.length === 0 || !appId) return;
+    window.parent.postMessage(
+      {
+        type: 'openbitfun:miniapp-agent-ready',
+        schemaVersion: 'agent.v1',
+        appId: appId,
+        capabilities: caps,
+        actions: actionNames,
+      },
+      '*',
+    );
+  }
+
+  function invokeRegisteredTool(actionName, payload) {
+    var fn = _agentTools[actionName];
+    if (typeof fn !== 'function') {
+      throw new Error('Unknown Spark tool: ' + actionName);
+    }
+    return fn(payload || {});
+  }
+
+  window.addEventListener('message', function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.id && _pendingRpc[msg.id]) {
+      var entry = _pendingRpc[msg.id];
+      delete _pendingRpc[msg.id];
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message || String(msg.error)));
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+    if (msg.type === 'openbitfun:event' && msg.event === 'spark:surface-action') {
+      var payload = msg.payload || {};
+      if (payload.action && typeof _agentTools[payload.action] === 'function') {
+        try {
+          Promise.resolve(invokeRegisteredTool(payload.action, payload.payload || {})).catch(function () {});
+        } catch (_toolErr) {}
+      }
+      for (var i = 0; i < _surfaceActionListeners.length; i++) {
+        try {
+          _surfaceActionListeners[i](payload);
+        } catch (_err) {}
+      }
+      return;
+    }
+    if (msg.type === 'openbitfun:miniapp-agent-request' && msg.requestId) {
+      var reqId = msg.requestId;
+      var sendResp = function (ok, valueOrErr) {
+        if (!window.parent || window.parent === window) return;
+        window.parent.postMessage(
+          ok
+            ? { type: 'openbitfun:miniapp-agent-response', schemaVersion: 'agent.v1', requestId: reqId, ok: true, value: valueOrErr }
+            : { type: 'openbitfun:miniapp-agent-response', schemaVersion: 'agent.v1', requestId: reqId, ok: false, error: String(valueOrErr) },
+          '*',
+        );
+      };
+      if (msg.method === 'observe') {
+        if (typeof _agentObserve !== 'function') {
+          sendResp(false, 'Spark did not register an observe handler');
+          return;
+        }
+        Promise.resolve()
+          .then(function () { return _agentObserve(); })
+          .then(function (state) { sendResp(true, { state: state }); })
+          .catch(function (err) { sendResp(false, err && err.message ? err.message : String(err)); });
+        return;
+      }
+      if (msg.method === 'act') {
+        var actObj = msg.action;
+        var actType = typeof actObj === 'string'
+          ? actObj
+          : (actObj && typeof actObj === 'object' ? (actObj.type || actObj.name || actObj.action) : '');
+        var actParams = actObj && typeof actObj === 'object' ? (actObj.params || actObj.payload || actObj) : {};
+        if (!actType || typeof _agentTools[actType] !== 'function') {
+          sendResp(false, 'Unsupported Spark tool action: ' + String(actType || '(empty)'));
+          return;
+        }
+        Promise.resolve()
+          .then(function () { return invokeRegisteredTool(actType, actParams); })
+          .then(function (res) { sendResp(true, res === undefined ? { ok: true } : res); })
+          .catch(function (err) { sendResp(false, err && err.message ? err.message : String(err)); });
+      }
+    }
+  });
+
+  window.sparkAgentTools = {
+    register: function (config) {
+      if (!config || typeof config !== 'object') return;
+      if (config.appId && String(config.appId).trim()) {
+        _agentAppId = String(config.appId).trim();
+      }
+      if (typeof config.observe === 'function') {
+        _agentObserve = config.observe;
+      }
+      if (config.tools && typeof config.tools === 'object') {
+        var keys = Object.keys(config.tools);
+        for (var k = 0; k < keys.length; k++) {
+          if (typeof config.tools[keys[k]] === 'function') {
+            _agentTools[keys[k]] = config.tools[keys[k]];
+          }
+        }
+      }
+      announceAgentTools();
+    },
+    list: function () { return Object.keys(_agentTools); },
+  };
+
+  window.sparkSurface = {
+    getSurface: function () { return resolveSurface(); },
+    mountTile: function (options) { return callHostRpc('surface.mountTile', options || {}); },
+    openStage: function () { return callHostRpc('surface.openStage', {}); },
+    openPip: function (options) { return callHostRpc('surface.openPip', options || {}); },
+    closePip: function () { return callHostRpc('surface.closePip', {}); },
+    snapPip: function (corner) { return callHostRpc('surface.snapPip', { corner: corner }); },
+    openMedia: function (url, title) {
+      return callHostRpc('media.openWebview', { url: String(url || ''), title: title ? String(title) : undefined });
+    },
+    updateIsland: function (state) { return callHostRpc('surface.updateIsland', state || {}); },
+    clearIsland: function () { return callHostRpc('surface.clearIsland', {}); },
+    updateSidebarWidget: function (state) { return callHostRpc('surface.updateSidebarWidget', state || {}); },
+    clearSidebarWidget: function () { return callHostRpc('surface.clearSidebarWidget', {}); },
+    setKeepAlive: function (enabled, reason) {
+      return callHostRpc('surface.setKeepAlive', { enabled: Boolean(enabled), reason: reason || 'audio' });
+    },
+    sendToChat: function (text, options) {
+      return callHostRpc('host.sendToActiveChat', Object.assign({ text: String(text || '') }, options || {}));
+    },
+    saveMemory: function (text, options) {
+      return callHostRpc('host.saveMemory', Object.assign({ text: String(text || '') }, options || {}));
+    },
+    onAction: function (listener) {
+      if (typeof listener !== 'function') return function () {};
+      _surfaceActionListeners.push(listener);
+      return function () {
+        var idx = _surfaceActionListeners.indexOf(listener);
+        if (idx >= 0) _surfaceActionListeners.splice(idx, 1);
+      };
+    },
+  };
 
   function icon(name, size) {
     var sz = Number(size) || 15;

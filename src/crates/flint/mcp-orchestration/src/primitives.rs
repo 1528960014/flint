@@ -504,6 +504,17 @@ pub trait SuperAgentBackend: Send + Sync {
     fn super_agent_patrol(&self) -> Result<Value, McpToolError>;
 }
 
+/// Optional host-managed detached background job adapter (`job_*`).
+///
+/// Jobs run independently of any dialog turn and wake their owning session via
+/// the host turn queue on completion so the conversation stays unblocked.
+pub trait BackgroundJobBackend: Send + Sync {
+    fn job_start(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn job_status(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn job_list(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn job_cancel(&self, arguments: Value) -> Result<Value, McpToolError>;
+}
+
 // ---------------------------------------------------------------------------
 // Backend contract
 // ---------------------------------------------------------------------------
@@ -540,6 +551,7 @@ pub struct FlintOrchestrationTools<B: OrchestrationBackend> {
     backend: B,
     memory: Option<Arc<dyn MemoryBackend>>,
     super_agent: Option<Arc<dyn SuperAgentBackend>>,
+    background_jobs: Option<Arc<dyn BackgroundJobBackend>>,
     default_workspace_root: Option<String>,
 }
 
@@ -549,6 +561,7 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             backend,
             memory: None,
             super_agent: None,
+            background_jobs: None,
             default_workspace_root: None,
         }
     }
@@ -560,6 +573,11 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
 
     pub fn with_super_agent(mut self, super_agent: Arc<dyn SuperAgentBackend>) -> Self {
         self.super_agent = Some(super_agent);
+        self
+    }
+
+    pub fn with_background_jobs(mut self, background_jobs: Arc<dyn BackgroundJobBackend>) -> Self {
+        self.background_jobs = Some(background_jobs);
         self
     }
 
@@ -832,6 +850,35 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             "super_agent_patrol" => Ok(McpToolCallResult::read(sa.super_agent_patrol()?)),
             other => Err(McpToolError::not_found(format!(
                 "Unknown super_agent tool: {other}"
+            ))),
+        }
+    }
+
+    fn call_background_job(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<McpToolCallResult, McpToolError> {
+        let jobs = self.background_jobs.as_ref().ok_or_else(|| {
+            McpToolError::unavailable("Flint background jobs are not enabled")
+        })?;
+        match name {
+            "job_start" => {
+                let mut args = arguments.clone();
+                if let Some(obj) = args.as_object_mut() {
+                    if !obj.contains_key("workspacePath") {
+                        if let Some(ws) = &self.default_workspace_root {
+                            obj.insert("workspacePath".into(), json!(ws));
+                        }
+                    }
+                }
+                Ok(McpToolCallResult::write(jobs.job_start(args)?))
+            }
+            "job_status" => Ok(McpToolCallResult::read(jobs.job_status(arguments.clone())?)),
+            "job_list" => Ok(McpToolCallResult::read(jobs.job_list(arguments.clone())?)),
+            "job_cancel" => Ok(McpToolCallResult::write(jobs.job_cancel(arguments.clone())?)),
+            other => Err(McpToolError::not_found(format!(
+                "Unknown background job tool: {other}"
             ))),
         }
     }
@@ -1135,6 +1182,7 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                 "super_agent_dispatch",
                 "Dispatch a Solo or Squad mission, or delegate a task to another Flint assistant. \
                  Pass callerTier='chief' to open a real receiving turn in the target assistant (visible in its sidebar & active worker bar; works with or without a registered project workspace, and optional workspacePath passes target directory context). \
+                 Pass dependsOnMissionIds (and optional workflowId) to chain cross-assistant missions: downstream missions stay queued/planned and auto-launch once every upstream mission completes (or auto-cancel if an upstream mission fails or is cancelled). \
                  leadAssistantId may be an assistant workspace ID, assistantId, or display name (e.g. 'Researcher', 'Coder'). \
                  Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
                 super::protocol::object_schema(
@@ -1150,6 +1198,8 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                             "kind",
                             json!({ "type": "string", "enum": ["solo", "squad"] }),
                         ),
+                        ("workflowId", schema::string()),
+                        ("dependsOnMissionIds", schema::array_of(schema::string())),
                         ("itemId", schema::string()),
                         ("workspacePath", schema::string()),
                         ("projectWorkspaceId", schema::string()),
@@ -1230,6 +1280,60 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             ));
         }
 
+        if self.background_jobs.is_some() {
+            tools.push(McpToolDefinition::new(
+                "job_start",
+                "Start a detached host-managed background command bound to a Flint session so long \
+                 builds, tests, or remote scripts run without blocking chat. Returns immediately \
+                 with jobId; end your turn so the user can keep chatting freely. Flint automatically \
+                 wakes the session on completion when wakeOnComplete is true (default).",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("sessionId", schema::non_empty_string()),
+                        ("title", schema::non_empty_string()),
+                        ("command", schema::non_empty_string()),
+                        ("cwd", schema::string()),
+                        ("workspacePath", schema::string()),
+                        ("onCompletePrompt", schema::string()),
+                        ("wakeOnComplete", schema::boolean()),
+                    ]),
+                    &["sessionId", "title", "command"],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "job_status",
+                "Read live status, exit code, log path, and recent output lines of a detached \
+                 background job without interrupting it.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("jobId", schema::non_empty_string()),
+                        ("tailLines", schema::integer(1)),
+                    ]),
+                    &["jobId"],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "job_list",
+                "List detached background jobs for a session or workspace.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("sessionId", schema::string()),
+                        ("includeDismissed", schema::boolean()),
+                    ]),
+                    &[],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "job_cancel",
+                "Terminate a running detached background job and its process tree. Only call \
+                 when the user explicitly asks to stop that job.",
+                super::protocol::object_schema(
+                    props(vec![("jobId", schema::non_empty_string())]),
+                    &["jobId"],
+                ),
+            ));
+        }
+
         tools
     }
 
@@ -1269,6 +1373,9 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             | "super_agent_chief_search"
             | "super_agent_distill_cooldown"
             | "super_agent_patrol" => self.call_super_agent(name, arguments),
+            "job_start" | "job_status" | "job_list" | "job_cancel" => {
+                self.call_background_job(name, arguments)
+            }
             other => Err(McpToolError::not_found(format!("Unknown tool: {other}"))),
         }
     }

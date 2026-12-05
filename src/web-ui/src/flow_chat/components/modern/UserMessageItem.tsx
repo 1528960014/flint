@@ -75,6 +75,7 @@ import { useSubmittedMessageMotion } from './useSubmittedMessageMotion';
 import { finishSubmittedMessagePreview } from '../../services/submittedMessagePresentation';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { backgroundDeliveryFromMetadata } from '../../utils/backgroundDelivery';
+import { isRestartInterruptedTurn } from '../../utils/turnCompletionNotice';
 import './UserMessageItem.scss';
 
 const log = createLogger('UserMessageItem');
@@ -292,7 +293,21 @@ export const UserMessageItem = React.memo<UserMessageItemProps>(
     const turnIndex = currentSession?.dialogTurns.findIndex(t => t.id === turnId) ?? -1;
     const dialogTurn = turnIndex >= 0 ? currentSession?.dialogTurns[turnIndex] : null;
     const resolvedTurnStatus = dialogTurn?.status ?? turnStatus;
-    const isFailed = resolvedTurnStatus === 'error';
+    const hasExecutionActivity = Boolean(
+      dialogTurn?.modelRounds?.some(
+        round =>
+          round.items.length > 0
+          || (round.attempts?.some(attempt => attempt.items.length > 0) ?? false),
+      ),
+    );
+    const isRestartInterrupted = isRestartInterruptedTurn(dialogTurn);
+    // Only strike through a user message when it failed before any model/tool
+    // work started; never strike through a turn that already executed or was
+    // interrupted by an application exit/restart.
+    const isFailed =
+      resolvedTurnStatus === 'error'
+      && !isRestartInterrupted
+      && !hasExecutionActivity;
     const resolvedSessionId = sessionId ?? currentSession?.sessionId;
     useSubmittedMessageMotion(shellRef, resolvedSessionId, turnId, message?.id,
       isFailed || isEditing || submissionPhase === 'failed' || !!hostQueueStatus, submissionPhase);

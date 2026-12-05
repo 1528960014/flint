@@ -526,7 +526,12 @@ pub(super) async fn submit_with_id(
             message: DialogQueueMessage {
                 turn_id: prompt.id.clone(),
                 content: prompt.content.clone(),
-                display_content: None,
+                display_content: prompt
+                    .composer_draft
+                    .as_ref()
+                    .and_then(|draft| draft.get("value"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 agent_type: agent,
                 attachments: image_contexts
                     .into_iter()

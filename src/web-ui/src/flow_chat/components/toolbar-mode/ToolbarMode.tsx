@@ -23,6 +23,7 @@ import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext'
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { SessionMenu, useFlowChatSessions } from '../session-menu';
+import { useWindowResizeLayout } from '@/app/layout/windowResizeScheduler';
 const log = createLogger('ToolbarMode');
 import ChatPane from '@/app/scenes/session/ChatPane';
 import { Tooltip, Icon } from '@openbitfun/ui';
@@ -39,6 +40,8 @@ export const ToolbarMode: React.FC = () => {
   } = useToolbarModeContext();
 
   const [showHeaderOverflowMenu, setShowHeaderOverflowMenu] = useState(false);
+  const [isDraggingWindow, setIsDraggingWindow] = useState(false);
+  const windowMeasurementSuspended = useWindowResizeLayout(state => state.measurementSuspended);
   const headerOverflowTriggerRef = useRef<HTMLButtonElement>(null);
   const headerOverflowRef = useRef<HTMLDivElement>(null);
   const headerOverflowLayout = useAnchoredPopoverPosition({
@@ -56,7 +59,7 @@ export const ToolbarMode: React.FC = () => {
   const surfaceTitle = sessionTitle;
 
   const lastMessageContent = useMemo(() => {
-    if (!activeSession || !activeSession.dialogTurns || activeSession.dialogTurns.length === 0) {
+    if (isExpanded || !activeSession || !activeSession.dialogTurns || activeSession.dialogTurns.length === 0) {
       return null;
     }
 
@@ -77,11 +80,11 @@ export const ToolbarMode: React.FC = () => {
 
     // Fallback to the user's latest message.
     return lastTurn.userMessage?.content || null;
-  }, [activeSession]);
+  }, [activeSession, isExpanded]);
 
   // Derive current streaming state from session data.
   const currentStreamState = useMemo(() => {
-    if (!activeSession || !activeSession.dialogTurns || activeSession.dialogTurns.length === 0) {
+    if (isExpanded || !activeSession || !activeSession.dialogTurns || activeSession.dialogTurns.length === 0) {
       return { isStreaming: false, toolName: null, content: null };
     }
 
@@ -124,7 +127,7 @@ export const ToolbarMode: React.FC = () => {
     }
 
     return { isStreaming, toolName, content };
-  }, [activeSession, t]);
+  }, [activeSession, isExpanded, t]);
 
   useEffect(() => {
     if (!isExpanded) {
@@ -164,11 +167,17 @@ export const ToolbarMode: React.FC = () => {
     )) {
       return;
     }
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    setIsDraggingWindow(true);
+    root?.setAttribute('data-ag-cs-resizing', '1');
     try {
       const win = getCurrentWindow();
       await win.startDragging();
     } catch (error) {
       log.error('Failed to start dragging', error);
+    } finally {
+      root?.removeAttribute('data-ag-cs-resizing');
+      setIsDraggingWindow(false);
     }
   }, []);
 
@@ -340,6 +349,8 @@ export const ToolbarMode: React.FC = () => {
             isFullscreen={false}
             isSceneActive
             workspacePath={workspacePath}
+            isDragging={isDraggingWindow}
+            resizeSuspended={windowMeasurementSuspended || isDraggingWindow}
             showChatInput
           />
         </div>

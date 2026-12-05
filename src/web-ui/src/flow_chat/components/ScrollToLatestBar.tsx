@@ -8,11 +8,15 @@ import { ArrowDown as LucideArrowDown } from 'lucide-react';
 import React, { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RetainedMountBoundary } from '@/shared/presence';
+import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
 import {
   CHAT_INPUT_DROP_ZONE_BOTTOM_PX,
   SCROLL_TO_LATEST_INPUT_CLEARANCE_PX,
 } from '../utils/flowChatScrollLayout';
 import './ScrollToLatestBar.scss';
+
+/** Extra vertical clearance above the composer when Prism desktop mascots are perched on its top edge. */
+const PRISM_MASCOT_SCROLL_CLEARANCE_PX = 42;
 
 interface ScrollToLatestBarProps {
   visible: boolean;
@@ -31,6 +35,7 @@ export const ScrollToLatestBar: React.FC<ScrollToLatestBarProps> = ({
   focusReturnRef,
 }) => {
   const { t } = useTranslation('flow-chat');
+  const { mascotActive } = usePrismSuite();
   const barRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -53,16 +58,20 @@ export const ScrollToLatestBar: React.FC<ScrollToLatestBarProps> = ({
   //
   // Layout constants: shared with VirtualMessageList footer (flowChatScrollLayout).
   const ABOVE_BTN = 24; // gradient fade above the control
+  const mascotClearance = mascotActive ? PRISM_MASCOT_SCROLL_CLEARANCE_PX : 0;
   let dynamicStyle: React.CSSProperties = {};
   let contentStyle: React.CSSProperties | undefined;
 
   if (inputHeight > 0) {
     const contentBottom =
-      inputHeight + CHAT_INPUT_DROP_ZONE_BOTTOM_PX + SCROLL_TO_LATEST_INPUT_CLEARANCE_PX;
+      inputHeight + CHAT_INPUT_DROP_ZONE_BOTTOM_PX + SCROLL_TO_LATEST_INPUT_CLEARANCE_PX + mascotClearance;
     const barHeight = contentBottom + ABOVE_BTN;
 
     dynamicStyle = { height: `${barHeight}px` };
     contentStyle = { bottom: `${contentBottom}px` };
+  } else if (mascotClearance > 0) {
+    dynamicStyle = { height: `${114 + mascotClearance}px` };
+    contentStyle = { bottom: `${90 + mascotClearance}px` };
   }
 
   return (

@@ -13,6 +13,7 @@ import {
   Network,
   MessageSquareQuote,
   Activity,
+  Sparkles,
 } from 'lucide-react';
 import { PanelContentType, PanelContentConfig } from './types';
 import { moduleRegistry, CODE_REVIEW_MODULE_ID } from '@/app/scenes/modules';
@@ -282,6 +283,14 @@ export const PANEL_CONTENT_CONFIGS: Record<PanelContentType, PanelContentConfig>
     type: 'browser',
     displayName: 'Browser',
     icon: { name: 'browser' },
+    supportsCopy: false,
+    supportsDownload: false,
+    showHeader: false
+  },
+  'spark-tile': {
+    type: 'spark-tile',
+    displayName: 'Spark',
+    icon: { glyph: Sparkles },
     supportsCopy: false,
     supportsDownload: false,
     showHeader: false

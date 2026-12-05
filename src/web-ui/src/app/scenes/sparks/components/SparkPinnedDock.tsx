@@ -4,7 +4,7 @@ import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
-import { isSparkEmojiIcon, resolveSparkIconPalette } from '../utils/sparkCardVisuals';
+import { resolveSparkIconKind, resolveSparkIconPalette } from '../utils/sparkCardVisuals';
 import './SparkPinnedDock.scss';
 
 interface SparkPinnedDockProps {
@@ -63,7 +63,7 @@ export const SparkPinnedDock: React.FC<SparkPinnedDockProps> = ({
           const isRunning = activeIdSet.has(app.id);
           const isBusy = busyAppIds.includes(app.id);
           const palette = resolveSparkIconPalette(app);
-          const iconKind = isSparkEmojiIcon(app.icon) ? 'emoji' : 'glyph';
+          const iconKind = resolveSparkIconKind(app.icon);
           const isDragging = draggingId === app.id;
           const isDragOver = dragOverId === app.id && draggingId !== app.id;
 
@@ -119,7 +119,7 @@ export const SparkPinnedDock: React.FC<SparkPinnedDockProps> = ({
                   data-icon-kind={iconKind}
                   aria-hidden="true"
                 >
-                  {renderMiniAppIcon(app.icon || 'box', 26)}
+                  {renderMiniAppIcon(app.icon || 'box', iconKind === 'skeuo' ? 52 : 26)}
                 </span>
                 <span className="spark-dock__label">{name}</span>
               </button>

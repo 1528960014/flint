@@ -115,6 +115,9 @@ describe('Prism optical appearance suite', () => {
       "[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']",
     );
     expect(prismOpticsCss).not.toContain("[role='tab'][aria-selected='true']::after");
+    expect(prismOpticsCss).not.toContain("[role='tab']:active:not(:disabled) {");
+    expect(prismOpticsCss).toContain("[role='tab'][aria-selected='false']:hover:not(:active)::before");
+    expect(prismOpticsCss).toContain("[role='tab'][aria-selected='false']:active:not(:disabled)::before");
     expect(prismOpticsCss).toContain('--openbitfun-control-tab-group-item-radius: 9px 9px 0 0;');
     expect(prismOpticsCss).toContain('--openbitfun-control-tab-group-item-height-sm: 34px;');
     expect(prismOpticsCss).toContain('border-bottom: 0;');

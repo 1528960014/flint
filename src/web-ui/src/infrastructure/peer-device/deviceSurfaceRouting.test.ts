@@ -61,7 +61,7 @@ describe('routeSurfaceEvent', () => {
     expect(localChunk.deliver).toBe(false);
   });
 
-  it.each(['flint://item-updated', 'flint://worker-updated', 'flint://turn-queue-updated'])(
+  it.each(['flint://item-updated', 'flint://worker-updated', 'flint://bg-job-updated', 'flint://turn-queue-updated'])(
     'does not project %s from a different host', event => {
       setActiveSurfaceDeviceId('device-b');
       expect(routeSurfaceEvent(event, { id: 'local' }).deliver).toBe(false);
