@@ -6,13 +6,16 @@ use super::types::{
     InitializeResult as OpenBitFunInitializeResult, MCPToolResult, PromptsGetResult,
     PromptsListResult, ResourcesListResult, ResourcesReadResult, ToolsListResult,
 };
-use crate::mcp::auth::build_authorization_manager;
+use crate::mcp::auth::{build_authorization_manager, format_oauth_error, MCPOAuthErrorStage};
 use crate::mcp::config::normalize_mcp_authorization_value;
 use crate::mcp::protocol::{
     create_mcp_client_info, map_rmcp_initialize_result, map_rmcp_prompt, map_rmcp_prompt_message,
     map_rmcp_resource, map_rmcp_resource_content, map_rmcp_tool, map_rmcp_tool_result,
 };
-use crate::mcp::{MCPRuntimeError, MCPRuntimeResult};
+use crate::mcp::{
+    diagnose_mcp_error_message, diagnose_mcp_http_auth_error, extract_readable_json_error_detail,
+    MCPRuntimeError, MCPRuntimeResult,
+};
 use futures::StreamExt;
 use log::{debug, error, info, warn};
 use reqwest::header::{
@@ -30,8 +33,7 @@ use rmcp::transport::common::http_header::{
 };
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::streamable_http_client::{
-    AuthRequiredError, SseError, StreamableHttpClient, StreamableHttpError,
-    StreamableHttpPostResponse,
+    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
 };
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::ClientHandler;
@@ -133,9 +135,86 @@ impl OpenBitFunStreamableHttpClient {
             return Ok(None);
         };
 
-        let token = oauth_manager.lock().await.get_access_token().await?;
+        let token = oauth_manager
+            .lock()
+            .await
+            .get_access_token()
+            .await
+            .map_err(|error| {
+                StreamableHttpError::UnexpectedServerResponse(std::borrow::Cow::Owned(
+                    format_oauth_error(
+                        MCPOAuthErrorStage::TokenExchange,
+                        "remote",
+                        &error.to_string(),
+                    ),
+                ))
+            })?;
         Ok(Some(token))
     }
+}
+
+async fn check_http_auth_or_session_error(
+    response: reqwest::Response,
+    had_session_id: bool,
+) -> Result<reqwest::Response, StreamableHttpError<reqwest::Error>> {
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        || status == reqwest::StatusCode::FORBIDDEN
+        || (status == reqwest::StatusCode::NOT_FOUND && had_session_id)
+    {
+        let www_authenticate = response
+            .headers()
+            .get(WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = response.text().await.ok();
+        if let Some(diagnosis) = diagnose_mcp_http_auth_error(
+            status.as_u16(),
+            www_authenticate.as_deref(),
+            had_session_id,
+            body.as_deref(),
+        ) {
+            return Err(StreamableHttpError::UnexpectedServerResponse(
+                std::borrow::Cow::Owned(diagnosis.format_message()),
+            ));
+        }
+        return Err(StreamableHttpError::UnexpectedServerResponse(
+            std::borrow::Cow::Owned(format!("Remote MCP server returned HTTP {}", status.as_u16())),
+        ));
+    }
+
+    Ok(response)
+}
+
+fn format_remote_mcp_error(operation: &str, error: impl std::fmt::Display) -> MCPRuntimeError {
+    let raw = error.to_string();
+    // Already formatted with our structured diagnosis hint.
+    if raw.contains("Re-authorize via OAuth")
+        || raw.contains("Reconnect the server to establish a new MCP session")
+        || raw.contains("Sign in with OAuth or provide a valid Bearer token")
+        || raw.contains("OAuth token exchange failed")
+    {
+        if let Some(idx) = raw
+            .find("Authorization ")
+            .or_else(|| raw.find("MCP session expired"))
+            .or_else(|| raw.find("OAuth "))
+        {
+            return MCPRuntimeError::mcp(format!("{operation}: {}", &raw[idx..]));
+        }
+        return MCPRuntimeError::mcp(format!("{operation}: {raw}"));
+    }
+
+    if let Some(diagnosis) = diagnose_mcp_error_message(&raw) {
+        return MCPRuntimeError::mcp(format!("{operation}: {}", diagnosis.format_message()));
+    }
+
+    if raw.contains("\"jsonrpc\"") {
+        if let Some(detail) = extract_readable_json_error_detail(&raw) {
+            return MCPRuntimeError::mcp(format!("{operation}: {detail}"));
+        }
+    }
+
+    MCPRuntimeError::mcp(format!("{operation}: {raw}"))
 }
 
 fn apply_custom_headers(
@@ -183,6 +262,7 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
+        let response = check_http_auth_or_session_error(response, true).await?;
         let response = response
             .error_for_status()
             .map_err(StreamableHttpError::Client)?;
@@ -250,6 +330,7 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         if let Some(auth_header) = auth_token {
             request = request.bearer_auth(auth_header);
         }
+        let had_session_id = session_id.is_some();
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
@@ -261,21 +342,7 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
             .await
             .map_err(StreamableHttpError::Client)?;
 
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            if let Some(header) = response.headers().get(WWW_AUTHENTICATE) {
-                let header = header
-                    .to_str()
-                    .map_err(|_| {
-                        StreamableHttpError::UnexpectedServerResponse(std::borrow::Cow::from(
-                            "invalid www-authenticate header value",
-                        ))
-                    })?
-                    .to_string();
-                return Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
-                    header,
-                )));
-            }
-        }
+        let response = check_http_auth_or_session_error(response, had_session_id).await?;
 
         let status = response.status();
         let response = response
@@ -534,7 +601,7 @@ impl RemoteMCPTransport {
                     format!("Timed out handshaking with MCP server: {}", self.url),
                 )
                 .await?
-                .map_err(|e| MCPRuntimeError::mcp(format!("Handshake failed: {}", e)))?;
+                .map_err(|e| format_remote_mcp_error("Handshake failed", e))?;
 
                 let service = Arc::new(service);
                 let info = service.peer().peer_info().ok_or_else(|| {
@@ -581,8 +648,7 @@ impl RemoteMCPTransport {
                 })?;
                 return Ok(());
             }
-            other => other
-                .map_err(|error| MCPRuntimeError::mcp(format!("MCP ping failed: {}", error)))?,
+            other => other.map_err(|error| format_remote_mcp_error("MCP ping failed", error))?,
         };
 
         match result {
@@ -608,7 +674,7 @@ impl RemoteMCPTransport {
             "MCP resources/list timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP resources/list failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP resources/list failed", e))?;
         Ok(ResourcesListResult {
             resources: result
                 .resources
@@ -630,7 +696,7 @@ impl RemoteMCPTransport {
             "MCP resources/read timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP resources/read failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP resources/read failed", e))?;
         Ok(ResourcesReadResult {
             contents: result
                 .contents
@@ -654,7 +720,7 @@ impl RemoteMCPTransport {
             "MCP prompts/list timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP prompts/list failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP prompts/list failed", e))?;
         Ok(PromptsListResult {
             prompts: result.prompts.into_iter().map(map_rmcp_prompt).collect(),
             next_cursor: result.next_cursor,
@@ -687,7 +753,7 @@ impl RemoteMCPTransport {
             "MCP prompts/get timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP prompts/get failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP prompts/get failed", e))?;
 
         Ok(PromptsGetResult {
             description: result.description,
@@ -710,7 +776,7 @@ impl RemoteMCPTransport {
             "MCP tools/list timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP tools/list failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP tools/list failed", e))?;
 
         Ok(ToolsListResult {
             tools: result.tools.into_iter().map(map_rmcp_tool).collect(),
@@ -747,8 +813,67 @@ impl RemoteMCPTransport {
             "MCP tools/call timeout".to_string(),
         )
         .await?
-        .map_err(|e| MCPRuntimeError::mcp(format!("MCP tools/call failed: {}", e)))?;
+        .map_err(|e| format_remote_mcp_error("MCP tools/call failed", e))?;
 
         Ok(map_rmcp_tool_result(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_default_headers_omits_placeholder_authorization_values() {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            "Bearer YOUR_API_KEY".to_string(),
+        );
+        headers.insert("X-Custom".to_string(), "ok".to_string());
+
+        let built = RemoteMCPTransport::build_default_headers(&headers);
+        assert!(
+            !built.contains_key(reqwest::header::AUTHORIZATION),
+            "placeholder Authorization header must be omitted"
+        );
+        assert_eq!(
+            built.get("x-custom").and_then(|v| v.to_str().ok()),
+            Some("ok")
+        );
+    }
+
+    #[test]
+    fn build_default_headers_keeps_real_authorization_values() {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            "eyJhbGciOiJIUzI1NiJ9.payload.sig".to_string(),
+        );
+
+        let built = RemoteMCPTransport::build_default_headers(&headers);
+        assert_eq!(
+            built
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        );
+    }
+
+    #[test]
+    fn format_remote_mcp_error_turns_raw_auth_and_jsonrpc_errors_into_actionable_text() {
+        let err = format_remote_mcp_error(
+            "Handshake failed",
+            r#"TransportError: Auth required: Bearer error="insufficient_scope", scope="mcp:tools""#,
+        );
+        assert!(err.message().contains("insufficient_scope"));
+        assert!(err.message().contains("Required scope: mcp:tools"));
+        assert!(err.message().contains("Re-authorize"));
+
+        let json_err = format_remote_mcp_error(
+            "MCP tools/call failed",
+            r#"Unexpected response: {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Rate limit exceeded"}}"#,
+        );
+        assert_eq!(json_err.message(), "MCP tools/call failed: Rate limit exceeded");
     }
 }

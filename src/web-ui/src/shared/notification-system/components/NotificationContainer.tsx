@@ -18,18 +18,21 @@ interface NotificationPresenceProps {
 const NotificationPresence: React.FC<NotificationPresenceProps> = ({ notification, isExiting }) => {
   const presenceRef = useRef<HTMLDivElement>(null);
   const [exitAccessibilityApplied, setExitAccessibilityApplied] = useState(false);
+  const [interactionPaused, setInteractionPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const modalOpen = useHasModalOverlay();
   const remainingDuration = useRef(notification.duration ?? 0);
+  const isPaused = isExiting || modalOpen || interactionPaused || hovered;
 
   useEffect(() => {
-    if (isExiting || modalOpen || remainingDuration.current <= 0) return;
+    if (isPaused || remainingDuration.current <= 0) return;
     const startedAt = Date.now();
     const timer = window.setTimeout(() => notificationService.dismiss(notification.id), remainingDuration.current);
     return () => {
       window.clearTimeout(timer);
       remainingDuration.current = Math.max(0, remainingDuration.current - (Date.now() - startedAt));
     };
-  }, [isExiting, modalOpen, notification.id]);
+  }, [isPaused, notification.id]);
 
   useLayoutEffect(() => {
     if (!isExiting) {
@@ -51,11 +54,14 @@ const NotificationPresence: React.FC<NotificationPresenceProps> = ({ notificatio
       ref={presenceRef}
       className={`notification-container__presence${isExiting ? ' notification-container__presence--exiting' : ''}`}
       aria-hidden={isAccessibilityHidden || undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       {...(isAccessibilityHidden ? { inert: '' } : {})}
     >
       <NotificationItem
         notification={notification}
         isExiting={isExiting}
+        onPauseAutoDismiss={setInteractionPaused}
       />
     </div>
   );

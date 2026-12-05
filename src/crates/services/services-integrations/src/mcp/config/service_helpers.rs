@@ -118,12 +118,163 @@ pub fn parse_mcp_config_array(
         .collect()
 }
 
-pub fn normalize_mcp_authorization_value(value: &str) -> Option<String> {
+const AUTH_SCHEME_PREFIXES: [&str; 5] = ["bearer", "token", "apikey", "api-key", "basic"];
+
+const EXACT_PLACEHOLDER_TOKENS: [&str; 42] = [
+    "your_api_key",
+    "your_token",
+    "your_access_token",
+    "your_auth_token",
+    "your_bearer_token",
+    "your_secret",
+    "your_secret_key",
+    "your_key",
+    "your_pat",
+    "my_api_key",
+    "my_token",
+    "api_key",
+    "apikey",
+    "access_token",
+    "auth_token",
+    "bearer_token",
+    "token",
+    "secret",
+    "secret_key",
+    "placeholder",
+    "changeme",
+    "change_me",
+    "replace_me",
+    "replace_this",
+    "replace_with_token",
+    "replace_with_your_token",
+    "replace_with_api_key",
+    "insert_token",
+    "insert_api_key",
+    "paste_token",
+    "paste_your_token",
+    "enter_token",
+    "enter_api_key",
+    "example",
+    "example_token",
+    "example_api_key",
+    "sample_token",
+    "sample_api_key",
+    "dummy",
+    "dummy_token",
+    "dummy_key",
+    "redacted",
+];
+
+const PLACEHOLDER_TOKEN_PREFIXES: [&str; 12] = [
+    "your_",
+    "placeholder_",
+    "replace_me_",
+    "replace_with_",
+    "insert_your_",
+    "paste_your_",
+    "enter_your_",
+    "example_",
+    "sample_",
+    "dummy_",
+    "fake_",
+    "todo_",
+];
+
+fn extract_authorization_credential(trimmed: &str) -> &str {
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("");
+    let rest = parts.next().map(str::trim).unwrap_or("");
+
+    if AUTH_SCHEME_PREFIXES
+        .iter()
+        .any(|scheme| first.eq_ignore_ascii_case(scheme))
+    {
+        rest
+    } else {
+        trimmed
+    }
+}
+
+fn is_repeated_mask_or_dummy_chars(value: &str) -> bool {
+    if value.len() < 3 {
+        return false;
+    }
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let lower_first = first.to_ascii_lowercase();
+    matches!(lower_first, 'x' | '*' | '.' | '0' | '?')
+        && chars.all(|ch| ch.to_ascii_lowercase() == lower_first)
+}
+
+/// Returns `true` when an `Authorization` header value is empty, scheme-only,
+/// or an obvious documentation/template placeholder (e.g. `Bearer YOUR_API_KEY`,
+/// `Bearer <token>`, `Bearer xxx`, `Bearer ${API_KEY}`).
+pub fn is_placeholder_mcp_authorization_value(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty() {
+        return true;
+    }
+
+    let credential = extract_authorization_credential(trimmed)
+        .trim()
+        .trim_matches(|ch| matches!(ch, '"' | '\'' | '`'))
+        .trim();
+    if credential.is_empty() {
+        return true;
+    }
+
+    if (credential.starts_with('<') && credential.ends_with('>'))
+        || (credential.starts_with("${") && credential.ends_with('}'))
+        || (credential.starts_with("{{") && credential.ends_with("}}"))
+        || (credential.starts_with('[') && credential.ends_with(']'))
+        || (credential.len() >= 3 && credential.starts_with('%') && credential.ends_with('%'))
+    {
+        return true;
+    }
+
+    if is_repeated_mask_or_dummy_chars(credential) {
+        return true;
+    }
+
+    if let Some((_, suffix)) = credential.rsplit_once(['-', '_']) {
+        if is_repeated_mask_or_dummy_chars(suffix) {
+            return true;
+        }
+    }
+
+    let normalized: String = credential
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch == '-' || ch.is_whitespace() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+
+    if matches!(
+        normalized.as_str(),
+        "todo" | "tbd" | "none" | "null" | "undefined" | "fake_token" | "fake_key"
+    ) {
+        return true;
+    }
+
+    EXACT_PLACEHOLDER_TOKENS.contains(&normalized.as_str())
+        || PLACEHOLDER_TOKEN_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
+}
+
+pub fn normalize_mcp_authorization_value(value: &str) -> Option<String> {
+    if is_placeholder_mcp_authorization_value(value) {
         return None;
     }
 
+    let trimmed = value.trim();
     if trimmed.to_ascii_lowercase().starts_with("bearer ") || trimmed.contains(char::is_whitespace)
     {
         return Some(trimmed.to_string());
@@ -135,8 +286,8 @@ pub fn normalize_mcp_authorization_value(value: &str) -> Option<String> {
 fn authorization_from_map(map: &HashMap<String, String>) -> Option<String> {
     AUTHORIZATION_KEYS
         .iter()
-        .find_map(|key| map.get(*key).cloned())
-        .filter(|value| !value.trim().is_empty())
+        .find_map(|key| map.get(*key))
+        .and_then(|value| normalize_mcp_authorization_value(value))
 }
 
 pub fn remove_mcp_authorization_keys(map: &mut HashMap<String, String>) {
@@ -167,4 +318,70 @@ pub fn has_mcp_remote_oauth(config: &MCPServerConfig) -> bool {
 
 pub fn has_mcp_remote_xaa(config: &MCPServerConfig) -> bool {
     config.xaa.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_authorization_values_are_treated_as_unset() {
+        for placeholder in [
+            "",
+            "   ",
+            "Bearer",
+            "Bearer   ",
+            "Bearer YOUR_API_KEY",
+            "Bearer your-api-key",
+            "Bearer <token>",
+            "Bearer <YOUR_ACCESS_TOKEN>",
+            "Bearer ${MCP_API_KEY}",
+            "Bearer {{token}}",
+            "Bearer [your-token]",
+            "Bearer xxx",
+            "Bearer XXXXX",
+            "Bearer ***",
+            "Bearer ...",
+            "Bearer sk-xxxx",
+            "Bearer ghp_xxxx",
+            "YOUR_TOKEN",
+            "placeholder",
+            "replace_me",
+            "Token <api-key>",
+        ] {
+            assert!(
+                is_placeholder_mcp_authorization_value(placeholder),
+                "expected placeholder: {placeholder:?}"
+            );
+            assert_eq!(
+                normalize_mcp_authorization_value(placeholder),
+                None,
+                "expected None for placeholder: {placeholder:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_authorization_values_are_preserved_and_normalized() {
+        assert_eq!(
+            normalize_mcp_authorization_value("plain-token").as_deref(),
+            Some("Bearer plain-token")
+        );
+        assert_eq!(
+            normalize_mcp_authorization_value("Bearer existing").as_deref(),
+            Some("Bearer existing")
+        );
+        assert_eq!(
+            normalize_mcp_authorization_value("Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig").as_deref(),
+            Some("Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        );
+        assert_eq!(
+            normalize_mcp_authorization_value("sk-live-9876543210abcdef").as_deref(),
+            Some("Bearer sk-live-9876543210abcdef")
+        );
+        assert_eq!(
+            normalize_mcp_authorization_value("Token live_secret_abc123").as_deref(),
+            Some("Token live_secret_abc123")
+        );
+    }
 }

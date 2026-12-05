@@ -51,19 +51,32 @@ pub fn is_mcp_auth_error_message(message: &str) -> bool {
         "forbidden",
         "auth required",
         "authorization required",
+        "authorization failed",
+        "authorization forbidden",
         "authentication required",
         "authentication failed",
         "oauth authorization required",
         "oauth token refresh failed",
+        "oauth token exchange failed",
+        "oauth dynamic client registration failed",
         "token refresh failed",
         "www-authenticate",
         "invalid token",
+        "invalid_token",
+        "insufficient scope",
+        "insufficient_scope",
         "token expired",
         "access token expired",
         "refresh token",
+        "re-authorize",
+        "re-authenticate",
         "session expired",
         "status code: 401",
         "status code: 403",
+        "http 401",
+        "http 403",
+        "status 401",
+        "status 403",
         " 401 ",
         " 403 ",
     ];
@@ -135,5 +148,23 @@ mod tests {
             .contains(&root.to_string_lossy().to_string()));
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auth_error_classifier_recognizes_oauth_challenges_and_expired_sessions() {
+        for message in [
+            "Handshake failed: Authorization failed: invalid or expired access token (invalid_token, HTTP 401).",
+            "MCP tools/list failed: Authorization failed: insufficient permissions (insufficient_scope, HTTP 403).",
+            "MCP ping failed: MCP session expired or was terminated by the server (HTTP 404).",
+            "OAuth dynamic client registration failed for server 'github'.",
+            "OAuth token exchange failed for server 'linear'.",
+        ] {
+            assert!(
+                is_mcp_auth_error_message(message),
+                "expected auth classification for: {message}"
+            );
+        }
+
+        assert!(!is_mcp_auth_error_message("Handshake failed: connection refused"));
     }
 }

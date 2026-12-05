@@ -67,6 +67,9 @@ export class TerminalService {
   /** Sessions each tab list shows; their exit must be seen without a mounted view. */
   private readonly trackedSessions = new Map<object, Set<string>>();
 
+  /** Per-session serialized write chains to preserve strict FIFO input ordering across async IPC. */
+  private readonly writeQueues = new Map<string, Promise<void>>();
+
   private unsubscribePeers: (() => void) | null = null;
 
   private constructor() {
@@ -126,6 +129,7 @@ export class TerminalService {
     this.detachEventStream();
     this.eventListeners.clear();
     this.globalListeners.clear();
+    this.writeQueues.clear();
   }
 
   private detachEventStream(): void {
@@ -183,6 +187,7 @@ export class TerminalService {
     this.eventListeners.delete(sessionId);
     this.trackedSessions.forEach(ids => ids.delete(sessionId));
     this.replayOffsets.delete(sessionId);
+    this.writeQueues.delete(sessionId);
     this.reconcilePeerReplays();
   }
 
@@ -423,6 +428,7 @@ export class TerminalService {
       this.eventListeners.clear();
       this.trackedSessions.clear();
       this.replayOffsets.clear();
+      this.writeQueues.clear();
       this.reconcilePeerReplays();
     } catch (error) {
       log.error('Failed to shutdown all sessions', error);
@@ -445,12 +451,29 @@ export class TerminalService {
   }
 
   async write(sessionId: string, data: string): Promise<void> {
+    const previous = this.writeQueues.get(sessionId) ?? Promise.resolve();
+    const request: WriteRequest = { sessionId, data };
+
+    const current = previous
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await api.invoke('terminal_write', { request });
+        } catch (error) {
+          log.error('Failed to write to session', { sessionId, error });
+          throw error;
+        }
+      });
+
+    const tail = current.catch(() => undefined);
+    this.writeQueues.set(sessionId, tail);
+
     try {
-      const request: WriteRequest = { sessionId, data };
-      await api.invoke('terminal_write', { request });
-    } catch (error) {
-      log.error('Failed to write to session', { sessionId, error });
-      throw error;
+      await current;
+    } finally {
+      if (this.writeQueues.get(sessionId) === tail) {
+        this.writeQueues.delete(sessionId);
+      }
     }
   }
 

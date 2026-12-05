@@ -880,6 +880,12 @@
           "error": "连接异常"
         }
       },
+      "unavailable": {
+        "badge": "目录不可用",
+        "tooltip": "工作区目录不可用：{{path}}\n恢复该目录后将自动恢复可用，或关闭项目以清理。",
+        "cannotCreateSession": "工作区目录不可用，无法新建会话：{{path}}",
+        "removeFromRecent": "从最近项目中移除"
+      },
       "actions": {
         "more": "更多操作",
         "newSession": "新建会话",
@@ -2002,7 +2008,20 @@
     "scrollNext": "向右滚动标签页",
     "closeTab": "关闭{{label}}",
     "closeDeviceTabs": "关闭该设备全部标签页",
-    "workspaceUnavailable": "此会话所属的工作区尚未打开，请先重新打开该工作区，再切换到此会话。"
+    "workspaceUnavailable": "此会话所属的工作区尚未打开，请先重新打开该工作区，再切换到此会话。",
+    "returnToSessions": "返回会话",
+    "archiveButtonTitle": "已打开与自动归档抽屉",
+    "archiveDrawerLabel": "标签归档与快速切换",
+    "archiveSearchPlaceholder": "快速切回会话...",
+    "clearIdleTabs": "清闲置",
+    "archivedSectionTitle": "最近自动归档",
+    "openTabsSectionTitle": "当前顶栏打开",
+    "clickToRestore": "点击回到顶栏",
+    "pinnedTag": "已固定",
+    "activeTag": "当前",
+    "archiveEmpty": "没有匹配的会话",
+    "clearedIdleToast": "已收起 {{count}} 个闲置标签",
+    "undoClearIdle": "撤销"
   },
   "loading": {
     "app": "正在启动 Flint...",

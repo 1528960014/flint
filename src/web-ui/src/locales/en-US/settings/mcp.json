@@ -125,7 +125,12 @@
       "env": "env",
       "oauth": "OAuth"
     },
-    "importedSource": "Imported"
+    "importedSource": "Imported",
+    "resourcesCount": "{{count}} resource(s)",
+    "promptsCount": "{{count}} prompt(s)",
+    "capabilitiesLoading": "Loading capabilities...",
+    "capabilitiesEmpty": "No resources or prompts reported",
+    "oauthErrorNotice": "Authorization Notice"
   },
   "status": {
     "disabled": "Disabled",
@@ -166,7 +171,12 @@
     "restartRemoteOAuth": "Restart OAuth",
     "reconnectRemoteOAuth": "Reconnect with OAuth",
     "cancelRemoteOAuth": "Cancel OAuth",
-    "saveRemoteAuth": "Save and Reconnect"
+    "saveRemoteAuth": "Save and Reconnect",
+    "formatJson": "Format JSON",
+    "revert": "Revert",
+    "showDetails": "Show details",
+    "hideDetails": "Hide details",
+    "reauthorize": "Re-authorize"
   },
   "search": {
     "placeholder": "Search servers..."

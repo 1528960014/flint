@@ -170,4 +170,40 @@ describe('NotificationContainer', () => {
     act(() => vi.advanceTimersByTime(1));
     expect(notificationService.dismiss).toHaveBeenCalledWith(toast.id);
   });
+
+  it('pauses toast auto-dismiss while copy feedback is active', async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const toast = { ...notification('toast', 'Connection timed out'), duration: 1000 };
+    vi.mocked(useActiveNotifications).mockReturnValue([toast]);
+
+    act(() => root.render(<NotificationContainer />));
+    act(() => vi.advanceTimersByTime(400));
+
+    const copyButton = document.querySelector<HTMLButtonElement>(
+      '[data-openbitfun-part="itemCopy"] [data-openbitfun-component="icon-button"]',
+    );
+    expect(copyButton).not.toBeNull();
+
+    await act(async () => {
+      copyButton!.click();
+      await Promise.resolve();
+    });
+
+    // Remaining time (600ms) must not elapse while copied confirmation is shown.
+    act(() => vi.advanceTimersByTime(1799));
+    expect(notificationService.dismiss).not.toHaveBeenCalled();
+
+    // Copied state clears at 1800ms, then remaining 600ms resumes.
+    act(() => vi.advanceTimersByTime(1));
+    expect(notificationService.dismiss).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(599));
+    expect(notificationService.dismiss).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(1));
+    expect(notificationService.dismiss).toHaveBeenCalledWith(toast.id);
+  });
 });

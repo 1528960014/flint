@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { notificationService } from '../services/NotificationService';
 import type { Notification } from '../types';
 import { NotificationItem } from './NotificationItem';
 
@@ -33,6 +34,8 @@ describe('NotificationItem accessibility', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
+    vi.clearAllMocks();
     dom.window.close();
     vi.unstubAllGlobals();
   });
@@ -100,5 +103,84 @@ describe('NotificationItem accessibility', () => {
       container.querySelector('[data-openbitfun-part="itemIcon"] [data-openbitfun-component="icon"]')
         ?.getAttribute('data-openbitfun-name'),
     ).toBe('check-circle');
+  });
+
+  it('copies notification title and message in one click, shows copied state, and pauses auto-dismiss without dismissing', async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const onPauseAutoDismiss = vi.fn();
+
+    const notification: Notification = {
+      id: 'oauth-error',
+      type: 'error',
+      variant: 'toast',
+      title: 'Authorization Failed',
+      message: 'Token expired (invalid_token). Re-authorize the MCP server.',
+      timestamp: 1,
+      duration: 5000,
+      closable: true,
+      status: 'active',
+    };
+
+    act(() => root.render(
+      <NotificationItem notification={notification} onPauseAutoDismiss={onPauseAutoDismiss} />
+    ));
+
+    const copyWrapper = container.querySelector('[data-openbitfun-part="itemCopy"]');
+    const copyButton = copyWrapper?.querySelector<HTMLButtonElement>('[data-openbitfun-component="icon-button"]');
+    expect(copyButton).not.toBeNull();
+    expect(copyButton?.getAttribute('aria-label')).toBe('actions.copy');
+    expect(copyWrapper?.getAttribute('data-copied')).toBe('false');
+
+    await act(async () => {
+      copyButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      'Authorization Failed\nToken expired (invalid_token). Re-authorize the MCP server.',
+    );
+    expect(notificationService.dismiss).not.toHaveBeenCalled();
+    expect(onPauseAutoDismiss).toHaveBeenCalledWith(true);
+    expect(copyWrapper?.getAttribute('data-copied')).toBe('true');
+    expect(copyButton?.getAttribute('aria-label')).toBe('actions.copied');
+
+    act(() => {
+      vi.advanceTimersByTime(1800);
+    });
+
+    expect(copyWrapper?.getAttribute('data-copied')).toBe('false');
+    expect(copyButton?.getAttribute('aria-label')).toBe('actions.copy');
+    expect(onPauseAutoDismiss).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not duplicate text when title and message are identical', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const notification: Notification = {
+      id: 'same-text',
+      type: 'info',
+      variant: 'toast',
+      title: 'Copied',
+      message: 'Copied',
+      timestamp: 1,
+      duration: 3000,
+      closable: true,
+      status: 'active',
+    };
+
+    act(() => root.render(<NotificationItem notification={notification} />));
+
+    const copyButton = container.querySelector<HTMLButtonElement>(
+      '[data-openbitfun-part="itemCopy"] [data-openbitfun-component="icon-button"]',
+    );
+    await act(async () => {
+      copyButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('Copied');
   });
 });

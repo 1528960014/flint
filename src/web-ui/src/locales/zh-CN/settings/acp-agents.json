@@ -22,14 +22,21 @@
     "install": "安装",
     "restorePreset": "恢复预设",
     "predownloadAcp": "预下载 ACP",
-    "retry": "重新加载"
+    "retry": "重新加载",
+    "formatJson": "格式化 JSON",
+    "cancel": "取消"
   },
   "json": {
     "title": "高级 JSON 配置",
     "description": "仅在列表无法配置所需参数时使用；修改当前执行主机的 acpClients 配置",
     "discardTitle": "放弃未保存的 JSON 修改？",
     "discardMessage": "离开高级 JSON 后，这些未保存的修改将丢失。",
-    "discardConfirm": "放弃修改"
+    "discardConfirm": "放弃修改",
+    "schemaRequired": "配置必须是包含 \"acpClients\" 对象的 JSON 对象。",
+    "clientMustBeObject": "智能体 \"{{id}}\" 的配置必须是一个对象。",
+    "commandRequired": "智能体 \"{{id}}\" 必须提供非空字符串 \"command\"。",
+    "argsMustBeArray": "智能体 \"{{id}}\" 的 \"args\" 必须是字符串数组。",
+    "envMustBeObject": "智能体 \"{{id}}\" 的 \"env\" 必须是一个对象。"
   },
   "security": {
     "secretWarning": "ACP JSON 和环境变量可能包含 API 密钥或访问令牌。Flint 会把它们保存到当前执行主机的配置中；请勿粘贴到在线 JSON 校验工具、聊天或工单中。"

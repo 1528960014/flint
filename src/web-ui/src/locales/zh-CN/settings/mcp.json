@@ -125,7 +125,12 @@
       "env": "环境变量",
       "oauth": "OAuth"
     },
-    "importedSource": "外部导入"
+    "importedSource": "外部导入",
+    "resourcesCount": "{{count}} 个资源",
+    "promptsCount": "{{count}} 个提示词",
+    "capabilitiesLoading": "正在加载能力...",
+    "capabilitiesEmpty": "未报告资源或提示词",
+    "oauthErrorNotice": "授权提示"
   },
   "status": {
     "disabled": "已停用",
@@ -166,7 +171,12 @@
     "restartRemoteOAuth": "重新发起 OAuth",
     "reconnectRemoteOAuth": "重新通过 OAuth 连接",
     "cancelRemoteOAuth": "取消 OAuth",
-    "saveRemoteAuth": "保存并重连"
+    "saveRemoteAuth": "保存并重连",
+    "formatJson": "格式化 JSON",
+    "revert": "还原",
+    "showDetails": "展开详情",
+    "hideDetails": "收起详情",
+    "reauthorize": "重新授权"
   },
   "search": {
     "placeholder": "搜索服务器..."

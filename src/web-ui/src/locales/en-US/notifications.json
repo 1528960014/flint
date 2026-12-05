@@ -1,4 +1,8 @@
 {
+  "actions": {
+    "copy": "Copy notification",
+    "copied": "Copied"
+  },
   "success": {
     "fileSaved": "File saved",
     "fileCreated": "File created",

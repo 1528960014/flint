@@ -880,6 +880,12 @@
           "error": "Connection error"
         }
       },
+      "unavailable": {
+        "badge": "Unavailable",
+        "tooltip": "Directory unavailable: {{path}}\nRestore the directory to recover, or close this project to remove it.",
+        "cannotCreateSession": "Cannot create a session because the workspace directory is unavailable: {{path}}",
+        "removeFromRecent": "Remove from recent"
+      },
       "actions": {
         "more": "More actions",
         "newSession": "New session",
@@ -2002,7 +2008,20 @@
     "scrollNext": "Scroll tabs right",
     "closeTab": "Close {{label}}",
     "closeDeviceTabs": "Close all tabs for this device",
-    "workspaceUnavailable": "This session's workspace is not open. Reopen its workspace to switch to this session."
+    "workspaceUnavailable": "This session's workspace is not open. Reopen its workspace to switch to this session.",
+    "returnToSessions": "Back to sessions",
+    "archiveButtonTitle": "Open tabs & auto-archive drawer",
+    "archiveDrawerLabel": "Archived & open tabs",
+    "archiveSearchPlaceholder": "Switch back to a session...",
+    "clearIdleTabs": "Clear idle",
+    "archivedSectionTitle": "Recently archived",
+    "openTabsSectionTitle": "Open in tab bar",
+    "clickToRestore": "Click to reopen",
+    "pinnedTag": "Pinned",
+    "activeTag": "Active",
+    "archiveEmpty": "No matching sessions",
+    "clearedIdleToast": "Archived {{count}} idle tabs",
+    "undoClearIdle": "Undo"
   },
   "loading": {
     "app": "Starting Flint...",

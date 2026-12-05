@@ -460,6 +460,43 @@ impl PromptBuilder {
                         .map(|pm| pm.is_local_assistant_workspace_path(&path.to_string_lossy()))
                         .unwrap_or(false)
                 });
+                let has_orchestration_dispatch = [
+                    self.context
+                        .tool_listing_sections
+                        .direct_tool_listing
+                        .as_deref(),
+                    self.context
+                        .tool_listing_sections
+                        .deferred_tool_listing
+                        .as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|listing| {
+                    listing.contains("super_agent_dispatch") || listing.contains("worker_start")
+                });
+                if is_assistant && has_orchestration_dispatch && self.context.worktree.is_none() {
+                    let is_chief_workspace = workspace_path.is_some_and(|path| {
+                        ["IDENTITY.md", "SOUL.md"].iter().any(|name| {
+                            std::fs::read_to_string(path.join(name))
+                                .ok()
+                                .is_some_and(|body| {
+                                    body.contains("L2 Chief")
+                                        || body.contains(crate::flint_super_agent::DEFAULT_CHIEF_ID)
+                                })
+                        })
+                    });
+                    if !is_chief_workspace {
+                        let lead_hint = workspace_path
+                            .and_then(|path| path.file_name())
+                            .and_then(|name| name.to_str());
+                        additional_sections.push(
+                            crate::flint_super_agent::build_l1_subagent_delegation_prompt(
+                                lead_hint,
+                            ),
+                        );
+                    }
+                }
                 match crate::flint_memory2::build_memory2_prompt_context(
                     workspace_path,
                     is_assistant,

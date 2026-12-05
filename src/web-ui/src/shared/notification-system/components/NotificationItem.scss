@@ -84,16 +84,50 @@
     word-break: break-word;
   }
 
+  &--copyable {
+    .notification-item__title {
+      padding-inline-end: var(--openbitfun-space-6);
+    }
+  }
+
   &--closable {
     .notification-item__title {
       padding-inline-end: var(--openbitfun-space-6);
     }
   }
 
-  &__close {
+  &--closable.notification-item--copyable {
+    .notification-item__title {
+      padding-inline-end: calc(var(--openbitfun-space-6) + var(--openbitfun-space-6));
+    }
+  }
+
+  &__top-actions {
     position: absolute;
     top: var(--openbitfun-space-2);
     right: var(--openbitfun-space-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  &__copy {
+    display: inline-flex;
+    opacity: 0.65;
+    transition: opacity 140ms ease, color 140ms ease;
+
+    &:hover,
+    &:focus-within,
+    &.is-copied {
+      opacity: 1;
+    }
+
+    &.is-copied {
+      color: var(--openbitfun-color-status-success-emphasis);
+    }
+  }
+
+  &__close {
     display: inline-flex;
   }
 

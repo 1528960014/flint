@@ -1,24 +1,78 @@
  
 
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Icon, IconButton } from '@openbitfun/ui';
-import { AlertTriangle, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, Copy, XCircle } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import { Notification } from '../types';
 import { notificationService } from '../services/NotificationService';
 import './NotificationItem.scss';
 
+const COPY_FEEDBACK_DURATION_MS = 1800;
+
 export interface NotificationItemProps {
   notification: Notification;
   isExiting?: boolean;
+  onPauseAutoDismiss?: (paused: boolean) => void;
 }
 
-export const NotificationItem: React.FC<NotificationItemProps> = ({ notification, isExiting = false }) => {
+function buildCopyText(title: string, message: string): string {
+  const cleanTitle = title.trim();
+  const cleanMessage = message.trim();
+  if (cleanTitle && cleanMessage && cleanTitle !== cleanMessage) {
+    return `${cleanTitle}\n${cleanMessage}`;
+  }
+  return cleanMessage || cleanTitle;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand when clipboard API is unavailable or denied.
+  }
+
+  if (typeof document === 'undefined') return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return typeof document.execCommand === 'function' && document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
+export const NotificationItem: React.FC<NotificationItemProps> = ({
+  notification,
+  isExiting = false,
+  onPauseAutoDismiss,
+}) => {
   const { id, type, title, message, messageNode, closable, actions } = notification;
   const isAssertive = type === 'error' || type === 'warning';
   const { t } = useI18n('common');
+  const { t: tNotifications } = useI18n('notifications');
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copyText = buildCopyText(title, message);
 
-  
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
   const getIcon = () => {
     switch (type) {
       case 'success':
@@ -33,40 +87,60 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({ notification
     }
   };
 
-  
   const handleClose = () => {
     notificationService.dismiss(id);
   };
 
-  
+  const handleCopy = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!copyText) return;
+
+    onPauseAutoDismiss?.(true);
+    const ok = await copyTextToClipboard(copyText);
+    if (!ok) {
+      onPauseAutoDismiss?.(false);
+      return;
+    }
+
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+      onPauseAutoDismiss?.(false);
+    }, COPY_FEEDBACK_DURATION_MS);
+  };
+
   const handleAction = (onClick: () => void) => {
     onClick();
-    
+
     if (closable) {
       notificationService.dismiss(id);
     }
   };
 
+  const copyLabel = copied ? tNotifications('actions.copied') : tNotifications('actions.copy');
+  const hasCopyButton = copyText.length > 0;
+
   return (
     <div
-      className={`notification-item notification-item--${type}${closable ? ' notification-item--closable' : ''}${isExiting ? ' notification-item--exiting' : ''}`}
+      className={`notification-item notification-item--${type}${closable ? ' notification-item--closable' : ''}${hasCopyButton ? ' notification-item--copyable' : ''}${isExiting ? ' notification-item--exiting' : ''}`}
       data-openbitfun-component="notification"
       data-openbitfun-part="item"
       role={isAssertive ? 'alert' : 'status'}
       aria-live={isAssertive ? 'assertive' : 'polite'}
       aria-atomic="true"
     >
-      
       <div className="notification-item__icon" data-openbitfun-component="notification" data-openbitfun-part="itemIcon">
         {getIcon()}
       </div>
 
-      
       <div className="notification-item__content" data-openbitfun-component="notification" data-openbitfun-part="itemContent">
         <div className="notification-item__title" data-openbitfun-component="notification" data-openbitfun-part="itemTitle">{title}</div>
         <div className="notification-item__message" data-openbitfun-component="notification" data-openbitfun-part="itemMessage">{messageNode ?? message}</div>
 
-        
         {actions && actions.length > 0 && (
           <div className="notification-item__actions" data-openbitfun-component="notification" data-openbitfun-part="itemActions">
             {actions.map((action, index) => (
@@ -84,22 +158,47 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({ notification
         )}
       </div>
 
-      
-      {closable && (
-        <span
-          className="notification-item__close"
+      {(hasCopyButton || closable) && (
+        <div
+          className="notification-item__top-actions"
           data-openbitfun-component="notification"
-          data-openbitfun-part="itemClose"
+          data-openbitfun-part="itemTopActions"
         >
-          <IconButton
-            shape="circle"
-            size="xs"
-            variant="fill"
-            onClick={handleClose}
-            aria-label={t('actions.close')}
-            icon={<Icon name="xmark" size="sm" />}
-          />
-        </span>
+          {hasCopyButton && (
+            <span
+              className={`notification-item__copy${copied ? ' is-copied' : ''}`}
+              data-openbitfun-component="notification"
+              data-openbitfun-part="itemCopy"
+              data-copied={copied ? 'true' : 'false'}
+            >
+              <IconButton
+                shape="circle"
+                size="xs"
+                variant="quiet"
+                onClick={handleCopy}
+                aria-label={copyLabel}
+                title={copyLabel}
+                icon={copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              />
+            </span>
+          )}
+          {closable && (
+            <span
+              className="notification-item__close"
+              data-openbitfun-component="notification"
+              data-openbitfun-part="itemClose"
+            >
+              <IconButton
+                shape="circle"
+                size="xs"
+                variant="fill"
+                onClick={handleClose}
+                aria-label={t('actions.close')}
+                icon={<Icon name="xmark" size="sm" />}
+              />
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

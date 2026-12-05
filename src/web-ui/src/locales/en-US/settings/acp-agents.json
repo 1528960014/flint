@@ -22,14 +22,21 @@
     "install": "Install",
     "restorePreset": "Restore preset",
     "predownloadAcp": "Predownload ACP",
-    "retry": "Reload"
+    "retry": "Reload",
+    "formatJson": "Format JSON",
+    "cancel": "Cancel"
   },
   "json": {
     "title": "Advanced JSON configuration",
     "description": "Use when the list cannot express the settings you need; edits acpClients on the current execution host",
     "discardTitle": "Discard unsaved JSON changes?",
     "discardMessage": "These unsaved changes will be lost when you leave Advanced JSON.",
-    "discardConfirm": "Discard changes"
+    "discardConfirm": "Discard changes",
+    "schemaRequired": "Config must be a JSON object containing an \"acpClients\" object.",
+    "clientMustBeObject": "Client \"{{id}}\" configuration must be an object.",
+    "commandRequired": "Client \"{{id}}\" must specify a non-empty string \"command\".",
+    "argsMustBeArray": "Client \"{{id}}\" field \"args\" must be an array of strings.",
+    "envMustBeObject": "Client \"{{id}}\" field \"env\" must be an object."
   },
   "security": {
     "secretWarning": "ACP JSON and environment variables may contain API keys or access tokens. Flint saves them in the configuration on the current execution host. Do not paste them into online JSON validators, chats, or support tickets."

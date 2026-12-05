@@ -341,4 +341,156 @@ describe('TerminalService device surface switching', () => {
       expect(replayMock.created[1].close).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('per-session serialized write queue', () => {
+    function createDeferred<T = void>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('preserves strict FIFO IPC ordering even when earlier writes resolve slower than later ones', async () => {
+      const service = freshTerminalService();
+      const startedWrites: string[] = [];
+      const completedWrites: string[] = [];
+      const deferreds = new Map<string, ReturnType<typeof createDeferred>>();
+
+      invokeMock.mockImplementation((cmd: string, payload?: { request?: { sessionId: string; data: string } }) => {
+        if (cmd === 'terminal_write' && payload?.request) {
+          const data = payload.request.data;
+          startedWrites.push(data);
+          const deferred = createDeferred();
+          deferreds.set(data, deferred);
+          return deferred.promise;
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const w1 = service.write('s1', 'echo hello').then(() => { completedWrites.push('echo hello'); });
+      const w2 = service.write('s1', ' && pwd').then(() => { completedWrites.push(' && pwd'); });
+      const w3 = service.write('s1', '\r').then(() => { completedWrites.push('\r'); });
+
+      // Wait for microtasks so the first write starts.
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Only the first write may have entered IPC while it is still pending.
+      expect(startedWrites).toEqual(['echo hello']);
+
+      // Resolve write 1; write 2 should start next, still before write 3.
+      deferreds.get('echo hello')!.resolve();
+      await w1;
+      await Promise.resolve();
+      expect(startedWrites).toEqual(['echo hello', ' && pwd']);
+
+      // Resolve write 2; write 3 starts next.
+      deferreds.get(' && pwd')!.resolve();
+      await w2;
+      await Promise.resolve();
+      expect(startedWrites).toEqual(['echo hello', ' && pwd', '\r']);
+
+      deferreds.get('\r')!.resolve();
+      await w3;
+
+      expect(completedWrites).toEqual(['echo hello', ' && pwd', '\r']);
+      expect((service as unknown as { writeQueues: Map<string, Promise<void>> }).writeQueues.size).toBe(0);
+    });
+
+    it('does not block writes to a different session while one session write is in flight', async () => {
+      const service = freshTerminalService();
+      const s1Deferred = createDeferred();
+      const started: Array<{ sessionId: string; data: string }> = [];
+
+      invokeMock.mockImplementation((cmd: string, payload?: { request?: { sessionId: string; data: string } }) => {
+        if (cmd === 'terminal_write' && payload?.request) {
+          started.push(payload.request);
+          if (payload.request.sessionId === 's1') {
+            return s1Deferred.promise;
+          }
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const w1 = service.write('s1', 'slow-input');
+      const w2 = service.write('s2', 'fast-input');
+
+      await w2;
+      expect(started).toEqual([
+        { sessionId: 's1', data: 'slow-input' },
+        { sessionId: 's2', data: 'fast-input' },
+      ]);
+
+      s1Deferred.resolve();
+      await w1;
+    });
+
+    it('recovers after a failed write so subsequent writes for the same session still succeed', async () => {
+      const service = freshTerminalService();
+      const delivered: string[] = [];
+
+      invokeMock.mockImplementation((cmd: string, payload?: { request?: { sessionId: string; data: string } }) => {
+        if (cmd === 'terminal_write' && payload?.request) {
+          delivered.push(payload.request.data);
+          if (payload.request.data === 'bad') {
+            return Promise.reject(new Error('transient PTY write error'));
+          }
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const first = service.write('s1', 'bad');
+      const second = service.write('s1', 'good');
+
+      await expect(first).rejects.toThrow('transient PTY write error');
+      await expect(second).resolves.toBeUndefined();
+      expect(delivered).toEqual(['bad', 'good']);
+      expect((service as unknown as { writeQueues: Map<string, Promise<void>> }).writeQueues.has('s1')).toBe(false);
+    });
+
+    it('cleans up the queue entry when a session is closed or destroyed', async () => {
+      let emitTerminalEvent: ((payload: unknown) => void) | null = null;
+      listenMock.mockImplementation((_event: string, callback: (payload: unknown) => void) => {
+        emitTerminalEvent = callback;
+        return () => {};
+      });
+
+      const service = freshTerminalService();
+      await service.connect();
+
+      const pendingClose = createDeferred();
+      const pendingDestroy = createDeferred();
+      invokeMock.mockImplementation((cmd: string, payload?: { request?: { sessionId: string; data?: string } }) => {
+        if (cmd === 'terminal_write' && payload?.request?.sessionId === 's-close') {
+          return pendingClose.promise;
+        }
+        if (cmd === 'terminal_write' && payload?.request?.sessionId === 's-destroy') {
+          return pendingDestroy.promise;
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const writeQueues = (service as unknown as { writeQueues: Map<string, Promise<void>> }).writeQueues;
+
+      const closeWrite = service.write('s-close', 'abc');
+      expect(writeQueues.has('s-close')).toBe(true);
+      await service.closeSession('s-close');
+      expect(writeQueues.has('s-close')).toBe(false);
+
+      const destroyWrite = service.write('s-destroy', 'xyz');
+      expect(writeQueues.has('s-destroy')).toBe(true);
+      emitTerminalEvent?.({
+        type: 'SessionDestroyed',
+        payload: { session_id: 's-destroy' },
+      });
+      expect(writeQueues.has('s-destroy')).toBe(false);
+
+      pendingClose.resolve();
+      pendingDestroy.resolve();
+      await Promise.all([closeWrite, destroyWrite]);
+    });
+  });
 });
