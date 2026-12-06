@@ -93,7 +93,7 @@ use openbitfun_ai_adapters::ModelExchangeTraceConfig;
 use openbitfun_core_types::{ModelRequestContext, SessionModelBindingPolicy};
 use openbitfun_runtime_ports::{resolve_permission_mode, PermissionMode, PermissionModeLayers};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -379,6 +379,258 @@ struct CompressionRuntimeScaffold {
 struct TurnPromptScaffold {
     system_prompt_message: Message,
     prepended_prompt_reminders: PrependedPromptReminders,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolLoopOutcome {
+    Continue,
+    InjectRecovery {
+        reminder_kind: InternalReminderKind,
+        reminder_text: String,
+        log_message: String,
+    },
+    Finalize {
+        reason: &'static str,
+        log_message: String,
+    },
+}
+
+#[derive(Debug, Default)]
+struct ToolLoopTracker {
+    recent_failed_signatures: Vec<String>,
+    failed_recovery_attempts: usize,
+    recent_successful_noop_signatures: Vec<String>,
+    repeated_call_recovery_attempts: usize,
+    last_repeated_successful_signatures: HashSet<String>,
+}
+
+impl ToolLoopTracker {
+    const MAX_FAILED_TOOL_RECOVERY_ATTEMPTS: usize = 3;
+    const MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS: usize = 2;
+
+    fn reset(&mut self) {
+        self.clear_failed_state();
+        self.clear_successful_repeat_state();
+    }
+
+    fn clear_failed_state(&mut self) {
+        self.recent_failed_signatures.clear();
+        self.failed_recovery_attempts = 0;
+    }
+
+    fn clear_successful_repeat_state(&mut self) {
+        self.recent_successful_noop_signatures.clear();
+        self.repeated_call_recovery_attempts = 0;
+        self.last_repeated_successful_signatures.clear();
+    }
+
+    fn observe_round(
+        &mut self,
+        tool_calls: &[crate::agentic::core::ToolCall],
+        tool_result_messages: &[Message],
+        max_consecutive_same_tool: usize,
+    ) -> ToolLoopOutcome {
+        let Some(round_signature) = ExecutionEngine::tool_call_signature(tool_calls) else {
+            self.reset();
+            return ToolLoopOutcome::Continue;
+        };
+
+        let max_consec = max_consecutive_same_tool.max(1);
+
+        if ExecutionEngine::failed_tool_round_signature(tool_calls, tool_result_messages).is_some()
+        {
+            // Track failed rounds strictly in the failed-tool channel so they are
+            // never preempted by successful-call loop detection.
+            self.recent_successful_noop_signatures.clear();
+            self.recent_failed_signatures.push(round_signature);
+            return self.evaluate_failed_loop(max_consec);
+        }
+
+        // Any round that did not fail breaks consecutive/periodic tool failures.
+        self.clear_failed_state();
+
+        let Some(success_noop_signature) =
+            ExecutionEngine::successful_tool_round_signature(tool_calls, tool_result_messages)
+        else {
+            self.clear_successful_repeat_state();
+            return ToolLoopOutcome::Continue;
+        };
+
+        if self.repeated_call_recovery_attempts > 0
+            && !self
+                .last_repeated_successful_signatures
+                .contains(&success_noop_signature)
+        {
+            // Model pivoted to a different call or observed materially new output
+            // after recovery guidance; clear previous repeat recovery pressure.
+            self.repeated_call_recovery_attempts = 0;
+            self.last_repeated_successful_signatures.clear();
+        }
+
+        self.recent_successful_noop_signatures
+            .push(success_noop_signature);
+        self.evaluate_successful_noop_loop(max_consec)
+    }
+
+    fn evaluate_failed_loop(&mut self, max_consec: usize) -> ToolLoopOutcome {
+        if self.recent_failed_signatures.len() >= max_consec {
+            let tail =
+                &self.recent_failed_signatures[self.recent_failed_signatures.len() - max_consec..];
+            if tail.windows(2).all(|w| w[0] == w[1]) {
+                if self.failed_recovery_attempts < Self::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS {
+                    self.failed_recovery_attempts += 1;
+                    let attempt = self.failed_recovery_attempts;
+                    self.recent_failed_signatures.clear();
+                    return ToolLoopOutcome::InjectRecovery {
+                        reminder_kind: InternalReminderKind::LoopRecovery,
+                        reminder_text: format!(
+                            "<system_reminder>Repeated tool failure detected: the same tool call with identical arguments has failed {} times in a row. \
+                            The current approach is not making progress. You MUST now change your strategy: \
+                            (1) if the tool keeps failing, try a completely different approach or tool; \
+                            (2) if you are stuck, step back and reason about the root cause before acting; \
+                            (3) if the task is genuinely impossible with the available tools, provide a clear explanation to the user. \
+                            Do NOT repeat the same tool call again.</system_reminder>",
+                            max_consec
+                        ),
+                        log_message: format!(
+                            "Repeated tool failure detected: {} consecutive rounds with identical tool signatures, injecting recovery prompt #{}",
+                            max_consec, attempt
+                        ),
+                    };
+                }
+                return ToolLoopOutcome::Finalize {
+                    reason: "repeated_tool_failures",
+                    log_message: format!(
+                        "Repeated tool failure detected: {} consecutive rounds with identical tool signatures, max recovery attempts ({}) exhausted, finalizing without tools",
+                        max_consec,
+                        Self::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS
+                    ),
+                };
+            }
+        }
+
+        if ExecutionEngine::is_periodic_tool_signature_loop(
+            &self.recent_failed_signatures,
+            max_consec,
+        ) {
+            let window_size = max_consec.saturating_mul(2);
+            if self.failed_recovery_attempts < Self::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS {
+                self.failed_recovery_attempts += 1;
+                let attempt = self.failed_recovery_attempts;
+                self.recent_failed_signatures.clear();
+                return ToolLoopOutcome::InjectRecovery {
+                    reminder_kind: InternalReminderKind::PeriodicLoopRecovery,
+                    reminder_text: format!(
+                        "<system_reminder>Repeated tool failure detected: your last {} failed tool calls form a repeating pattern with no new progress. \
+                        You are cycling between failing actions without advancing the task. You MUST now change your strategy: \
+                        (1) try a completely different approach or tool; \
+                        (2) step back and reason about the root cause before acting; \
+                        (3) if the task is genuinely impossible with the available tools, provide a clear explanation to the user. \
+                        Do NOT repeat the same pattern of tool calls.</system_reminder>",
+                        window_size
+                    ),
+                    log_message: format!(
+                        "Repeated tool failure detected: last {} failed rounds form a periodic tool-call pattern (<= {} distinct signatures, each repeated), injecting recovery prompt #{}",
+                        window_size, max_consec, attempt
+                    ),
+                };
+            }
+            return ToolLoopOutcome::Finalize {
+                reason: "repeated_tool_failures",
+                log_message: format!(
+                    "Repeated tool failure detected: last {} failed rounds form a periodic tool-call pattern, max recovery attempts ({}) exhausted, finalizing without tools",
+                    window_size,
+                    Self::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS
+                ),
+            };
+        }
+
+        ToolLoopOutcome::Continue
+    }
+
+    fn evaluate_successful_noop_loop(&mut self, max_consec: usize) -> ToolLoopOutcome {
+        let consec_threshold = max_consec.saturating_add(1).max(4);
+        if self.recent_successful_noop_signatures.len() >= consec_threshold {
+            let tail = &self.recent_successful_noop_signatures
+                [self.recent_successful_noop_signatures.len() - consec_threshold..];
+            if tail.windows(2).all(|w| w[0] == w[1]) {
+                self.last_repeated_successful_signatures = tail.iter().cloned().collect();
+                if self.repeated_call_recovery_attempts
+                    < Self::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+                {
+                    self.repeated_call_recovery_attempts += 1;
+                    let attempt = self.repeated_call_recovery_attempts;
+                    self.recent_successful_noop_signatures.clear();
+                    return ToolLoopOutcome::InjectRecovery {
+                        reminder_kind: InternalReminderKind::LoopRecovery,
+                        reminder_text: format!(
+                            "<system_reminder>Repeated tool calls without new progress detected: the same tool call with identical arguments has returned identical results {} times in a row. \
+                            Stop repeating the same call without changing strategy: \
+                            (1) use the evidence you already collected to move forward; \
+                            (2) if you are waiting on a long-running process, use a longer wait interval or inspect differently; \
+                            (3) otherwise change your approach or provide your final answer to the user.</system_reminder>",
+                            consec_threshold
+                        ),
+                        log_message: format!(
+                            "Repeated successful tool calls without new output detected: {} consecutive identical rounds, injecting recovery prompt #{}",
+                            consec_threshold, attempt
+                        ),
+                    };
+                }
+                return ToolLoopOutcome::Finalize {
+                    reason: "repeated_tool_calls",
+                    log_message: format!(
+                        "Repeated successful tool calls without new output detected: {} consecutive identical rounds, max recovery attempts ({}) exhausted, finalizing without tools",
+                        consec_threshold,
+                        Self::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+                    ),
+                };
+            }
+        }
+
+        let periodic_threshold = max_consec.max(2);
+        if ExecutionEngine::is_periodic_tool_signature_loop(
+            &self.recent_successful_noop_signatures,
+            periodic_threshold,
+        ) {
+            let window_size = periodic_threshold.saturating_mul(2);
+            let tail = &self.recent_successful_noop_signatures
+                [self.recent_successful_noop_signatures.len() - window_size..];
+            self.last_repeated_successful_signatures = tail.iter().cloned().collect();
+            if self.repeated_call_recovery_attempts
+                < Self::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+            {
+                self.repeated_call_recovery_attempts += 1;
+                let attempt = self.repeated_call_recovery_attempts;
+                self.recent_successful_noop_signatures.clear();
+                return ToolLoopOutcome::InjectRecovery {
+                    reminder_kind: InternalReminderKind::PeriodicLoopRecovery,
+                    reminder_text: format!(
+                        "<system_reminder>Repeated tool-call pattern without new progress detected: your last {} tool calls cycled through the same arguments and returned identical results without advancing the task. \
+                        Stop repeating this pattern: \
+                        (1) synthesize the information you already have; \
+                        (2) try a genuinely different approach or tool; \
+                        (3) if no further progress is possible, provide your final answer to the user.</system_reminder>",
+                        window_size
+                    ),
+                    log_message: format!(
+                        "Repeated successful tool pattern without new output detected: last {} rounds form a periodic loop (<= {} distinct call+result signatures), injecting recovery prompt #{}",
+                        window_size, periodic_threshold, attempt
+                    ),
+                };
+            }
+            return ToolLoopOutcome::Finalize {
+                reason: "repeated_tool_calls",
+                log_message: format!(
+                    "Repeated successful tool pattern without new output detected: last {} rounds form a periodic loop, max recovery attempts ({}) exhausted, finalizing without tools",
+                    window_size,
+                    Self::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+                ),
+            };
+        }
+
+        ToolLoopOutcome::Continue
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -733,6 +985,7 @@ impl ExecutionEngine {
     const MAX_COMPRESSION_OVERFLOW_ATTEMPTS: usize = 4;
     const MAX_MAIN_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
     const FINALIZE_AFTER_REPEATED_TOOL_FAILURES_REMINDER: &'static str = "This turn must end now because repeated tool failures have prevented further progress. Ignore any unfinished work. Your task now is to give the user a final answer. Do not call any more tools; any tool call will fail. Respond in plain text only. Summarize what was completed, what failed, the evidence available from the tool results, and the single best next step for the user.";
+    const FINALIZE_AFTER_REPEATED_TOOL_CALLS_REMINDER: &'static str = "This turn must end now because repeated tool calls stopped producing new progress. Ignore any unfinished work. Your task now is to give the user a final answer. Do not call any more tools; any tool call will fail. Respond in plain text only. Summarize what was completed, the evidence already collected from tool results, and the single best next step for the user.";
     const FINALIZE_TOOL_DENIED_MESSAGE: &'static str =
         "Tool use is disabled for finalize. Respond with plain text only.";
     const FINALIZE_USER_FOLLOWUP: &'static str =
@@ -1064,6 +1317,134 @@ impl ExecutionEngine {
         Self::tool_call_signature(tool_calls)
     }
 
+    fn strip_volatile_tool_result_fields(value: &serde_json::Value) -> (serde_json::Value, bool) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut normalized = serde_json::Map::new();
+                let mut stripped_volatile = false;
+                for (key, val) in map {
+                    if matches!(
+                        key.as_str(),
+                        "wall_time_seconds"
+                            | "duration_ms"
+                            | "elapsed_ms"
+                            | "timestamp"
+                            | "chunk_id"
+                    ) {
+                        stripped_volatile = true;
+                        continue;
+                    }
+                    let (child, child_stripped) = Self::strip_volatile_tool_result_fields(val);
+                    stripped_volatile |= child_stripped;
+                    normalized.insert(key.clone(), child);
+                }
+                (serde_json::Value::Object(normalized), stripped_volatile)
+            }
+            serde_json::Value::Array(items) => {
+                let mut stripped_volatile = false;
+                let normalized = items
+                    .iter()
+                    .map(|item| {
+                        let (child, child_stripped) = Self::strip_volatile_tool_result_fields(item);
+                        stripped_volatile |= child_stripped;
+                        child
+                    })
+                    .collect();
+                (serde_json::Value::Array(normalized), stripped_volatile)
+            }
+            other => (other.clone(), false),
+        }
+    }
+
+    fn tool_result_progress_fingerprint(tool_result_messages: &[Message]) -> Option<String> {
+        if tool_result_messages.is_empty() {
+            return None;
+        }
+
+        let mut per_result_hashes = Vec::with_capacity(tool_result_messages.len());
+        for message in tool_result_messages {
+            let MessageContent::ToolResult {
+                tool_name,
+                effective_tool_name,
+                result,
+                result_for_assistant,
+                is_error,
+                image_attachments,
+                ..
+            } = &message.content
+            else {
+                return None;
+            };
+
+            let mut hasher = Sha256::new();
+            let canonical_name = effective_tool_name
+                .as_deref()
+                .unwrap_or(tool_name.as_str());
+            hasher.update(canonical_name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update([u8::from(*is_error)]);
+            hasher.update(b"\0");
+
+            let (normalized_result, stripped_volatile) =
+                Self::strip_volatile_tool_result_fields(result);
+            let has_meaningful_structured_result = match &normalized_result {
+                serde_json::Value::Null => false,
+                serde_json::Value::Object(map) => !map.is_empty(),
+                _ => true,
+            };
+
+            if has_meaningful_structured_result {
+                hasher.update(b"json:");
+                hasher.update(normalized_result.to_string().as_bytes());
+                // When the structured payload had no volatile timing fields stripped,
+                // also fold in `result_for_assistant` so tools that keep dynamic text
+                // only in `result_for_assistant` still reflect progress.
+                if !stripped_volatile {
+                    if let Some(text) = result_for_assistant.as_deref() {
+                        hasher.update(b"\0text:");
+                        hasher.update(text.as_bytes());
+                    }
+                }
+            } else if let Some(text) = result_for_assistant.as_deref() {
+                hasher.update(b"text:");
+                hasher.update(text.as_bytes());
+            } else {
+                hasher.update(b"empty");
+            }
+
+            if let Some(images) = image_attachments.as_deref() {
+                for image in images {
+                    hasher.update(b"\0img:");
+                    hasher.update(image.mime_type.as_bytes());
+                    hasher.update(b":");
+                    hasher.update(image.data_base64.as_bytes());
+                }
+            }
+
+            per_result_hashes.push(format!("{canonical_name}:{}", hex::encode(hasher.finalize())));
+        }
+
+        per_result_hashes.sort();
+        let mut combined = Sha256::new();
+        for entry in &per_result_hashes {
+            combined.update(entry.as_bytes());
+            combined.update(b"|");
+        }
+        Some(hex::encode(combined.finalize()))
+    }
+
+    fn successful_tool_round_signature(
+        tool_calls: &[crate::agentic::core::ToolCall],
+        tool_result_messages: &[Message],
+    ) -> Option<String> {
+        if Self::failed_tool_round_signature(tool_calls, tool_result_messages).is_some() {
+            return None;
+        }
+        let call_signature = Self::tool_call_signature(tool_calls)?;
+        let result_fingerprint = Self::tool_result_progress_fingerprint(tool_result_messages)?;
+        Some(format!("{call_signature}=>{result_fingerprint}"))
+    }
+
     /// Whether a partial stream recovery should trigger a continuation round
     /// instead of treating truncated assistant text as the final answer.
     ///
@@ -1077,10 +1458,12 @@ impl ExecutionEngine {
     /// Detect periodic tool-signature loops in the trailing window.
     ///
     /// Returns `true` when the last `2 * threshold` rounds contain at most
-    /// `threshold` distinct signatures AND every signature in that window
-    /// appeared at least twice. Such windows have no new exploration and
-    /// represent the model toggling between a small fixed set of calls
-    /// (e.g. `A-B-A-B-A-B`, `A-B-C-A-B-C`).
+    /// `threshold` distinct signatures AND either:
+    /// - all rounds in the window share a single signature (`A-A-A-...`), or
+    /// - every distinct signature in the window appears in at least two
+    ///   non-adjacent runs (e.g. `A-B-A-B-A-B`, `A-B-C-A-B-C`, `A-B-B-A-B-A`),
+    ///   proving the model is actually cycling back rather than transitioning
+    ///   linearly between phases (`A-A-B-B-C-C`, `A-A-A-B-B-B`).
     ///
     /// The window length is `2 * threshold` (rather than `threshold`) so the
     /// strict consecutive check (`windows(2).all(eq)`) keeps owning the
@@ -1095,15 +1478,26 @@ impl ExecutionEngine {
 
         let tail = &recent_signatures[recent_signatures.len() - window_size..];
         let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut run_counts: HashMap<&str, usize> = HashMap::new();
+        let mut prev: Option<&str> = None;
         for sig in tail {
-            *counts.entry(sig.as_str()).or_insert(0) += 1;
+            let sig_str = sig.as_str();
+            *counts.entry(sig_str).or_insert(0) += 1;
+            if prev != Some(sig_str) {
+                *run_counts.entry(sig_str).or_insert(0) += 1;
+                prev = Some(sig_str);
+            }
         }
 
         if counts.len() > threshold {
             return false;
         }
 
-        counts.values().all(|&count| count >= 2)
+        if counts.len() == 1 {
+            return true;
+        }
+
+        run_counts.values().all(|&runs| runs >= 2)
     }
 
     fn assistant_has_tool_calls(message: &Message) -> bool {
@@ -1138,8 +1532,11 @@ impl ExecutionEngine {
 
     fn build_local_final_response_message(reason: &str) -> String {
         match reason {
-            "repeated_tool_failures" | "repeated_tool_calls" => {
-                "I'm stopping here because repeated tool failures or repeated tool calls prevented further progress in this turn.".to_string()
+            "repeated_tool_failures" => {
+                "I'm stopping here because repeated tool failures prevented further progress in this turn.".to_string()
+            }
+            "repeated_tool_calls" => {
+                "I'm stopping here because repeated tool calls without new progress prevented further progress in this turn.".to_string()
             }
             _ => "I'm stopping here because this turn could not be completed successfully.".to_string(),
         }
@@ -3990,12 +4387,10 @@ impl ExecutionEngine {
             router_context.observe(&messages);
         }
 
-        // Track tool-call patterns for context health, but only use rounds with
-        // actual failed tool results for no-progress recovery decisions.
+        // Track tool-call patterns for context health, and separate failed-tool
+        // recovery from no-progress repeated successful tool calls.
         let mut recent_tool_signatures: Vec<String> = Vec::new();
-        let mut recent_failed_tool_signatures: Vec<String> = Vec::new();
-        let mut failed_tool_recovery_attempts: usize = 0;
-        const MAX_FAILED_TOOL_RECOVERY_ATTEMPTS: usize = 3;
+        let mut tool_loop_tracker = ToolLoopTracker::default();
         const MAX_PARTIAL_CONTINUATION_ATTEMPTS: usize = 3;
         let mut full_compression_count = 0usize;
         let compression_failure_count = 0u32;
@@ -5260,22 +5655,9 @@ impl ExecutionEngine {
             }
 
             if let Some(round_signature) = Self::tool_call_signature(&round_result.tool_calls) {
-                recent_tool_signatures.push(round_signature.clone());
-                if Self::failed_tool_round_signature(
-                    &round_result.tool_calls,
-                    &round_result.tool_result_messages,
-                )
-                .is_some()
-                {
-                    recent_failed_tool_signatures.push(round_signature);
-                } else {
-                    recent_failed_tool_signatures.clear();
-                    failed_tool_recovery_attempts = 0;
-                }
+                recent_tool_signatures.push(round_signature);
             } else {
                 recent_tool_signatures.clear();
-                recent_failed_tool_signatures.clear();
-                failed_tool_recovery_attempts = 0;
             }
 
             let after_round_pressure = Self::estimate_auto_compression_pressure(
@@ -5297,99 +5679,20 @@ impl ExecutionEngine {
                 round_index,
                 "after_round",
             );
-            let max_consec = self.config.max_consecutive_same_tool.max(1);
-            if recent_failed_tool_signatures.len() >= max_consec {
-                let tail = &recent_failed_tool_signatures
-                    [recent_failed_tool_signatures.len() - max_consec..];
-                if tail.windows(2).all(|w| w[0] == w[1]) {
-                    if failed_tool_recovery_attempts < MAX_FAILED_TOOL_RECOVERY_ATTEMPTS {
-                        failed_tool_recovery_attempts += 1;
-                        warn!(
-                            "Repeated tool failure detected: {} consecutive rounds with identical tool signatures, injecting recovery prompt #{}",
-                            max_consec, failed_tool_recovery_attempts
-                        );
-                        let reminder = format!(
-                            "<system_reminder>Repeated tool failure detected: the same tool call with identical arguments has failed {} times in a row. \
-                            The current approach is not making progress. You MUST now change your strategy: \
-                            (1) if the tool keeps failing, try a completely different approach or tool; \
-                            (2) if you are stuck, step back and reason about the root cause before acting; \
-                            (3) if the task is genuinely impossible with the available tools, provide a clear explanation to the user. \
-                            Do NOT repeat the same tool call again.</system_reminder>",
-                            max_consec
-                        );
-                        let user_msg = Message::internal_reminder(
-                            InternalReminderKind::LoopRecovery,
-                            reminder,
-                        )
+            match tool_loop_tracker.observe_round(
+                &round_result.tool_calls,
+                &round_result.tool_result_messages,
+                self.config.max_consecutive_same_tool,
+            ) {
+                ToolLoopOutcome::Continue => {}
+                ToolLoopOutcome::InjectRecovery {
+                    reminder_kind,
+                    reminder_text,
+                    log_message,
+                } => {
+                    warn!("{}", log_message);
+                    let user_msg = Message::internal_reminder(reminder_kind, reminder_text)
                         .with_turn_id(context.dialog_turn_id.clone());
-                        messages.push(user_msg.clone());
-                        self.remember_generation_message(
-                            &context.session_id,
-                            &context.dialog_turn_id,
-                            &user_msg,
-                        );
-                        if let Err(e) = self
-                            .session_manager
-                            .add_message(&context.session_id, user_msg)
-                            .await
-                        {
-                            warn!("Failed to persist failed-tool recovery reminder: {}", e);
-                        }
-                        recent_failed_tool_signatures.clear();
-                    } else {
-                        warn!(
-                            "Repeated tool failure detected: {} consecutive rounds with identical tool signatures, max recovery attempts ({}) exhausted, finalizing without tools",
-                            max_consec, MAX_FAILED_TOOL_RECOVERY_ATTEMPTS
-                        );
-                        finalization_reason = Some("repeated_tool_failures");
-                        break;
-                    }
-                }
-            }
-            if recent_tool_signatures.len() >= max_consec.saturating_mul(2)
-                && Self::is_periodic_tool_signature_loop(&recent_tool_signatures, max_consec)
-            {
-                warn!("Repeated successful tool pattern detected; finalizing without more tools");
-                finalization_reason = Some("repeated_tool_failures");
-                break;
-            }
-
-            // Periodic-pattern loop detection.
-            //
-            // The strict consecutive check above only fires on `A-A-A` patterns.
-            // Real-world subagent loops often alternate between a small set of
-            // signatures (e.g. `A-B-A-B-A-B` when the model toggles a single
-            // argument such as the regex pattern, while every other call is
-            // identical). Such rounds never collapse to a single signature, so
-            // the model can stay stuck for hundreds of rounds without tripping
-            // the strict check.
-            //
-            // The periodic detector inspects the last `2 * max_consec` rounds:
-            // if at most `max_consec` distinct signatures appear AND every one
-            // of those signatures appears at least twice, the window contains
-            // no genuine new exploration and we treat it as a loop.
-            if Self::is_periodic_tool_signature_loop(&recent_failed_tool_signatures, max_consec) {
-                let window_size = max_consec.max(1).saturating_mul(2);
-                if failed_tool_recovery_attempts < MAX_FAILED_TOOL_RECOVERY_ATTEMPTS {
-                    failed_tool_recovery_attempts += 1;
-                    warn!(
-                        "Repeated tool failure detected: last {} failed rounds form a periodic tool-call pattern (<= {} distinct signatures, each repeated), injecting recovery prompt #{}",
-                        window_size, max_consec, failed_tool_recovery_attempts
-                    );
-                    let reminder = format!(
-                        "<system_reminder>Repeated tool failure detected: your last {} failed tool calls form a repeating pattern with no new progress. \
-                        You are cycling between failing actions without advancing the task. You MUST now change your strategy: \
-                        (1) try a completely different approach or tool; \
-                        (2) step back and reason about the root cause before acting; \
-                        (3) if the task is genuinely impossible with the available tools, provide a clear explanation to the user. \
-                        Do NOT repeat the same pattern of tool calls.</system_reminder>",
-                        window_size
-                    );
-                    let user_msg = Message::internal_reminder(
-                        InternalReminderKind::PeriodicLoopRecovery,
-                        reminder,
-                    )
-                    .with_turn_id(context.dialog_turn_id.clone());
                     messages.push(user_msg.clone());
                     self.remember_generation_message(
                         &context.session_id,
@@ -5401,15 +5704,15 @@ impl ExecutionEngine {
                         .add_message(&context.session_id, user_msg)
                         .await
                     {
-                        warn!("Failed to persist periodic loop recovery reminder: {}", e);
+                        warn!("Failed to persist tool-loop recovery reminder: {}", e);
                     }
-                    recent_failed_tool_signatures.clear();
-                } else {
-                    warn!(
-                            "Repeated tool failure detected: last {} failed rounds form a periodic tool-call pattern, max recovery attempts ({}) exhausted, finalizing without tools",
-                            window_size, MAX_FAILED_TOOL_RECOVERY_ATTEMPTS
-                    );
-                    finalization_reason = Some("repeated_tool_failures");
+                }
+                ToolLoopOutcome::Finalize {
+                    reason,
+                    log_message,
+                } => {
+                    warn!("{}", log_message);
+                    finalization_reason = Some(reason);
                     break;
                 }
             }
@@ -5511,6 +5814,9 @@ impl ExecutionEngine {
                             injection_kind,
                         );
                         injection_applied = true;
+                    }
+                    if injection_applied {
+                        tool_loop_tracker.reset();
                     }
                 }
                 if source.should_yield_to_user_turn(&context.session_id, &context.dialog_turn_id)
@@ -5772,9 +6078,10 @@ impl ExecutionEngine {
                 break 'finalize;
             };
             let finalize_reminder = match reason {
-                "repeated_tool_failures" | "repeated_tool_calls" => {
+                "repeated_tool_failures" => {
                     Some(Self::FINALIZE_AFTER_REPEATED_TOOL_FAILURES_REMINDER)
                 }
+                "repeated_tool_calls" => Some(Self::FINALIZE_AFTER_REPEATED_TOOL_CALLS_REMINDER),
                 _ => None,
             };
 
@@ -5988,7 +6295,7 @@ impl ExecutionEngine {
             || effective_finish_reason == "background_quiet"
             || matches!(
                 effective_finish_reason,
-                "repeated_tool_failures" | "user_steering"
+                "repeated_tool_failures" | "repeated_tool_calls" | "user_steering"
             );
 
         // Post-processing hook: when a DeepResearch dialog turn finishes
@@ -6254,7 +6561,7 @@ mod tests {
         manual_compaction_terminal_error, resolve_round_permission_mode,
         runtime_context_needs_for_manifest, skill_agent_listing_reminders,
         CompressionTriggerBudget, ContextHealthSnapshot, ExecutionEngine, ExecutionEngineConfig,
-        RoundResult, TurnPromptScaffold,
+        RoundResult, ToolLoopOutcome, ToolLoopTracker, TurnPromptScaffold,
     };
     use crate::agentic::agents::{
         PrependedPromptReminders, PromptBuilderContext, ToolListingSections, UserContextPolicy,
@@ -8626,6 +8933,10 @@ mod tests {
             ExecutionEngine::build_local_final_response_message("repeated_tool_failures")
                 .contains("repeated tool failures")
         );
+        let repeated_calls_msg =
+            ExecutionEngine::build_local_final_response_message("repeated_tool_calls");
+        assert!(repeated_calls_msg.contains("repeated tool calls"));
+        assert!(!repeated_calls_msg.contains("repeated tool failures"));
     }
 
     #[test]
@@ -8825,6 +9136,436 @@ mod tests {
             &signatures,
             0
         ));
+    }
+
+    #[test]
+    fn periodic_loop_detector_skips_linear_phase_transitions() {
+        for linear in [
+            ["A", "A", "B", "B", "C", "C"],
+            ["A", "A", "A", "B", "B", "B"],
+            ["A", "B", "A", "B", "C", "C"],
+        ] {
+            let signatures: Vec<String> = linear.iter().map(|s| (*s).to_string()).collect();
+            assert!(
+                !ExecutionEngine::is_periodic_tool_signature_loop(&signatures, 3),
+                "linear transition {:?} must not be classified as a periodic loop",
+                linear
+            );
+        }
+
+        let irregular_cycle: Vec<String> = ["A", "B", "B", "A", "B", "A"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert!(ExecutionEngine::is_periodic_tool_signature_loop(
+            &irregular_cycle,
+            3
+        ));
+    }
+
+    fn make_tool_call(tool_name: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            tool_id: format!("{tool_name}-call"),
+            tool_name: tool_name.to_string(),
+            arguments,
+            raw_arguments: None,
+            is_error: false,
+            parse_error: None,
+            recovered_from_truncation: false,
+            repair_kind: Default::default(),
+        }
+    }
+
+    fn make_tool_result(
+        tool_name: &str,
+        result: serde_json::Value,
+        result_for_assistant: Option<&str>,
+        is_error: bool,
+    ) -> Message {
+        Message::tool_result(ToolResult {
+            tool_id: format!("{tool_name}-call"),
+            tool_name: tool_name.to_string(),
+            effective_tool_name: None,
+            result,
+            result_for_assistant: result_for_assistant.map(str::to_string),
+            is_error,
+            duration_ms: Some(1),
+            image_attachments: None,
+        })
+    }
+
+    #[test]
+    fn tool_loop_tracker_allows_polling_with_changing_output() {
+        let mut tracker = ToolLoopTracker::default();
+        for step in 0..10 {
+            let calls = vec![make_tool_call("WriteStdin", json!({ "session_id": 1 }))];
+            let results = vec![make_tool_result(
+                "WriteStdin",
+                json!({
+                    "session_id": 1,
+                    "wall_time_seconds": step as f64 * 10.0,
+                    "chunk_id": step,
+                    "output": format!("Compiling crate #{step}\n"),
+                    "exit_code": null
+                }),
+                Some(&format!("Wall time: {}s\nCompiling crate #{step}", step * 10)),
+                false,
+            )];
+            assert_eq!(
+                tracker.observe_round(&calls, &results, 3),
+                ToolLoopOutcome::Continue,
+                "polling with new output on step {step} must never trip loop protection"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_loop_tracker_distinguishes_changing_image_attachments() {
+        let mut tracker = ToolLoopTracker::default();
+        for step in 0..8 {
+            let calls = vec![make_tool_call("ComputerUse", json!({ "action": "screenshot" }))];
+            let results = vec![Message::tool_result(ToolResult {
+                tool_id: "cu-call".to_string(),
+                tool_name: "ComputerUse".to_string(),
+                effective_tool_name: None,
+                result: json!({ "success": true }),
+                result_for_assistant: Some("Captured screenshot".to_string()),
+                is_error: false,
+                duration_ms: Some(1),
+                image_attachments: Some(vec![openbitfun_core_types::ToolImageAttachment {
+                    mime_type: "image/png".to_string(),
+                    data_base64: format!("frame-{step}"),
+                }]),
+            })];
+            assert_eq!(
+                tracker.observe_round(&calls, &results, 3),
+                ToolLoopOutcome::Continue
+            );
+        }
+    }
+
+    #[test]
+    fn tool_loop_tracker_allows_normal_read_edit_test_workflow() {
+        let mut tracker = ToolLoopTracker::default();
+        for iter in 0..5 {
+            let read_calls = vec![make_tool_call("Read", json!({ "path": "src/lib.rs" }))];
+            let read_results = vec![make_tool_result(
+                "Read",
+                json!({ "content": format!("version {iter}") }),
+                None,
+                false,
+            )];
+            assert_eq!(
+                tracker.observe_round(&read_calls, &read_results, 3),
+                ToolLoopOutcome::Continue
+            );
+
+            let edit_calls = vec![make_tool_call(
+                "Edit",
+                json!({ "path": "src/lib.rs", "old": format!("v{iter}"), "new": format!("v{}", iter + 1) }),
+            )];
+            let edit_results = vec![make_tool_result("Edit", json!({ "success": true }), None, false)];
+            assert_eq!(
+                tracker.observe_round(&edit_calls, &edit_results, 3),
+                ToolLoopOutcome::Continue
+            );
+
+            let test_calls = vec![make_tool_call("ExecCommand", json!({ "cmd": "cargo test" }))];
+            let test_results = vec![make_tool_result(
+                "ExecCommand",
+                json!({ "exit_code": 1, "output": format!("failure {iter}") }),
+                None,
+                true,
+            )];
+            assert_eq!(
+                tracker.observe_round(&test_calls, &test_results, 3),
+                ToolLoopOutcome::Continue
+            );
+        }
+    }
+
+    #[test]
+    fn tool_loop_tracker_allows_same_tool_name_with_different_arguments() {
+        let mut tracker = ToolLoopTracker::default();
+        for step in 0..10 {
+            let calls = vec![make_tool_call(
+                "Read",
+                json!({ "path": format!("missing-{step}.rs") }),
+            )];
+            let results = vec![make_tool_result(
+                "Read",
+                json!({ "success": false, "error": "not found" }),
+                Some("File not found"),
+                true,
+            )];
+            assert_eq!(
+                tracker.observe_round(&calls, &results, 3),
+                ToolLoopOutcome::Continue
+            );
+        }
+    }
+
+    #[test]
+    fn tool_loop_tracker_resets_failed_streak_and_recovery_after_success() {
+        let mut tracker = ToolLoopTracker::default();
+        let fail_call = vec![make_tool_call("ExecCommand", json!({ "cmd": "cargo test" }))];
+        let fail_res = vec![make_tool_result(
+            "ExecCommand",
+            json!({ "exit_code": 1, "output": "failed" }),
+            None,
+            true,
+        )];
+        let ok_call = vec![make_tool_call("Read", json!({ "path": "src/lib.rs" }))];
+        let ok_res = vec![make_tool_result(
+            "Read",
+            json!({ "content": "fn main() {}" }),
+            None,
+            false,
+        )];
+
+        // Two failures interrupted by success never trigger recovery.
+        for _ in 0..4 {
+            assert_eq!(
+                tracker.observe_round(&fail_call, &fail_res, 3),
+                ToolLoopOutcome::Continue
+            );
+            assert_eq!(
+                tracker.observe_round(&fail_call, &fail_res, 3),
+                ToolLoopOutcome::Continue
+            );
+            assert_eq!(
+                tracker.observe_round(&ok_call, &ok_res, 3),
+                ToolLoopOutcome::Continue
+            );
+        }
+
+        // Trigger one recovery (3 consecutive failures), then succeed once, then fail 3 more times:
+        // must still get a fresh recovery instead of escalating prematurely.
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert!(matches!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::InjectRecovery {
+                reminder_kind: InternalReminderKind::LoopRecovery,
+                ..
+            }
+        ));
+        assert_eq!(
+            tracker.observe_round(&ok_call, &ok_res, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert_eq!(tracker.failed_recovery_attempts, 0);
+    }
+
+    #[test]
+    fn tool_loop_tracker_gives_consecutive_failures_full_recovery_budget_without_preemption() {
+        let mut tracker = ToolLoopTracker::default();
+        let fail_call = vec![make_tool_call("Read", json!({ "path": "missing.txt" }))];
+        let fail_res = vec![make_tool_result(
+            "Read",
+            json!({ "success": false, "error": "ENOENT" }),
+            None,
+            true,
+        )];
+
+        let mut recoveries = 0;
+        let mut finalized_reason = None;
+        for round in 1..=12 {
+            match tracker.observe_round(&fail_call, &fail_res, 3) {
+                ToolLoopOutcome::Continue => {}
+                ToolLoopOutcome::InjectRecovery { reminder_kind, .. } => {
+                    assert_eq!(reminder_kind, InternalReminderKind::LoopRecovery);
+                    recoveries += 1;
+                    assert_eq!(round, recoveries * 3);
+                }
+                ToolLoopOutcome::Finalize { reason, .. } => {
+                    finalized_reason = Some((round, reason));
+                    break;
+                }
+            }
+        }
+
+        assert_eq!(recoveries, ToolLoopTracker::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS);
+        assert_eq!(finalized_reason, Some((12, "repeated_tool_failures")));
+    }
+
+    #[test]
+    fn tool_loop_tracker_gives_periodic_failures_full_recovery_budget_without_preemption() {
+        let mut tracker = ToolLoopTracker::default();
+        let call_a = vec![make_tool_call("Read", json!({ "path": "a.txt" }))];
+        let call_b = vec![make_tool_call("Read", json!({ "path": "b.txt" }))];
+        let fail_res = vec![make_tool_result(
+            "Read",
+            json!({ "success": false, "error": "ENOENT" }),
+            None,
+            true,
+        )];
+
+        let mut recoveries = 0;
+        let mut finalized_reason = None;
+        for round in 1..=24 {
+            let calls = if round % 2 == 1 { &call_a } else { &call_b };
+            match tracker.observe_round(calls, &fail_res, 3) {
+                ToolLoopOutcome::Continue => {}
+                ToolLoopOutcome::InjectRecovery { reminder_kind, .. } => {
+                    assert_eq!(reminder_kind, InternalReminderKind::PeriodicLoopRecovery);
+                    recoveries += 1;
+                    assert_eq!(round, recoveries * 6);
+                }
+                ToolLoopOutcome::Finalize { reason, .. } => {
+                    finalized_reason = Some((round, reason));
+                    break;
+                }
+            }
+        }
+
+        assert_eq!(recoveries, ToolLoopTracker::MAX_FAILED_TOOL_RECOVERY_ATTEMPTS);
+        assert_eq!(finalized_reason, Some((24, "repeated_tool_failures")));
+    }
+
+    #[test]
+    fn tool_loop_tracker_recovers_then_finalizes_no_progress_repeated_successful_calls() {
+        let mut tracker = ToolLoopTracker::default();
+        let call = vec![make_tool_call("WriteStdin", json!({ "session_id": 7 }))];
+
+        let mut recoveries = 0;
+        let mut finalized_reason = None;
+        for round in 1..=12 {
+            // Only volatile timing/chunk metadata changes; actual output stays empty.
+            let res = vec![make_tool_result(
+                "WriteStdin",
+                json!({
+                    "session_id": 7,
+                    "wall_time_seconds": round as f64 * 5.0,
+                    "chunk_id": round,
+                    "output": "",
+                    "exit_code": null
+                }),
+                Some(&format!("Wall time: {}s\n(no new output)", round * 5)),
+                false,
+            )];
+            match tracker.observe_round(&call, &res, 3) {
+                ToolLoopOutcome::Continue => {}
+                ToolLoopOutcome::InjectRecovery { reminder_kind, .. } => {
+                    assert_eq!(reminder_kind, InternalReminderKind::LoopRecovery);
+                    recoveries += 1;
+                    assert_eq!(round, recoveries * 4);
+                }
+                ToolLoopOutcome::Finalize { reason, .. } => {
+                    finalized_reason = Some((round, reason));
+                    break;
+                }
+            }
+        }
+
+        assert_eq!(
+            recoveries,
+            ToolLoopTracker::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+        );
+        assert_eq!(finalized_reason, Some((12, "repeated_tool_calls")));
+    }
+
+    #[test]
+    fn tool_loop_tracker_recovers_then_finalizes_no_progress_periodic_successful_calls() {
+        let mut tracker = ToolLoopTracker::default();
+        let call_a = vec![make_tool_call("Read", json!({ "path": "a.rs" }))];
+        let res_a = vec![make_tool_result("Read", json!({ "content": "same A" }), None, false)];
+        let call_b = vec![make_tool_call("Read", json!({ "path": "b.rs" }))];
+        let res_b = vec![make_tool_result("Read", json!({ "content": "same B" }), None, false)];
+
+        let mut recoveries = 0;
+        let mut finalized_reason = None;
+        for round in 1..=18 {
+            let (calls, results) = if round % 2 == 1 {
+                (&call_a, &res_a)
+            } else {
+                (&call_b, &res_b)
+            };
+            match tracker.observe_round(calls, results, 3) {
+                ToolLoopOutcome::Continue => {}
+                ToolLoopOutcome::InjectRecovery { reminder_kind, .. } => {
+                    assert_eq!(reminder_kind, InternalReminderKind::PeriodicLoopRecovery);
+                    recoveries += 1;
+                    assert_eq!(round, recoveries * 6);
+                }
+                ToolLoopOutcome::Finalize { reason, .. } => {
+                    finalized_reason = Some((round, reason));
+                    break;
+                }
+            }
+        }
+
+        assert_eq!(
+            recoveries,
+            ToolLoopTracker::MAX_REPEATED_TOOL_CALL_RECOVERY_ATTEMPTS
+        );
+        assert_eq!(finalized_reason, Some((18, "repeated_tool_calls")));
+    }
+
+    #[test]
+    fn tool_loop_tracker_resets_successful_repeat_recovery_when_model_pivots() {
+        let mut tracker = ToolLoopTracker::default();
+        let call_a = vec![make_tool_call("Read", json!({ "path": "a.rs" }))];
+        let res_a = vec![make_tool_result("Read", json!({ "content": "same A" }), None, false)];
+        let call_b = vec![make_tool_call("Read", json!({ "path": "b.rs" }))];
+        let res_b = vec![make_tool_result("Read", json!({ "content": "new B" }), None, false)];
+
+        for _ in 0..3 {
+            assert_eq!(
+                tracker.observe_round(&call_a, &res_a, 3),
+                ToolLoopOutcome::Continue
+            );
+        }
+        assert!(matches!(
+            tracker.observe_round(&call_a, &res_a, 3),
+            ToolLoopOutcome::InjectRecovery { .. }
+        ));
+        assert_eq!(tracker.repeated_call_recovery_attempts, 1);
+
+        // Pivoting to a different call resets repeat recovery attempts.
+        assert_eq!(
+            tracker.observe_round(&call_b, &res_b, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert_eq!(tracker.repeated_call_recovery_attempts, 0);
+    }
+
+    #[test]
+    fn tool_loop_tracker_reset_clears_history_after_external_injection() {
+        let mut tracker = ToolLoopTracker::default();
+        let fail_call = vec![make_tool_call("ExecCommand", json!({ "cmd": "cargo check" }))];
+        let fail_res = vec![make_tool_result(
+            "ExecCommand",
+            json!({ "exit_code": 1 }),
+            None,
+            true,
+        )];
+
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
+
+        tracker.reset();
+
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
+        assert_eq!(
+            tracker.observe_round(&fail_call, &fail_res, 3),
+            ToolLoopOutcome::Continue
+        );
     }
 
     #[test]

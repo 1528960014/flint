@@ -3919,6 +3919,9 @@
     "repeatedToolFailures": {
       "title": "該輪因重複工具失敗而結束"
     },
+    "repeatedToolCalls": {
+      "title": "該輪因重複工具呼叫無進展而結束"
+    },
     "emptyRound": {
       "title": "該輪沒有得到可用回覆"
     },

@@ -27,6 +27,10 @@ const TURN_COMPLETION_NOTICE_CONFIG: Record<string, TurnCompletionNoticeConfig> 
     tone: 'warning',
     titleKey: 'turnCompletionNotice.repeatedToolFailures.title',
   },
+  repeated_tool_calls: {
+    tone: 'warning',
+    titleKey: 'turnCompletionNotice.repeatedToolCalls.title',
+  },
   max_rounds: {
     tone: 'warning',
     titleKey: 'turnCompletionNotice.maxRounds.title',
@@ -97,6 +101,7 @@ function normalizeNoticeState(
 
   switch (reasonCode) {
     case 'repeated_tool_failures':
+    case 'repeated_tool_calls':
       return {
         reasonCode,
         hasFinalResponse:

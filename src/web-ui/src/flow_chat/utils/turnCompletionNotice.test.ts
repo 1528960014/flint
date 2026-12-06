@@ -51,6 +51,42 @@ describe('getTurnCompletionNotice', () => {
     } as any)?.bodyKey).toBeUndefined();
   });
 
+  it('distinguishes repeated_tool_calls from repeated_tool_failures', () => {
+    expect(getTurnCompletionNotice({
+      status: 'completed',
+      finishReason: 'repeated_tool_calls',
+      hasFinalResponse: true,
+    } as any)).toMatchObject({
+      reasonCode: 'repeated_tool_calls',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.repeatedToolCalls.title',
+      bodyKey: 'turnCompletionNotice.finalResponseProvided',
+    });
+    expect(getTurnCompletionNotice({
+      status: 'completed',
+      finishReason: 'repeated_tool_calls',
+      hasFinalResponse: false,
+    } as any)).toMatchObject({
+      reasonCode: 'repeated_tool_calls',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.repeatedToolCalls.title',
+    });
+    expect(getTurnCompletionNotice({
+      status: 'completed',
+      finishReason: 'repeated_tool_calls',
+      hasFinalResponse: false,
+    } as any)?.bodyKey).toBeUndefined();
+    expect(getTurnCompletionNotice({
+      status: 'completed',
+      finishReason: 'repeated_tool_calls',
+    } as any)).toMatchObject({
+      reasonCode: 'repeated_tool_calls',
+      tone: 'warning',
+      titleKey: 'turnCompletionNotice.repeatedToolCalls.title',
+      bodyKey: 'turnCompletionNotice.finalResponseProvided',
+    });
+  });
+
   it('omits body text for terse reasons', () => {
     expect(getTurnCompletionNotice({
       status: 'completed',

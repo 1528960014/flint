@@ -201,6 +201,7 @@ mod tests {
         for reason in [
             "max_rounds",
             "repeated_tool_failures",
+            "repeated_tool_calls",
             "user_steering",
             "partial_truncated",
         ] {

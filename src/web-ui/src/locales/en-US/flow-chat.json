@@ -3919,6 +3919,9 @@
     "repeatedToolFailures": {
       "title": "Turn stopped after repeated tool failures"
     },
+    "repeatedToolCalls": {
+      "title": "Turn stopped after repeated tool calls without progress"
+    },
     "emptyRound": {
       "title": "Turn ended without a usable response"
     },
