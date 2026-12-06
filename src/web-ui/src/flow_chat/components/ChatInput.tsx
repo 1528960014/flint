@@ -6896,9 +6896,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     canSend={Boolean(targetCanSubmit && modelAvailability.canSend && !isModelSwitching && !isModeChangePending)}
                   />
                 </ChatComposerStartActions>
-              ) : (
-                <>
-                  {presentation !== 'conversation' && <ChatComposerStartActions>
+              ) : presentation !== 'conversation' ? (
+                <ChatComposerStartActions>
               <div className="openbitfun-chat-input__actions-left" data-openbitfun-component="chat-input" data-openbitfun-part="actionsLeft">
                 <div
                   className="openbitfun-chat-input__agent-boost"
@@ -7120,9 +7119,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 ) : null}
               </div>
 
-              </ChatComposerStartActions>}
+              </ChatComposerStartActions>
+              ) : null}
 
-              <ChatComposerEndActions>
+              {!isVoiceBarActive && <ChatComposerEndActions>
               <div className="openbitfun-chat-input__actions-right" data-openbitfun-component="chat-input" data-openbitfun-part="actionsRight">
                 {isAntigravityAgentType(acpTargetAgentType) && (
                   <AntigravityAccountSwitcherChip agentType={acpTargetAgentType} />
@@ -7159,9 +7159,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 />
                 {renderActionButton()}
               </div>
-              </ChatComposerEndActions>
-                </>
-              )}
+              </ChatComposerEndActions>}
             </ChatComposer>
           </div>
         </div>

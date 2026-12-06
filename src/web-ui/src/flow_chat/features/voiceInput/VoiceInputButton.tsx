@@ -24,7 +24,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       ? '语音模型下载中，点击查看进度'
       : '语音输入尚未准备模型，点击前往设置下载或切换云端'
     : dictation.shortcutLabel
-      ? `语音输入（${dictation.shortcutLabel}：短按开关 / 长按说话）`
+      ? `语音输入（按 ${dictation.shortcutLabel} 开始 / 再按一次结束）`
       : '点击开始语音输入';
 
   return (

@@ -15,7 +15,10 @@ import type { VoiceInputSettings } from '@/infrastructure/config/types';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
-import { formatVoiceShortcutLabel } from '@/flow_chat/features/voiceInput/shortcutGesture';
+import {
+  formatVoiceShortcutLabel,
+  setVoiceShortcutCaptureActive,
+} from '@/flow_chat/features/voiceInput/shortcutGesture';
 import './VoiceInputSettingsSection.scss';
 
 const log = createLogger('VoiceInputSettingsSection');
@@ -219,6 +222,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
 
   useEffect(() => {
     if (!capturingShortcut) return;
+    setVoiceShortcutCaptureActive(true);
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -229,7 +233,10 @@ export const VoiceInputSettingsSection: React.FC = () => {
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return () => {
+      setVoiceShortcutCaptureActive(false);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [capturingShortcut, updateConfig]);
 
   const handlePrepareModel = useCallback(async (model: VoiceLocalModelStatus) => {
@@ -703,7 +710,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
 
           <ConfigPageRow
             label="听写快捷键"
-            description="短按 <300ms 开关录音，长按松手结束；支持单修饰键（如右 Ctrl）或组合键"
+            description="按一下自定义按键立即开始录音，再按一下结束并转写（支持任意单键如 F2、单修饰键如右 Ctrl 或组合键）"
             align="center"
           >
             <div className="flint-voice-inline-group">

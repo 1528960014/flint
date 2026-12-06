@@ -100,12 +100,12 @@ const MediaVoiceSettingsPage: React.FC = () => {
   return (
     <SettingsPage pageId="ai.media">
       <ConfigPageSectionStack>
+        <VoiceInputSettingsSection />
+
         <ConfigPageSection title={tMedia('title')} description={tMedia('subtitle')}>
           <ImageGenerationAcquisitionRow settings={imageSettings} />
           <ImageGenerationDefaultSlot settings={imageSettings} />
         </ConfigPageSection>
-
-        <VoiceInputSettingsSection />
 
         <ConfigPageSection
           title={t('mediaVoice.voiceCall.title', { defaultValue: '实时语音通话（Voice Call）' })}

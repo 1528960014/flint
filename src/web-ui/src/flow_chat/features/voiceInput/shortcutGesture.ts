@@ -1,8 +1,11 @@
 /**
- * Dual-mode dictation shortcut gesture state machine (tap <300ms to toggle, hold >=300ms for push-to-talk).
+ * Toggle-mode dictation shortcut controller:
+ * press once to start recording, press again to stop and transcribe.
+ *
+ * - Regular keys / chords (e.g. F2, Alt+V): toggle immediately on keydown.
+ * - Lone modifiers (e.g. ControlRight, AltRight): start on clean release (so Ctrl+C never triggers),
+ *   and stop immediately on the next press while recording.
  */
-
-export const HOLD_THRESHOLD_MS = 300;
 
 export type VoiceShortcut =
   | { kind: 'modifier'; code: string }
@@ -20,7 +23,17 @@ export type KeyInput = Pick<
   'code' | 'repeat' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'
 >;
 
-type GestureState = 'idle' | 'armed' | 'holding' | 'pressed' | 'swallow';
+type GestureState = 'idle' | 'armed' | 'swallow';
+
+let captureLockCount = 0;
+
+export function setVoiceShortcutCaptureActive(active: boolean): void {
+  captureLockCount = Math.max(0, captureLockCount + (active ? 1 : -1));
+}
+
+export function isVoiceShortcutCaptureActive(): boolean {
+  return captureLockCount > 0;
+}
 
 const LONE_MODIFIER_CODES = new Set([
   'ControlRight',
@@ -54,26 +67,20 @@ export function formatVoiceShortcutLabel(raw: string | undefined | null): string
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
   const labels: Record<string, string> = {
-    ControlRight: 'Right Ctrl',
-    ControlLeft: 'Left Ctrl',
-    AltRight: 'Right Alt',
-    AltLeft: 'Left Alt',
-    MetaRight: 'Right Meta',
-    MetaLeft: 'Left Meta',
+    ControlRight: '右 Ctrl',
+    ControlLeft: '左 Ctrl',
+    AltRight: '右 Alt',
+    AltLeft: '左 Alt',
+    MetaRight: '右 Win/Cmd',
+    MetaLeft: '左 Win/Cmd',
+    Backquote: '`',
+    Space: 'Space',
   };
   if (labels[trimmed]) return labels[trimmed];
   return trimmed
     .split('+')
     .map(part => part.replace(/^Key/, '').replace(/^Digit/, ''))
     .join(' + ');
-}
-
-function modifierOfCode(code: string): 'ctrl' | 'alt' | 'shift' | 'meta' | null {
-  if (code === 'ControlLeft' || code === 'ControlRight') return 'ctrl';
-  if (code === 'AltLeft' || code === 'AltRight') return 'alt';
-  if (code === 'ShiftLeft' || code === 'ShiftRight') return 'shift';
-  if (code === 'MetaLeft' || code === 'MetaRight') return 'meta';
-  return null;
 }
 
 function matchesChord(
@@ -91,13 +98,10 @@ function matchesChord(
 
 export class ShortcutGesture {
   private state: GestureState = 'idle';
-  private pressedAt = 0;
-  private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly shortcut: VoiceShortcut,
     private readonly actions: ShortcutGestureActions,
-    private readonly now: () => number = () => Date.now(),
   ) {}
 
   get engaged(): boolean {
@@ -105,10 +109,14 @@ export class ShortcutGesture {
   }
 
   keyDown(event: KeyInput): boolean {
+    if (isVoiceShortcutCaptureActive()) return false;
     const { shortcut } = this;
+
     if (shortcut.kind === 'modifier') {
       if (event.code !== shortcut.code) {
-        this.interrupt();
+        if (this.state === 'armed') {
+          this.state = 'idle';
+        }
         return false;
       }
       if (event.repeat) return false;
@@ -117,85 +125,49 @@ export class ShortcutGesture {
         this.state = 'swallow';
         return false;
       }
-      this.clearTimer();
       this.state = 'armed';
-      this.pressedAt = this.now();
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        if (this.state !== 'armed') return;
-        this.state = 'holding';
-        this.actions.start();
-      }, HOLD_THRESHOLD_MS);
       return false;
     }
 
     if (!matchesChord(shortcut, event)) return false;
     if (event.repeat) return true;
+
     if (this.actions.isActive()) {
       this.actions.stop();
-      this.state = 'swallow';
-      return true;
+    } else {
+      this.actions.start();
     }
-    this.state = 'pressed';
-    this.pressedAt = this.now();
-    this.actions.start();
+    this.state = 'swallow';
     return true;
   }
 
   keyUp(event: Pick<KeyboardEvent, 'code'>): void {
-    if (!this.releases(event.code)) return;
-    const held = this.now() - this.pressedAt;
-    const state = this.state;
-    this.reset();
-    if (state === 'armed') {
-      this.actions.start();
-    } else if (state === 'holding') {
-      this.actions.stop();
-    } else if (state === 'pressed' && held >= HOLD_THRESHOLD_MS) {
-      this.actions.stop();
+    if (this.state === 'idle') return;
+    if (this.shortcut.kind === 'modifier') {
+      if (event.code !== this.shortcut.code) return;
+      const prev = this.state;
+      this.state = 'idle';
+      if (prev === 'armed' && !isVoiceShortcutCaptureActive()) {
+        this.actions.start();
+      }
+      return;
+    }
+    if (event.code === this.shortcut.code) {
+      this.state = 'idle';
     }
   }
 
   blur(): void {
-    const state = this.state;
-    const held = this.now() - this.pressedAt;
-    this.reset();
-    if (state === 'holding' || (state === 'pressed' && held >= HOLD_THRESHOLD_MS)) {
-      this.actions.stop();
-    }
-  }
-
-  pointerDown(): void {
-    this.interrupt();
-  }
-
-  reset(): void {
-    this.clearTimer();
     this.state = 'idle';
   }
 
-  private interrupt(): void {
+  pointerDown(): void {
     if (this.state === 'armed') {
-      this.reset();
-    } else if (this.state === 'holding') {
-      this.reset();
-      this.actions.cancel();
+      this.state = 'idle';
     }
   }
 
-  private releases(code: string): boolean {
-    if (this.state === 'idle') return false;
-    const { shortcut } = this;
-    if (shortcut.kind === 'modifier') return code === shortcut.code;
-    if (code === shortcut.code) return true;
-    const mod = modifierOfCode(code);
-    return mod !== null && shortcut.modifiers.includes(mod);
-  }
-
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+  reset(): void {
+    this.state = 'idle';
   }
 }

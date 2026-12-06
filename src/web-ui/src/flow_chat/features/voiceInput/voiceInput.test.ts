@@ -1,9 +1,9 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bytesToBase64, encodePcm16Wav, toMono16k, VOICE_SAMPLE_RATE } from './wav';
 import {
   formatVoiceShortcutLabel,
-  HOLD_THRESHOLD_MS,
   parseVoiceShortcut,
+  setVoiceShortcutCaptureActive,
   ShortcutGesture,
 } from './shortcutGesture';
 
@@ -44,16 +44,33 @@ describe('voiceInput wav encoding', () => {
   });
 });
 
-describe('voiceInput shortcut gesture', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
+describe('voiceInput toggle shortcut', () => {
+  it('toggles immediately on press for custom regular keys and chords (press once start, press again stop)', () => {
+    let active = false;
+    const actions = {
+      isActive: () => active,
+      start: vi.fn(() => { active = true; }),
+      stop: vi.fn(() => { active = false; }),
+      cancel: vi.fn(() => { active = false; }),
+    };
+    const shortcut = parseVoiceShortcut('F2')!;
+    const gesture = new ShortcutGesture(shortcut, actions);
+
+    expect(gesture.keyDown({ code: 'F2', repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false })).toBe(true);
+    expect(actions.start).toHaveBeenCalledTimes(1);
+
+    // Releasing the key must NOT stop recording.
+    gesture.keyUp({ code: 'F2' });
+    expect(actions.stop).not.toHaveBeenCalled();
+
+    // Pressing again stops recording.
+    expect(gesture.keyDown({ code: 'F2', repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false })).toBe(true);
+    expect(actions.stop).toHaveBeenCalledTimes(1);
+    gesture.keyUp({ code: 'F2' });
+    expect(actions.start).toHaveBeenCalledTimes(1);
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('starts on quick tap (<300ms) and stops on next press', () => {
+  it('toggles cleanly for lone modifier without triggering on Ctrl+C', () => {
     let active = false;
     const actions = {
       isActive: () => active,
@@ -62,48 +79,36 @@ describe('voiceInput shortcut gesture', () => {
       cancel: vi.fn(() => { active = false; }),
     };
     const shortcut = parseVoiceShortcut('ControlRight')!;
-    const gesture = new ShortcutGesture(shortcut, actions, () => Date.now());
+    const gesture = new ShortcutGesture(shortcut, actions);
 
+    // Clean press + release starts recording.
     gesture.keyDown({ code: 'ControlRight', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
-    vi.advanceTimersByTime(120);
-    expect(actions.start).not.toHaveBeenCalled();
-
     gesture.keyUp({ code: 'ControlRight' });
     expect(actions.start).toHaveBeenCalledTimes(1);
 
+    // Next press immediately stops recording.
     gesture.keyDown({ code: 'ControlRight', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
     expect(actions.stop).toHaveBeenCalledTimes(1);
     gesture.keyUp({ code: 'ControlRight' });
     expect(actions.start).toHaveBeenCalledTimes(1);
-  });
 
-  it('supports hold-to-talk (>=300ms) and cancels if combined with another key', () => {
-    let active = false;
-    const actions = {
-      isActive: () => active,
-      start: vi.fn(() => { active = true; }),
-      stop: vi.fn(() => { active = false; }),
-      cancel: vi.fn(() => { active = false; }),
-    };
-    const shortcut = parseVoiceShortcut('ControlRight')!;
-    const gesture = new ShortcutGesture(shortcut, actions, () => Date.now());
-
-    gesture.keyDown({ code: 'ControlRight', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
-    vi.advanceTimersByTime(HOLD_THRESHOLD_MS + 10);
-    expect(actions.start).toHaveBeenCalledTimes(1);
-
-    gesture.keyUp({ code: 'ControlRight' });
-    expect(actions.stop).toHaveBeenCalledTimes(1);
-
-    // Pressing another key while armed interrupts instead of starting dictation.
+    // Pressing another key while modifier is down must not start dictation.
     gesture.keyDown({ code: 'ControlRight', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
     gesture.keyDown({ code: 'KeyC', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
     gesture.keyUp({ code: 'ControlRight' });
     expect(actions.start).toHaveBeenCalledTimes(1);
+
+    // Shortcut capture lock suppresses triggers.
+    setVoiceShortcutCaptureActive(true);
+    gesture.keyDown({ code: 'ControlRight', repeat: false, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false });
+    gesture.keyUp({ code: 'ControlRight' });
+    setVoiceShortcutCaptureActive(false);
+    expect(actions.start).toHaveBeenCalledTimes(1);
   });
 
   it('formats shortcut labels cleanly', () => {
-    expect(formatVoiceShortcutLabel('ControlRight')).toBe('Right Ctrl');
+    expect(formatVoiceShortcutLabel('ControlRight')).toBe('右 Ctrl');
     expect(formatVoiceShortcutLabel('Alt+KeyV')).toBe('Alt + V');
+    expect(formatVoiceShortcutLabel('F2')).toBe('F2');
   });
 });
