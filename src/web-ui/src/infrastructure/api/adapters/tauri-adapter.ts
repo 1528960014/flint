@@ -173,6 +173,13 @@ export function isExpectedTauriRequestError(action: string, params: unknown, err
     if (parsed?.code === 'host_unavailable') return true;
   }
 
+  if (action === 'get_operation_summary') {
+    const errorMessage = error instanceof Error ? error.message : String(error ?? '');
+    if (/operation not found/i.test(errorMessage)) {
+      return true;
+    }
+  }
+
   if (action !== 'get_config') {
     return false;
   }

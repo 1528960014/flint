@@ -120,7 +120,7 @@ impl GitSnapshotEngine {
                 .and_then(|head| head.shorthand().ok().map(ToOwned::to_owned))
         };
 
-        let status = read_status(&repo)?;
+        let status = read_status(&repo, self.limits.max_files)?;
         let status_entries = status.records;
         let mut omissions: Vec<CheckpointOmission> = Vec::new();
         for path in status.non_utf8_paths {
@@ -149,6 +149,13 @@ impl GitSnapshotEngine {
                 omissions.push(CheckpointOmission {
                     path: entry.path.clone(),
                     reason: "total_budget_exhausted".to_string(),
+                });
+                continue;
+            }
+            if entry.untracked && entry.path.ends_with('/') {
+                omissions.push(CheckpointOmission {
+                    path: entry.path.trim_end_matches('/').to_string(),
+                    reason: "file_count_exhausted".to_string(),
                 });
                 continue;
             }
@@ -192,7 +199,11 @@ impl GitSnapshotEngine {
             if !metadata.is_file() {
                 omissions.push(CheckpointOmission {
                     path: relative,
-                    reason: "not_a_regular_file".to_string(),
+                    reason: if entry.untracked && metadata.is_dir() {
+                        "file_count_exhausted".to_string()
+                    } else {
+                        "not_a_regular_file".to_string()
+                    },
                 });
                 continue;
             }
@@ -372,7 +383,7 @@ impl GitSnapshotEngine {
         let commit = repo.find_commit(Oid::from_str(commit_id)?)?;
         let tree = commit.tree()?;
 
-        let current = read_status(&repo)?;
+        let current = read_status(&repo, self.limits.max_files)?;
         if let Some(path) = current.non_utf8_paths.first() {
             // A rewind cannot address this path, so restoring and reporting
             // success would leave the workspace partially rewound.
@@ -593,11 +604,14 @@ struct StatusScan {
     non_utf8_paths: Vec<String>,
 }
 
-fn read_status(repo: &Repository) -> Result<StatusScan, CheckpointError> {
+fn read_status_with_mode(
+    repo: &Repository,
+    recurse_untracked: bool,
+) -> Result<StatusScan, CheckpointError> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
-        .recurse_untracked_dirs(true)
+        .recurse_untracked_dirs(recurse_untracked)
         .include_ignored(false)
         .exclude_submodules(false)
         .renames_head_to_index(false)
@@ -635,6 +649,116 @@ fn read_status(repo: &Repository) -> Result<StatusScan, CheckpointError> {
     scan.non_utf8_paths.sort();
     scan.non_utf8_paths.dedup();
     Ok(scan)
+}
+
+fn untracked_dirs_within_budget(
+    repo: &Repository,
+    records: &[StatusRecord],
+    max_files: usize,
+) -> bool {
+    let Some(workdir) = repo.workdir() else {
+        return false;
+    };
+    let visit_limit = max_files.saturating_mul(4).max(1024);
+    let mut counted = 0usize;
+    let mut visited = 0usize;
+    let mut stack: Vec<PathBuf> = Vec::new();
+
+    for record in records.iter().filter(|record| record.untracked) {
+        let trimmed = record.path.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel = PathBuf::from(trimmed);
+        let full = workdir.join(&rel);
+        let is_dir = record.path.ends_with('/')
+            || fs::symlink_metadata(&full)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+        if is_dir {
+            if full.join(".git").exists() {
+                counted += 1;
+                if counted > max_files {
+                    return false;
+                }
+            } else {
+                stack.push(rel);
+            }
+        } else {
+            counted += 1;
+            if counted > max_files {
+                return false;
+            }
+        }
+    }
+
+    while let Some(rel_dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(workdir.join(&rel_dir)) else {
+            return false;
+        };
+        for entry_res in entries {
+            visited += 1;
+            if visited > visit_limit {
+                return false;
+            }
+            let Ok(entry) = entry_res else {
+                return false;
+            };
+            let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                return false;
+            };
+            let child_rel = rel_dir.join(&name);
+            if repo.status_should_ignore(&child_rel).unwrap_or(false) {
+                continue;
+            }
+            if file_type.is_symlink() {
+                counted += 1;
+                if counted > max_files {
+                    return false;
+                }
+                continue;
+            }
+            if file_type.is_dir() {
+                if workdir.join(&child_rel).join(".git").exists() {
+                    counted += 1;
+                    if counted > max_files {
+                        return false;
+                    }
+                } else {
+                    stack.push(child_rel);
+                }
+            } else {
+                counted += 1;
+                if counted > max_files {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+fn read_status(repo: &Repository, max_files: usize) -> Result<StatusScan, CheckpointError> {
+    let shallow = read_status_with_mode(repo, false)?;
+    if untracked_dirs_within_budget(repo, &shallow.records, max_files) {
+        match read_status_with_mode(repo, true) {
+            Ok(detailed) => Ok(detailed),
+            Err(error) => {
+                log::warn!(
+                    "Recursive checkpoint git status failed; falling back to shallow scan: {}",
+                    error
+                );
+                Ok(shallow)
+            }
+        }
+    } else {
+        Ok(shallow)
+    }
 }
 
 fn overlay_tree(
