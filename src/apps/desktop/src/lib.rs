@@ -780,6 +780,11 @@ pub async fn run() {
             path_manager.user_data_dir().join("turn-checkpoints"),
         ),
     );
+    let voice_input_service = Arc::new(
+        api::flint_voice_input::service::VoiceInputService::new(
+            path_manager.user_data_dir().to_path_buf(),
+        ),
+    );
     coordinator.set_turn_checkpoint_service(Arc::clone(&turn_checkpoint_service));
     let sparks_root = path_manager.sparks_dir();
     let spark_protocol = spark_protocol::SparkProtocol::new(sparks_root.clone());
@@ -868,6 +873,7 @@ pub async fn run() {
         .manage(channel_sync_service)
         .manage(automation_service)
         .manage(turn_checkpoint_service)
+        .manage(voice_input_service)
         .manage(spark_protocol)
         .manage(spark_db_manager)
         .manage(spark_snapshot_store)
@@ -1801,6 +1807,17 @@ pub async fn run() {
             api::flint_channel_sync_api::flint_channel_sync_test_connection,
             api::flint_channel_sync_api::flint_channel_sync_preview,
             api::flint_channel_sync_api::flint_channel_sync_apply,
+            api::flint_voice_input::flint_voice_get_catalog,
+            api::flint_voice_input::flint_voice_prepare_model,
+            api::flint_voice_input::flint_voice_cancel_download,
+            api::flint_voice_input::flint_voice_remove_model,
+            api::flint_voice_input::flint_voice_transcribe,
+            api::flint_voice_input::flint_voice_test_cloud,
+            api::flint_voice_input::flint_voice_correct,
+            api::flint_voice_input::flint_voice_vocab_list,
+            api::flint_voice_input::flint_voice_vocab_add,
+            api::flint_voice_input::flint_voice_vocab_remove,
+            api::flint_voice_input::flint_voice_vocab_scan_workspace,
             api::flint_automations_api::flint_automations_list,
             api::flint_automations_api::flint_automations_get,
             api::flint_automations_api::flint_automations_create,

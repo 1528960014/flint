@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Input, NumberInput, Select, Switch } from '@openbitfun/ui';
+import { Input, NumberInput, Switch } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import {
   ConfigPageRow,
@@ -12,20 +12,11 @@ import {
   ImageGenerationDialogs,
 } from '@/infrastructure/config/components/image-generation/ImageGenerationSection';
 import { useImageGenerationSettings } from '@/infrastructure/config/components/image-generation/useImageGenerationSettings';
-import { aiExperienceConfigService } from '@/infrastructure/config/services/AIExperienceConfigService';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { SettingsPage } from '../shared/SettingsPage';
-
-interface VoiceInputConfig {
-  enabled: boolean;
-  provider: string;
-  model_id: string;
-  default_language: string;
-  max_recording_seconds: number;
-  microphone_device_id: string;
-}
+import { VoiceInputSettingsSection } from './VoiceInputSettingsSection';
 
 interface VoiceCallConfig {
   enabled: boolean;
@@ -38,15 +29,6 @@ interface VoiceCallConfig {
 }
 
 const log = createLogger('MediaVoiceSettingsPage');
-
-const DEFAULT_VOICE_INPUT: VoiceInputConfig = {
-  enabled: true,
-  provider: 'local',
-  model_id: 'sensevoice-small-int8',
-  default_language: 'auto',
-  max_recording_seconds: 60,
-  microphone_device_id: '',
-};
 
 const DEFAULT_VOICE_CALL: VoiceCallConfig = {
   enabled: false,
@@ -69,7 +51,6 @@ const MediaVoiceSettingsPage: React.FC = () => {
   const notification = useNotification();
   const imageSettings = useImageGenerationSettings();
 
-  const [voiceInput, setVoiceInput] = useState<VoiceInputConfig>(DEFAULT_VOICE_INPUT);
   const [voiceCall, setVoiceCall] = useState<VoiceCallConfig>(DEFAULT_VOICE_CALL);
   const [savingVoice, setSavingVoice] = useState(false);
 
@@ -77,14 +58,8 @@ const MediaVoiceSettingsPage: React.FC = () => {
     let active = true;
     void (async () => {
       try {
-        const [exp, callCfg] = await Promise.all([
-          aiExperienceConfigService.getSettingsAsync(),
-          configManager.getOptionalConfig<Partial<VoiceCallConfig>>('app.voice_call'),
-        ]);
+        const callCfg = await configManager.getOptionalConfig<Partial<VoiceCallConfig>>('app.voice_call');
         if (!active) return;
-        if (exp?.voice_input) {
-          setVoiceInput({ ...DEFAULT_VOICE_INPUT, ...exp.voice_input });
-        }
         if (callCfg) {
           setVoiceCall({
             ...DEFAULT_VOICE_CALL,
@@ -101,29 +76,6 @@ const MediaVoiceSettingsPage: React.FC = () => {
       active = false;
     };
   }, []);
-
-  const updateVoiceInput = useCallback(async (patch: Partial<VoiceInputConfig>) => {
-    const next: VoiceInputConfig = {
-      ...voiceInput,
-      ...patch,
-      max_recording_seconds: clampInt(
-        Number(patch.max_recording_seconds ?? voiceInput.max_recording_seconds),
-        10,
-        300,
-      ),
-    };
-    setVoiceInput(next);
-    setSavingVoice(true);
-    try {
-      await aiExperienceConfigService.saveSettings({ voice_input: next });
-      notification.success(t('mediaVoice.voiceInput.saved', { defaultValue: '已保存语音输入设置' }));
-    } catch (error) {
-      log.error('Failed to save voice_input', error);
-      notification.error(t('mediaVoice.voiceInput.saveFailed', { defaultValue: '保存语音输入设置失败' }));
-    } finally {
-      setSavingVoice(false);
-    }
-  }, [notification, t, voiceInput]);
 
   const updateVoiceCall = useCallback(async (patch: Partial<VoiceCallConfig>) => {
     const next: VoiceCallConfig = {
@@ -153,64 +105,7 @@ const MediaVoiceSettingsPage: React.FC = () => {
           <ImageGenerationDefaultSlot settings={imageSettings} />
         </ConfigPageSection>
 
-        <ConfigPageSection
-          title={t('mediaVoice.voiceInput.title', { defaultValue: '语音输入（STT）' })}
-          description={t('mediaVoice.voiceInput.description', { defaultValue: '将语音转为文字输入，支持离线本地模型与云端识别' })}
-        >
-          <ConfigPageRow label={t('mediaVoice.voiceInput.enable', { defaultValue: '启用语音输入' })} align="center">
-            <Switch
-              checked={voiceInput.enabled}
-              disabled={savingVoice}
-              onChange={(event) => void updateVoiceInput({ enabled: event.target.checked })}
-            />
-          </ConfigPageRow>
-          {voiceInput.enabled && (
-            <>
-              <ConfigPageRow label={t('mediaVoice.voiceInput.provider', { defaultValue: '识别引擎' })} align="center">
-                <Select
-                  size="sm"
-                  value={voiceInput.provider || 'local'}
-                  disabled={savingVoice}
-                  options={[
-                    { value: 'local', label: t('mediaVoice.voiceInput.providerLocal', { defaultValue: '本地离线（SenseVoice）' }) },
-                    { value: 'cloud', label: t('mediaVoice.voiceInput.providerCloud', { defaultValue: '云端识别' }) },
-                  ]}
-                  onValueChange={(val) =>
-                    void updateVoiceInput({ provider: String(Array.isArray(val) ? val[0] : val) })
-                  }
-                />
-              </ConfigPageRow>
-              <ConfigPageRow label={t('mediaVoice.voiceInput.language', { defaultValue: '默认识别语言' })} align="center">
-                <Select
-                  size="sm"
-                  value={voiceInput.default_language || 'auto'}
-                  disabled={savingVoice}
-                  options={[
-                    { value: 'auto', label: t('mediaVoice.voiceInput.langAuto', { defaultValue: '自动检测' }) },
-                    { value: 'zh', label: '中文' },
-                    { value: 'en', label: 'English' },
-                  ]}
-                  onValueChange={(val) =>
-                    void updateVoiceInput({ default_language: String(Array.isArray(val) ? val[0] : val) })
-                  }
-                />
-              </ConfigPageRow>
-              <ConfigPageRow label={t('mediaVoice.voiceInput.maxSeconds', { defaultValue: '单次最长录音时长' })} align="center">
-                <NumberInput
-                  size="sm"
-                  variant="compact"
-                  value={voiceInput.max_recording_seconds}
-                  min={10}
-                  max={300}
-                  step={10}
-                  unit="s"
-                  disabled={savingVoice}
-                  onValueChange={(val) => void updateVoiceInput({ max_recording_seconds: clampInt(val, 10, 300) })}
-                />
-              </ConfigPageRow>
-            </>
-          )}
-        </ConfigPageSection>
+        <VoiceInputSettingsSection />
 
         <ConfigPageSection
           title={t('mediaVoice.voiceCall.title', { defaultValue: '实时语音通话（Voice Call）' })}

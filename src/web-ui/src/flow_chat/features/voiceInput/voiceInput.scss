@@ -1,0 +1,437 @@
+/* Flint Voice Input (V2 circular trigger, recording waveform bar, floating correction notice) */
+
+.openbitfun-chat-input__box {
+  position: relative;
+}
+
+.openbitfun-chat-input__composer--voice-active {
+  border-color: var(--openbitfun-color-accent-default) !important;
+
+  > [data-openbitfun-part='startActions'] {
+    grid-column: 1 / -1 !important;
+    display: flex !important;
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.flint-voice-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.flint-voice-trigger__dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--openbitfun-color-status-warning-emphasis);
+  box-shadow: 0 0 0 2px var(--openbitfun-color-surface-raised);
+}
+
+.flint-voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+}
+
+.flint-voice-bar__cancel,
+.flint-voice-bar__stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-tertiary);
+  color: var(--openbitfun-color-content-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 120ms ease;
+
+  &:active {
+    transform: scale(0.92);
+  }
+}
+
+.flint-voice-bar__cancel:hover {
+  background: var(--openbitfun-color-status-danger-surface);
+  border-color: var(--openbitfun-color-status-danger-border);
+  color: var(--openbitfun-color-status-danger-content);
+}
+
+.flint-voice-bar__stop {
+  color: var(--openbitfun-color-content-primary);
+
+  &:hover {
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    border-color: var(--openbitfun-color-border-default);
+  }
+}
+
+.flint-voice-bar__send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--openbitfun-color-accent-default);
+  color: var(--openbitfun-color-content-on-dark);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 130ms ease, transform 120ms ease, opacity 130ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--openbitfun-color-accent-hover);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.flint-voice-bar__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--openbitfun-color-content-secondary);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.flint-voice-bar__pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--openbitfun-color-status-danger-emphasis);
+  animation: flint-voice-pulse 1.3s ease-out infinite;
+}
+
+@keyframes flint-voice-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.flint-voice-bar__wave-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-tertiary);
+  display: flex;
+  align-items: center;
+}
+
+.flint-voice-trail {
+  width: 100%;
+  display: block;
+}
+
+.flint-voice-bar__clock {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--openbitfun-color-content-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 38px;
+  text-align: right;
+}
+
+.flint-voice-bar__clock--countdown {
+  color: var(--openbitfun-color-status-warning-content);
+  font-weight: 600;
+}
+
+.flint-voice-bar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--openbitfun-color-accent-default);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flint-voice-spin {
+  animation: flint-voice-spin 800ms linear infinite;
+}
+
+@keyframes flint-voice-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Floating notice stack anchored above composer */
+.flint-voice-float {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  z-index: var(--openbitfun-layer-popover);
+
+  > * {
+    pointer-events: auto;
+  }
+}
+
+.flint-voice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 6px 4px 11px;
+  border-radius: 999px;
+  background: var(--openbitfun-color-surface-panel);
+  border: 1px solid var(--openbitfun-color-border-default);
+  box-shadow: 0 10px 28px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 35%, transparent);
+  font-size: 12px;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.flint-voice-pill__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-voice-pill__icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.flint-voice-pill__icon--ok {
+  color: var(--openbitfun-color-status-success-emphasis);
+}
+
+.flint-voice-pill__icon--warn {
+  color: var(--openbitfun-color-status-warning-content);
+}
+
+.flint-voice-pill__icon--error {
+  color: var(--openbitfun-color-status-danger-content);
+}
+
+.flint-voice-pill__icon--info {
+  color: var(--openbitfun-color-accent-default);
+}
+
+.flint-voice-pill__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+}
+
+.flint-voice-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-tertiary);
+  color: var(--openbitfun-color-content-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+
+  &:hover {
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    border-color: var(--openbitfun-color-border-default);
+  }
+}
+
+.flint-voice-chip-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+
+  &:hover {
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    color: var(--openbitfun-color-content-primary);
+    border-color: transparent;
+  }
+}
+
+.flint-voice-chip-btn--primary {
+  background: var(--openbitfun-color-accent-default);
+  border-color: transparent;
+  color: var(--openbitfun-color-content-on-dark);
+
+  &:hover {
+    background: var(--openbitfun-color-accent-hover);
+  }
+}
+
+.flint-voice-corr-panel {
+  width: min(420px, 100%);
+  padding: 10px;
+  border-radius: 13px;
+  background: var(--openbitfun-color-surface-panel);
+  border: 1px solid var(--openbitfun-color-border-default);
+  box-shadow: 0 14px 36px -10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 42%, transparent);
+}
+
+.flint-voice-corr-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  font-size: 11.5px;
+  color: var(--openbitfun-color-content-muted);
+}
+
+.flint-voice-corr-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.flint-voice-corr-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--openbitfun-color-surface-tertiary);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.flint-voice-corr-item--reverted {
+  opacity: 0.5;
+}
+
+.flint-voice-corr-item__diff {
+  min-width: 0;
+  flex: 1;
+}
+
+.flint-voice-corr-item__line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.flint-voice-corr-item__from {
+  color: var(--openbitfun-color-content-muted);
+  text-decoration: line-through;
+}
+
+.flint-voice-corr-item__arrow {
+  color: var(--openbitfun-color-content-muted);
+}
+
+.flint-voice-corr-item__to {
+  font-family: var(--openbitfun-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+  background: var(--openbitfun-color-status-success-surface);
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-success-emphasis) 35%, transparent);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.flint-voice-corr-item__meta {
+  font-size: 11px;
+  color: var(--openbitfun-color-content-muted);
+  margin-top: 2px;
+}
+
+.flint-voice-corr-item__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.flint-voice-corr-panel__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
+}

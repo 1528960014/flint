@@ -567,7 +567,7 @@ pub struct AiExperienceQuickAction {
     pub enabled: bool,
 }
 
-/// Local voice input preferences for the chat composer.
+/// Local and cloud voice input preferences for the chat composer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceInputConfig {
@@ -577,6 +577,13 @@ pub struct VoiceInputConfig {
     pub default_language: String,
     pub max_recording_seconds: u32,
     pub microphone_device_id: String,
+    pub download_source: String,
+    pub shortcut_code: String,
+    pub cloud_base_url: String,
+    pub cloud_api_key: String,
+    pub cloud_model_id: String,
+    pub correction_enabled: bool,
+    pub correction_model_id: String,
 }
 
 impl Default for VoiceInputConfig {
@@ -588,6 +595,13 @@ impl Default for VoiceInputConfig {
             default_language: "auto".to_string(),
             max_recording_seconds: 60,
             microphone_device_id: String::new(),
+            download_source: "auto".to_string(),
+            shortcut_code: "ControlRight".to_string(),
+            cloud_base_url: "https://api.siliconflow.cn/v1".to_string(),
+            cloud_api_key: String::new(),
+            cloud_model_id: "FunAudioLLM/SenseVoiceSmall".to_string(),
+            correction_enabled: true,
+            correction_model_id: String::new(),
         }
     }
 }

@@ -1,0 +1,204 @@
+.flint-voice-settings__models {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+
+.flint-voice-model-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-tertiary);
+  transition: border-color 140ms ease;
+}
+
+.flint-voice-model-card--selected {
+  border-color: var(--openbitfun-color-accent-default);
+}
+
+.flint-voice-model-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flint-voice-model-card__info {
+  min-width: 0;
+  flex: 1;
+}
+
+.flint-voice-model-card__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+}
+
+.flint-voice-model-card__desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.flint-voice-model-card__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.flint-voice-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  color: var(--openbitfun-color-content-secondary);
+  background: var(--openbitfun-color-surface-panel);
+}
+
+.flint-voice-badge--accent {
+  color: var(--openbitfun-color-accent-default);
+  border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 35%, transparent);
+}
+
+.flint-voice-badge--ok {
+  color: var(--openbitfun-color-status-success-emphasis);
+  background: var(--openbitfun-color-status-success-surface);
+  border-color: color-mix(in srgb, var(--openbitfun-color-status-success-emphasis) 35%, transparent);
+}
+
+.flint-voice-model-card__progress {
+  margin-top: 10px;
+}
+
+.flint-voice-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--openbitfun-color-surface-panel);
+  overflow: hidden;
+}
+
+.flint-voice-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--openbitfun-color-accent-default);
+  transition: width 160ms linear;
+}
+
+.flint-voice-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--openbitfun-color-content-muted);
+}
+
+.flint-voice-model-card__error {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--openbitfun-color-status-danger-content);
+}
+
+.flint-voice-settings__cloud {
+  margin: 4px 0 8px;
+}
+
+.flint-voice-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+
+.flint-voice-inline-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.flint-voice-vocab {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.flint-voice-vocab__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.flint-voice-vocab__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+}
+
+.flint-voice-vocab__sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--openbitfun-color-content-muted);
+}
+
+.flint-voice-vocab__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.flint-voice-vocab__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--openbitfun-color-surface-tertiary);
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  font-size: 12px;
+  color: var(--openbitfun-color-content-primary);
+
+  code {
+    font-family: var(--openbitfun-font-mono);
+    font-size: 11.5px;
+  }
+
+  small {
+    font-size: 11px;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  button {
+    border: 0;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+
+    &:hover {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+}
+
+.flint-voice-vocab__add {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}

@@ -203,6 +203,13 @@ export interface VoiceInputSettings {
   default_language: string;
   max_recording_seconds: number;
   microphone_device_id: string;
+  download_source?: string;
+  shortcut_code?: string;
+  cloud_base_url?: string;
+  cloud_api_key?: string;
+  cloud_model_id?: string;
+  correction_enabled?: boolean;
+  correction_model_id?: string;
 }
 
 export interface VoiceCallSettings {

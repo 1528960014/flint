@@ -365,6 +365,11 @@ import {
   ChatComposerEndActions,
   ChatComposerStartActions,
 } from '@openbitfun/ui/flow-chat';
+import { useVoiceDictation } from '../features/voiceInput/useVoiceDictation';
+import { VoiceInputButton } from '../features/voiceInput/VoiceInputButton';
+import { VoiceRecordingBar } from '../features/voiceInput/VoiceRecordingBar';
+import { VoiceCorrectionNotice } from '../features/voiceInput/VoiceCorrectionNotice';
+import '../features/voiceInput/voiceInput.scss';
 
 const log = createLogger('ChatInput');
 
@@ -6480,6 +6485,52 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     );
   };
 
+  const handleOpenVoiceSettings = useCallback(() => {
+    useSettingsStore.getState().openPage('ai.media');
+    openScene('settings');
+  }, [openScene]);
+
+  const handleVoiceInsertText = useCallback((spoken: string) => {
+    const clean = spoken.trim();
+    if (!clean) return;
+    const current = inputValueRef.current || '';
+    const separator = current.length > 0 && !/[\s\n]$/.test(current) ? ' ' : '';
+    const next = `${current}${separator}${clean}`;
+    dispatchInput({ type: 'SET_VALUE', payload: next });
+    inputValueRef.current = next;
+    window.setTimeout(() => richTextInputRef.current?.focus(), 0);
+  }, []);
+
+  const handleVoiceReplaceSpan = useCallback((previousText: string, nextText: string) => {
+    const current = inputValueRef.current || '';
+    const idx = current.lastIndexOf(previousText);
+    if (idx === -1) return;
+    const updated = `${current.slice(0, idx)}${nextText}${current.slice(idx + previousText.length)}`;
+    dispatchInput({ type: 'SET_VALUE', payload: updated });
+    inputValueRef.current = updated;
+    window.setTimeout(() => richTextInputRef.current?.focus(), 0);
+  }, []);
+
+  const handleVoiceSubmitAfterInsert = useCallback((spoken: string) => {
+    const clean = spoken.trim();
+    if (!clean) return;
+    const current = inputValueRef.current || '';
+    const separator = current.length > 0 && !/[\s\n]$/.test(current) ? ' ' : '';
+    const combined = `${current}${separator}${clean}`;
+    void handleSendOrCancel(combined);
+  }, [handleSendOrCancel]);
+
+  const voiceDictation = useVoiceDictation({
+    enabled: Boolean(isSceneActive && targetCanCompose && !caps.transferInFlight),
+    blocked: !targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight,
+    onInsertText: handleVoiceInsertText,
+    onReplaceSpan: handleVoiceReplaceSpan,
+    onSubmitAfterInsert: handleVoiceSubmitAfterInsert,
+    onOpenSettings: handleOpenVoiceSettings,
+  });
+
+  const isVoiceBarActive = voiceDictation.phase !== 'idle';
+
   const footerPermissionControl = useMemo(() => {
     if (!showPermissionModeControl) {
       return undefined;
@@ -6676,12 +6727,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             onRestoreToComposer={restoreQueuedMessageToComposer}
           />
           <div ref={externalFileDropTargetRef} className="openbitfun-chat-input__box" data-openbitfun-component="chat-input" data-openbitfun-part="box">
+            <VoiceCorrectionNotice dictation={voiceDictation} />
             {presentation !== 'conversation' && (
               <PrismMascotRig busy={Boolean(derivedState?.isProcessing || caps.transferInFlight)} />
             )}
             <ChatComposer
               ref={composerRef}
-              className="openbitfun-chat-input__composer"
+              className={`openbitfun-chat-input__composer ${isVoiceBarActive ? 'openbitfun-chat-input__composer--voice-active' : ''}`}
               layout={compactComposer ? (isMultiLine ? 'expanded' : 'compact') : 'expanded'}
               busy={Boolean(derivedState?.isProcessing || caps.transferInFlight)}
               disabled={caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
@@ -6837,7 +6889,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </div>
               </ChatComposerContent>
 
-              {presentation !== 'conversation' && <ChatComposerStartActions>
+              {isVoiceBarActive ? (
+                <ChatComposerStartActions>
+                  <VoiceRecordingBar
+                    dictation={voiceDictation}
+                    canSend={Boolean(targetCanSubmit && modelAvailability.canSend && !isModelSwitching && !isModeChangePending)}
+                  />
+                </ChatComposerStartActions>
+              ) : (
+                <>
+                  {presentation !== 'conversation' && <ChatComposerStartActions>
               <div className="openbitfun-chat-input__actions-left" data-openbitfun-component="chat-input" data-openbitfun-part="actionsLeft">
                 <div
                   className="openbitfun-chat-input__agent-boost"
@@ -7092,9 +7153,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 {footerUsageReport ? (
                   <ComposerContextUsageRing {...footerUsageReport} />
                 ) : null}
+                <VoiceInputButton
+                  dictation={voiceDictation}
+                  disabled={!targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
+                />
                 {renderActionButton()}
               </div>
               </ChatComposerEndActions>
+                </>
+              )}
             </ChatComposer>
           </div>
         </div>

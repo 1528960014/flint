@@ -37,6 +37,7 @@ pub(crate) mod flint_memory2_api;
 pub(crate) mod flint_memory2_maintenance;
 pub(crate) mod flint_spark_runtime_api;
 pub mod flint_super_agent_api;
+pub mod flint_voice_input;
 pub mod git_agent_api;
 pub mod git_api;
 pub mod html_preview_api;
