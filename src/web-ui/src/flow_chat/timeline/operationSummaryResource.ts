@@ -1,8 +1,8 @@
 import type { FileOperationDiffStats } from '../tool-cards/fileOperationDiffStats';
 import { FlowChatResourceCache } from './resourceCache';
 
-export const MISSING_OPERATION_SUMMARY_TTL_MS = 60_000;
-const MAX_MISSING_ENTRIES = 256;
+export const MISSING_OPERATION_SUMMARY_TTL_MS = 10 * 60_000;
+const MAX_MISSING_ENTRIES = 4096;
 
 const cache = new FlowChatResourceCache<string, FileOperationDiffStats | null>(256 * 128, 256);
 const missingUntil = new Map<string, number>();

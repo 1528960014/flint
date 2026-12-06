@@ -11,7 +11,7 @@ use openbitfun_runtime_ports::{
     WorkspaceDiffContent, WorkspaceDiffFile, WorkspaceDiffFileStatus, WorkspaceDiffSnapshot,
 };
 
-use super::utils::discover_repository;
+use super::utils::{discover_repository, untracked_entries_within_recurse_threshold};
 use super::GitError;
 
 const MAX_WORKSPACE_DIFF_FILES: usize = 256;
@@ -66,11 +66,13 @@ fn collect_workspace_diff(workspace_root: &Path) -> Result<WorkspaceDiffSnapshot
         Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
         Err(error) => return Err(error.into()),
     };
+    let (mut statuses, recurse_untracked) =
+        collect_workspace_statuses(&repository, workspace_prefix)?;
     let mut options = DiffOptions::new();
     options
         .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .show_untracked_content(true)
+        .recurse_untracked_dirs(recurse_untracked)
+        .show_untracked_content(recurse_untracked)
         .include_typechange(true)
         .max_size(MAX_WORKSPACE_DIFF_FILE_BYTES as i64);
     if !workspace_prefix.as_os_str().is_empty() {
@@ -78,7 +80,6 @@ fn collect_workspace_diff(workspace_root: &Path) -> Result<WorkspaceDiffSnapshot
             .disable_pathspec_match(true)
             .pathspec(normalize_path(workspace_prefix));
     }
-    let mut statuses = collect_workspace_statuses(&repository, workspace_prefix)?;
     let mut diff =
         repository.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut options))?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
@@ -86,7 +87,7 @@ fn collect_workspace_diff(workspace_root: &Path) -> Result<WorkspaceDiffSnapshot
     let mut files = Vec::new();
     let mut total_patch_bytes = 0usize;
     let mut patch_budget_exhausted = false;
-    let mut truncated = diff.deltas().len() > MAX_WORKSPACE_DIFF_FILES;
+    let mut truncated = !recurse_untracked || diff.deltas().len() > MAX_WORKSPACE_DIFF_FILES;
 
     for (index, delta) in diff.deltas().take(MAX_WORKSPACE_DIFF_FILES).enumerate() {
         let new_repository_path = delta.new_file().path();
@@ -200,14 +201,15 @@ fn collect_workspace_diff(workspace_root: &Path) -> Result<WorkspaceDiffSnapshot
     Ok(WorkspaceDiffSnapshot { files, truncated })
 }
 
-fn collect_workspace_statuses(
+fn collect_workspace_statuses_with_mode(
     repository: &Repository,
     workspace_prefix: &Path,
-) -> Result<BTreeMap<String, Status>, GitError> {
+    recurse_untracked: bool,
+) -> Result<(BTreeMap<String, Status>, Vec<String>), GitError> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
-        .recurse_untracked_dirs(true)
+        .recurse_untracked_dirs(recurse_untracked)
         .renames_head_to_index(true)
         .renames_index_to_workdir(true);
     if !workspace_prefix.as_os_str().is_empty() {
@@ -218,18 +220,52 @@ fn collect_workspace_statuses(
 
     let statuses = repository.statuses(Some(&mut options))?;
     let mut by_path = BTreeMap::new();
+    let mut untracked_repo_paths = Vec::new();
     for entry in statuses.iter() {
-        let repository_path =
-            PathBuf::from(String::from_utf8_lossy(entry.path_bytes()).into_owned());
+        let raw_repo_path = String::from_utf8_lossy(entry.path_bytes()).into_owned();
+        let repository_path = PathBuf::from(&raw_repo_path);
         let Some(path) = scoped_path(Some(&repository_path), workspace_prefix) else {
             continue;
         };
+        if entry.status().contains(Status::WT_NEW) {
+            untracked_repo_paths.push(raw_repo_path);
+        }
         by_path
             .entry(normalize_path(path))
             .and_modify(|status| *status |= entry.status())
             .or_insert(entry.status());
     }
-    Ok(by_path)
+    Ok((by_path, untracked_repo_paths))
+}
+
+fn collect_workspace_statuses(
+    repository: &Repository,
+    workspace_prefix: &Path,
+) -> Result<(BTreeMap<String, Status>, bool), GitError> {
+    let (shallow, untracked_repo_paths) =
+        collect_workspace_statuses_with_mode(repository, workspace_prefix, false)?;
+
+    let should_recurse = untracked_repo_paths.len() <= MAX_WORKSPACE_DIFF_FILES
+        && untracked_entries_within_recurse_threshold(
+            repository,
+            untracked_repo_paths.iter().map(String::as_str),
+            MAX_WORKSPACE_DIFF_FILES,
+        );
+
+    if !should_recurse {
+        return Ok((shallow, false));
+    }
+
+    match collect_workspace_statuses_with_mode(repository, workspace_prefix, true) {
+        Ok((detailed, _)) => Ok((detailed, true)),
+        Err(error) => {
+            log::warn!(
+                "Recursive workspace git status failed; falling back to shallow status: {}",
+                error
+            );
+            Ok((shallow, false))
+        }
+    }
 }
 
 fn scoped_path<'a>(path: Option<&'a Path>, workspace_prefix: &Path) -> Option<&'a Path> {
@@ -330,4 +366,28 @@ fn map_git_error(error: GitError) -> PortError {
         _ => PortErrorKind::Backend,
     };
     PortError::new(kind, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_workspace_diff_stays_bounded_on_huge_untracked_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        Repository::init(temp.path()).expect("repository");
+        let huge = temp.path().join("outputs").join("cache");
+        std::fs::create_dir_all(&huge).expect("huge dir");
+        for i in 0..=MAX_WORKSPACE_DIFF_FILES {
+            std::fs::write(huge.join(format!("item-{i}.txt")), "payload").expect("write file");
+        }
+
+        let snapshot = collect_workspace_diff(temp.path()).expect("workspace diff");
+        assert!(snapshot.truncated, "snapshot should report truncation");
+        assert!(
+            snapshot.files.len() <= 2,
+            "expected collapsed untracked directory, got {} files",
+            snapshot.files.len()
+        );
+    }
 }

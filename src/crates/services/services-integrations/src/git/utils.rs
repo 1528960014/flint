@@ -8,7 +8,7 @@ pub use super::{
 use super::{GitCommandOutput, GitError, GitFileStatus};
 use git2::{Repository, Status, StatusOptions};
 use openbitfun_services_core::process_manager;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -170,9 +170,126 @@ pub fn status_to_string(status: Status) -> String {
 
 /// Maximum number of untracked entries before we stop recursing into untracked
 /// directories. When the non-recursive scan already reports many untracked
-/// top-level entries, recursing would return thousands of paths that bloat IPC
-/// payloads and DOM rendering, causing severe UI lag.
+/// top-level entries, or when nested untracked directories exceed this limit,
+/// recursing would return thousands of paths that bloat IPC payloads and DOM
+/// rendering, causing severe UI lag.
 const UNTRACKED_RECURSE_THRESHOLD: usize = 200;
+
+/// Hard cap on directory entries visited during bounded untracked preflight
+/// counting so even directories filled with thousands of ignored siblings or
+/// empty nested directories cannot stall status refreshes.
+const UNTRACKED_PREFLIGHT_VISIT_LIMIT: usize = UNTRACKED_RECURSE_THRESHOLD * 4;
+
+/// Returns `true` only when recursively expanding `untracked_rel_paths` would
+/// yield at most `threshold` untracked entries.
+///
+/// Pass 1 (`recurse_untracked_dirs(false)`) collapses an entire untracked tree
+/// such as `outputs/` into a single entry. Counting only top-level entries
+/// misses nested explosions (e.g., 100k+ files under one untracked folder), so
+/// this preflight performs a bounded iterative walk and aborts immediately once
+/// `threshold` is exceeded or a filesystem error is encountered.
+pub(crate) fn untracked_entries_within_recurse_threshold<'a>(
+    repo: &Repository,
+    untracked_rel_paths: impl IntoIterator<Item = &'a str>,
+    threshold: usize,
+) -> bool {
+    let Some(workdir) = repo.workdir() else {
+        return false;
+    };
+
+    let visit_limit = threshold
+        .saturating_mul(4)
+        .max(UNTRACKED_PREFLIGHT_VISIT_LIMIT);
+    let mut counted_files = 0usize;
+    let mut visited_entries = 0usize;
+    let mut dir_stack: Vec<PathBuf> = Vec::new();
+
+    for rel in untracked_rel_paths {
+        let trimmed = rel.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel_path = PathBuf::from(trimmed);
+        let full_path = workdir.join(&rel_path);
+        let is_dir = rel.ends_with('/')
+            || std::fs::symlink_metadata(&full_path)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+
+        if is_dir {
+            if full_path.join(".git").exists() {
+                counted_files += 1;
+                if counted_files > threshold {
+                    return false;
+                }
+            } else {
+                dir_stack.push(rel_path);
+            }
+        } else {
+            counted_files += 1;
+            if counted_files > threshold {
+                return false;
+            }
+        }
+    }
+
+    while let Some(rel_dir) = dir_stack.pop() {
+        let full_dir = workdir.join(&rel_dir);
+        let Ok(read_dir) = std::fs::read_dir(&full_dir) else {
+            // Permission denied, Windows path-too-long, or transient IO error:
+            // conservatively stay shallow rather than letting libgit2 fail.
+            return false;
+        };
+
+        for entry_res in read_dir {
+            visited_entries += 1;
+            if visited_entries > visit_limit {
+                return false;
+            }
+            let Ok(entry) = entry_res else {
+                return false;
+            };
+            let file_name = entry.file_name();
+            if file_name == ".git" {
+                continue;
+            }
+
+            let Ok(file_type) = entry.file_type() else {
+                return false;
+            };
+            let child_rel = rel_dir.join(&file_name);
+            if repo.status_should_ignore(&child_rel).unwrap_or(false) {
+                continue;
+            }
+
+            if file_type.is_symlink() {
+                counted_files += 1;
+                if counted_files > threshold {
+                    return false;
+                }
+                continue;
+            }
+
+            if file_type.is_dir() {
+                if workdir.join(&child_rel).join(".git").exists() {
+                    counted_files += 1;
+                    if counted_files > threshold {
+                        return false;
+                    }
+                } else {
+                    dir_stack.push(child_rel);
+                }
+            } else {
+                counted_files += 1;
+                if counted_files > threshold {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
 
 /// Collects file statuses from a `StatusOptions` scan.
 fn collect_statuses(
@@ -260,15 +377,37 @@ pub fn get_file_statuses(repo: &Repository) -> Result<Vec<GitFileStatus>, GitErr
     // Pass 1: fast non-recursive scan.
     let shallow = collect_statuses(repo, false)?;
 
-    let untracked_count = shallow.iter().filter(|f| f.status.contains('?')).count();
+    let untracked_paths: Vec<&str> = shallow
+        .iter()
+        .filter(|f| f.status.contains('?'))
+        .map(|f| f.path.as_str())
+        .collect();
 
-    if untracked_count <= UNTRACKED_RECURSE_THRESHOLD {
+    if untracked_paths.len() <= UNTRACKED_RECURSE_THRESHOLD
+        && untracked_entries_within_recurse_threshold(
+            repo,
+            untracked_paths.iter().copied(),
+            UNTRACKED_RECURSE_THRESHOLD,
+        )
+    {
         // Few untracked entries – safe to recurse for full detail.
-        collect_statuses(repo, true)
+        // Fall back to the shallow result if recursive enumeration hits a
+        // filesystem error (such as Windows path-too-long inside an untracked dir).
+        match collect_statuses(repo, true) {
+            Ok(detailed) => Ok(detailed),
+            Err(error) => {
+                log::warn!(
+                    "Recursive git status scan failed; falling back to shallow status: {}",
+                    error
+                );
+                Ok(shallow)
+            }
+        }
     } else {
-        // Too many untracked entries – return the shallow result as-is.
-        // Untracked directories appear as a single entry (folder name with
-        // trailing slash) which is sufficient for the UI.
+        // Too many untracked entries (including nested files inside untracked
+        // directories) – return the shallow result as-is. Untracked directories
+        // appear as a single entry (folder name with trailing slash) which is
+        // sufficient for the UI.
         Ok(shallow)
     }
 }
@@ -560,5 +699,58 @@ mod review_git_output_tests {
             .await
             .expect_err("unbounded output must be rejected");
         assert!(error.to_string().contains("8 MiB safety limit"));
+    }
+
+    #[test]
+    fn get_file_statuses_recurses_when_nested_untracked_files_within_threshold() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = Repository::init(temp.path()).expect("repository");
+        let nested = temp.path().join("src").join("nested");
+        std::fs::create_dir_all(&nested).expect("nested dir");
+        std::fs::write(nested.join("a.txt"), "hello").expect("write a");
+        std::fs::write(nested.join("b.txt"), "world").expect("write b");
+
+        let statuses = get_file_statuses(&repo).expect("statuses");
+        let paths: Vec<&str> = statuses.iter().map(|s| s.path.as_str()).collect();
+        assert!(paths.contains(&"src/nested/a.txt"), "paths={paths:?}");
+        assert!(paths.contains(&"src/nested/b.txt"), "paths={paths:?}");
+    }
+
+    #[test]
+    fn get_file_statuses_stays_shallow_when_single_untracked_dir_exceeds_threshold() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = Repository::init(temp.path()).expect("repository");
+        let outputs = temp.path().join("outputs").join("deep");
+        std::fs::create_dir_all(&outputs).expect("outputs dir");
+        for i in 0..=UNTRACKED_RECURSE_THRESHOLD {
+            std::fs::write(outputs.join(format!("file-{i}.txt")), "x").expect("write file");
+        }
+
+        let statuses = get_file_statuses(&repo).expect("statuses");
+        let paths: Vec<&str> = statuses.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, vec!["outputs/"]);
+    }
+
+    #[test]
+    fn get_file_statuses_ignores_gitignored_subdir_during_preflight() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = Repository::init(temp.path()).expect("repository");
+        std::fs::write(temp.path().join(".gitignore"), "ignored_cache/\n").expect("gitignore");
+
+        let keep_dir = temp.path().join("outputs");
+        let ignored_dir = keep_dir.join("ignored_cache");
+        std::fs::create_dir_all(&ignored_dir).expect("ignored dir");
+        std::fs::write(keep_dir.join("report.md"), "ok").expect("write report");
+        for i in 0..=UNTRACKED_RECURSE_THRESHOLD {
+            std::fs::write(ignored_dir.join(format!("blob-{i}.bin")), "x").expect("write ignored");
+        }
+
+        let statuses = get_file_statuses(&repo).expect("statuses");
+        let paths: Vec<&str> = statuses.iter().map(|s| s.path.as_str()).collect();
+        assert!(paths.contains(&"outputs/report.md"), "paths={paths:?}");
+        assert!(
+            !paths.iter().any(|p| p.contains("ignored_cache")),
+            "paths={paths:?}"
+        );
     }
 }

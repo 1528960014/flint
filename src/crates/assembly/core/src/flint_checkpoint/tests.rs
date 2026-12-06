@@ -335,3 +335,40 @@ fn workspace_scope_maps_to_rewind_mode() {
         RewindMode::CodeAndConversation
     );
 }
+
+#[test]
+fn checkpoint_capture_stays_bounded_on_large_untracked_directory() {
+    let workspace = TempDir::new().unwrap();
+    let repo = Repository::init(workspace.path()).unwrap();
+    fs::write(workspace.path().join("tracked.txt"), "v1\n").unwrap();
+    commit_all(&repo, "initial");
+    fs::write(workspace.path().join("tracked.txt"), "v2\n").unwrap();
+
+    let huge_dir = workspace.path().join("outputs").join("cache");
+    fs::create_dir_all(&huge_dir).unwrap();
+    for idx in 0..25 {
+        fs::write(huge_dir.join(format!("blob-{idx}.txt")), "data").unwrap();
+    }
+
+    let backend = GitSnapshotEngine::new(GitSnapshotLimits {
+        max_files: 10,
+        ..GitSnapshotLimits::default()
+    });
+    let snapshot = backend
+        .capture(workspace.path(), "session-bounded", "turn-0-before")
+        .unwrap();
+
+    assert_eq!(snapshot.quality, TurnWorkspaceCheckpointQuality::TrackedOnly);
+    assert!(
+        snapshot.files.iter().any(|f| f.path == "tracked.txt"),
+        "tracked modifications must still be captured"
+    );
+    assert!(
+        snapshot
+            .omissions
+            .iter()
+            .any(|o| o.path.trim_end_matches('/') == "outputs" && o.reason == "file_count_exhausted"),
+        "oversized untracked dir should be omitted as file_count_exhausted: {:?}",
+        snapshot.omissions
+    );
+}

@@ -77,6 +77,19 @@ describe('Tauri adapter expected errors', () => {
     )).toBe(false);
   });
 
+  it('classifies missing historical get_operation_summary lookups as expected without hiding transport errors', () => {
+    expect(isExpectedTauriRequestError(
+      'get_operation_summary',
+      { request: { sessionId: 'session-1', operationId: 'call_123' } },
+      new Error('Failed to get operation summary: Operation not found: call_123'),
+    )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'get_operation_summary',
+      { request: { sessionId: 'session-1', operationId: 'call_123' } },
+      new Error('SSH connection closed'),
+    )).toBe(false);
+  });
+
   it('records adapter init and invoke timings for each request', async () => {
     invokeMock.mockResolvedValueOnce({ ok: true });
     const adapter = new TauriTransportAdapter();
