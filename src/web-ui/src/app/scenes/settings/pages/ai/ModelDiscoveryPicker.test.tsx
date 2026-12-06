@@ -154,4 +154,25 @@ describe('model discovery capsules', () => {
     expect(capsules()[0].getAttribute('aria-pressed')).toBe('true');
     expect(changes).toEqual([]);
   });
+
+  it('progressively renders large remote model lists while keeping search across all models', () => {
+    const manyModels = Array.from({ length: 320 }, (_, i) => ({
+      label: `relay-model-${i}`,
+      value: `relay-model-${i}`,
+    }));
+    act(() => root.render(<Picker options={manyModels} />));
+    click(trigger());
+    expect(capsules()).toHaveLength(150);
+    const loadMore = document.querySelector<HTMLButtonElement>('[data-testid="settings-model-option-load-more"]')!;
+    expect(loadMore).not.toBeNull();
+    click(loadMore);
+    expect(capsules()).toHaveLength(300);
+
+    act(() => {
+      search().focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'relay-model-319');
+      search().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(capsules().map(button => button.textContent)).toEqual(['relay-model-319']);
+  });
 });

@@ -41,6 +41,89 @@ function pickConsensusContext(values: number[]): number | undefined {
   return bestValue;
 }
 
+interface CatalogContextIndex {
+  byProvider: Map<string, Map<string, number>>;
+  exactFull: Map<string, number>;
+  exactBase: Map<string, number>;
+  compactBase: Map<string, number>;
+}
+
+const providerListIndexCache = new WeakMap<
+  ProviderCatalog['providers'],
+  CatalogContextIndex
+>();
+
+function appendValue(bucket: Map<string, number[]>, key: string, value: number): void {
+  const existing = bucket.get(key);
+  if (existing) {
+    existing.push(value);
+  } else {
+    bucket.set(key, [value]);
+  }
+}
+
+function finalizeConsensusMap(buckets: Map<string, number[]>): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const [key, values] of buckets.entries()) {
+    const consensus = pickConsensusContext(values);
+    if (consensus !== undefined) {
+      result.set(key, consensus);
+    }
+  }
+  return result;
+}
+
+function buildCatalogContextIndex(
+  providers: ProviderCatalog['providers'],
+): CatalogContextIndex {
+  const byProvider = new Map<string, Map<string, number>>();
+  const exactFullBuckets = new Map<string, number[]>();
+  const exactBaseBuckets = new Map<string, number[]>();
+  const compactBaseBuckets = new Map<string, number[]>();
+
+  for (const provider of providers) {
+    let providerModels = byProvider.get(provider.id);
+    if (!providerModels) {
+      providerModels = new Map<string, number>();
+      byProvider.set(provider.id, providerModels);
+    }
+
+    for (const model of provider.models) {
+      const ctx = positiveContext(model.limits?.context);
+      if (ctx === undefined) continue;
+
+      const candidateLower = model.id.trim().toLowerCase();
+      if (!providerModels.has(candidateLower)) {
+        providerModels.set(candidateLower, ctx);
+      }
+      appendValue(exactFullBuckets, candidateLower, ctx);
+
+      const candidateBase = stripTagSuffix(stripVendorPrefix(candidateLower));
+      if (!candidateBase) continue;
+
+      appendValue(exactBaseBuckets, candidateBase, ctx);
+      appendValue(compactBaseBuckets, compactSeparators(candidateBase), ctx);
+    }
+  }
+
+  return {
+    byProvider,
+    exactFull: finalizeConsensusMap(exactFullBuckets),
+    exactBase: finalizeConsensusMap(exactBaseBuckets),
+    compactBase: finalizeConsensusMap(compactBaseBuckets),
+  };
+}
+
+function getCatalogContextIndex(
+  providers: ProviderCatalog['providers'],
+): CatalogContextIndex {
+  const cached = providerListIndexCache.get(providers);
+  if (cached) return cached;
+  const built = buildCatalogContextIndex(providers);
+  providerListIndexCache.set(providers, built);
+  return built;
+}
+
 /**
  * Resolves a model's context window from the local models.dev provider catalog.
  *
@@ -63,73 +146,50 @@ export function resolveCatalogContextWindow(
     return undefined;
   }
 
+  const index = getCatalogContextIndex(providers);
   const targetLower = trimmed.toLowerCase();
-  const targetBase = stripTagSuffix(stripVendorPrefix(trimmed));
-  const targetCompact = compactSeparators(targetBase);
 
   if (selectedProviderId) {
-    const provider = providers.find(item => item.id === selectedProviderId);
-    const direct = provider?.models.find(model => model.id.trim().toLowerCase() === targetLower);
-    const directContext = positiveContext(direct?.limits?.context);
+    const directContext = index.byProvider.get(selectedProviderId)?.get(targetLower);
     if (directContext !== undefined) {
       return directContext;
     }
   }
 
-  const exactFull: number[] = [];
-  const exactBase: number[] = [];
-  const compactBase: number[] = [];
-  let longestPrefixLen = 0;
-  let longestPrefixValues: number[] = [];
+  const exactFullMatch = index.exactFull.get(targetLower);
+  if (exactFullMatch !== undefined) {
+    return exactFullMatch;
+  }
 
-  for (const provider of providers) {
-    for (const model of provider.models) {
-      const ctx = positiveContext(model.limits?.context);
-      if (ctx === undefined) continue;
+  const targetBase = stripTagSuffix(stripVendorPrefix(trimmed));
+  if (!targetBase) {
+    return undefined;
+  }
 
-      const candidateLower = model.id.trim().toLowerCase();
-      if (candidateLower === targetLower) {
-        exactFull.push(ctx);
-        continue;
-      }
+  const exactBaseMatch = index.exactBase.get(targetBase);
+  if (exactBaseMatch !== undefined) {
+    return exactBaseMatch;
+  }
 
-      const candidateBase = stripTagSuffix(stripVendorPrefix(candidateLower));
-      if (!candidateBase) continue;
+  const targetCompact = compactSeparators(targetBase);
+  const compactBaseMatch = index.compactBase.get(targetCompact);
+  if (compactBaseMatch !== undefined) {
+    return compactBaseMatch;
+  }
 
-      if (candidateBase === targetBase) {
-        exactBase.push(ctx);
-        continue;
-      }
-
-      if (compactSeparators(candidateBase) === targetCompact) {
-        compactBase.push(ctx);
-        continue;
-      }
-
-      // Only fall back to prefix matching for tagged/fine-tuned variants like
-      // `qwen3.8-flash-next-uncensored` -> `qwen3.8-flash-next`.
-      if (
-        candidateBase.length >= 6
-        && targetBase.length > candidateBase.length
-        && targetBase.startsWith(candidateBase)
-      ) {
-        const boundary = targetBase.charAt(candidateBase.length);
-        if (boundary === '-' || boundary === '_' || boundary === ':') {
-          if (candidateBase.length > longestPrefixLen) {
-            longestPrefixLen = candidateBase.length;
-            longestPrefixValues = [ctx];
-          } else if (candidateBase.length === longestPrefixLen) {
-            longestPrefixValues.push(ctx);
-          }
-        }
+  // Only fall back to prefix matching for tagged/fine-tuned variants like
+  // `qwen3.8-flash-next-uncensored` -> `qwen3.8-flash-next`.
+  // Scan boundaries from longest to shortest so the first hit in `exactBase`
+  // is guaranteed to be the longest boundary-aligned prefix.
+  for (let i = targetBase.length - 1; i >= 6; i -= 1) {
+    const boundary = targetBase.charAt(i);
+    if (boundary === '-' || boundary === '_' || boundary === ':') {
+      const prefixMatch = index.exactBase.get(targetBase.slice(0, i));
+      if (prefixMatch !== undefined) {
+        return prefixMatch;
       }
     }
   }
 
-  return (
-    pickConsensusContext(exactFull)
-    ?? pickConsensusContext(exactBase)
-    ?? pickConsensusContext(compactBase)
-    ?? pickConsensusContext(longestPrefixValues)
-  );
+  return undefined;
 }

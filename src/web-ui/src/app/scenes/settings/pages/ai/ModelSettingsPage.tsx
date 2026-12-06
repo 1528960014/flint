@@ -160,7 +160,7 @@ import { captureConfirmationAnchor,
   type ComboboxOption,
 } from '@openbitfun/ui';
 import { AlertTriangle, EyeOff, Loader, Undo2, Wifi } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   COLLAPSED_PROVIDER_COUNT,
@@ -190,6 +190,119 @@ import {
 } from './modelSettingsDraftHelpers';
 
 const log = createLogger('ModelSettings');
+
+interface ModelPoolGridActions {
+  onEdit: (config: AIModelConfigType) => void;
+  onTest: (config: AIModelConfigType) => void;
+  onDelete: (config: AIModelConfigType, trigger?: HTMLElement) => void;
+  onToggleEnabled: (config: AIModelConfigType, enabled: boolean) => void;
+}
+
+interface ModelPoolGridProps {
+  models: AIModelConfigType[];
+  poolRoles: ReadonlyArray<{ modelId?: string | null; label: string }>;
+  testingConfigs: Record<string, boolean>;
+  testResults: Record<string, { success: boolean; message: string } | null>;
+  currentActivation: boolean;
+  connectionTestSupported: boolean;
+  testingLabel: string;
+  actionsRef: React.MutableRefObject<ModelPoolGridActions>;
+}
+
+const ModelPoolGrid = memo(function ModelPoolGrid({
+  models,
+  poolRoles,
+  testingConfigs,
+  testResults,
+  currentActivation,
+  connectionTestSupported,
+  testingLabel,
+  actionsRef,
+}: ModelPoolGridProps) {
+  return (
+    <div
+      className="openbitfun-model-settings__pool-grid"
+      data-openbitfun-component="model-settings"
+      data-openbitfun-part="collection"
+      data-testid="settings-model-pool"
+    >
+      {models.map(config => {
+        const testResult = currentActivation && config.id ? testResults[config.id] : null;
+        const isTesting = currentActivation && config.id ? !!testingConfigs[config.id] : false;
+        const providerDisplayName = getProviderDisplayName(config);
+        const modelDisplayName = getModelDisplayName(config);
+        const modelLabel = config.model_name || modelDisplayName;
+        const testStatusLabel = isTesting
+          ? testingLabel
+          : testResult?.message.split('\n', 1)[0];
+        const roles = poolRoles.filter(role => role.modelId && role.modelId === config.id);
+        const roleLabels = new Set(roles.map(role => role.label));
+        const tags = getModelTags(config).filter(tag => !roleLabels.has(tag));
+
+        return (
+          <div
+            key={config.id}
+            className="openbitfun-model-settings__pool-item"
+            data-openbitfun-component="model-settings"
+            data-openbitfun-part="modelItem"
+            data-openbitfun-state={!config.enabled ? 'disabled' : undefined}
+            data-testid="settings-model-row"
+            data-config-id={config.id || ''}
+            data-model-id={config.model_name}
+            data-model-name={config.model_name}
+          >
+            <Card appearance="subtle" padding="md" gap="sm" className="openbitfun-model-settings__pool-card">
+              <CardHeader
+                className="openbitfun-model-settings__pool-card-header"
+                contentAlign="start"
+                title={(
+                  <div className="openbitfun-model-settings__pool-card-title">
+                    <OverflowText>{modelLabel}</OverflowText>
+                    {(isTesting || testResult) && (
+                      <span
+                        data-testid="settings-model-test-status"
+                        data-config-id={config.id || ''}
+                        data-model-id={config.model_name}
+                        data-model-name={config.model_name}
+                        data-status={isTesting ? 'testing' : testResult?.success ? 'success' : 'error'}
+                        className={`openbitfun-model-settings__status-dot ${isTesting ? 'is-testing' : testResult?.success ? 'is-success' : 'is-error'}`}
+                        role="status"
+                        aria-live="polite"
+                        aria-label={testStatusLabel}
+                        title={isTesting ? testStatusLabel : testResult?.message}
+                      />
+                    )}
+                  </div>
+                )}
+                description={(roles.length > 0 || tags.length > 0) ? (
+                  <div className="openbitfun-model-settings__pool-tags">
+                    {roles.map(role => <StatusPill key={role.label} tone="neutral">{role.label}</StatusPill>)}
+                    {tags.map(tag => <StatusPill key={tag} tone="neutral">{tag}</StatusPill>)}
+                  </div>
+                ) : undefined}
+              />
+              <CardFooter align="between" className="openbitfun-model-settings__pool-card-footer">
+                <OverflowText className="openbitfun-model-settings__pool-card-source">
+                  {providerDisplayName}
+                </OverflowText>
+                <ModelPoolCardActions
+                  modelLabel={modelLabel}
+                  enabled={config.enabled}
+                  isTesting={isTesting}
+                  connectionTestSupported={connectionTestSupported}
+                  onEdit={() => actionsRef.current.onEdit(config)}
+                  onTest={() => actionsRef.current.onTest(config)}
+                  onDelete={trigger => actionsRef.current.onDelete(config, trigger)}
+                  onEnabledChange={enabled => actionsRef.current.onToggleEnabled(config, enabled)}
+                />
+              </CardFooter>
+            </Card>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
 
 const ModelSettingsPage: React.FC = () => {
   const accountSelectionId = React.useId();
@@ -747,6 +860,21 @@ const ModelSettingsPage: React.FC = () => {
     };
   }, [providerTemplates, selectedProviderId, t]);
 
+  const draftUnsavedMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const draft of selectedModelDrafts) {
+      map.set(draft.key, modelDraftHasUnsavedChanges(draft, aiModels));
+    }
+    return map;
+  }, [aiModels, selectedModelDrafts]);
+
+  const anySelectedDraftChanged = useMemo(() => {
+    for (const dirty of draftUnsavedMap.values()) {
+      if (dirty) return true;
+    }
+    return false;
+  }, [draftUnsavedMap]);
+
   const editingModalHasUnsavedChanges = useMemo(() => {
     if (!editingConfig) return false;
     if (isAddingCustomModel && manualModelInput.trim()) return true;
@@ -764,14 +892,13 @@ const ModelSettingsPage: React.FC = () => {
     const comparableConfig = { ...persisted, ...editingConfig } as AIModelConfigType;
     const providerFieldsChanged = providerEditorSnapshot(comparableConfig)
       !== providerEditorSnapshot({ ...persisted, name: getProviderDisplayName(persisted) });
-    const draftFieldsChanged = selectedModelDrafts.some(draft => modelDraftHasUnsavedChanges(draft, aiModels));
     const persistedIds = new Set(persistedModels.map(model => model.id).filter(Boolean));
     const draftIds = new Set(selectedModelDrafts.map(draft => draft.configId).filter(Boolean));
     const selectionChanged = persistedIds.size !== draftIds.size
       || Array.from(persistedIds).some(id => !draftIds.has(id));
 
-    return providerFieldsChanged || draftFieldsChanged || selectionChanged;
-  }, [aiModels, editingConfig, editingProviderModelIds, editingTargetKey, isAddingCustomModel, manualModelInput, selectedModelDrafts]);
+    return providerFieldsChanged || anySelectedDraftChanged || selectionChanged;
+  }, [aiModels, anySelectedDraftChanged, editingConfig, editingProviderModelIds, editingTargetKey, isAddingCustomModel, manualModelInput, selectedModelDrafts]);
 
   const createDraftsFromConfigs = (configs: AIModelConfigType[]) => (
     configs.map(config => createModelDraft(config.model_name, config, {
@@ -2423,26 +2550,34 @@ const ModelSettingsPage: React.FC = () => {
     });
   }, [aiModels, providerOrder]);
 
-  const apiProviderGroups = providerGroups.filter(group => !subscriptionProviderOf(group.models[0].auth) && !isMagpieModel(group.models[0]));
-  const subscriptionProviderGroups = providerGroups
-    .filter(group => !!subscriptionProviderOf(group.models[0].auth))
-    .map(group => {
-      const accountLabels = availableSubscriptionAccounts
-        .filter(({ account, accountId }) => modelsUsingSubscriptionAccount(group.models, account.provider, accountId).length > 0)
-        .map(({ account, accountId, enabled }) => subscriptionAccountDescriptor(account, accountId, enabled));
-      return { ...group, label: [group.providerName, ...accountLabels].join(' · ') };
-    });
+  const apiProviderGroups = useMemo(
+    () => providerGroups.filter(group => !subscriptionProviderOf(group.models[0].auth) && !isMagpieModel(group.models[0])),
+    [providerGroups],
+  );
+  const subscriptionProviderGroups = useMemo(() => (
+    providerGroups
+      .filter(group => !!subscriptionProviderOf(group.models[0].auth))
+      .map(group => {
+        const accountLabels = availableSubscriptionAccounts
+          .filter(({ account, accountId }) => modelsUsingSubscriptionAccount(group.models, account.provider, accountId).length > 0)
+          .map(({ account, accountId, enabled }) => subscriptionAccountDescriptor(account, accountId, enabled));
+        return { ...group, label: [group.providerName, ...accountLabels].join(' · ') };
+      })
+  ), [availableSubscriptionAccounts, providerGroups, subscriptionAccountDescriptor]);
   // One ZCode account must not read as two imported services just because both
   // of its regions, or two of its slots, own models.
-  const subscriptionServiceCount = countSubscriptionServices(subscriptionProviderGroups.flatMap(group => (
+  const subscriptionServiceCount = useMemo(() => countSubscriptionServices(subscriptionProviderGroups.flatMap(group => (
     group.models
       .map(model => subscriptionProviderOf(model.auth))
       .filter((provider): provider is SubscriptionProvider => provider !== undefined)
-  )));
-  const editingProviderGroup = providerGroups.find(group => editingTargetKey === `provider:${group.key}`);
-  const unconfiguredSubscriptionAccounts = availableSubscriptionAccounts.filter(({ account, accountId }) => (
+  ))), [subscriptionProviderGroups]);
+  const editingProviderGroup = useMemo(
+    () => providerGroups.find(group => editingTargetKey === `provider:${group.key}`),
+    [editingTargetKey, providerGroups],
+  );
+  const unconfiguredSubscriptionAccounts = useMemo(() => availableSubscriptionAccounts.filter(({ account, accountId }) => (
     !modelsUsingSubscriptionAccount(aiModels, account.provider, accountId).length
-  ));
+  )), [aiModels, availableSubscriptionAccounts]);
 
   const toggleProviderGroup = (groupKey: string) => {
     setExpandedProviderGroupKeys(previous => {
@@ -2492,7 +2627,10 @@ const ModelSettingsPage: React.FC = () => {
     return [...providers].map(([value, label]) => ({ value, label }))
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [aiModels, importedSubscriptions]);
-  const subscriptionModelCount = aiModels.filter(model => !!subscriptionProviderOf(model.auth)).length;
+  const subscriptionModelCount = useMemo(
+    () => aiModels.filter(model => !!subscriptionProviderOf(model.auth)).length,
+    [aiModels],
+  );
   const visiblePoolModels = useMemo(() => {
     const query = poolQuery.trim().toLowerCase();
     const priority = (model: AIModelConfigType) => (
@@ -2506,6 +2644,92 @@ const ModelSettingsPage: React.FC = () => {
         .join(' ').toLowerCase().includes(query);
     }).sort((a, b) => priority(a) - priority(b));
   }, [aiModels, poolQuery, poolCapability, poolProvider, poolRoles, poolDefaults]);
+
+  const poolCardActionsRef = React.useRef<ModelPoolGridActions>({
+    onEdit: handleEdit,
+    onTest: config => { void handleTest(config); },
+    onDelete: (config, trigger) => { void requestDelete(config, trigger); },
+    onToggleEnabled: (config, enabled) => { void handleToggleEnabled(config, enabled); },
+  });
+  poolCardActionsRef.current.onEdit = handleEdit;
+  poolCardActionsRef.current.onTest = config => { void handleTest(config); };
+  poolCardActionsRef.current.onDelete = (config, trigger) => { void requestDelete(config, trigger); };
+  poolCardActionsRef.current.onToggleEnabled = (config, enabled) => { void handleToggleEnabled(config, enabled); };
+
+  const editingBaseUrl = editingConfig?.base_url || '';
+  const editingProviderFormat = editingConfig?.provider || '';
+  const editingSubscriptionProvider = subscriptionProviderOf(editingConfig?.auth);
+  const catalogProvider = useMemo(
+    () => selectedProviderId
+      ? modelCatalog?.provider_catalog?.providers.find(provider => provider.id === selectedProviderId)
+      : undefined,
+    [modelCatalog?.provider_catalog, selectedProviderId],
+  );
+  const selectedEndpointId = useMemo(() => {
+    if (!catalogProvider) return undefined;
+    const normalizedEditingBaseUrl = editingBaseUrl
+      ? normalizeProviderBaseUrl(editingBaseUrl)
+      : '';
+    return catalogProvider.endpoints
+      .filter(endpoint => !editingProviderFormat || endpoint.api_format === editingProviderFormat)
+      .sort((left, right) => (
+        normalizeProviderBaseUrl(right.base_url).length
+        - normalizeProviderBaseUrl(left.base_url).length
+      ))
+      .find(endpoint => {
+        const normalizedEndpoint = normalizeProviderBaseUrl(endpoint.base_url);
+        return normalizedEndpoint === normalizedEditingBaseUrl
+          || normalizedEndpoint.startsWith(`${normalizedEditingBaseUrl}/`)
+          || normalizedEditingBaseUrl.startsWith(`${normalizedEndpoint}/`);
+      })?.id;
+  }, [catalogProvider, editingBaseUrl, editingProviderFormat]);
+  const catalogModelOptions = useMemo<ModelDiscoveryOption[]>(() => (
+    (catalogProvider?.models || [])
+      .filter(model => (
+        !selectedEndpointId
+        || !model.endpoint_ids?.length
+        || model.endpoint_ids.includes(selectedEndpointId)
+      ))
+      .map(model => ({
+        label: model.display_name || model.id,
+        value: model.id,
+        description: model.display_name && model.display_name !== model.id ? model.id : undefined,
+        contextWindow: model.limits?.context,
+        source: model.source,
+      }))
+  ), [catalogProvider, selectedEndpointId]);
+  const fetchedOrPresetModelOptions = useMemo<ModelDiscoveryOption[]>(() => {
+    if (remoteModelOptions.length > 0) {
+      return remoteModelOptions.map(model => ({
+        label: model.display_name || model.id,
+        value: model.id,
+        description: model.display_name && model.display_name !== model.id ? model.id : undefined,
+        contextWindow: model.context_window ?? resolveCatalogContextWindow(
+          modelCatalog?.provider_catalog,
+          selectedProviderId,
+          model.id,
+        ),
+        isEmbedding: model.is_embedding === true,
+      }));
+    }
+    if (editingSubscriptionProvider) return [];
+    if (catalogModelOptions.length > 0) return catalogModelOptions;
+    return (currentTemplate?.models || []).map(model => ({
+      label: model,
+      value: model,
+    }));
+  }, [
+    catalogModelOptions,
+    currentTemplate?.models,
+    editingSubscriptionProvider,
+    modelCatalog?.provider_catalog,
+    remoteModelOptions,
+    selectedProviderId,
+  ]);
+  const selectedModelValues = useMemo(
+    () => selectedModelDrafts.map(draft => draft.modelName),
+    [selectedModelDrafts],
+  );
 
   if (creationMode === 'selection') {
     return (
@@ -2670,57 +2894,6 @@ const ModelSettingsPage: React.FC = () => {
         setEditingConfig(previous => previous ? { ...previous, ...updates } : previous);
       }
     };
-    const catalogProvider = selectedProviderId
-      ? modelCatalog?.provider_catalog?.providers.find(provider => provider.id === selectedProviderId)
-      : undefined;
-    const normalizedEditingBaseUrl = editingConfig.base_url
-      ? normalizeProviderBaseUrl(editingConfig.base_url)
-      : '';
-    const selectedEndpointId = catalogProvider?.endpoints
-      .filter(endpoint => !editingConfig.provider || endpoint.api_format === editingConfig.provider)
-      .sort((left, right) => (
-        normalizeProviderBaseUrl(right.base_url).length
-        - normalizeProviderBaseUrl(left.base_url).length
-      ))
-      .find(endpoint => {
-        const normalizedEndpoint = normalizeProviderBaseUrl(endpoint.base_url);
-        return normalizedEndpoint === normalizedEditingBaseUrl
-          || normalizedEndpoint.startsWith(`${normalizedEditingBaseUrl}/`)
-          || normalizedEditingBaseUrl.startsWith(`${normalizedEndpoint}/`);
-      })?.id;
-    const catalogModelOptions: ModelDiscoveryOption[] = (catalogProvider?.models || [])
-      .filter(model => (
-        !selectedEndpointId
-        || !model.endpoint_ids?.length
-        || model.endpoint_ids.includes(selectedEndpointId)
-      ))
-      .map(model => ({
-        label: model.display_name || model.id,
-        value: model.id,
-        description: model.display_name && model.display_name !== model.id ? model.id : undefined,
-        contextWindow: model.limits?.context,
-        source: model.source,
-      }));
-    const fetchedOrPresetModelOptions: ModelDiscoveryOption[] = remoteModelOptions.length > 0
-      ? remoteModelOptions.map(model => ({
-        label: model.display_name || model.id,
-        value: model.id,
-        description: model.display_name && model.display_name !== model.id ? model.id : undefined,
-        contextWindow: model.context_window ?? resolveCatalogContextWindow(
-          modelCatalog?.provider_catalog,
-          selectedProviderId,
-          model.id,
-        ),
-        isEmbedding: model.is_embedding === true,
-      }))
-      : subscriptionProviderOf(editingConfig.auth)
-        ? []
-        : catalogModelOptions.length > 0
-          ? catalogModelOptions
-          : (currentTemplate?.models || []).map(model => ({
-            label: model,
-            value: model,
-          }));
     const modelFetchHint = isFetchingRemoteModels
       ? t('providerSelection.fetchingModels')
       : remoteModelsError
@@ -2732,7 +2905,6 @@ const ModelSettingsPage: React.FC = () => {
             : hasAttemptedRemoteFetch
               ? t('providerSelection.noPresetModels')
               : null;
-    const selectedModelValues = selectedModelDrafts.map(draft => draft.modelName);
     const apiKeyVisibilityLabel = showApiKey ? tComponents('hide') : tComponents('show');
     const apiKeySuffix = (
       <IconButton
@@ -3120,7 +3292,7 @@ const ModelSettingsPage: React.FC = () => {
               data-model-id={draft.modelName}
               data-model-name={draft.modelName}
               data-selected="true"
-              data-unsaved={modelDraftHasUnsavedChanges(draft, aiModels) ? 'true' : 'false'}
+              data-unsaved={draftUnsavedMap.get(draft.key) ? 'true' : 'false'}
               action={(
                 <Tooltip content={t('providerSelection.removeModel')}>
                   <IconButton
@@ -4837,10 +5009,16 @@ const ModelSettingsPage: React.FC = () => {
             ) : aiModels.length > 0 ? (
               <>
                 {visiblePoolModels.length > 0 ? (
-                  <div className="openbitfun-model-settings__pool-grid" data-openbitfun-component="model-settings"
-                    data-openbitfun-part="collection" data-testid="settings-model-pool">
-                    {visiblePoolModels.map(config => renderModelCollectionItem(config, 'card'))}
-                  </div>
+                  <ModelPoolGrid
+                    models={visiblePoolModels}
+                    poolRoles={poolRoles}
+                    testingConfigs={testingConfigs}
+                    testResults={testResults}
+                    currentActivation={connectionTestEpochRef.current === accountSurface.epoch}
+                    connectionTestSupported={connectionTestSupported}
+                    testingLabel={t('messages.testing')}
+                    actionsRef={poolCardActionsRef}
+                  />
                 ) : (
                   <ConfigEmptyState icon={<Wifi aria-hidden="true" />} description={t('pool.noMatches')}
                     actions={<Button size="sm" onClick={() => { setPoolQuery(''); setPoolCapability(''); setPoolProvider(''); }}>{t('pool.clearFilter')}</Button>} />

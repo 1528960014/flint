@@ -576,6 +576,8 @@
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] {
   --flint-backdrop-chrome: none;
   --flint-backdrop-floating: none;
+  --openbitfun-overlay-dialog-backdrop-blur: none;
+  --openbitfun-overlay-dialog-footer-blur: none;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] .openbitfun-workspace-body__scene-surface::after {

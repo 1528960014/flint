@@ -189,6 +189,23 @@
   box-shadow: var(--flint-shadow-floating);
 }
 
+/* Avoid full-viewport blur(20px) + nested footer blur(10px) recompositing on
+ * every keystroke inside modal editors on Windows WebView2 / integrated GPUs. */
+[data-openbitfun-component='dialog'][data-openbitfun-part='overlay'] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-openbitfun-component='dialog'][data-openbitfun-part='surface'] {
+  contain: layout style;
+  isolation: isolate;
+}
+
+[data-openbitfun-component='dialog'][data-openbitfun-part='footer'][data-appearance='floating']::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* ==================== Conductor Underline Tabs, Source-List Sidebar & Split ==================== */
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-bar:not(.openbitfun-nav-bar--collapsed) {

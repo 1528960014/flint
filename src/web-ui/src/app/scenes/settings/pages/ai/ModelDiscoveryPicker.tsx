@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -16,6 +16,9 @@ import {
   SearchField,
 } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
+
+const INITIAL_VISIBLE_OPTION_LIMIT = 150;
+const VISIBLE_OPTION_STEP = 150;
 
 export interface ModelDiscoveryOption {
   label: string;
@@ -42,7 +45,7 @@ interface ModelDiscoveryPickerProps {
   onValueChange: (value: string[]) => void;
 }
 
-export function ModelDiscoveryPicker({
+export const ModelDiscoveryPicker = memo(function ModelDiscoveryPicker({
   options,
   value,
   open,
@@ -57,10 +60,14 @@ export function ModelDiscoveryPicker({
 }: ModelDiscoveryPickerProps) {
   const { t, formatNumber } = useI18n('settings/models');
   const [query, setQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_OPTION_LIMIT);
   const searchRef = useRef<HTMLInputElement>(null);
   const id = useId();
   useEffect(() => {
-    if (!open) setQuery('');
+    if (!open) {
+      setQuery('');
+      setVisibleLimit(INITIAL_VISIBLE_OPTION_LIMIT);
+    }
   }, [open]);
 
   const count = formatNumber(options.length);
@@ -68,11 +75,26 @@ export function ModelDiscoveryPicker({
     ? t(fetched ? 'providerSelection.fetchedModels' : 'providerSelection.presetModels', { count })
     : t('form.modelSelection');
   const normalizedQuery = query.trim().toLowerCase();
-  const visibleOptions = options.filter(option => (
+  useEffect(() => {
+    setVisibleLimit(INITIAL_VISIBLE_OPTION_LIMIT);
+  }, [normalizedQuery, options]);
+
+  const visibleOptions = useMemo(() => (
     !normalizedQuery
-    || `${option.label} ${option.value}`.toLowerCase().includes(normalizedQuery)
-  ));
-  const selected = new Set(value.map(name => name.trim().toLowerCase()));
+      ? options
+      : options.filter(option => (
+        `${option.label} ${option.value}`.toLowerCase().includes(normalizedQuery)
+      ))
+  ), [normalizedQuery, options]);
+  const renderedOptions = useMemo(
+    () => visibleOptions.length > visibleLimit ? visibleOptions.slice(0, visibleLimit) : visibleOptions,
+    [visibleLimit, visibleOptions],
+  );
+  const remainingCount = visibleOptions.length - renderedOptions.length;
+  const selected = useMemo(
+    () => new Set(value.map(name => name.trim().toLowerCase())),
+    [value],
+  );
 
   return (
     <div className="openbitfun-model-settings__model-picker-row">
@@ -132,9 +154,18 @@ export function ModelDiscoveryPicker({
               {hint}
             </small>
           )}
-          <ScrollArea className="openbitfun-model-settings__model-discovery-results" aria-busy={loading}>
+          <ScrollArea
+            className="openbitfun-model-settings__model-discovery-results"
+            aria-busy={loading}
+            onScroll={remainingCount > 0 ? (event) => {
+              const target = event.currentTarget;
+              if (target.scrollHeight - target.scrollTop - target.clientHeight < 160) {
+                setVisibleLimit(current => current + VISIBLE_OPTION_STEP);
+              }
+            } : undefined}
+          >
             <div className="openbitfun-model-settings__model-discovery-list">
-              {visibleOptions.map(option => {
+              {renderedOptions.map(option => {
                 const modelName = String(option.value);
                 const lookupKey = modelName.trim().toLowerCase();
                 const isSelected = selected.has(lookupKey);
@@ -168,6 +199,16 @@ export function ModelDiscoveryPicker({
                   </Button>
                 );
               })}
+              {remainingCount > 0 && (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  data-testid="settings-model-option-load-more"
+                  onClick={() => setVisibleLimit(current => current + VISIBLE_OPTION_STEP)}
+                >
+                  +{formatNumber(remainingCount)}
+                </Button>
+              )}
               {visibleOptions.length === 0 && !loading && (options.length > 0 || !hint) && (
                 <small role="status" className="openbitfun-model-settings__model-fetch-hint">
                   {t(options.length > 0 ? 'pool.noMatches' : 'providerSelection.noPresetModels')}
@@ -184,4 +225,4 @@ export function ModelDiscoveryPicker({
       </Dialog>
     </div>
   );
-}
+});

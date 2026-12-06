@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Combobox, Icon, IconButton, Tooltip } from '@openbitfun/ui';
 import { notificationService } from '@/shared/notification-system';
@@ -35,7 +35,7 @@ interface DefaultModelConfigProps {
   onDefaultModelsChange: (defaults: DefaultModelsConfig) => void;
 }
 
-export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
+export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = memo(({
   compact = false,
   imageGenerationSlot,
   models,
@@ -137,10 +137,26 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
   
   // Keep the primary/fast slots aligned with the ChatInput selector: enabled
   // non-chat models must never become a text-generation default by accident.
-  const enabledModels = filterSelectableTextChatModels(models);
-  const imageUnderstandingModels = models.filter(model => (
+  const enabledModels = useMemo(() => filterSelectableTextChatModels(models), [models]);
+  const imageUnderstandingModels = useMemo(() => models.filter(model => (
     isSelectableModelForCapability(model, 'image_understanding')
-  ));
+  )), [models]);
+  const primaryModelOptions = useMemo(
+    () => enabledModels.map(buildModelOption),
+    [enabledModels, buildModelOption],
+  );
+  const optionalTextModelOptions = useMemo(
+    () => [{ label: t('core.fast.notSet'), value: '' }, ...primaryModelOptions],
+    [primaryModelOptions, t],
+  );
+  const optionalEconomyModelOptions = useMemo(
+    () => [{ label: t('core.economy.notSet'), value: '' }, ...primaryModelOptions],
+    [primaryModelOptions, t],
+  );
+  const imageUnderstandingOptions = useMemo(
+    () => [{ label: t('optional.notSet'), value: '' }, ...imageUnderstandingModels.map(buildModelOption)],
+    [imageUnderstandingModels, buildModelOption, t],
+  );
 
   return (
     <div className={`default-model-config${compact ? ' default-model-config--compact' : ''}`} data-openbitfun-component="default-model-config" data-openbitfun-part="root" aria-busy={loading}>
@@ -158,7 +174,7 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
           value={defaultModels.primary || ''}
           onValueChange={(value) => handleDefaultModelChange('primary', normalizeSelectValue(value))}
           placeholder={pendingPlaceholder ?? t('core.primary.placeholder')}
-          options={enabledModels.map(buildModelOption)}
+          options={primaryModelOptions}
           disabled={controlsDisabled || enabledModels.length === 0}
           size="sm"
         />
@@ -177,10 +193,7 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
           onValueChange={(value) => handleDefaultModelChange('fast', normalizeSelectValue(value))}
           placeholder={pendingPlaceholder ?? t('core.fast.placeholder')}
           disabled={controlsDisabled}
-          options={[
-            { label: t('core.fast.notSet'), value: '' },
-            ...enabledModels.map(buildModelOption),
-          ]}
+          options={optionalTextModelOptions}
           size="sm"
         />
       </ConfigPageRow>
@@ -188,7 +201,7 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
       <ConfigPageRow label={renderSlotLabel(t('core.economy.label'), t('core.economy.description'))} multiline={compact} align="center">
         <Combobox size="sm" aria-label={t('core.economy.label')} value={defaultModels.economy || ''}
           onValueChange={value => handleDefaultModelChange('economy', normalizeSelectValue(value))} disabled={controlsDisabled}
-          options={[{ label: t('core.economy.notSet'), value: '' }, ...enabledModels.map(buildModelOption)]} />
+          options={optionalEconomyModelOptions} />
       </ConfigPageRow>
       <ConfigPageRow
         label={renderSlotLabel(
@@ -206,10 +219,7 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
           onValueChange={(value) => handleDefaultModelChange('image_understanding', normalizeSelectValue(value))}
           placeholder={pendingPlaceholder ?? t('optional.selectModel')}
           disabled={controlsDisabled}
-          options={[
-            { label: t('optional.notSet'), value: '' },
-            ...imageUnderstandingModels.map(buildModelOption),
-          ]}
+          options={imageUnderstandingOptions}
           size="sm"
         />
       </ConfigPageRow>
@@ -217,6 +227,6 @@ export const DefaultModelConfig: React.FC<DefaultModelConfigProps> = ({
       {imageGenerationSlot}
     </div>
   );
-};
+});
 
 export default DefaultModelConfig;

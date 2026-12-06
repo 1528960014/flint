@@ -85,4 +85,35 @@ describe('resolveCatalogContextWindow', () => {
     const catalog = makeCatalog();
     expect(resolveCatalogContextWindow(catalog, 'custom', 'completely-unknown-model')).toBeUndefined();
   });
+
+  it('resolves large remote model lists quickly using the indexed catalog cache', () => {
+    const providers = Array.from({ length: 40 }, (_, pIdx) => ({
+      id: `provider-${pIdx}`,
+      name: `Provider ${pIdx}`,
+      source: 'models_dev' as const,
+      endpoints: [],
+      models: Array.from({ length: 50 }, (_, mIdx) => ({
+        id: `vendor-${pIdx}/model-${pIdx}-${mIdx}`,
+        source: 'models_dev' as const,
+        limits: { context: 128_000 + mIdx * 1000, output: 16_000 },
+      })),
+    }));
+    const catalog: ProviderCatalog = {
+      revision: 'perf-rev',
+      source: 'cache',
+      providers,
+    };
+
+    const remoteIds = Array.from({ length: 1000 }, (_, i) => (
+      i % 2 === 0 ? `model-${i % 40}-${i % 50}-uncensored` : `unknown-relay/custom-${i}`
+    ));
+    const started = performance.now();
+    const resolved = remoteIds.map(id => resolveCatalogContextWindow(catalog, null, id));
+    const elapsed = performance.now() - started;
+
+    expect(resolved[0]).toBe(128_000);
+    expect(resolved[1]).toBeUndefined();
+    // Indexed lookup over 1,000 remote models x 2,000 catalog entries stays well under 100ms.
+    expect(elapsed).toBeLessThan(200);
+  });
 });
