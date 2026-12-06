@@ -5,10 +5,10 @@
       "empty": "没有匹配的设置"
     },
     "categories": {
-      "application": "应用与界面",
-      "ai": "模型与智能体",
-      "development": "编程与开发",
-      "tools": "工具与集成",
+      "application": "应用与环境",
+      "ai": "AI 与智能体",
+      "development": "开发",
+      "tools": "工具与扩展",
       "data": "数据与维护"
     },
     "pages": {
@@ -18,31 +18,51 @@
       },
       "appearance": {
         "label": "外观",
-        "description": "调整主题与字体"
+        "description": "调整主题、字体与布局，皮肤与小卡片收进高级"
+      },
+      "network": {
+        "label": "网络与代理",
+        "description": "配置代理服务，统一管理模型与网络访问"
+      },
+      "remote": {
+        "label": "远程与设备",
+        "description": "统一管理 SSH 主机、手机伴侣与多设备显示偏好"
       },
       "terminal": {
         "label": "终端",
-        "description": "选择新建终端和本地工作区命令使用的 Shell"
+        "description": "配置默认 Shell、终端字体、光标与回滚缓冲"
       },
       "editor": {
         "label": "编辑器",
-        "description": "调整代码的显示、缩进与自动格式化"
+        "description": "调整常用排版与自动保存，细粒度显示项收进高级"
       },
       "models": {
         "label": "模型",
-        "description": "连接模型服务，并选择各类任务使用的模型"
+        "description": "连接模型服务，并选择各类任务使用的默认模型"
+      },
+      "media": {
+        "label": "语音与媒体",
+        "description": "配置图像生成、语音输入（STT）与实时语音通话"
+      },
+      "session": {
+        "label": "会话",
+        "description": "设置新会话默认模式、自动标题、提示词建议与侧问"
+      },
+      "memory": {
+        "label": "记忆",
+        "description": "管理长期记忆、统一向量检索配置与记忆工作台"
       },
       "execution": {
-        "label": "执行与协作",
-        "description": "设置工具运行时限、智能体并行方式与审核容量"
+        "label": "编排与执行",
+        "description": "配置 Chief 总控编排、子智能体并发与执行预算护栏"
       },
       "browserDesktopControl": {
         "label": "浏览器与桌面控制",
-        "description": "连接浏览器，授权屏幕查看和桌面操作"
+        "description": "设置链接打开方式与桌面操控授权，引擎运维收进高级"
       },
       "automation": {
         "label": "自动化",
-        "description": "设置常用 AI 指令与事件触发的自动命令"
+        "description": "管理定时任务总览、常用 AI 快捷动作与事件 Hooks"
       },
       "webSearch": {
         "label": "网页搜索",
@@ -53,16 +73,20 @@
         "description": "连接 MCP 服务，为智能体提供外部工具与数据源"
       },
       "acp": {
-        "label": "ACP",
-        "description": "通过 ACP 接入本机或 SSH 主机上的外部智能体"
+        "label": "外部智能体 (ACP)",
+        "description": "接入本机或 SSH 外部智能体，并管理 Antigravity 账号池"
       },
       "modules": {
-        "label": "模块与面板",
-        "description": "切换可选模块并导入本地声明式面板"
+        "label": "插件与市场",
+        "description": "管理可选模块、声明式面板、后端插件与 Skill 市场源"
       },
       "usage": {
         "label": "调用统计",
         "description": "查看模型请求数、Token 用量与缓存命中率"
+      },
+      "backup": {
+        "label": "导入与备份",
+        "description": "导出/导入或重置 Flint 配置，以及从其他 AI 应用迁移数据"
       },
       "archivedSessions": {
         "label": "已归档会话",
@@ -70,23 +94,23 @@
       },
       "diagnostics": {
         "label": "日志与诊断",
-        "description": "调整日志记录，导出故障排查信息"
+        "description": "调整日志记录、高级报文追踪，导出故障排查信息"
       },
       "input": {
-        "label": "输入与交互",
-        "description": "设置消息发送、文本选择操作与键盘快捷键"
+        "label": "输入与快捷键",
+        "description": "设置消息发送、文本划词工具栏与键盘快捷键"
       },
       "sessionMemory": {
         "label": "会话与记忆",
         "description": "设置新会话的执行模式、标题生成与记忆策略"
       },
       "permissions": {
-        "label": "权限规则",
-        "description": "设置新会话的审批模式与全局工具权限规则"
+        "label": "权限与安全",
+        "description": "设置新会话默认审批模式与全局工具权限规则"
       },
       "workspaceGit": {
         "label": "工作区与 Git",
-        "description": "设置文件搜索、Git 提交署名与 Worktree，管理隔离工作目录"
+        "description": "配置文件排除与编码、搜索、Git 提交署名与 Worktree 隔离"
       },
       "externalImport": {
         "label": "外部导入",
@@ -94,21 +118,24 @@
       },
       "storage": {
         "label": "存储空间",
-        "description": "查看本机存储占用并清理文件快照"
+        "description": "查看本机数据目录与存储占用并清理文件快照"
       }
     },
     "views": {
       "local": "本机",
+      "accounts": "Antigravity 账号池",
       "ssh": "SSH",
       "json": "高级 JSON"
     },
     "sections": {
+      "updates": "应用更新",
       "text-selection": "文本选择",
       "message-sending": "消息发送",
       "shortcuts": "快捷键",
       "session": "会话默认行为",
       "memory": "记忆",
       "memoryWorkbench": "记忆工作台",
+      "chief": "总控编排 (Chief)",
       "workspace-search": "工作区搜索",
       "worktrees": "Worktrees",
       "git": "Git 提交",
@@ -116,7 +143,9 @@
       "hooks": "事件 Hooks",
       "desktop-cards": "小卡片",
       "sidebar-navigation": "左侧导航栏",
-      "btw": "侧问"
+      "btw": "侧问",
+      "backup": "配置备份与重置",
+      "external-import": "从其他 AI 应用导入"
     }
   },
   "changeGuard": {
@@ -661,5 +690,237 @@
     "sessionCount": "{{sessions}} 个会话",
     "removedSession": "会话已移除",
     "noCandidates": "当前范围没有可清理的会话"
+  },
+  "mediaVoice": {
+    "voiceInput": {
+      "title": "语音输入（STT）",
+      "description": "将语音转为文字输入，支持离线本地模型与云端识别",
+      "enable": "启用语音输入",
+      "provider": "识别引擎",
+      "providerLocal": "本地离线（SenseVoice）",
+      "providerCloud": "云端识别",
+      "language": "默认识别语言",
+      "langAuto": "自动检测",
+      "maxSeconds": "单次最长录音时长",
+      "saved": "已保存语音输入设置",
+      "saveFailed": "保存语音输入设置失败"
+    },
+    "voiceCall": {
+      "title": "实时语音通话（Voice Call）",
+      "description": "配置本机全双工实时语音对话音色、语速与音量偏移",
+      "enable": "启用实时语音通话",
+      "apiKey": "语音服务 API Key",
+      "apiKeyDesc": "仅保存在本机控制端，不会同步至远端工作区",
+      "voice": "默认音色标识",
+      "speed": "语速调节",
+      "speedDesc": "相对默认语速的整数偏移（-50% ~ +100%，0 为默认）",
+      "loudness": "音量调节",
+      "loudnessDesc": "相对默认音量的整数偏移（-50% ~ +100%，0 为默认）",
+      "saved": "已保存实时语音通话设置",
+      "saveFailed": "保存语音通话设置失败"
+    }
+  },
+  "chiefOrchestration": {
+    "title": "Super-Agent Chief 总控编排",
+    "description": "配置总控引擎、默认模型、并发写 Worker 上限与主动巡检",
+    "patrolNow": "立即巡检",
+    "engine": "Chief 执行引擎",
+    "model": "Chief 默认模型",
+    "followPrimary": "跟随主力默认模型",
+    "proactivePatrol": "启用主动巡检（Proactive Patrol）",
+    "proactivePatrolDesc": "定期检测跨助理写冲突、停滞 Worker 与待汇总审批",
+    "maxWriteWorkers": "最大并发写 Worker 数",
+    "maxRetryRounds": "失败最大重试轮次",
+    "patrolCooldown": "主动巡检冷却时间",
+    "applyLabel": "应用 Chief 编排更改",
+    "save": "保存编排配置",
+    "saved": "已保存 Chief 总控编排配置",
+    "saveFailed": "保存 Chief 编排配置失败",
+    "patrolDone": "巡检完成，发现 {{count}} 条提醒",
+    "patrolFailed": "主动巡检执行失败"
+  },
+  "executionBudget": {
+    "title": "单任务执行预算护栏",
+    "description": "限制单轮任务最大推理轮次与 Token 消耗上限，防止异常死循环过度消耗额度",
+    "maxRounds": "最大推理轮次（max_rounds）",
+    "maxRoundsDesc": "默认 128 轮，达到上限后自动暂停并交还控制权",
+    "maxTurnTokens": "单任务 Token 上限（max_turn_tokens）",
+    "maxTurnTokensDesc": "默认 20M Tokens，超出预算时强制中断该轮",
+    "saved": "已保存执行预算护栏",
+    "saveFailed": "保存执行预算失败"
+  },
+  "workspaceGeneral": {
+    "disclosureTitle": "高级：工作区文件编码、换行符与默认忽略规则",
+    "title": "文件读写与忽略规则",
+    "description": "控制工作区默认文本编码、换行符与扫描忽略目录",
+    "encoding": "默认文件编码",
+    "lineEnding": "默认换行符",
+    "lineEndingAuto": "自动跟随系统",
+    "trimTrailing": "保存时去除行尾空格",
+    "finalNewline": "保存时确保文件末尾换行",
+    "excludePatterns": "默认忽略目录 / 模式",
+    "excludePatternsDesc": "英文逗号分隔，文件检索与监听会自动跳过这些路径",
+    "saved": "已保存工作区文件规则",
+    "saveFailed": "保存工作区设置失败"
+  },
+  "networkProxy": {
+    "description": "支持 HTTP / HTTPS / SOCKS5 代理，修改后自动应用于模型与网络请求",
+    "checkFormat": "校验配置",
+    "directMode": "当前未启用代理（直连模式）",
+    "invalidUrl": "代理地址需以 http://、https:// 或 socks5:// 开头",
+    "urlValid": "代理格式校验通过：{{url}}",
+    "authDisclosure": "高级：代理认证凭据（仅企业内网代理需要）"
+  },
+  "remoteDevices": {
+    "actions": {
+      "refresh": "刷新",
+      "retry": "重试",
+      "cancel": "取消",
+      "save": "保存"
+    },
+    "ssh": {
+      "title": "SSH 远程主机",
+      "description": "统一查看、添加、测试与管理本机已保存的 SSH 连接（工作区与 ACP 远程视图共用）",
+      "add": "添加主机",
+      "addDialogTitle": "添加 SSH 远程主机",
+      "loading": "正在读取 SSH 连接…",
+      "loadFailed": "无法读取 SSH 主机列表",
+      "empty": "暂无已保存的 SSH 主机，点击右上角「添加主机」即可新增。",
+      "test": "测试",
+      "delete": "删除",
+      "requiredFields": "请填写主机地址与用户名",
+      "saved": "已保存 SSH 主机配置",
+      "saveFailed": "保存 SSH 主机失败",
+      "testSuccess": "SSH 握手成功：{{name}}",
+      "testFailed": "SSH 连通测试失败",
+      "deleteTitle": "删除 SSH 主机配置？",
+      "deleteConfirm": "确定删除已保存的连接「{{name}}」({{endpoint}})？",
+      "deleted": "已删除 SSH 主机配置",
+      "deleteFailed": "删除失败",
+      "name": "备注名称",
+      "host": "主机地址",
+      "port": "端口",
+      "username": "用户名",
+      "authType": "认证方式",
+      "authPrivateKey": "私钥文件",
+      "authPassword": "密码",
+      "keyPath": "私钥路径",
+      "password": "密码"
+    },
+    "forwards": {
+      "title": "活跃端口转发",
+      "description": "当前 SSH 隧道正在运行的端口映射",
+      "stop": "停止",
+      "stopped": "已停止端口转发",
+      "stopFailed": "停止端口转发失败"
+    },
+    "companion": {
+      "title": "手机伴侣与多设备互联",
+      "description": "管理远端伴侣访问权限与 Relay 互联状态",
+      "status": "Relay 与伴侣连接状态",
+      "botConnected": "已连接 Bot：{{bot}}",
+      "clientsDesc": "当前已连远端客户端：{{count}}",
+      "connected": "Relay 已连接",
+      "standby": "待命",
+      "allowControl": "允许远端设备操控本机",
+      "allowControlDesc": "关闭时已配对设备仅可只读查看，不可下发写指令",
+      "saved": "已更新远端控制权限",
+      "saveFailed": "更新远端控制权限失败"
+    }
+  },
+  "modulesExtra": {
+    "skillMarketTitle": "Skill 市场源",
+    "skillMarketDesc": "统一管理技能市场索引与私有仓库访问令牌",
+    "skillMarketSaved": "Skill 市场源已保存",
+    "backendPluginsTitle": "后端插件声明（GlobalConfig.plugin）",
+    "backendPluginsDesc": "管理 OpenCode / Flint 后端插件包声明，无需手动修改 app.json",
+    "addPluginLabel": "添加后端插件",
+    "addPluginDesc": "填写插件包名或本地路径后点击添加",
+    "addPluginBtn": "添加",
+    "removePluginBtn": "移除",
+    "pluginExists": "该后端插件已在列表中",
+    "pluginAdded": "已添加后端插件声明",
+    "pluginRemoved": "已移除后端插件",
+    "pluginSaveFailed": "保存后端插件失败"
+  },
+  "storageExtra": {
+    "directoriesTitle": "本机数据与日志目录",
+    "directoriesDesc": "快速定位本机持久化记忆与运行日志目录以便手动归档或排查",
+    "memoryDirLabel": "记忆与配置数据目录",
+    "logDirLabel": "运行与会话日志目录",
+    "pathLoading": "读取路径中…",
+    "openFolder": "打开目录",
+    "openFailed": "打开目录失败"
+  },
+  "memoryExtra": {
+    "openWorkbenchLabel": "浏览、检索与管理长期记忆条目",
+    "openWorkbenchDesc": "在独立工作台窗口中查看全局与助理记忆，支持语义搜索、编辑与遗忘",
+    "openWorkbenchBtn": "打开记忆工作台",
+    "chiefVectorDisclosure": "Super-Agent Chief 向量检索（支持本地 Ollama / OpenAI 兼容）",
+    "chiefVectorTitle": "Chief 混合检索（FTS5 + Vector RRF）",
+    "chiefVectorDesc": "统一管理 Chief 语义向量检索服务与索引维度",
+    "chiefVectorEnable": "启用 Chief 向量混合检索",
+    "chiefVectorProvider": "Embedding 来源",
+    "providerLocalOllama": "本地 Ollama",
+    "providerLocalOpenAI": "本地 OpenAI 兼容服务",
+    "providerCloudOpenAI": "云端 OpenAI 兼容 API",
+    "chiefVectorEndpoint": "服务地址（Endpoint）",
+    "chiefVectorModel": "Embedding 模型名称",
+    "chiefVectorDimensions": "向量维度（可选）",
+    "chiefVectorApiKey": "API Key（留空保持不变）",
+    "chiefVectorSaveLabel": "保存向量检索配置",
+    "chiefVectorSaveBtn": "保存配置",
+    "chiefVectorSaved": "已保存 Chief 混合语义检索配置",
+    "chiefVectorSaveFailed": "保存混合语义检索配置失败"
+  },
+  "backupImport": {
+    "title": "Flint 配置备份与重置",
+    "description": "导出、导入、校验或恢复全局配置文件",
+    "exportLabel": "导出全局配置",
+    "exportDesc": "将当前模型结构、快捷键、工作区与偏好导出为 JSON 备份",
+    "exportBtn": "导出 JSON",
+    "exportSuccess": "已导出 Flint 配置备份文件",
+    "exportFailed": "导出配置失败",
+    "importLabel": "导入配置备份",
+    "importDesc": "从之前导出的 JSON 备份恢复设置",
+    "importBtn": "选择备份文件",
+    "importSuccess": "配置已导入并生效",
+    "importFailed": "导入配置失败，请检查 JSON 格式",
+    "validateLabel": "校验当前配置完整性",
+    "validateDesc": "检查配置文件是否存在损坏或冲突字段",
+    "validateBtn": "立即校验",
+    "validateSuccess": "当前配置文件校验通过，未发现错误",
+    "validateIssues": "配置校验发现 {{count}} 个问题",
+    "validateFailed": "配置校验失败",
+    "resetLabel": "重置所有设置为默认",
+    "resetDesc": "恢复全部全局配置为出厂默认值",
+    "resetBtn": "重置全部设置",
+    "resetConfirmTitle": "重置所有 Flint 设置？",
+    "resetConfirmMessage": "所有全局配置将被恢复为出厂默认值（后端会自动在 backups/ 生成回滚备份）。确定继续吗？",
+    "resetSuccess": "已重置全部全局配置",
+    "resetFailed": "重置配置失败"
+  },
+  "diagnosticsExtra": {
+    "advancedTracingTitle": "高级追踪（模型报文与 FlowChat 诊断）",
+    "devSwitchesTitle": "开发期诊断开关",
+    "modelExchangeLabel": "模型请求 / 响应报文追踪",
+    "modelExchangeDesc": "记录模型接口请求与响应报文，便于排查接口与工具调用问题",
+    "modeOff": "关闭",
+    "modeUsageOnly": "仅记录用量",
+    "modeFull": "完整报文",
+    "modelExchangeSaved": "已更新模型报文追踪模式",
+    "flowChatLabel": "FlowChat 状态机诊断日志",
+    "flowChatDesc": "记录流式对话视口与状态机细节诊断信息",
+    "flowChatSaved": "已更新 FlowChat 诊断开关"
+  },
+  "automationExtra": {
+    "scheduledJobsTitle": "定时任务总览（Scheduled Jobs）",
+    "scheduledJobsDesc": "汇总查看全局、项目与助理名下的所有定时自动任务",
+    "manageJobsLabel": "管理全部定时任务",
+    "manageJobsDesc": "跳转到任务与自动化总览面板查看执行计划与日志",
+    "viewAllJobsBtn": "查看全部任务"
+  },
+  "acpExtra": {
+    "antigravityAccountsTitle": "Antigravity 账号池（Google OAuth）"
   }
 }

@@ -2,6 +2,7 @@ import {
   GLOBAL_SEARCH_GROUP_ORDER,
   type GlobalSearchGroupId,
   type GlobalSearchItem,
+  type GlobalSearchScope,
 } from './types';
 
 export const DEFAULT_ENTITY_PREVIEW_LIMIT = 1;
@@ -29,11 +30,18 @@ export function isGlobalSearchDrilldownGroup(
   return groupId === 'workspaces' || groupId === 'assistants';
 }
 
+/** Groups kept out of the empty-query `all` overview so recent sessions & actions stay focused. */
+const OVERVIEW_EXCLUDED_GROUPS: ReadonlySet<GlobalSearchGroupId> = new Set([
+  'themes',
+  'items',
+]);
+
 export function buildGlobalSearchResultPresentation(
   items: readonly GlobalSearchItem[],
   options: {
     hasQuery: boolean;
     drilldownGroup: GlobalSearchDrilldownGroupId | null;
+    scope?: GlobalSearchScope;
   },
 ): GlobalSearchResultPresentation {
   const grouped = new Map<GlobalSearchGroupId, GlobalSearchItem[]>();
@@ -47,7 +55,14 @@ export function buildGlobalSearchResultPresentation(
     ? [options.drilldownGroup]
     : GLOBAL_SEARCH_GROUP_ORDER;
 
+  const isDefaultAllOverview = !options.hasQuery
+    && !options.drilldownGroup
+    && options.scope === 'all';
+
   const groups = groupOrder.flatMap<GlobalSearchGroupView>((groupId) => {
+    if (isDefaultAllOverview && OVERVIEW_EXCLUDED_GROUPS.has(groupId)) {
+      return [];
+    }
     const groupItems = grouped.get(groupId) ?? [];
     if (groupItems.length === 0) return [];
 

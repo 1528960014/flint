@@ -181,7 +181,8 @@ test('Windows ICO frames contain the size-specific app PNGs', async () => {
     assert.equal(metadata.height, size);
     sizes.push(size);
   }
-  assert.deepEqual(sizes.sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256]);
+  assert.equal(sizes[0], 256, 'ICO entry #0 must be 256px for tauri-codegen default_window_icon');
+  assert.deepEqual([...sizes].sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256]);
   assert.deepEqual(ico, readFileSync('OpenBitFun-Installer/src-tauri/icons/openbitfun-app-icon.ico'));
 });
 

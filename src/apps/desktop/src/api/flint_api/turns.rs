@@ -69,6 +69,25 @@ fn serialize_composer_draft<S: serde::Serializer>(
     draft.as_deref().serialize(serializer)
 }
 
+/// Ensures every persisted/emitted `composerDraft` is either omitted or an
+/// object containing valid `contexts` (array) and `pendingLargePastes` (object)
+/// fields so frontend renderers never crash on partial backend payloads.
+fn normalize_composer_draft(draft: Option<Value>) -> Option<Value> {
+    let Value::Object(mut map) = draft? else {
+        return None;
+    };
+    if !map.get("contexts").is_some_and(Value::is_array) {
+        map.insert("contexts".into(), Value::Array(Vec::new()));
+    }
+    if !map.get("pendingLargePastes").is_some_and(Value::is_object) {
+        map.insert(
+            "pendingLargePastes".into(),
+            Value::Object(serde_json::Map::new()),
+        );
+    }
+    Some(Value::Object(map))
+}
+
 impl Prompt {
     pub(super) fn was_dispatched(&self) -> bool {
         self.status == Status::Dispatched
@@ -462,7 +481,7 @@ pub(super) async fn submit_with_id(
         created_at: chrono::Utc::now().to_rfc3339(),
         status: Status::Pending,
         origin,
-        composer_draft: composer_draft.map(Arc::new),
+        composer_draft: normalize_composer_draft(composer_draft).map(Arc::new),
         acp_images: Arc::default(),
     };
     let state = app.state::<TurnState>();
@@ -854,7 +873,7 @@ pub(super) async fn advance_acp(app: &AppHandle, session: &str) -> Option<Prompt
 
 #[cfg(test)]
 mod tests {
-    use super::{persisted_acp_agent, Mode, Prompt, Status};
+    use super::{normalize_composer_draft, persisted_acp_agent, Mode, Prompt, Status};
     use openbitfun_core::service::session::SessionMetadata;
     use serde_json::json;
 
@@ -915,5 +934,26 @@ mod tests {
             .unwrap()
             .get("composerDraft")
             .is_none());
+    }
+
+    #[test]
+    fn normalize_composer_draft_fills_missing_contexts_and_pastes() {
+        let normalized = normalize_composer_draft(Some(json!({ "value": "summary only" })))
+            .expect("object draft should be preserved");
+        assert_eq!(normalized["value"], "summary only");
+        assert_eq!(normalized["contexts"], json!([]));
+        assert_eq!(normalized["pendingLargePastes"], json!({}));
+
+        let with_invalid_fields = normalize_composer_draft(Some(json!({
+            "value": "bad shape",
+            "contexts": null,
+            "pendingLargePastes": []
+        })))
+        .expect("object draft should be repaired");
+        assert_eq!(with_invalid_fields["contexts"], json!([]));
+        assert_eq!(with_invalid_fields["pendingLargePastes"], json!({}));
+
+        assert!(normalize_composer_draft(Some(json!(null))).is_none());
+        assert!(normalize_composer_draft(None).is_none());
     }
 }

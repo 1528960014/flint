@@ -3,21 +3,26 @@ import { createSettingsReadCache } from '@/infrastructure/config/services/Settin
 import '@/app/scenes/settings/pages/shared/ApplicationSettings.scss';
 import { ConfigLoadingState, ConfigMessage, ConfigPageRow, ConfigPageSection, ConfigRetryState } from '@/infrastructure/config/components/common';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
-import type {
-  TerminalConfig as TerminalSettings
-} from '@/infrastructure/config/types';
 import { createLogger } from '@/shared/utils/logger';
 import { getTerminalService } from '@/tools/terminal/services';
 import type { ShellInfo } from '@/tools/terminal/types/session';
-import { Combobox, type ComboboxOption } from '@openbitfun/ui';
+import { Combobox, Disclosure, Input, NumberInput, Select, Switch, type ComboboxOption } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SettingsPage } from '../shared/SettingsPage';
+
 const shellInventory = createSettingsReadCache<ShellInfo[]>();
-
 const log = createLogger('TerminalSettingsPage');
-
 const AUTO_DETECT_SHELL_VALUE = '__auto_detect_shell__';
+
+interface RawTerminalConfig {
+  default_shell?: string;
+  font_size?: number;
+  font_family?: string;
+  cursor_blink?: boolean;
+  cursor_style?: 'block' | 'underline' | 'bar';
+  scrollback?: number;
+}
 
 type TerminalShellOption = ComboboxOption & {
   shell?: ShellInfo;
@@ -26,10 +31,18 @@ type TerminalShellOption = ComboboxOption & {
 function TerminalSection() {
   const { t } = useTranslation('settings/application');
   const seed = useConfigSeed(['terminal']);
+  const seeded = seed.get<RawTerminalConfig | null>('terminal', null);
   const [cachedRuntime] = useState(() => shellInventory.peek());
   const editRevision = useRef(0);
   const hasLoaded = useRef(seed.loaded && cachedRuntime !== undefined);
-  const [defaultShell, setDefaultShell] = useState<string>(seed.get<TerminalSettings | null>('terminal', null)?.default_shell ?? '');
+
+  const [defaultShell, setDefaultShell] = useState<string>(seeded?.default_shell ?? '');
+  const [fontFamily, setFontFamily] = useState<string>(seeded?.font_family ?? '');
+  const [fontSize, setFontSize] = useState<number>(seeded?.font_size ?? 14);
+  const [cursorStyle, setCursorStyle] = useState<'block' | 'underline' | 'bar'>(seeded?.cursor_style ?? 'block');
+  const [cursorBlink, setCursorBlink] = useState<boolean>(seeded?.cursor_blink ?? true);
+  const [scrollback, setScrollback] = useState<number>(seeded?.scrollback ?? 10000);
+
   const [availableShells, setAvailableShells] = useState<ShellInfo[]>((cachedRuntime ?? []).filter(shell => shell.available));
   const [loading, setLoading] = useState(!hasLoaded.current);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -48,14 +61,20 @@ function TerminalSection() {
       setLoadFailed(false);
 
       const [terminalConfig, shells] = await Promise.all([
-        configManager.getConfig<TerminalSettings>('terminal'),
+        configManager.getConfig<RawTerminalConfig>('terminal'),
         shellInventory.read(() => getTerminalService().getAvailableShells()),
       ]);
 
-      if (revision === editRevision.current) setDefaultShell(terminalConfig?.default_shell || '');
+      if (revision === editRevision.current) {
+        setDefaultShell(terminalConfig?.default_shell || '');
+        setFontFamily(terminalConfig?.font_family ?? '');
+        setFontSize(terminalConfig?.font_size ?? 14);
+        setCursorStyle(terminalConfig?.cursor_style ?? 'block');
+        setCursorBlink(terminalConfig?.cursor_blink ?? true);
+        setScrollback(terminalConfig?.scrollback ?? 10000);
+      }
 
-      const availableOnly = shells.filter((s) => s.available);
-      setAvailableShells(availableOnly);
+      setAvailableShells(shells.filter((s) => s.available));
       hasLoaded.current = true;
     } catch (error) {
       log.error('Failed to load terminal config data', error);
@@ -67,31 +86,23 @@ function TerminalSection() {
   }, [t]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
-  const handleShellChange = useCallback(
-    async (value: string) => {
-      editRevision.current += 1;
-      const previous = defaultShell;
-      try {
-        setSaving(true);
-        setDefaultShell(value);
-
-        await configManager.setConfig('terminal.default_shell', value);
-
-
-        showMessage('success', t('terminal.messages.updated'));
-      } catch (error) {
-        setDefaultShell(previous);
-        log.error('Failed to save terminal config', { shell: value, error });
-        showMessage('error', t('terminal.messages.saveFailed'));
-      } finally {
-        setSaving(false);
-      }
-    },
-    [defaultShell, showMessage, t]
-  );
+  const saveField = useCallback(async <K extends keyof RawTerminalConfig>(field: K, value: RawTerminalConfig[K]) => {
+    editRevision.current += 1;
+    setSaving(true);
+    try {
+      await configManager.setConfig(`terminal.${field}`, value);
+      showMessage('success', t('terminal.messages.updated'));
+    } catch (error) {
+      log.error('Failed to save terminal field', { field, value, error });
+      showMessage('error', t('terminal.messages.saveFailed'));
+      void loadData();
+    } finally {
+      setSaving(false);
+    }
+  }, [loadData, showMessage, t]);
 
   const shellOptions = useMemo<TerminalShellOption[]>(
     () => [
@@ -112,7 +123,6 @@ function TerminalSection() {
     [availableShells, defaultShell],
   );
   const selectedShellValue = selectedShell?.path ?? (defaultShell || AUTO_DETECT_SHELL_VALUE);
-
   const shouldShowCmdFallbackNotice = selectedShell?.shellType === 'Cmd' || defaultShell === 'Cmd';
 
   if (loading) {
@@ -134,9 +144,7 @@ function TerminalSection() {
       <div className="openbitfun-terminal-config__content">
         <ConfigMessage message={message} />
 
-        <ConfigPageSection
-          title={t('terminal.sections.terminal')}
-        >
+        <ConfigPageSection title={t('terminal.sections.terminal')}>
           <ConfigPageRow
             label={t('terminal.sections.defaultTerminal')}
             description={t(shouldShowCmdFallbackNotice
@@ -148,7 +156,11 @@ function TerminalSection() {
               <Combobox
                 size="sm"
                 value={selectedShellValue}
-                onValueChange={(v) => handleShellChange(v === AUTO_DETECT_SHELL_VALUE ? '' : v as string)}
+                onValueChange={(v) => {
+                  const next = v === AUTO_DETECT_SHELL_VALUE ? '' : String(v);
+                  setDefaultShell(next);
+                  void saveField('default_shell', next);
+                }}
                 options={shellOptions}
                 placeholder={t('terminal.controls.placeholder')}
                 disabled={saving}
@@ -158,13 +170,93 @@ function TerminalSection() {
             )}
           </ConfigPageRow>
 
+          <ConfigPageRow label="终端字体" description="留空则跟随系统等宽字体" align="center">
+            <Input
+              size="sm"
+              value={fontFamily}
+              disabled={saving}
+              placeholder="Cascadia Code, Fira Code"
+              onChange={(e) => setFontFamily(e.target.value)}
+              onBlur={() => void saveField('font_family', fontFamily.trim())}
+            />
+          </ConfigPageRow>
+
+          <ConfigPageRow label="终端字号" align="center">
+            <NumberInput
+              size="sm"
+              variant="compact"
+              value={fontSize}
+              min={10}
+              max={28}
+              step={1}
+              unit="px"
+              disabled={saving}
+              onValueChange={(val) => {
+                const next = Math.round(val);
+                setFontSize(next);
+                void saveField('font_size', next);
+              }}
+            />
+          </ConfigPageRow>
+
+          <ConfigPageRow label="光标样式" align="center">
+            <Select
+              size="sm"
+              value={cursorStyle}
+              disabled={saving}
+              options={[
+                { value: 'block', label: '方块 (Block)' },
+                { value: 'bar', label: '竖线 (Bar)' },
+                { value: 'underline', label: '下划线 (Underline)' },
+              ]}
+              onValueChange={(val) => {
+                const next = String(Array.isArray(val) ? val[0] : val) as 'block' | 'underline' | 'bar';
+                setCursorStyle(next);
+                void saveField('cursor_style', next);
+              }}
+            />
+          </ConfigPageRow>
+
+          <ConfigPageRow label="光标闪烁" align="center">
+            <Switch
+              checked={cursorBlink}
+              disabled={saving}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setCursorBlink(next);
+                void saveField('cursor_blink', next);
+              }}
+            />
+          </ConfigPageRow>
         </ConfigPageSection>
+
+        <Disclosure summary="高级缓冲设置">
+          <ConfigPageSection title="历史回滚缓冲">
+            <ConfigPageRow label="回滚行数（Scrollback）" description="终端保留的最大输出历史行数" align="center">
+              <NumberInput
+                size="sm"
+                variant="compact"
+                value={scrollback}
+                min={500}
+                max={100000}
+                step={1000}
+                disabled={saving}
+                onValueChange={(val) => {
+                  const next = Math.round(val);
+                  setScrollback(next);
+                  void saveField('scrollback', next);
+                }}
+              />
+            </ConfigPageRow>
+          </ConfigPageSection>
+        </Disclosure>
       </div>
     </div>
   );
 }
-const TerminalSettingsPage: React.FC = () => {
 
+const TerminalSettingsPage: React.FC = () => {
   return <SettingsPage pageId="development.terminal" data-openbitfun-component="application-settings" data-openbitfun-part="root"><TerminalSection /></SettingsPage>;
 };
+
 export default TerminalSettingsPage;

@@ -383,6 +383,7 @@ const usageSnapshot = createSettingsReadCache<UsageStatistics>();
 
 const UsageStatisticsSettingsPage: React.FC = () => {
   const { t, resolvedTimeZone: timeZone, formatNumber } = useI18n('settings/usage');
+  const { t: tSettings } = useI18n('settings');
   const [timeRange, setTimeRange] = useState<UsageTimeRange>('thisMonth');
   const [initialStats] = useState(() => usageSnapshot.peek(JSON.stringify(['thisMonth', timeZone])) ?? null);
   const [stats, setStats] = useState<UsageStatistics | null>(initialStats);
@@ -450,6 +451,7 @@ const UsageStatisticsSettingsPage: React.FC = () => {
     >
       <ConfigPageHeader
         title={t('title')}
+        subtitle={tSettings('navigation.pages.usage.description', { defaultValue: '' }) || undefined}
         extra={(
           <ConfigRefreshButton
             tooltip={t('refresh')}

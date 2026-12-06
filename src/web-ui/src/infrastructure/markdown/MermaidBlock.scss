@@ -8,20 +8,16 @@
   --mermaid-block-shadow-color: color-mix(in srgb, var(--openbitfun-color-content-on-light) 40%, transparent);
 
   margin: markdown.$block-gap 0;
-  border-radius: 6px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--openbitfun-color-surface-canvas);
-  border: 1px solid var(--openbitfun-color-action-neutral-surface);
+  border: 1px solid var(--openbitfun-color-border-subtle);
   transition:
     border-color 0.2s ease,
     box-shadow 0.2s ease;
 
   &:hover {
-    box-shadow:
-      0 8px 24px var(--mermaid-block-shadow-color),
-      inset 0 1px 0 var(--openbitfun-color-action-neutral-surface-hover),
-      inset 0 -1px 0 var(--openbitfun-color-surface-subtle);
-    border-color: var(--openbitfun-color-action-neutral-surface-pressed);
+    border-color: var(--openbitfun-color-border-default);
   }
 
   &--streaming {
@@ -43,10 +39,18 @@
   }
 
   &--waiting,
+  &--loading,
   &--rendering {
     .mermaid-block__loading {
       padding: var(--openbitfun-control-flow-chat-card-padding-block) var(--openbitfun-control-flow-chat-card-padding-inline);
       text-align: center;
+    }
+
+    .mermaid-block__loading-bar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      margin-bottom: var(--openbitfun-control-flow-chat-card-gap);
     }
 
     .mermaid-block__loading-indicator {
@@ -56,7 +60,7 @@
       gap: var(--openbitfun-control-flow-chat-inline-gap);
       color: var(--openbitfun-color-accent-default);
       font-size: var(--openbitfun-type-flow-control-font-size);
-      margin-bottom: var(--openbitfun-control-flow-chat-card-gap);
+      padding: 12px 0;
 
       .spinning {
         animation: openbitfun-mermaid-loading-spin 1s linear infinite;
@@ -72,25 +76,10 @@
   &--rendered {
     position: relative;
 
-    .mermaid-block__actions {
-      position: absolute;
-      top: 4px;
-      right: 4px;
-      display: flex;
-      gap: 0.125rem;
-      opacity: 0;
-      transition: opacity 0.2s ease;
-    }
-
-    &:hover .mermaid-block__actions,
-    &:focus-within .mermaid-block__actions {
-      opacity: 1;
-    }
-
     .mermaid-block__source {
       padding: var(--openbitfun-control-flow-chat-code-block-padding-block) var(--openbitfun-control-flow-chat-code-block-padding-inline);
-      border-top: 1px solid var(--openbitfun-color-action-neutral-surface);
-      background: transparent;
+      border-top: 1px solid var(--openbitfun-color-border-subtle);
+      background: var(--openbitfun-color-surface-subtle);
 
       .mermaid-code {
         margin: 0;
@@ -98,7 +87,58 @@
         background: transparent;
         border: none;
         border-radius: 0;
+        overflow-x: auto;
+        white-space: pre;
+        font-size: var(--openbitfun-type-flow-code-font-size);
+        line-height: var(--openbitfun-type-flow-code-line-height);
+        color: var(--openbitfun-color-content-primary);
       }
+    }
+  }
+
+  &__actions-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  &__view-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--openbitfun-color-surface-subtle);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+  }
+
+  &__view-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: auto !important;
+    height: 20px !important;
+    padding: 0 7px !important;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-active {
+      background: var(--openbitfun-color-surface-raised);
+      color: var(--openbitfun-color-content-primary);
+      box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent);
     }
   }
 
@@ -183,7 +223,8 @@
       background-color 0.15s ease,
       color 0.15s ease;
 
-    &:hover {
+    &:hover,
+    &.is-active {
       background: var(--openbitfun-color-action-neutral-surface-hover);
       color: var(--openbitfun-color-content-primary);
     }

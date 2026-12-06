@@ -447,6 +447,50 @@ export interface GlobalPoolStats {
   activeAlerts: number;
 }
 
+export type WorkflowDraftStatus = 'draft' | 'launched' | 'discarded';
+
+export interface WorkflowDraftStep {
+  id: string;
+  title: string;
+  summary: string;
+  leadAssistantId: string;
+  dependsOnStepIds: string[];
+  doneMeans?: string | null;
+  readonly?: boolean;
+  workspacePath?: string | null;
+  modelId?: string | null;
+}
+
+export interface WorkflowDraftRecord {
+  id: string;
+  title: string;
+  summary: string;
+  source: 'chief' | 'user' | string;
+  status: WorkflowDraftStatus;
+  workspacePath?: string | null;
+  projectWorkspaceId?: string | null;
+  steps: WorkflowDraftStep[];
+  launchedWorkflowId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertWorkflowDraftRequest {
+  id?: string;
+  title: string;
+  summary?: string;
+  source?: 'chief' | 'user' | string;
+  workspacePath?: string;
+  projectWorkspaceId?: string;
+  steps: WorkflowDraftStep[];
+}
+
+export interface LaunchWorkflowDraftResult {
+  draft: WorkflowDraftRecord;
+  workflowId: string;
+  missions: MissionRecord[];
+}
+
 export interface SuperAgentOverview {
   chiefConfig: ChiefConfig;
   templates: SubagentTemplate[];
@@ -454,6 +498,7 @@ export interface SuperAgentOverview {
   profiles: AssistantProfileCard[];
   missions: MissionRecord[];
   delegations?: DelegationRecord[];
+  workflowDrafts?: WorkflowDraftRecord[];
   workers: WorkerRunRecord[];
   pendingApprovals: ApprovalItem[];
   activeAlerts: ProactiveAlert[];

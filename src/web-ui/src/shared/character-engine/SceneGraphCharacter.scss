@@ -25,6 +25,10 @@
     transform: scale(1.16);
   }
 
+  &--raw svg {
+    transform: none;
+  }
+
   &--flip-x {
     transform: scaleX(-1);
   }

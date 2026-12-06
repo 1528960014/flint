@@ -1,5 +1,3 @@
-@use '@/infrastructure/config/components/common/config-page-layout.tokens' as configLayout;
-
 // Keep controls aligned with their surfaces while retaining color and label motion.
 :is(.openbitfun-agents-scene, .agent-detail-dialog) :is(button, [role='button']):active {
   scale: none;
@@ -27,19 +25,22 @@
   }
 
   .gallery-layout__body-inner {
-    @include configLayout.content-frame;
+    box-sizing: border-box;
+    width: min(calc(100% - (2 * clamp(16px, 3vw, 28px))), 1140px);
+    min-width: 0;
+    margin-inline: auto;
     container: agents-content / inline-size;
   }
 
   .gallery-page-header {
     position: static;
     flex-direction: column;
-    align-items: center;
-    gap: var(--openbitfun-space-3);
+    align-items: flex-start;
+    gap: var(--openbitfun-space-2);
     width: 100%;
     margin: 0;
-    padding: var(--openbitfun-space-8) 0 var(--openbitfun-space-10);
-    text-align: center;
+    padding: var(--openbitfun-space-6) 0 var(--openbitfun-space-5);
+    text-align: left;
   }
 
   .gallery-page-header__identity {
@@ -48,7 +49,7 @@
   }
 
   .gallery-page-header__title {
-    margin-bottom: var(--openbitfun-space-2);
+    margin-bottom: var(--openbitfun-space-1);
     font-family: var(--openbitfun-type-heading-compact-page-font-family);
     font-size: var(--openbitfun-type-heading-compact-page-font-size);
     font-weight: var(--openbitfun-type-heading-compact-page-font-weight);
@@ -57,8 +58,8 @@
   }
 
   .gallery-page-header__subtitle {
-    max-width: 48ch;
-    margin-inline: auto;
+    max-width: 66ch;
+    margin-inline: 0;
     font-size: var(--openbitfun-type-body-sm-font-size);
     line-height: var(--openbitfun-type-body-sm-line-height);
     overflow-wrap: anywhere;
@@ -67,19 +68,19 @@
   .gallery-zones {
     width: 100%;
     margin: 0;
-    gap: var(--openbitfun-space-12);
+    gap: var(--openbitfun-space-8);
     padding: 0 0 var(--openbitfun-space-16);
   }
 
   .gallery-zone {
     min-width: 0;
-    gap: var(--openbitfun-space-5);
+    gap: var(--openbitfun-space-4);
   }
 
   .gallery-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
     align-items: stretch;
-    gap: var(--openbitfun-space-4);
+    gap: 16px;
   }
 
   .gallery-zone__subtitle {

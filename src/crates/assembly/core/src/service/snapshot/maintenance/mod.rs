@@ -97,6 +97,48 @@ struct Scope {
     sessions: PathBuf,
 }
 
+impl Scope {
+    fn rebase(&self, from: &Path, to: &Path) -> SnapshotResult<Self> {
+        let WorkspaceRuntimeContext {
+            target,
+            runtime_root,
+            sessions_dir,
+            request_traces_dir,
+            snapshots_dir,
+            snapshot_by_hash_dir,
+            snapshot_metadata_dir,
+            snapshot_baselines_dir,
+            snapshot_operations_dir,
+            locks_dir,
+            config_dir,
+            isolation_status_file,
+            layout_state_file,
+        } = &self.context;
+        Ok(Self {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            location: self.location.clone(),
+            remote: self.remote,
+            sessions: rebase_path(&self.sessions, from, to)?,
+            context: WorkspaceRuntimeContext {
+                target: target.clone(),
+                runtime_root: rebase_path(runtime_root, from, to)?,
+                sessions_dir: rebase_path(sessions_dir, from, to)?,
+                request_traces_dir: rebase_path(request_traces_dir, from, to)?,
+                snapshots_dir: rebase_path(snapshots_dir, from, to)?,
+                snapshot_by_hash_dir: rebase_path(snapshot_by_hash_dir, from, to)?,
+                snapshot_metadata_dir: rebase_path(snapshot_metadata_dir, from, to)?,
+                snapshot_baselines_dir: rebase_path(snapshot_baselines_dir, from, to)?,
+                snapshot_operations_dir: rebase_path(snapshot_operations_dir, from, to)?,
+                locks_dir: rebase_path(locks_dir, from, to)?,
+                config_dir: rebase_path(config_dir, from, to)?,
+                isolation_status_file: rebase_path(isolation_status_file, from, to)?,
+                layout_state_file: rebase_path(layout_state_file, from, to)?,
+            },
+        })
+    }
+}
+
 fn invalid(message: impl ToString) -> SnapshotError {
     SnapshotError::ConfigError(message.to_string())
 }
@@ -190,8 +232,64 @@ async fn known_scopes(paths: &PathManager) -> SnapshotResult<BTreeMap<PathBuf, O
     Ok(scopes)
 }
 
-// Ignore symbolic links, including directory links. An unreadable directory
-// is an error, not evidence that a blob has no owners.
+// Top-level storage roots (such as `.flint/projects` or `.flint/remote_ssh`)
+// may be relocated with a symlink or Windows directory junction. Resolve them
+// to their real target directory before traversing or cleaning, while rejecting
+// dangling links and non-directory targets.
+fn resolve_storage_root(dir: &Path) -> SnapshotResult<Option<PathBuf>> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {}
+        Ok(m) if m.is_symlink() => match fs::metadata(dir) {
+            Ok(target) if target.is_dir() => {}
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "Expected a storage directory: {}",
+                    dir.display()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(invalid(format!(
+                    "Storage directory link target does not exist: {}",
+                    dir.display()
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        },
+        Ok(_) => {
+            return Err(invalid(format!(
+                "Expected a storage directory: {}",
+                dir.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let resolved = dunce::canonicalize(dir)?;
+    match fs::symlink_metadata(&resolved) {
+        Ok(m) if m.is_dir() => Ok(Some(resolved)),
+        Ok(_) => Err(invalid(format!(
+            "Expected a storage directory: {}",
+            dir.display()
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn rebase_path(path: &Path, from: &Path, to: &Path) -> SnapshotResult<PathBuf> {
+    let rel = path.strip_prefix(from).map_err(invalid)?;
+    let mut rebased = to.to_owned();
+    for part in rel.components() {
+        let std::path::Component::Normal(part) = part else {
+            return Err(invalid("Invalid storage path"));
+        };
+        rebased.push(part);
+    }
+    Ok(rebased)
+}
+
+// Ignore symbolic links, including directory links, for every directory inside
+// a resolved storage root. An unreadable directory is an error, not evidence
+// that a blob has no owners.
 fn entries(dir: &Path) -> SnapshotResult<Vec<fs::DirEntry>> {
     match fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => Ok(fs::read_dir(dir)?.collect::<Result<_, _>>()?),
@@ -259,7 +357,15 @@ pub async fn inspect(period: Period) -> SnapshotResult<StorageOverview> {
 // Legacy remote runtimes mirror the host and POSIX workspace path at arbitrary
 // depth. Recognize the file snapshot layout before counting a directory.
 fn inspect_legacy_mirrors(root: &Path, result: &mut StorageOverview) {
-    let mut pending = vec![root.to_owned()];
+    let resolved_root = match resolve_storage_root(root) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return,
+        Err(e) => {
+            result.scan_errors.push(e.to_string());
+            return;
+        }
+    };
+    let mut pending = vec![resolved_root];
     while let Some(dir) = pending.pop() {
         let children = match entries(&dir) {
             Ok(children) => children,
@@ -311,12 +417,15 @@ fn inspect_roots(
     period: Period,
 ) -> SnapshotResult<StorageOverview> {
     let mut overview = StorageOverview::default();
-    for project in entries(root)? {
+    let Some(resolved_root) = resolve_storage_root(root)? else {
+        return Ok(overview);
+    };
+    for project in entries(&resolved_root)? {
         if !project.file_type()?.is_dir() {
             continue;
         }
         let base = project.path().join("snapshots");
-        if let Err(e) = checked_path(root, &base) {
+        if let Err(e) = checked_path(&resolved_root, &base) {
             overview.scan_errors.push(e.to_string());
             continue;
         }
@@ -351,7 +460,8 @@ fn inspect_roots(
                 }
             };
             overview.total_bytes += bytes;
-            let Some(Some(scope)) = known.remove(&dir) else {
+            let logical_dir = rebase_path(&dir, &resolved_root, root)?;
+            let Some(Some(scope)) = known.remove(&logical_dir) else {
                 overview.unidentified_bytes += bytes;
                 continue;
             };
@@ -362,9 +472,12 @@ fn inspect_roots(
                 location: scope.location.clone(),
                 ..Default::default()
             };
-            match checked_path(root, &scope.sessions)
-                .and_then(|_| plan::Plan::load(&scope, period, None))
-            {
+            match scope
+                .rebase(root, &resolved_root)
+                .and_then(|resolved_scope| {
+                    checked_path(&resolved_root, &resolved_scope.sessions)?;
+                    plan::Plan::load(&resolved_scope, period, None)
+                }) {
                 Ok(plan) => {
                     row.shared_bytes = bytes.saturating_sub(plan.single_session_bytes);
                     row.estimated_bytes = plan.estimate();
@@ -421,35 +534,55 @@ async fn clean_scope(
     let (registration, manager) = maintenance_manager(&scope.id, scope.remote).await;
     tokio::task::spawn_blocking(move || {
         let _registration = registration;
-        checked_path(&root, &scope.context.snapshots_dir)?;
-        checked_path(&root, &scope.sessions)?;
-        checked_path(&root, &scope.context.locks_dir)?;
+        let requested = match &cleanup {
+            Cleanup::Confirmed(_, candidates) => candidates.len(),
+            Cleanup::Pending(ids) => ids.len(),
+        };
+        let deleted_ids: Vec<&str> = match &cleanup {
+            Cleanup::Confirmed(_, candidates) => candidates
+                .iter()
+                .filter(|c| c.removed)
+                .map(|c| c.session_id.as_str())
+                .collect(),
+            Cleanup::Pending(ids) => ids.iter().map(String::as_str).collect(),
+        };
+        let Some(resolved_root) = resolve_storage_root(&root)? else {
+            let mut result = CleanupResult {
+                skipped_sessions: requested,
+                ..Default::default()
+            };
+            if let Err(e) =
+                pending::acknowledge_resolved(&root, &root, &scope, deleted_ids.into_iter())
+            {
+                result.errors.push(e.to_string());
+            }
+            return Ok(result);
+        };
+        let resolved_scope = scope.rebase(&root, &resolved_root)?;
+        checked_path(&resolved_root, &resolved_scope.context.snapshots_dir)?;
+        checked_path(&resolved_root, &resolved_scope.sessions)?;
+        checked_path(&resolved_root, &resolved_scope.context.locks_dir)?;
         let service = manager.map(|m| m.get_snapshot_service());
         let service = service.as_ref().map(|s| s.blocking_write());
         let own = service.as_ref().and_then(|s| s.writer_lease.as_ref());
-        let _exclusive = writer_lease::exclusive(&scope.context.locks_dir, own)?;
+        let _exclusive = writer_lease::exclusive(&resolved_scope.context.locks_dir, own)?;
         let mut core = service.as_ref().map(|s| s.snapshot_core.blocking_write());
-        let (mut plan, requested, deleted_ids): (_, _, Vec<&str>) = match &cleanup {
-            Cleanup::Confirmed(period, candidates) => (
-                plan::Plan::load(&scope, *period, Some(candidates))?,
-                candidates.len(),
-                candidates
-                    .iter()
-                    .filter(|c| c.removed)
-                    .map(|c| c.session_id.as_str())
-                    .collect(),
-            ),
-            Cleanup::Pending(ids) => (
-                plan::Plan::for_deleted_sessions(&scope, ids)?,
-                ids.len(),
-                ids.iter().map(String::as_str).collect(),
-            ),
+        let mut plan = match &cleanup {
+            Cleanup::Confirmed(period, candidates) => {
+                plan::Plan::load(&resolved_scope, *period, Some(candidates))?
+            }
+            Cleanup::Pending(ids) => plan::Plan::for_deleted_sessions(&resolved_scope, ids)?,
         };
         let (mut result, removed) = plan.remove(requested);
         if let Some(core) = &mut core {
             core.forget_cleaned_history(&removed);
         }
-        if let Err(e) = pending::acknowledge(&root, &scope, deleted_ids.into_iter()) {
+        if let Err(e) = pending::acknowledge_resolved(
+            &root,
+            &resolved_root,
+            &resolved_scope,
+            deleted_ids.into_iter(),
+        ) {
             result.errors.push(e.to_string());
         }
         Ok(result)

@@ -78,13 +78,13 @@ describe('Mini App card presentation', () => {
 
     expect(source).toContain('className="miniapp-gallery__list miniapp-gallery__list--installed"');
     expect(source).not.toContain('<MarketList');
-    expect(stylesheet).toMatch(/&__list \{[\s\S]*?grid-template-columns: repeat\(auto-fill, minmax\(260px, 1fr\)\);/);
+    expect(stylesheet).toMatch(/&__list \{[\s\S]*?grid-template-columns: repeat\(auto-fill, minmax\(144px, 1fr\)\);/);
     expect(stylesheet).toMatch(
       /&__list--installed \{[\s\S]*?&\.gallery-grid--skeleton \.gallery-skeleton-card \{[\s\S]*?height: 118px;/,
     );
     expect(sceneStyles).toContain('container-name: miniapp-gallery-scene;');
     expect(stylesheet).toMatch(
-      /@container miniapp-gallery-scene \(max-width: 680px\) \{\s*\.miniapp-gallery__list,\s*\.miniapp-gallery__list--installed \{\s*grid-template-columns: minmax\(0, 1fr\);/,
+      /@container miniapp-gallery-scene \(max-width: 680px\) \{\s*\.miniapp-gallery__list:not\(\.miniapp-gallery__list--list\),\s*\.miniapp-gallery__list--installed:not\(\.miniapp-gallery__list--list\) \{\s*grid-template-columns: repeat\(auto-fill, minmax\(124px, 1fr\)\);/,
     );
     expect(stylesheet).toContain('&__list--list');
     expect(stylesheet).not.toContain('grid-template-columns: minmax(0, 224px) minmax(0, 1fr);');

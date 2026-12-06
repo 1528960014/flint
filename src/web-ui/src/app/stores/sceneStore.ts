@@ -506,7 +506,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
   openScene: (requestedId, options) => {
     // Keep scene destinations sent by older clients on the owning settings page.
     if (requestedId === 'ecosystem-compatibility') {
-      useSettingsStore.getState().openPage('tools.external-import');
+      useSettingsStore.getState().openDestination({ pageId: 'data.backup', sectionId: 'external-import' });
       openSceneTarget('settings');
       return;
     }

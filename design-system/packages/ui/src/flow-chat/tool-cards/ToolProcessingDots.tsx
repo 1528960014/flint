@@ -1,4 +1,3 @@
-import { OpenBitFunBrandMotion } from "../../brand/OpenBitFunBrandMotion";
 import { classNames } from "../../internal/classNames";
 import styles from "./ToolProcessingDots.module.css";
 
@@ -9,7 +8,7 @@ export interface ToolProcessingDotsProps {
   size?: ToolProcessingDotsSize;
 }
 
-/** Compatibility entry for processing indicators; artwork is owned by the brand component. */
+/** Compact rhythm-bar wave indicator for active tool execution. */
 export function ToolProcessingDots({
   className,
   size = 14,
@@ -23,7 +22,11 @@ export function ToolProcessingDots({
       data-size={size}
       role="presentation"
     >
-      <OpenBitFunBrandMotion variant="construction" size={size} />
+      <span className={styles.bars}>
+        <span className={styles.bar} />
+        <span className={styles.bar} />
+        <span className={styles.bar} />
+      </span>
     </span>
   );
 }

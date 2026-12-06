@@ -9,32 +9,38 @@ export type SettingsPageId =
   | 'application.general'
   | 'application.appearance'
   | 'application.input'
+  | 'application.network'
+  | 'application.remote'
   | 'ai.models'
-  | 'ai.session-memory'
+  | 'ai.media'
+  | 'ai.session'
+  | 'ai.memory'
   | 'ai.execution'
   | 'ai.permissions'
   | 'development.editor'
   | 'development.terminal'
   | 'development.workspace'
+  | 'tools.mcp'
+  | 'tools.web-search'
   | 'tools.desktop-control'
+  | 'tools.external-agents'
   | 'tools.automation'
   | 'tools.modules'
-  | 'tools.web-search'
-  | 'tools.mcp'
-  | 'tools.external-agents'
-  | 'tools.external-import'
   | 'data.usage'
   | 'data.storage'
+  | 'data.backup'
   | 'data.archived'
   | 'data.diagnostics';
 
 export type SettingsViewId =
   | 'local'
+  | 'accounts'
   | 'ssh'
   | 'json';
 
 /** Anchors in a single settings page, not nested pages or tab panels. */
 export type SettingsSectionId =
+  | 'updates'
   | 'sidebar-navigation'
   | 'message-sending'
   | 'btw'
@@ -44,11 +50,14 @@ export type SettingsSectionId =
   | 'session'
   | 'memory'
   | 'memory-workbench'
+  | 'chief'
   | 'workspace-search'
   | 'worktrees'
   | 'git'
   | 'quick-actions'
-  | 'hooks';
+  | 'hooks'
+  | 'backup'
+  | 'external-import';
 
 export interface SettingsDestination {
   pageId: SettingsPageId;

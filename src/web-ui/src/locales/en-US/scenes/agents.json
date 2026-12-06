@@ -118,6 +118,18 @@
       "fast": "Fast model",
       "primary": "Primary model",
       "updateFailed": "Failed to update the SubAgent model"
+    },
+    "diorama": {
+      "switchPedestal": "Switch figurine base",
+      "compass": "Compass Plinth",
+      "scout-hover": "Scout Hover-Disc",
+      "forest-stone": "Moss Stone Base",
+      "arcane-rune": "Arcane Rune Altar",
+      "astral-ring": "Astral Astrolabe",
+      "tactical": "Tactical Grid",
+      "audit-stone": "Calibration Stone",
+      "craft-wood": "Zen Wood Stand",
+      "uniform": "Acrylic Stand"
     }
   },
   "element": {

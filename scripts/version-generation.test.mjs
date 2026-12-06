@@ -12,15 +12,22 @@ const expectedVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json
 for (const [buildEnv, isDev] of [['production', false], ['development', true]]) {
   test(`generates ${buildEnv} version metadata explicitly`, () => {
     const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), `openbitfun-version-${buildEnv}-`));
-    const result = run(['--build-env', buildEnv, '--output-root', outputRoot]);
-    assert.equal(result.status, 0, result.stderr);
-    const generated = JSON.parse(
-      fs.readFileSync(path.join(outputRoot, 'src/web-ui/public/version.json'), 'utf8')
-    );
-    assert.equal(generated.version, expectedVersion);
-    assert.equal(generated.buildEnv, buildEnv);
-    assert.equal(generated.releaseChannel, 'stable');
-    assert.equal(generated.isDev, isDev);
+    try {
+      const result = run(['--build-env', buildEnv, '--output-root', outputRoot], {
+        OPENBITFUN_PRODUCT_DISPLAY_NAME: '',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const generated = JSON.parse(
+        fs.readFileSync(path.join(outputRoot, 'src/web-ui/public/version.json'), 'utf8')
+      );
+      assert.equal(generated.name, 'Flint');
+      assert.equal(generated.version, expectedVersion);
+      assert.equal(generated.buildEnv, buildEnv);
+      assert.equal(generated.releaseChannel, 'stable');
+      assert.equal(generated.isDev, isDev);
+    } finally {
+      fs.rmSync(outputRoot, { recursive: true, force: true });
+    }
   });
 }
 

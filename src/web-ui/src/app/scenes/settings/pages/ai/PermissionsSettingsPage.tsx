@@ -411,6 +411,7 @@ const PermissionsSettingsPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
 
+        {resolveToolPermissionMode(toolPermissionConfig) === 'auto' && (
         <ConfigPageSection
           title={t('permissionPolicy.automaticApprovalSectionTitle')}
           description={t('permissionPolicy.automaticApprovalSectionDescription')}
@@ -609,6 +610,7 @@ const PermissionsSettingsPage: React.FC = () => {
             />
           </ConfigPageRow>
         </ConfigPageSection>
+        )}
 
         <GlobalPermissionRulesDialog
           isOpen={isGlobalPermissionRulesDialogOpen}

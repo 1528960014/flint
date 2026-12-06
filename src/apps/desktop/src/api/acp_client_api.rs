@@ -844,6 +844,8 @@ pub async fn start_acp_dialog_turn(
             .or_insert_with(|| original_user_input.clone().into());
         user_metadata = Some(fields.into());
     }
+    let is_worker_session =
+        super::flint_api::workers::is_background_worker_session(&app_handle, &session_id);
     let Some(start) = service
         .admit_dialog_turn(
             &session_id,
@@ -872,8 +874,6 @@ pub async fn start_acp_dialog_turn(
             }
         }
     }
-    let is_worker_session =
-        super::flint_api::workers::is_background_worker_session(&app_handle, &session_id).await;
     let app_handle = AcpEventEmitter::new(app_handle, service.clone());
     app_handle
         .publish("agentic://dialog-turn-started", start)

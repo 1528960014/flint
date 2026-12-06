@@ -1268,6 +1268,8 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
         "super_agent_chief_search",
         "super_agent_distill_cooldown",
         "super_agent_patrol",
+        "super_agent_dismiss_alert",
+        "super_agent_cancel_mission",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
@@ -1348,6 +1350,412 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
     assert!(patrol["surfacedAlerts"].is_array());
 }
 
+#[cfg(feature = "flint-memory2")]
+#[test]
+fn super_agent_dismiss_alert_and_cancel_mission_mcp_tools() {
+    use super::SuperAgentMcpBackend;
+    use flint_memory2::engine::InMemorySecretStore;
+    use flint_super_agent::types::{
+        now_rfc3339, ActiveThreadEntry, ActiveThreadStatus, AgentTier, DelegationBinding,
+        DelegationStatus, DispatchMissionRequest, MissionStatus, ProactiveAlert,
+        ProactiveAlertKind, ProactiveAlertStatus,
+    };
+    use flint_super_agent::{
+        ChiefMemoryBridge, LedgerOnlyMergeExecutor, SuperAgentCoordinator, SuperAgentStore,
+        SUPER_AGENT_UPDATED_EVENT,
+    };
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().expect("super-agent dismiss/cancel tempdir");
+    let store = SuperAgentStore::at(dir.path().join("sa.db"));
+    let memory = ChiefMemoryBridge::new(
+        store.clone(),
+        dir.path().join("chief"),
+        Arc::new(InMemorySecretStore::new()),
+    );
+    let coord =
+        SuperAgentCoordinator::new(store.clone(), memory, Arc::new(LedgerOnlyMergeExecutor))
+            .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let emitted_events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let stopped_workers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_ref = Arc::clone(&emitted_events);
+    let stopped_ref = Arc::clone(&stopped_workers);
+
+    let bridge = Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord.clone())
+            .with_state_changed_hook(Arc::new(move |event, _payload| {
+                events_ref.lock().unwrap().push(event);
+            }))
+            .with_worker_stop_hook(Arc::new(move |ids| {
+                stopped_ref.lock().unwrap().extend(ids);
+            })),
+    );
+    let tools = tools().with_super_agent(bridge);
+
+    // --- Part 1: super_agent_dismiss_alert validation & single/batch behavior ---
+    assert!(tools
+        .call_tool("super_agent_dismiss_alert", &json!({}))
+        .is_err());
+    assert!(tools
+        .call_tool(
+            "super_agent_dismiss_alert",
+            &json!({ "alertId": "alt_x", "dismissAll": true })
+        )
+        .is_err());
+    assert!(tools
+        .call_tool(
+            "super_agent_dismiss_alert",
+            &json!({ "alertId": "alt_x", "kind": "stalled_worker" })
+        )
+        .is_err());
+    assert!(tools
+        .call_tool(
+            "super_agent_dismiss_alert",
+            &json!({ "alertId": "alt_missing" })
+        )
+        .is_err());
+
+    let idle_dir = dir.path().join("idle-conflict");
+    std::fs::create_dir_all(&idle_dir).unwrap();
+    let idle_dir_str = idle_dir.to_string_lossy().into_owned();
+    let norm_dir = idle_dir_str
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let dir_key = if cfg!(windows) {
+        norm_dir.to_ascii_lowercase()
+    } else {
+        norm_dir
+    };
+    let conflict_thread_id = format!(
+        "thr_dir_conflict_{}",
+        flint_memory2::text::short_hash(&dir_key, 12)
+    );
+    store
+        .upsert_active_thread(&ActiveThreadEntry {
+            id: conflict_thread_id.clone(),
+            title: "Idle conflict".into(),
+            assistant_ids: vec!["a".into(), "b".into()],
+            item_ids: vec![],
+            status: ActiveThreadStatus::Conflict,
+            conflict_note: Some("Stale".into()),
+            updated_at: now_rfc3339(),
+        })
+        .unwrap();
+
+    for (id, kind, dedup, draft) in [
+        (
+            "alt_conflict_1",
+            ProactiveAlertKind::CrossAssistantConflict,
+            format!("dir_conflict:{dir_key}:a+b"),
+            Some(json!({ "action": "align_scope", "path": idle_dir_str })),
+        ),
+        (
+            "alt_stalled_1",
+            ProactiveAlertKind::StalledWorker,
+            "stalled_delegation:del_1".to_string(),
+            None,
+        ),
+        (
+            "alt_suggest_1",
+            ProactiveAlertKind::CrossDomainSuggestion,
+            "suggest:1".to_string(),
+            None,
+        ),
+    ] {
+        store
+            .upsert_proactive_alert(&ProactiveAlert {
+                id: id.into(),
+                kind,
+                dedup_key: dedup,
+                severity: "warning".into(),
+                title: id.into(),
+                summary: "test".into(),
+                related_assistant_ids: vec!["a".into()],
+                related_item_ids: vec![],
+                requires_user_approval: false,
+                draft_action: draft,
+                status: ProactiveAlertStatus::Active,
+                created_at: now_rfc3339(),
+                cooldown_until: "2099-01-01T00:00:00.000Z".into(),
+            })
+            .unwrap();
+    }
+
+    // 1a. Single dismiss on idle conflict alert -> resolves conflict thread + broadcasts update
+    let dismissed_one = call(
+        &tools,
+        "super_agent_dismiss_alert",
+        json!({ "alertId": "alt_conflict_1" }),
+    );
+    assert_eq!(dismissed_one["dismissedCount"], json!(1));
+    assert_eq!(dismissed_one["resolvedConflictThreads"], json!(1));
+    assert_eq!(dismissed_one["activeAlertCount"], json!(2));
+    assert!(store
+        .list_active_threads(false)
+        .unwrap()
+        .iter()
+        .all(|t| t.id != conflict_thread_id));
+    assert!(emitted_events
+        .lock()
+        .unwrap()
+        .contains(&SUPER_AGENT_UPDATED_EVENT));
+
+    // 1b. Filtered batch dismiss (only stalled_worker)
+    let dismissed_stalled = call(
+        &tools,
+        "super_agent_dismiss_alert",
+        json!({ "dismissAll": true, "kind": "stalled_worker" }),
+    );
+    assert_eq!(dismissed_stalled["dismissedCount"], json!(1));
+    assert_eq!(dismissed_stalled["activeAlertCount"], json!(1));
+    assert_eq!(
+        dismissed_stalled["activeAlerts"][0]["id"],
+        json!("alt_suggest_1")
+    );
+
+    // 1c. Unfiltered batch dismiss clears the rest
+    let dismissed_rest = call(
+        &tools,
+        "super_agent_dismiss_alert",
+        json!({ "dismissAll": true }),
+    );
+    assert_eq!(dismissed_rest["dismissedCount"], json!(1));
+    assert_eq!(dismissed_rest["activeAlertCount"], json!(0));
+    assert_eq!(dismissed_rest["activeAlerts"], json!([]));
+
+    // --- Part 2: super_agent_cancel_mission validation, single cancel & clearInterrupted ---
+    assert!(tools
+        .call_tool("super_agent_cancel_mission", &json!({}))
+        .is_err());
+    assert!(tools
+        .call_tool(
+            "super_agent_cancel_mission",
+            &json!({ "missionId": "msn_1", "clearInterrupted": true })
+        )
+        .is_err());
+    assert!(tools
+        .call_tool(
+            "super_agent_cancel_mission",
+            &json!({ "missionId": "msn_missing" })
+        )
+        .is_err());
+
+    // Create 4 missions:
+    // - m_int_1 (interrupted)
+    // - m_int_2 (interrupted)
+    // - m_run_target (running) -> m_downstream (planned, depends on m_run_target)
+    // - m_run_keep (running, unrelated - MUST NOT be touched!)
+    let m_int_1 = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-1".into(),
+            title: "Interrupted 1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let m_int_2 = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-2".into(),
+            title: "Interrupted 2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(coord
+        .transition_delegation(
+            &m_int_1.delegation.as_ref().unwrap().delegation_id,
+            DelegationStatus::Interrupted,
+            Some("host restarted"),
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(
+            &m_int_2.delegation.as_ref().unwrap().delegation_id,
+            DelegationStatus::Interrupted,
+            Some("host restarted"),
+        )
+        .unwrap());
+    assert_eq!(
+        store
+            .get_mission(&m_int_1.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Interrupted
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_int_2.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Interrupted
+    );
+
+    let m_run_target = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-3".into(),
+            title: "Running target".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let target_del_id = m_run_target
+        .delegation
+        .as_ref()
+        .unwrap()
+        .delegation_id
+        .clone();
+    let m_downstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-4".into(),
+            title: "Queued downstream".into(),
+            depends_on_mission_ids: vec![m_run_target.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let m_run_keep = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-5".into(),
+            title: "Unrelated running task".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let m_done = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-6".into(),
+            title: "Already completed task".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let done_del_id = m_done.delegation.as_ref().unwrap().delegation_id.clone();
+    assert!(store
+        .bind_delegation(
+            &done_del_id,
+            DelegationBinding {
+                target_workspace_id: "ws-6",
+                project_workspace_id: None,
+                session_id: "sess-6",
+                turn_id: "turn-6",
+                engine: "Standard",
+            },
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(&done_del_id, DelegationStatus::Completed, Some("all good"))
+        .unwrap());
+
+    // Cannot cancel an already completed mission
+    assert!(tools
+        .call_tool(
+            "super_agent_cancel_mission",
+            &json!({ "missionId": m_done.mission.id })
+        )
+        .is_err());
+
+    // 2a. Batch clearInterrupted=true closes ONLY the 2 interrupted missions; running tasks stay intact
+    let cleared = call(
+        &tools,
+        "super_agent_cancel_mission",
+        json!({ "clearInterrupted": true, "reason": "Archive stale interrupted runs" }),
+    );
+    assert_eq!(cleared["cancelledCount"], json!(2));
+    assert_eq!(cleared["remainingInterruptedMissions"], json!(0));
+    assert_eq!(
+        store
+            .get_mission(&m_int_1.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_int_2.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_run_target.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Running
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_run_keep.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Running
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_downstream.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Planned
+    );
+
+    // 2b. Single cancel on m_run_target cascades to m_downstream, stops runtime, and spares m_run_keep
+    stopped_workers.lock().unwrap().clear();
+    let cancelled_one = call(
+        &tools,
+        "super_agent_cancel_mission",
+        json!({ "missionId": m_run_target.mission.id, "reason": "Superseded by new plan" }),
+    );
+    assert_eq!(cancelled_one["cancelledCount"], json!(2));
+    assert_eq!(
+        cancelled_one["cascadedDownstreamMissionIds"],
+        json!([m_downstream.mission.id])
+    );
+    assert!(stopped_workers.lock().unwrap().contains(&target_del_id));
+    assert_eq!(
+        store
+            .get_mission(&m_run_target.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .get_mission(&m_downstream.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .get_delegation(&target_del_id)
+            .unwrap()
+            .unwrap()
+            .last_report
+            .as_deref(),
+        Some("Superseded by new plan")
+    );
+    // Unrelated running task must remain completely untouched!
+    assert_eq!(
+        store
+            .get_mission(&m_run_keep.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Running
+    );
+}
+
 #[test]
 fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
     struct FakeJobs;
@@ -1401,7 +1809,11 @@ fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
     assert_eq!(started["id"], json!("job-test1"));
     assert_eq!(started["workspacePath"], json!("/tmp/ws"));
 
-    let status = call(&tools, "job_status", json!({ "jobId": "job-test1", "tailLines": 20 }));
+    let status = call(
+        &tools,
+        "job_status",
+        json!({ "jobId": "job-test1", "tailLines": 20 }),
+    );
     assert_eq!(status["tailLines"][0], json!("compiling..."));
 
     let list = call(&tools, "job_list", json!({ "sessionId": "sess-1" }));
@@ -1409,4 +1821,76 @@ fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
 
     let cancelled = call(&tools, "job_cancel", json!({ "jobId": "job-test1" }));
     assert_eq!(cancelled["status"], json!("cancelled"));
+}
+
+#[cfg(feature = "flint-memory2")]
+#[test]
+fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update() {
+    use super::SuperAgentMcpBackend;
+    use flint_memory2::engine::InMemorySecretStore;
+    use flint_super_agent::{
+        ChiefMemoryBridge, LedgerOnlyMergeExecutor, SuperAgentCoordinator, SuperAgentStore,
+        SUPER_AGENT_UPDATED_EVENT,
+    };
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().expect("propose workflow tempdir");
+    let store = SuperAgentStore::at(dir.path().join("sa.db"));
+    let memory = ChiefMemoryBridge::new(
+        store.clone(),
+        dir.path().join("chief"),
+        Arc::new(InMemorySecretStore::new()),
+    );
+    let coord =
+        SuperAgentCoordinator::new(store.clone(), memory, Arc::new(LedgerOnlyMergeExecutor));
+    let emitted: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let emitted_ref = Arc::clone(&emitted);
+    let bridge = Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord).with_state_changed_hook(Arc::new(
+            move |event, _payload| {
+                emitted_ref.lock().unwrap().push(event);
+            },
+        )),
+    );
+    let tools = tools().with_super_agent(bridge);
+
+    assert!(tools
+        .list_tools()
+        .iter()
+        .any(|t| t.name == "super_agent_propose_workflow"));
+
+    // Rejects cyclic blueprint with INVALID_PARAMS.
+    let err = call_error(
+        &tools,
+        "super_agent_propose_workflow",
+        json!({
+            "title": "Bad cycle",
+            "steps": [
+                { "id": "a", "title": "A", "leadAssistantId": "ast-1", "dependsOnStepIds": ["b"] },
+                { "id": "b", "title": "B", "leadAssistantId": "ast-2", "dependsOnStepIds": ["a"] }
+            ]
+        }),
+    );
+    assert_eq!(err.code, error_code::INVALID_PARAMS);
+
+    // Accepts valid multi-step DAG and marks source="chief".
+    let proposed = call(
+        &tools,
+        "super_agent_propose_workflow",
+        json!({
+            "title": "Search overhaul plan",
+            "summary": "Audit then fix then verify",
+            "steps": [
+                { "id": "s1", "title": "Audit", "leadAssistantId": "ast-1", "readonly": true },
+                { "id": "s2", "title": "Implement", "leadAssistantId": "ast-2", "dependsOnStepIds": ["s1"] }
+            ]
+        }),
+    );
+    assert_eq!(proposed["source"], json!("chief"));
+    assert_eq!(proposed["status"], json!("draft"));
+    assert_eq!(proposed["steps"].as_array().map(Vec::len), Some(2));
+    assert!(emitted.lock().unwrap().contains(&SUPER_AGENT_UPDATED_EVENT));
+
+    let overview = call(&tools, "super_agent_overview", json!({}));
+    assert_eq!(overview["workflowDrafts"].as_array().map(Vec::len), Some(1));
 }

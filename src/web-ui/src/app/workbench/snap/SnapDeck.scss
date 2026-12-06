@@ -9,54 +9,93 @@
 [data-snap-tone='canvas'] { --_snap-tone: #5a67d8; }
 [data-snap-tone='default'] { --_snap-tone: var(--openbitfun-color-content-secondary); }
 
-/* ── Global-page full-viewport topbar replacement (zero capsule clutter) ── */
+/* ── Global-page full-viewport topbar replacement (clear L3->L1 hierarchy) ── */
 .openbitfun-global-page-header {
   display: flex;
   align-items: center;
   flex: 1 1 auto;
-  gap: 10px;
+  gap: 5px;
   min-width: 0;
   height: 100%;
-  padding-inline-start: 2px;
+  padding-inline-start: 4px;
+  -webkit-font-smoothing: auto;
+  font-synthesis-weight: none;
 
   &__back {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 26px;
-    max-width: min(280px, 52%);
-    padding: 0 10px 0 8px;
+    height: 28px;
+    max-width: min(240px, 44%);
+    padding: 0 9px 0 7px;
     border-radius: 7px;
-    border: var(--openbitfun-border-width-default, 1px) solid var(--flint-hairline-elevated, var(--openbitfun-color-border-subtle));
-    background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 76%, transparent);
-    color: var(--openbitfun-color-content-primary);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 400;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
     flex-shrink: 0;
+    transform: translate3d(0, 0, 0) scale(1);
+    will-change: transform, background-color, color;
     transition:
-      border-color 140ms var(--flint-ease-snappy, ease),
-      color 140ms var(--flint-ease-snappy, ease),
-      background-color 140ms var(--flint-ease-snappy, ease),
-      box-shadow 140ms var(--flint-ease-snappy, ease);
+      color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
 
     &:hover {
-      background: var(--openbitfun-color-surface-scene);
-      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 36%, var(--flint-hairline-elevated, var(--openbitfun-color-border-default)));
-      color: var(--openbitfun-color-accent-default);
-      box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
 
       .openbitfun-global-page-header__back-icon {
-        transform: translateX(-1px);
+        color: var(--openbitfun-color-content-primary);
+        transform: translate3d(-2px, 0, 0);
       }
+
+      .openbitfun-global-page-header__hint {
+        color: var(--openbitfun-color-content-secondary);
+      }
+    }
+
+    &:active {
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+      color: var(--openbitfun-color-content-primary);
+      transform: translate3d(-1px, 0, 0) scale(0.965);
+      transition-duration: 75ms;
+
+      .openbitfun-global-page-header__back-icon {
+        transform: translate3d(-3px, 0, 0);
+      }
+    }
+
+    &[data-returning='true'] {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
+      color: var(--openbitfun-color-content-primary);
+      opacity: 0.84;
+
+      .openbitfun-global-page-header__back-icon {
+        color: var(--openbitfun-color-accent-default);
+        animation: openbitfun-global-return-nudge 640ms cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
+      }
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline-offset: -1px;
     }
   }
 
   &__back-icon {
     flex-shrink: 0;
-    transition: transform 140ms var(--flint-ease-snappy, ease);
+    color: var(--openbitfun-color-content-muted);
+    will-change: transform;
+    transition:
+      color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   &__back-label {
@@ -65,48 +104,86 @@
   }
 
   &__hint {
+    position: relative;
     min-width: 0;
+    max-width: 132px;
+    margin-inline-start: 1px;
+    padding-inline-start: 7px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--openbitfun-color-content-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-inline-start: 0;
+      inset-block-start: 50%;
+      width: 1px;
+      height: 10px;
+      transform: translateY(-50%);
+      background: currentColor;
+      opacity: 0.34;
+    }
   }
 
   &__meta {
     flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
     font-size: 11px;
     font-weight: 500;
-    color: var(--openbitfun-color-content-muted);
+    line-height: 1;
+    color: var(--openbitfun-color-content-secondary);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   &__sep {
-    width: 1px;
-    height: 14px;
-    background: var(--flint-hairline-elevated, var(--openbitfun-color-border-subtle));
+    color: var(--openbitfun-color-content-muted);
+    opacity: 0.42;
     flex-shrink: 0;
+    margin-inline: 1px;
   }
 
   &__identity {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    height: 100%;
+    padding: 0 11px 0 8px;
     min-width: 0;
+    max-width: min(320px, 48%);
+    box-sizing: border-box;
   }
 
   &__icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 5.5px;
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 11%, transparent);
     color: var(--openbitfun-color-accent-default);
     flex-shrink: 0;
+
+    > svg {
+      width: 13px;
+      height: 13px;
+    }
   }
 
   &__title {
     font-size: 13px;
     font-weight: 600;
-    line-height: 1;
+    letter-spacing: 0;
+    line-height: 1.2;
     color: var(--openbitfun-color-content-primary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -114,9 +191,29 @@
   }
 }
 
+@keyframes openbitfun-global-return-nudge {
+  from {
+    transform: translate3d(-1px, 0, 0);
+  }
+  to {
+    transform: translate3d(-4px, 0, 0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .openbitfun-global-page-header__back:hover .openbitfun-global-page-header__back-icon {
+  .openbitfun-global-page-header__back,
+  .openbitfun-global-page-header__back-icon {
+    transition: none;
+  }
+
+  .openbitfun-global-page-header__back:active,
+  .openbitfun-global-page-header__back:hover .openbitfun-global-page-header__back-icon,
+  .openbitfun-global-page-header__back:active .openbitfun-global-page-header__back-icon {
     transform: none;
+  }
+
+  .openbitfun-global-page-header__back[data-returning='true'] .openbitfun-global-page-header__back-icon {
+    animation: none;
   }
 }
 

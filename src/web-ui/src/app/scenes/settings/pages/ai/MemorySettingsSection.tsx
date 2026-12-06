@@ -3,6 +3,11 @@ import { ConfigLoadingState, ConfigRetryState } from '@/infrastructure/config/co
 import {
   Button,
   ConfirmDialog,
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
   Icon,
   IconButton,
   MenuPopover,
@@ -94,8 +99,9 @@ function isValidMemoryWindowConfig(config: MemoriesConfigShape): boolean {
   return config.max_rollout_age_days <= config.max_unused_days;
 }
 
-const MemorySettingsSection: React.FC = () => {
+const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ initialWorkbenchOpen = false }) => {
   const { t } = useTranslation('settings/memory');
+  const { t: tSettings } = useTranslation('settings');
   const { error: notifyError, success: notifySuccess } = useNotification();
   const seed = useConfigSeed(['memories', 'ai.models']);
   const hasLoaded = useRef(seed.loaded);
@@ -108,8 +114,13 @@ const MemorySettingsSection: React.FC = () => {
   const [resetMemoryConfirmOpen, setResetMemoryConfirmOpen] = useState(false);
   const [resetSettingsConfirmOpen, setResetSettingsConfirmOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [workbenchOpen, setWorkbenchOpen] = useState(initialWorkbenchOpen);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const actionMenuAnchorRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (initialWorkbenchOpen) setWorkbenchOpen(true);
+  }, [initialWorkbenchOpen]);
 
   const loadData = useCallback(async () => {
     setLoading(!hasLoaded.current);
@@ -605,9 +616,26 @@ const MemorySettingsSection: React.FC = () => {
           title={t('sections.workbench.title')}
           description={t('sections.workbench.description')}
         >
-          <MemoryWorkbenchPanel />
+          <ConfigPageRow
+            label={tSettings('memoryExtra.openWorkbenchLabel', { defaultValue: '浏览、检索与管理长期记忆条目' })}
+            description={tSettings('memoryExtra.openWorkbenchDesc', { defaultValue: '在独立工作台窗口中查看全局与助理记忆，支持语义搜索、编辑与遗忘' })}
+            align="center"
+          >
+            <Button size="sm" variant="primary" onClick={() => setWorkbenchOpen(true)}>
+              {tSettings('memoryExtra.openWorkbenchBtn', { defaultValue: '打开记忆工作台' })}
+            </Button>
+          </ConfigPageRow>
         </ConfigPageSection>
       </ConfigPageSectionStack>
+      <Dialog open={workbenchOpen} onOpenChange={setWorkbenchOpen} size="xl">
+        <DialogHeader>
+          <DialogTitle>{t('sections.workbench.title')}</DialogTitle>
+          <DialogClose />
+        </DialogHeader>
+        <DialogBody>
+          <MemoryWorkbenchPanel />
+        </DialogBody>
+      </Dialog>
       <ConfirmDialog
         open={resetSettingsConfirmOpen}
         onOpenChange={() => setResetSettingsConfirmOpen(false)}

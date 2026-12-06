@@ -4089,7 +4089,13 @@
       "stateMerged": "已合并",
       "stateInterrupted": "已中断",
       "stateStopped": "已停止",
-      "openWorkerSession": "查看子代理会话"
+      "openWorkerSession": "查看子代理会话",
+      "delegationLatest": "最新进展",
+      "delegationError": "异常说明",
+      "delegationGoal": "任务目标",
+      "delegationDoneMeans": "验收标准",
+      "openAssistantSession": "打开{{name}}会话",
+      "openAssistantSessionTooltip": "前往{{name}}会话"
     },
     "badgePending": "检查点尚未加载",
     "badgeExact": "工作区检查点可用",

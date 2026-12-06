@@ -298,6 +298,8 @@ fn preserved_mcp_or_orchestration_tool_name(candidate: &str, title: &str) -> Opt
         "super_agent_chief_search",
         "super_agent_distill_cooldown",
         "super_agent_patrol",
+        "super_agent_dismiss_alert",
+        "super_agent_cancel_mission",
         "worker_start",
         "worker_send",
         "worker_list",
@@ -362,6 +364,22 @@ mod tests {
                 Some(&ToolKind::Other),
             ),
             "flint-orchestration:super_agent_reinforce"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "flint-orchestration:super_agent_dismiss_alert",
+                Some(&serde_json::json!({ "dismissAll": true })),
+                Some(&ToolKind::Other),
+            ),
+            "flint-orchestration:super_agent_dismiss_alert"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "flint-orchestration:super_agent_cancel_mission",
+                Some(&serde_json::json!({ "clearInterrupted": true })),
+                Some(&ToolKind::Other),
+            ),
+            "flint-orchestration:super_agent_cancel_mission"
         );
         assert_eq!(
             acp_tool_name(

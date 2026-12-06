@@ -45,7 +45,57 @@ use super::{db, emit, runtime, turns};
 const UPDATED: &str = "flint://worker-updated";
 
 #[derive(Default)]
-pub(crate) struct BackgroundWorkerManager(Mutex<HashMap<String, Arc<Mutex<Worker>>>>);
+pub(crate) struct BackgroundWorkerManager {
+    workers: Mutex<HashMap<String, Arc<Mutex<Worker>>>>,
+    /// Snapshot of each worker's latest view, kept in sync on registration and
+    /// every view mutation. Reading from this synchronous lock ensures
+    /// `flint_worker_list` and `is_background_worker_session` never await a
+    /// per-worker `Mutex<Worker>` (which is held across session creation and
+    /// `turns::submit` / `start_acp_dialog_turn`), preventing self-deadlock
+    /// and `Worker <-> TurnState.acp` lock-order inversion.
+    views: std::sync::RwLock<HashMap<String, FlintBackgroundWorker>>,
+}
+
+impl BackgroundWorkerManager {
+    fn sync_view(&self, view: &FlintBackgroundWorker) {
+        self.views
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(view.id.clone(), view.clone());
+    }
+
+    fn list_views(&self) -> Vec<FlintBackgroundWorker> {
+        let mut views: Vec<_> = self
+            .views
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        views.sort_unstable_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        views
+    }
+
+    fn is_background_worker_session(&self, session_id: &str) -> bool {
+        let target = session_id.trim();
+        if target.is_empty() {
+            return false;
+        }
+        self.views
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .any(|view| !view.id.starts_with("dlg_") && view.session_id.as_deref() == Some(target))
+    }
+}
+
+fn sync_worker_view(app: &AppHandle, view: &FlintBackgroundWorker) {
+    app.state::<BackgroundWorkerManager>().sync_view(view);
+}
 
 struct Worker {
     view: FlintBackgroundWorker,
@@ -115,36 +165,20 @@ pub struct Target {
 
 #[tauri::command]
 pub async fn flint_worker_list(app: AppHandle) -> Vec<FlintBackgroundWorker> {
-    let workers = workers(&app).await;
-    let mut views = Vec::with_capacity(workers.len());
-    for worker in workers {
-        views.push(worker.lock().await.view.clone());
-    }
-    views.sort_unstable_by(|a, b| {
-        a.started_at
-            .cmp(&b.started_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    views
+    app.state::<BackgroundWorkerManager>().list_views()
 }
 
 /// Returns `true` when `session_id` belongs to a dispatched L0 / background
 /// worker (excluding `dlg_` Chief->L1 assistant delegations, whose receiving
 /// L1 assistant is still permitted to spawn L0 workers).
-pub(crate) async fn is_background_worker_session(app: &AppHandle, session_id: &str) -> bool {
-    let target = session_id.trim();
-    if target.is_empty() {
-        return false;
-    }
-    for worker in workers(app).await {
-        let guard = worker.lock().await;
-        if !guard.view.id.starts_with("dlg_")
-            && guard.view.session_id.as_deref() == Some(target)
-        {
-            return true;
-        }
-    }
-    false
+///
+/// Intentionally synchronous (reads the view snapshot `RwLock` without ever
+/// locking per-worker `Mutex<Worker>` instances) so `start_acp_dialog_turn`
+/// can call it safely while a worker launch/delegation/steer holds its own
+/// `Mutex<Worker>` and `TurnState.acp`.
+pub(crate) fn is_background_worker_session(app: &AppHandle, session_id: &str) -> bool {
+    app.state::<BackgroundWorkerManager>()
+        .is_background_worker_session(session_id)
 }
 
 #[tauri::command]
@@ -268,7 +302,7 @@ pub async fn flint_worker_dispatch(
         approvals: HashSet::new(),
         worktree_claim: None,
     }));
-    register_worker(&app, &view.id, Arc::clone(&worker)).await?;
+    register_worker(&app, &view.id, Arc::clone(&worker), &view).await?;
     emit(&app, UPDATED, &view).await;
     let root = workspace.root_path.to_string_lossy().into_owned();
     tauri::async_runtime::spawn(async move {
@@ -289,6 +323,7 @@ pub async fn flint_worker_dispatch(
                         WorkerStatus::Stopped,
                         Some("Worker no longer owns a runnable claim".into()),
                     );
+                    sync_worker_view(&app, &worker.view);
                     emit(&app, UPDATED, &worker.view).await;
                     return;
                 }
@@ -320,12 +355,14 @@ async fn register_worker(
     app: &AppHandle,
     id: &str,
     worker: Arc<Mutex<Worker>>,
+    view: &FlintBackgroundWorker,
 ) -> Result<(), String> {
     let manager = app.state::<BackgroundWorkerManager>();
-    let mut registered = manager.0.lock().await;
+    let mut registered = manager.workers.lock().await;
     match registered.entry(id.to_owned()) {
         Entry::Vacant(slot) => {
             slot.insert(worker);
+            manager.sync_view(view);
             Ok(())
         }
         Entry::Occupied(_) => Err(format!("Worker attempt is already registered: {id}")),
@@ -369,7 +406,13 @@ pub(crate) async fn launch_delegation(
     // Hold the same lock the terminal/permission event handler uses until the
     // binding and admission are written, including for immediately ending turns.
     let mut live = worker.lock().await;
-    register_worker(app, &delegation.delegation_id, Arc::clone(&worker)).await?;
+    register_worker(
+        app,
+        &delegation.delegation_id,
+        Arc::clone(&worker),
+        &live.view,
+    )
+    .await?;
     let result = async {
         if !store.get_delegation(&delegation.delegation_id).map_err(|error| error.to_string())?
             .is_some_and(|row| row.status.is_active()) {
@@ -415,6 +458,7 @@ pub(crate) async fn launch_delegation(
         }).map_err(|error| error.to_string())?;
         if !bound { return Err("Delegation was cancelled while creating its session".to_owned()); }
         live.view.session_id = Some(session_id.clone());
+        sync_worker_view(app, &live.view);
         live.turn_id = Some(turn_id.clone());
         let mut content = format!("Receive this Flint Chief delegation as the lead assistant. Mission ID: {}.\n\n{}",
             delegation.mission_id, mandate.execution_prompt());
@@ -434,6 +478,7 @@ pub(crate) async fn launch_delegation(
             store.transition_delegation(&delegation.delegation_id, DelegationStatus::Running, None)
                 .map_err(|error| error.to_string())?;
             live.view.transition(WorkerStatus::Working, None);
+            sync_worker_view(app, &live.view);
         }
         emit(app, SUPER_AGENT_UPDATED_EVENT, &live.view).await;
         emit(app, UPDATED, &live.view).await;
@@ -464,6 +509,7 @@ async fn launch(
         root = worktree.path;
         worker.view.worktree_path = Some(root.clone());
         worker.view.branch = worktree.branch;
+        sync_worker_view(app, &worker.view);
         target = Some(SessionExecutionTarget {
             kind: SessionExecutionTargetKind::ManagedWorktree,
             worktree_id: Some(worktree.worktree_id.clone()),
@@ -505,6 +551,7 @@ async fn launch(
         root = created.execution_target.root_path.clone();
         worker.view.worktree_path = Some(root.clone());
         worker.view.branch = created.execution_target.branch.clone();
+        sync_worker_view(app, &worker.view);
         target = Some(created.execution_target);
         project_root = Some(project);
         if worker.view.id.starts_with("wrk_") {
@@ -577,6 +624,7 @@ async fn launch(
     };
     worker.view.workspace_id = Some(project_workspace_id.unwrap_or(workspace_id));
     worker.view.session_id = Some(session_id.clone());
+    sync_worker_view(app, &worker.view);
     if worker.view.id.starts_with("wrk_")
         && !SuperAgentStore::product()
             .and_then(|store| store.get_worker(&worker.view.id))
@@ -597,6 +645,7 @@ async fn launch(
     .await?;
     worker.turn_id = Some(prompt.id);
     worker.view.transition(WorkerStatus::Working, None);
+    sync_worker_view(app, &worker.view);
     emit(app, UPDATED, &worker.view).await;
     Ok(())
 }
@@ -740,7 +789,7 @@ pub(crate) async fn stop_worker_runtime(app: &AppHandle, worker_id: &str) -> Res
 async fn lookup(app: &AppHandle, id: &str) -> Option<Arc<Mutex<Worker>>> {
     app.state::<BackgroundWorkerManager>()
         .inner()
-        .0
+        .workers
         .lock()
         .await
         .get(id)
@@ -750,7 +799,7 @@ async fn lookup(app: &AppHandle, id: &str) -> Option<Arc<Mutex<Worker>>> {
 async fn workers(app: &AppHandle) -> Vec<Arc<Mutex<Worker>>> {
     app.state::<BackgroundWorkerManager>()
         .inner()
-        .0
+        .workers
         .lock()
         .await
         .values()
@@ -777,6 +826,7 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
                 && worker.view.status == WorkerStatus::Starting
             {
                 worker.view.transition(WorkerStatus::Working, None);
+                sync_worker_view(app, &worker.view);
                 update_delegation(app, &worker.view, DelegationStatus::Running, None).await;
                 emit(app, UPDATED, &worker.view).await;
             }
@@ -803,6 +853,7 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
                     WorkerStatus::Waiting
                 };
                 if worker.view.transition(status, None) {
+                    sync_worker_view(app, &worker.view);
                     if delegation {
                         update_delegation(
                             app,
@@ -935,6 +986,7 @@ async fn finish(app: &AppHandle, worker: &mut Worker, status: WorkerStatus, repo
     if !worker.view.transition(status, Some(report.clone())) {
         return;
     }
+    sync_worker_view(app, &worker.view);
     if worker.view.id.starts_with("dlg_") {
         let status = match status {
             WorkerStatus::Completed => DelegationStatus::Completed,
@@ -1252,7 +1304,7 @@ async fn wake_chief_for_delegation_delivery(
         turns::Mode::Queue,
         Vec::new(),
         Some(CHIEF_DELIVERY_ORIGIN),
-        Some(json!({ "value": display_summary })),
+        Some(json!({ "value": display_summary, "contexts": [], "pendingLargePastes": {} })),
     )
     .await
     {
@@ -1322,4 +1374,70 @@ fn build_single_delegation_delivery(
          Brief the user concisely on this delivery: key conclusion, produced files/changes if any, and any follow-up risks or recommended next steps. Do not echo the bracketed header verbatim."
     ));
     (display_summary, prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_view(id: &str, session_id: Option<&str>, started_at: &str) -> FlintBackgroundWorker {
+        FlintBackgroundWorker {
+            id: id.into(),
+            item_id: None,
+            title: format!("worker-{id}"),
+            status: WorkerStatus::Starting,
+            session_id: session_id.map(str::to_owned),
+            workspace_id: Some("ws-1".into()),
+            worktree_path: None,
+            branch: None,
+            engine: "acp:antigravity".into(),
+            last_report: None,
+            started_at: started_at.into(),
+            updated_at: started_at.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn view_snapshot_reads_do_not_deadlock_while_worker_mutex_is_held() {
+        let manager = BackgroundWorkerManager::default();
+        let dlg_view = sample_view("dlg_1", Some("sess-dlg"), "2026-12-06T05:03:51Z");
+        let wrk_view = sample_view("wrk_1", Some("sess-wrk"), "2026-12-06T05:03:50Z");
+
+        let dlg_worker = Arc::new(Mutex::new(Worker {
+            view: dlg_view.clone(),
+            turn_id: None,
+            stop_requested: false,
+            approvals: HashSet::new(),
+            worktree_claim: None,
+        }));
+        let wrk_worker = Arc::new(Mutex::new(Worker {
+            view: wrk_view.clone(),
+            turn_id: None,
+            stop_requested: false,
+            approvals: HashSet::new(),
+            worktree_claim: None,
+        }));
+
+        {
+            let mut map = manager.workers.lock().await;
+            map.insert(dlg_view.id.clone(), Arc::clone(&dlg_worker));
+            map.insert(wrk_view.id.clone(), Arc::clone(&wrk_worker));
+        }
+        manager.sync_view(&dlg_view);
+        manager.sync_view(&wrk_view);
+
+        // Simulate `launch_delegation` and `launch` holding per-worker locks
+        // across `turns::submit` -> `start_acp_dialog_turn`.
+        let _held_dlg = dlg_worker.lock().await;
+        let _held_wrk = wrk_worker.lock().await;
+
+        assert!(!manager.is_background_worker_session("sess-dlg"));
+        assert!(manager.is_background_worker_session("sess-wrk"));
+        assert!(!manager.is_background_worker_session("sess-user"));
+        assert!(!manager.is_background_worker_session("   "));
+
+        let listed = manager.list_views();
+        let ids: Vec<_> = listed.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, vec!["wrk_1", "dlg_1"]);
+    }
 }

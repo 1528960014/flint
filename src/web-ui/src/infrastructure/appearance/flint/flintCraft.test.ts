@@ -68,4 +68,15 @@ describe('Flint macOS craft & interaction physics contract', () => {
     );
     expect(craftCss).toContain('@keyframes flint-stop-square-pulse');
   });
+
+  it('styles the composer plus trigger as an 8px tactile keycap that rotates 45deg when open', () => {
+    expect(craftCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button']",
+    );
+    expect(craftCss).toContain('border-radius: 8px;');
+    expect(craftCss).toContain(
+      "[data-openbitfun-part='boostTrigger'][data-openbitfun-state='open'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] [data-openbitfun-part='icon']",
+    );
+    expect(craftCss).toContain('transform: rotate(45deg);');
+  });
 });

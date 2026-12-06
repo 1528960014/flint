@@ -2,7 +2,7 @@
  * SparkKeepAliveHost — hidden global host slot that keeps Sparks declaring
  * `background.audio` or `surface.setKeepAlive(true)` running across scene switches.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { miniAppAPI, type MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
@@ -15,17 +15,25 @@ const log = createLogger('SparkKeepAliveHost');
 
 export const SparkKeepAliveHost: React.FC = () => {
   const keepAliveApps = useSparkSurfaceStore((state) => state.keepAliveApps);
-  const appIds = useMemo(() => Object.keys(keepAliveApps), [keepAliveApps]);
+  const visibleSurfaceCounts = useSparkSurfaceStore((state) => state.visibleSurfaceCounts);
+  // Only mount a hidden keep-alive iframe when no visible stage/tile surface is
+  // currently hosting this Spark, preventing duplicate iframe instances.
+  const appIds = useMemo(
+    () => Object.keys(keepAliveApps).filter((id) => (visibleSurfaceCounts[id] ?? 0) === 0),
+    [keepAliveApps, visibleSurfaceCounts],
+  );
   const { current: appearance } = useAppearance();
   const appearanceMode = appearance?.mode ?? 'dark';
   const { workspacePath } = useCurrentWorkspace();
   const [loadedApps, setLoadedApps] = useState<Record<string, MiniApp>>({});
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (appIds.length === 0) return;
     let cancelled = false;
     for (const appId of appIds) {
-      if (loadedApps[appId]) continue;
+      if (loadedApps[appId] || inFlightRef.current.has(appId)) continue;
+      inFlightRef.current.add(appId);
       void miniAppAPI
         .getMiniApp(appId, appearanceMode, workspacePath ?? undefined)
         .then((app) => {
@@ -35,6 +43,9 @@ export const SparkKeepAliveHost: React.FC = () => {
         })
         .catch((err) => {
           log.warn('Failed to mount keep-alive Spark', { appId, err });
+        })
+        .finally(() => {
+          inFlightRef.current.delete(appId);
         });
     }
     return () => {
@@ -45,14 +56,18 @@ export const SparkKeepAliveHost: React.FC = () => {
   useEffect(() => {
     setLoadedApps((prev) => {
       const prevKeys = Object.keys(prev);
-      if (prevKeys.every((id) => Boolean(keepAliveApps[id]))) return prev;
+      if (prevKeys.every((id) => Boolean(keepAliveApps[id]) && (visibleSurfaceCounts[id] ?? 0) === 0)) {
+        return prev;
+      }
       const next: Record<string, MiniApp> = {};
       for (const id of prevKeys) {
-        if (keepAliveApps[id]) next[id] = prev[id];
+        if (keepAliveApps[id] && (visibleSurfaceCounts[id] ?? 0) === 0) {
+          next[id] = prev[id];
+        }
       }
       return next;
     });
-  }, [keepAliveApps]);
+  }, [keepAliveApps, visibleSurfaceCounts]);
 
   if (appIds.length === 0) return null;
 

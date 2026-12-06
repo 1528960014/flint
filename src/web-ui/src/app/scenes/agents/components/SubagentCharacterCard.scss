@@ -4,7 +4,6 @@
   flex-direction: column;
   min-width: 0;
   border-radius: var(--openbitfun-radius-lg);
-  transition: transform var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
 
   &__hover-shell {
     position: relative;
@@ -12,126 +11,306 @@
     flex-direction: column;
     height: 100%;
     min-width: 0;
-  }
+    border-radius: var(--openbitfun-radius-lg);
+    transition: transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1);
 
-  &__content {
-    height: 100%;
-  }
-
-  &__quick-actions {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 2;
-    opacity: 0;
-    transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
-  }
-
-  &__hover-shell:hover &__quick-actions,
-  &__hover-shell:focus-within &__quick-actions,
-  &__quick-actions.is-open {
-    opacity: 1;
-  }
-
-  &__identity {
-    display: flex;
-    align-items: center;
-    gap: var(--openbitfun-space-3);
-    min-width: 0;
-    padding-top: 2px;
-  }
-
-  &__stage {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: 0 0 64px;
-    width: 64px;
-    height: 64px;
-    padding: 0;
-    border: none;
-    border-radius: 0;
-    background: transparent;
-    overflow: visible;
-
-    > .scene-graph-character {
-      position: relative;
-      z-index: 1;
+    &:hover,
+    &.is-hovered {
+      transform: translateY(-3px);
     }
   }
 
-  &__pedestal {
-    position: absolute;
-    left: 14%;
-    right: 14%;
-    bottom: -2px;
-    height: 6px;
-    border-radius: 999px;
-    background: radial-gradient(
-      ellipse at center,
-      color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent) 0%,
-      transparent 75%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  &__identity-copy {
+  &__content.agent-catalog-card__surface {
     display: flex;
     flex-direction: column;
+    height: 100%;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    border-radius: var(--openbitfun-radius-lg);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-canvas);
+    transition:
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      box-shadow 0.24s ease,
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  }
+
+  &__hover-shell:hover &__content.agent-catalog-card__surface,
+  &__hover-shell:focus-within &__content.agent-catalog-card__surface {
+    border-color: color-mix(
+      in srgb,
+      var(--subagent-accent, var(--openbitfun-color-accent-default)) 36%,
+      var(--openbitfun-color-border-default)
+    );
+    background: var(--openbitfun-color-surface-canvas);
+    box-shadow: 0 18px 34px -18px color-mix(in srgb, #000000 54%, transparent);
+  }
+
+  &__showcase {
+    position: relative;
+    height: 164px;
+    background: color-mix(
+      in srgb,
+      var(--openbitfun-color-surface-scene) 72%,
+      var(--openbitfun-color-surface-subtle) 28%
+    );
+    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(
+          ellipse 68% 72% at 50% 24%,
+          color-mix(in srgb, var(--subagent-accent, var(--openbitfun-color-accent-default)) 19%, transparent),
+          transparent 74%
+        ),
+        radial-gradient(
+          ellipse 54% 30% at 50% 88%,
+          color-mix(in srgb, var(--subagent-accent, var(--openbitfun-color-accent-default)) 13%, transparent),
+          transparent 70%
+        );
+      opacity: 0.72;
+      transition: opacity 0.24s ease;
+      pointer-events: none;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 64%;
+      height: 2px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--subagent-accent, var(--openbitfun-color-accent-default)),
+        transparent
+      );
+      opacity: 0.34;
+      transition: opacity 0.24s ease, width 0.24s ease;
+      pointer-events: none;
+    }
+  }
+
+  &__hover-shell:hover &__showcase::before,
+  &__hover-shell.is-hovered &__showcase::before {
+    opacity: 1;
+  }
+
+  &__hover-shell:hover &__showcase::after,
+  &__hover-shell.is-hovered &__showcase::after {
+    opacity: 0.85;
+    width: 82%;
+  }
+
+  &__stage-top {
+    position: absolute;
+    top: 10px;
+    inset-inline: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    z-index: 8;
+    pointer-events: none;
+  }
+
+  &__stage-badges {
+    display: inline-flex;
+    align-items: center;
     gap: 5px;
     min-width: 0;
+  }
+
+  &__stage-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 78%, transparent);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: 10.5px;
+    line-height: 1.45;
+    white-space: nowrap;
+    backdrop-filter: blur(8px);
+
+    &--readonly {
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
+  &__stage-spark {
+    color: var(--subagent-accent, var(--openbitfun-color-accent-default));
+    font-size: 10px;
+    line-height: 1;
+  }
+
+  &__plaque {
+    display: flex;
+    flex-direction: column;
     flex: 1 1 auto;
+    gap: 6px;
+    padding: 13px 15px 13px;
+    min-width: 0;
   }
 
   &__title-bar {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--openbitfun-space-2);
     min-width: 0;
-    padding-right: 52px;
   }
 
   &__role {
     margin: 0;
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     color: var(--openbitfun-color-content-primary);
-    font-size: var(--openbitfun-font-size-sm);
+    font-size: 14.5px;
     font-weight: var(--openbitfun-font-weight-semibold);
-    line-height: 1.3;
-  }
-
-  &__permission {
-    flex: none;
-    padding: 1px 6px;
-    border-radius: var(--openbitfun-radius-pill);
-    background: var(--openbitfun-color-action-neutral-surface);
-    color: var(--openbitfun-color-content-muted);
-    font-size: var(--openbitfun-type-micro-font-size);
-    line-height: 1.35;
-    white-space: nowrap;
+    line-height: 1.32;
   }
 
   &__description {
     margin: 0;
     color: var(--openbitfun-color-content-secondary);
     font-size: var(--openbitfun-font-size-xs);
-    line-height: 1.48;
+    line-height: 1.5;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
 
-  &__footer {
-    gap: var(--openbitfun-space-2);
+  &__plaque-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: auto;
+    padding-top: 8px;
+    min-height: 28px;
+    padding-right: 84px;
+  }
+
+  &__meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  &__model-tag {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--openbitfun-color-content-muted);
+
+    &.is-custom {
+      padding: 1px 7px;
+      border-radius: var(--openbitfun-radius-pill);
+      background: var(--openbitfun-color-surface-subtle);
+      border: 1px solid var(--openbitfun-color-border-subtle);
+      color: var(--openbitfun-color-content-secondary);
+    }
+  }
+
+  &__quick-actions {
+    position: absolute;
+    right: 12px;
+    bottom: 11px;
+    z-index: 10;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  }
+
+  &__hover-shell:hover &__quick-actions,
+  &__hover-shell:focus-within &__quick-actions,
+  &__quick-actions:has(.is-open) {
+    opacity: 1;
+  }
+
+  &__pedestal-cycle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-canvas);
+    color: var(--openbitfun-color-content-secondary);
+    cursor: pointer;
+    transition:
+      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+      border-color: var(--openbitfun-color-border-default);
+      background: var(--openbitfun-color-surface-subtle);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: 1px;
+    }
+  }
+}
+
+:root[data-openbitfun-appearance-mode='light'] .subagent-character-card {
+  &__hover-shell:hover &__content.agent-catalog-card__surface,
+  &__hover-shell:focus-within &__content.agent-catalog-card__surface {
+    box-shadow: 0 16px 30px -18px color-mix(in srgb, #0f172a 22%, transparent);
+  }
+
+  &__showcase {
+    background: color-mix(
+      in srgb,
+      var(--openbitfun-color-surface-subtle) 84%,
+      var(--openbitfun-color-surface-scene) 16%
+    );
+  }
+
+  &__stage-chip {
+    background: color-mix(in srgb, #ffffff 86%, transparent);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .subagent-character-card,
+  .subagent-character-card__hover-shell,
+  .subagent-character-card__content.agent-catalog-card__surface,
+  .subagent-character-card__showcase::before,
+  .subagent-character-card__showcase::after,
   .subagent-character-card__quick-actions {
     transition: none;
+  }
+
+  .subagent-character-card__hover-shell:hover,
+  .subagent-character-card__hover-shell.is-hovered {
+    transform: none;
   }
 }

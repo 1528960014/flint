@@ -16,11 +16,12 @@ use openbitfun_core::flint_super_agent::{
     AgentTier, ApprovalDecision, ApprovalItem, AssistantProfileCard, BatchApprovalResult,
     ChiefConfig, ChiefConfigPatch, ChiefMemoryBridge, ChiefMemorySearchResponse, DelegationRecord,
     DelegationStatus, DispatchMissionRequest, DispatchMissionResult, DistillCooldownRequest,
-    DistillCooldownResult, MergeExecutor, MergeOutcome, MergeRequest, MergeReview, ProactiveAlert,
-    ReinforceSquadRequest, ResumeWorkerRequest, SuperAgentCoordinator, SuperAgentOverview,
-    SuperAgentStore, UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
-    DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
+    DistillCooldownResult, LaunchWorkflowDraftRequest, LaunchWorkflowDraftResult, MergeExecutor,
+    MergeOutcome, MergeRequest, MergeReview, ProactiveAlert, ReinforceSquadRequest,
+    ResumeWorkerRequest, SuperAgentCoordinator, SuperAgentOverview, SuperAgentStore,
+    UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest, VectorModelConfig,
+    VectorModelConfigWrite, WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    WorkflowDraftRecord, CHIEF_ALERT_EVENT, DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
 };
 use openbitfun_core::service::workspace::WorkspaceInfo;
 use openbitfun_core::service::worktree::{
@@ -824,8 +825,9 @@ pub(crate) fn start_super_agent_supervisor(app: AppHandle) {
                 )
                 .await;
             }
-            let _ = super::flint_memory2_maintenance::run_periodic_consolidation_if_due(&app, false)
-                .await;
+            let _ =
+                super::flint_memory2_maintenance::run_periodic_consolidation_if_due(&app, false)
+                    .await;
             let _ = tokio::task::spawn_blocking(
                 super::flint_memory2_maintenance::cleanup_empty_session_memory_dirs,
             )
@@ -833,17 +835,28 @@ pub(crate) fn start_super_agent_supervisor(app: AppHandle) {
             let patrol_app = app.clone();
             let patrol_res = tokio::task::spawn_blocking(move || {
                 product_coordinator(&patrol_app)?
-                    .run_chief_patrol()
+                    .run_chief_patrol_with_cleanup()
                     .map_err(|e| e.to_string())
             })
             .await;
-            if let Ok(Ok(alerts)) = patrol_res {
+            if let Ok(Ok((alerts, auto_resolved))) = patrol_res {
                 if !alerts.is_empty() {
                     log::info!(
                         "super_agent: proactive Chief patrol surfaced {} alert(s)",
                         alerts.len()
                     );
                     super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &alerts).await;
+                }
+                if auto_resolved > 0 || !alerts.is_empty() {
+                    super::flint_api::emit(
+                        &app,
+                        SUPER_AGENT_UPDATED_EVENT,
+                        serde_json::json!({
+                            "surfacedAlerts": alerts.len(),
+                            "autoResolvedCount": auto_resolved,
+                        }),
+                    )
+                    .await;
                 }
             }
         }
@@ -1137,12 +1150,24 @@ pub async fn flint_super_agent_run_patrol(
     _request: SuperAgentEmptyRequest,
 ) -> Result<PatrolResponse, String> {
     let coord = open_coordinator(&app, state.inner()).await?;
-    let surfaced_alerts = tokio::task::spawn_blocking(move || coord.run_chief_patrol())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    let (surfaced_alerts, auto_resolved) =
+        tokio::task::spawn_blocking(move || coord.run_chief_patrol_with_cleanup())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
     if !surfaced_alerts.is_empty() {
         super::flint_api::emit(&app, CHIEF_ALERT_EVENT, &surfaced_alerts).await;
+    }
+    if auto_resolved > 0 || !surfaced_alerts.is_empty() {
+        super::flint_api::emit(
+            &app,
+            SUPER_AGENT_UPDATED_EVENT,
+            serde_json::json!({
+                "surfacedAlerts": surfaced_alerts.len(),
+                "autoResolvedCount": auto_resolved,
+            }),
+        )
+        .await;
     }
     Ok(PatrolResponse { surfaced_alerts })
 }
@@ -1228,6 +1253,116 @@ pub async fn flint_super_agent_vector_config_get(
         .get_vector_config()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardWorkflowDraftRequest {
+    pub draft_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardWorkflowDraftResponse {
+    pub discarded: bool,
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_upsert_workflow_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: UpsertWorkflowDraftRequest,
+) -> Result<WorkflowDraftRecord, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let draft = tokio::task::spawn_blocking(move || coord.upsert_workflow_draft(request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &draft).await;
+    Ok(draft)
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_discard_workflow_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: DiscardWorkflowDraftRequest,
+) -> Result<DiscardWorkflowDraftResponse, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let discarded =
+        tokio::task::spawn_blocking(move || coord.discard_workflow_draft(&request.draft_id))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    if discarded {
+        super::flint_api::emit(
+            &app,
+            SUPER_AGENT_UPDATED_EVENT,
+            &serde_json::json!({ "discardedDraft": true }),
+        )
+        .await;
+    }
+    Ok(DiscardWorkflowDraftResponse { discarded })
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_launch_workflow_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: LaunchWorkflowDraftRequest,
+) -> Result<LaunchWorkflowDraftResult, String> {
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let draft_id = request.draft_id.trim().to_string();
+    let draft = {
+        let store = coord.store().clone();
+        let lookup_id = draft_id.clone();
+        tokio::task::spawn_blocking(move || store.get_workflow_draft(&lookup_id))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Workflow draft not found: {draft_id}"))?
+    };
+
+    let mut resolved_steps = Vec::with_capacity(draft.steps.len());
+    for mut step in draft.steps {
+        let assistant = target_assistant(state.inner(), step.lead_assistant_id.trim()).await?;
+        let canonical_id = assistant
+            .assistant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(assistant.id.as_str())
+            .to_string();
+        step.lead_assistant_id = canonical_id;
+        resolved_steps.push(step);
+    }
+
+    let mut project_workspace_id = draft.project_workspace_id.clone();
+    let mut workspace_path = draft.workspace_path.clone();
+    let project = delegation_project(
+        state.inner(),
+        project_workspace_id.as_deref(),
+        workspace_path.as_deref(),
+    )
+    .await?;
+    if let Some(project) = project {
+        project_workspace_id = Some(project.id);
+        workspace_path = Some(project.root_path.to_string_lossy().into_owned());
+    }
+
+    let result = tokio::task::spawn_blocking(move || {
+        coord.launch_workflow_draft_resolved(
+            &draft_id,
+            resolved_steps,
+            project_workspace_id,
+            workspace_path,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    super::flint_api::emit(&app, SUPER_AGENT_UPDATED_EVENT, &result).await;
+    Ok(result)
 }
 
 #[tauri::command]

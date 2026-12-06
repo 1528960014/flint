@@ -17,7 +17,6 @@ import {
   ChevronRight,
   Cpu,
   FolderOpen,
-  Gauge,
   Layers,
   Network,
   Pencil,
@@ -85,8 +84,6 @@ import { analyzeMarkdownEditability } from '@/tools/editor/meditor/utils/tiptapM
 import {
   DEFAULT_ASSISTANT_LOCAL_PROFILE_SETTINGS,
   useAssistantProfileStore,
-  type AssistantPermissionMode,
-  type AssistantReasoningEffort,
 } from '../assistantProfileStore';
 import { useNurseryStore } from '../nurseryStore';
 import {
@@ -288,7 +285,6 @@ const AssistantConfigPage: React.FC = () => {
 
   // Memory maintenance + assistant memory count + MCP summary
   const [memoryMaintenanceEnabled, setMemoryMaintenanceEnabled] = useState<boolean>(true);
-  const [savingMemoryMaintenance, setSavingMemoryMaintenance] = useState(false);
   const [assistantMemoryCount, setAssistantMemoryCount] = useState<number | null>(null);
   const [mcpServers, setMcpServers] = useState<MCPServerInfo[] | null>(null);
 
@@ -586,21 +582,6 @@ const AssistantConfigPage: React.FC = () => {
     return options;
   }, [acpModels, configuredModels, currentHarnessModelId, currentHarnessType, t]);
 
-  const reasoningOptions = useMemo<SelectOption[]>(() => [
-    { value: 'default', label: t('settings.rows.reasoning.default') },
-    { value: 'low', label: t('settings.rows.reasoning.low') },
-    { value: 'medium', label: t('settings.rows.reasoning.medium') },
-    { value: 'high', label: t('settings.rows.reasoning.high') },
-  ], [t]);
-
-  const permissionOptions = useMemo<SelectOption[]>(() => [
-    { value: 'inherit', label: t('settings.rows.permission.inherit') },
-    { value: 'ask', label: t('settings.rows.permission.ask') },
-    { value: 'auto_approve', label: t('settings.rows.permission.auto_approve') },
-    { value: 'full_access', label: t('settings.rows.permission.full_access') },
-    { value: 'readonly', label: t('settings.rows.permission.readonly') },
-  ], [t]);
-
   // Persona document persistence (identical semantics to existing contract)
   const flushPersonaWrite = useCallback((file: PersonaDocFile, content: string) => {
     if (!workspaceId || !workspacePath) return;
@@ -870,18 +851,6 @@ const AssistantConfigPage: React.FC = () => {
     }
   }, [currentHarnessModelId, currentHarnessType, t, updateWorkspaceInfo, workspace, workspaceId]);
 
-  const handleReasoningChange = useCallback((rawValue: string | number | (string | number)[]) => {
-    if (!workspaceId) return;
-    const next = normalizeSelectValue(rawValue) as AssistantReasoningEffort;
-    updateLocalProfile(workspaceId, { reasoningEffort: next });
-  }, [updateLocalProfile, workspaceId]);
-
-  const handlePermissionChange = useCallback((rawValue: string | number | (string | number)[]) => {
-    if (!workspaceId) return;
-    const next = normalizeSelectValue(rawValue) as AssistantPermissionMode;
-    updateLocalProfile(workspaceId, { permissionMode: next });
-  }, [updateLocalProfile, workspaceId]);
-
   const handleEnabledChange = useCallback((checked: boolean) => {
     if (!workspaceId) return;
     updateLocalProfile(workspaceId, { enabled: checked });
@@ -897,30 +866,10 @@ const AssistantConfigPage: React.FC = () => {
     }
   }, [t, workspaceId, workspacePath]);
 
-  const handleMemoryMaintenanceToggle = useCallback(async (enabled: boolean) => {
-    const previous = memoryMaintenanceEnabled;
-    setMemoryMaintenanceEnabled(enabled);
-    if (typeof configManager?.updateConfig !== 'function') return;
-    setSavingMemoryMaintenance(true);
-    try {
-      await configManager.updateConfig<Partial<MemoriesConfigShape>>('memories', (current) => ({
-        ...(current ?? {}),
-        generate_memories: enabled,
-        use_memories: enabled,
-      }));
-    } catch (err) {
-      log.error('Failed to toggle memory maintenance', err);
-      setMemoryMaintenanceEnabled(previous);
-      notificationService.error(t('settings.actions.saveFailed'));
-    } finally {
-      setSavingMemoryMaintenance(false);
-    }
-  }, [memoryMaintenanceEnabled, t]);
-
   const handleOpenMemoryWorkbench = useCallback(() => {
     requestMemoryWorkbenchScope('assistant');
     useSettingsStore.getState().openDestination({
-      pageId: 'ai.session-memory',
+      pageId: 'ai.memory',
       sectionId: 'memory-workbench',
     });
     useSceneStore.getState().openScene('settings');
@@ -1369,51 +1318,31 @@ const AssistantConfigPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="acp-settings-row" data-testid="assistant-settings-row-reasoning">
-                <div className="acp-settings-row__lead">
-                  <span className="acp-settings-row__icon" aria-hidden="true">
-                    <Gauge size={15} />
-                  </span>
-                  <div className="acp-settings-row__copy">
-                    <span className="acp-settings-row__label">{t('settings.rows.reasoning.label')}</span>
-                    <span className="acp-settings-row__desc">{t('settings.rows.reasoning.description')}</span>
-                  </div>
-                </div>
-                <div className="acp-settings-row__control">
-                  <Select
-                    className="acp-settings-row__select"
-                    size="sm"
-                    value={localProfile.reasoningEffort}
-                    options={reasoningOptions}
-                    disabled={!workspaceId}
-                    aria-label={t('settings.rows.reasoning.label')}
-                    onValueChange={handleReasoningChange}
-                  />
-                </div>
-              </div>
-
-              <div className="acp-settings-row" data-testid="assistant-settings-row-permission">
+              <button
+                type="button"
+                className="acp-settings-row acp-settings-row--clickable"
+                data-testid="assistant-settings-row-permission"
+                onClick={() => {
+                  useSettingsStore.getState().openDestination({ pageId: 'ai.permissions' });
+                  useSceneStore.getState().openScene('settings');
+                }}
+              >
                 <div className="acp-settings-row__lead">
                   <span className="acp-settings-row__icon" aria-hidden="true">
                     <ShieldCheck size={15} />
                   </span>
                   <div className="acp-settings-row__copy">
                     <span className="acp-settings-row__label">{t('settings.rows.permission.label')}</span>
-                    <span className="acp-settings-row__desc">{t('settings.rows.permission.description')}</span>
+                    <span className="acp-settings-row__desc">{t('settings.rows.permission.globalRedirect', { defaultValue: '审批策略由「设置 → 权限与安全」统一管理' })}</span>
                   </div>
                 </div>
                 <div className="acp-settings-row__control">
-                  <Select
-                    className="acp-settings-row__select"
-                    size="sm"
-                    value={localProfile.permissionMode}
-                    options={permissionOptions}
-                    disabled={!workspaceId}
-                    aria-label={t('settings.rows.permission.label')}
-                    onValueChange={handlePermissionChange}
-                  />
+                  <span className="acp-settings-row__value">
+                    {t('settings.actions.configure', { defaultValue: '前往设置' })}
+                  </span>
+                  <ChevronRight size={14} className="acp-settings-row__chevron" aria-hidden="true" />
                 </div>
-              </div>
+              </button>
 
               <div className="acp-settings-row" data-testid="assistant-settings-row-workspace">
                 <div className="acp-settings-row__lead">
@@ -1571,25 +1500,35 @@ const AssistantConfigPage: React.FC = () => {
           >
             <h3 className="acp-settings-group__title">{t('settings.groups.scheduleAndMemory')}</h3>
             <div className="acp-settings-card">
-              <div className="acp-settings-row" data-testid="assistant-settings-row-memory-maintenance">
+              <button
+                type="button"
+                className="acp-settings-row acp-settings-row--clickable"
+                data-testid="assistant-settings-row-memory-maintenance"
+                onClick={() => {
+                  useSettingsStore.getState().openDestination({ pageId: 'ai.memory', sectionId: 'memory' });
+                  useSceneStore.getState().openScene('settings');
+                }}
+              >
                 <div className="acp-settings-row__lead">
                   <span className="acp-settings-row__icon" aria-hidden="true">
                     <Brain size={15} />
                   </span>
                   <div className="acp-settings-row__copy">
                     <span className="acp-settings-row__label">{t('settings.rows.memoryMaintenance.label')}</span>
-                    <span className="acp-settings-row__desc">{t('settings.rows.memoryMaintenance.description')}</span>
+                    <span className="acp-settings-row__desc">
+                      {t('settings.rows.memoryMaintenance.globalHint', {
+                        defaultValue: '全局记忆策略在「设置 → 记忆」统一开关（避免单助理误改全局）',
+                      })}
+                    </span>
                   </div>
                 </div>
                 <div className="acp-settings-row__control">
-                  <Switch
-                    checked={memoryMaintenanceEnabled}
-                    disabled={savingMemoryMaintenance}
-                    aria-label={t('settings.rows.memoryMaintenance.label')}
-                    onCheckedChange={(checked) => void handleMemoryMaintenanceToggle(checked)}
-                  />
+                  <span className="acp-settings-row__value">
+                    {memoryMaintenanceEnabled ? t('settings.status.enabled', { defaultValue: '全局已开启' }) : t('settings.status.disabled', { defaultValue: '全局已关闭' })}
+                  </span>
+                  <ChevronRight size={14} className="acp-settings-row__chevron" aria-hidden="true" />
                 </div>
-              </div>
+              </button>
 
               <div className="sa-settings-note">
                 <Layers size={14} className="sa-settings-note__icon" aria-hidden="true" />

@@ -50,7 +50,7 @@
   }
 
   .statusLayer .processing {
-    color: inherit;
+    color: var(--openbitfun-color-accent-default);
   }
 
   .muted {

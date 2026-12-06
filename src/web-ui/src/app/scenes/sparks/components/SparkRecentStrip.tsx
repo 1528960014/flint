@@ -5,7 +5,6 @@ import { useI18n } from '@/infrastructure/i18n';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import {
-  formatSparkRelativeTime,
   resolveSparkIconKind,
   resolveSparkIconPalette,
 } from '../utils/sparkCardVisuals';
@@ -25,7 +24,6 @@ interface SparkRecentStripProps {
 export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
   apps,
   activeIdSet,
-  lastOpenedMap,
   busyAppIds,
   collapsed,
   onToggleCollapse,
@@ -61,14 +59,8 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
             const name = pickLocalizedString(app, currentLanguage, 'name');
             const isRunning = activeIdSet.has(app.id);
             const isBusy = busyAppIds.includes(app.id);
-            const openedAt = lastOpenedMap[app.id];
             const palette = resolveSparkIconPalette(app);
             const iconKind = resolveSparkIconKind(app.icon);
-            const subLabel = isRunning
-              ? t('running')
-              : openedAt
-                ? formatSparkRelativeTime(openedAt, currentLanguage)
-                : '';
 
             return (
               <div
@@ -79,6 +71,7 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
                 <button
                   type="button"
                   className="spark-recent__card"
+                  title={name}
                   disabled={isBusy}
                   onClick={(event) => onLaunch(app.id, event.currentTarget)}
                 >
@@ -88,15 +81,16 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
                     data-icon-kind={iconKind}
                     aria-hidden="true"
                   >
-                    {renderMiniAppIcon(app.icon || 'box', iconKind === 'skeuo' ? 34 : 18)}
+                    {renderMiniAppIcon(app.icon || 'box', iconKind === 'skeuo' ? 32 : 18)}
                   </span>
                   <span className="spark-recent__info">
                     <span className="spark-recent__name">{name}</span>
-                    {subLabel ? (
-                      <span className="spark-recent__sub">
-                        {isRunning ? <span className="spark-recent__dot" aria-hidden="true" /> : null}
-                        <span>{subLabel}</span>
-                      </span>
+                    {isRunning ? (
+                      <span
+                        className="spark-recent__dot"
+                        aria-label={t('running')}
+                        title={t('running')}
+                      />
                     ) : null}
                   </span>
                 </button>

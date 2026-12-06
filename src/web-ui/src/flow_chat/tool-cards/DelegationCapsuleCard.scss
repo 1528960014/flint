@@ -1,0 +1,420 @@
+/* ============================================================================
+   Scheme A: Sculpted single-line delegation capsule
+   ============================================================================ */
+
+.flint-delegation-capsule {
+  --delegation-accent: var(--openbitfun-color-status-info-content);
+  --delegation-done: var(--openbitfun-color-status-success-content);
+  --delegation-failed: var(--openbitfun-color-status-error-content);
+  --delegation-waiting: var(--openbitfun-color-status-warning-content);
+
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, 640px);
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  margin-block: var(--openbitfun-space-1);
+  border-radius: 10px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent);
+  overflow: hidden;
+  font-family: var(--openbitfun-type-flow-meta-font-family);
+  transition:
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    border-color: var(--openbitfun-color-border-default);
+  }
+
+  &[data-state='running'] {
+    border-color: color-mix(in srgb, var(--delegation-accent) 28%, var(--openbitfun-color-border-subtle));
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 95%, var(--delegation-accent) 5%);
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--delegation-accent) 40%, var(--openbitfun-color-border-default));
+    }
+  }
+
+  &[data-state='failed'] {
+    border-color: color-mix(in srgb, var(--delegation-failed) 28%, var(--openbitfun-color-border-subtle));
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--delegation-failed) 42%, var(--openbitfun-color-border-default));
+    }
+  }
+
+  &[data-state='waiting'] {
+    border-color: color-mix(in srgb, var(--delegation-waiting) 26%, var(--openbitfun-color-border-subtle));
+  }
+}
+
+.flint-delegation-capsule__header {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  gap: 2px;
+  padding: 5px 6px 5px 7px;
+}
+
+.flint-delegation-capsule__summary {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: 8px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--openbitfun-color-content-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.flint-delegation-capsule__avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  inline-size: 24px;
+  block-size: 24px;
+}
+
+.flint-delegation-capsule__avatar-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: 999px;
+  border: 1.5px solid var(--delegation-accent);
+  pointer-events: none;
+  animation: flint-delegation-ring-pulse 2s ease-out infinite;
+}
+
+.flint-delegation-capsule__name {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--openbitfun-color-content-primary);
+  white-space: nowrap;
+}
+
+.flint-delegation-capsule__sep {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--openbitfun-color-content-muted);
+  opacity: 0.55;
+}
+
+.flint-delegation-capsule__task {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--openbitfun-color-content-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flint-delegation-capsule__right {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin-inline-start: auto;
+  padding-inline-start: 6px;
+}
+
+.flint-delegation-capsule__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+
+  &[data-state='running'] {
+    color: var(--delegation-accent);
+  }
+
+  &[data-state='completed'] {
+    color: var(--delegation-done);
+  }
+
+  &[data-state='failed'] {
+    color: var(--delegation-failed);
+  }
+
+  &[data-state='waiting'] {
+    color: var(--delegation-waiting);
+  }
+
+  &[data-state='cancelled'] {
+    color: var(--openbitfun-color-content-muted);
+  }
+}
+
+.flint-delegation-capsule__status-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+
+  &[data-state='running'] {
+    background: var(--delegation-accent);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--delegation-accent) 75%, transparent);
+    animation: flint-delegation-dot-pulse 1.6s ease-in-out infinite;
+  }
+
+  &[data-state='completed'] {
+    background: var(--delegation-done);
+  }
+
+  &[data-state='failed'] {
+    background: var(--delegation-failed);
+  }
+
+  &[data-state='waiting'] {
+    background: var(--delegation-waiting);
+  }
+
+  &[data-state='cancelled'] {
+    background: var(--openbitfun-color-content-muted);
+  }
+}
+
+.flint-delegation-capsule__elapsed {
+  font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  color: var(--openbitfun-color-content-muted);
+  white-space: nowrap;
+}
+
+.flint-delegation-capsule__actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.flint-delegation-capsule__jump,
+.flint-delegation-capsule__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+    border-color: var(--flint-hairline);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.flint-delegation-capsule__chevron {
+  transition: transform 180ms var(--flint-ease-snappy), color 150ms ease;
+
+  &[data-expanded='true'] {
+    transform: rotate(180deg);
+    color: var(--openbitfun-color-content-primary);
+  }
+}
+
+/* Integrated drawer */
+.flint-delegation-capsule__drawer {
+  padding: 10px 12px 11px;
+  border-top: 1px solid var(--flint-hairline);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 86%, var(--openbitfun-color-surface-base));
+}
+
+.flint-delegation-capsule__kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.flint-delegation-capsule__kv {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.flint-delegation-capsule__kv-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--openbitfun-color-content-muted);
+  white-space: nowrap;
+}
+
+.flint-delegation-capsule__kv-value {
+  min-inline-size: 0;
+  color: var(--openbitfun-color-content-secondary);
+  word-break: break-word;
+  white-space: pre-wrap;
+
+  &.is-emphasis {
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-error {
+    color: var(--delegation-failed);
+  }
+}
+
+.flint-delegation-capsule__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-start: 9px;
+  padding-block-start: 8px;
+  border-top: 1px solid var(--flint-hairline);
+
+  &:first-child {
+    margin-block-start: 0;
+    padding-block-start: 0;
+    border-top: 0;
+  }
+}
+
+.flint-delegation-capsule__meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.flint-delegation-capsule__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--flint-hairline);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+  font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--openbitfun-color-content-secondary);
+  white-space: nowrap;
+}
+
+.flint-delegation-capsule__artifact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 220px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--flint-hairline);
+  background: var(--openbitfun-color-surface-raised);
+  font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--openbitfun-color-content-primary);
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.flint-delegation-capsule__open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--delegation-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--delegation-accent) 12%, transparent);
+  color: var(--delegation-accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: color-mix(in srgb, var(--delegation-accent) 20%, transparent);
+    border-color: color-mix(in srgb, var(--delegation-accent) 44%, transparent);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+@keyframes flint-delegation-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.78);
+  }
+}
+
+@keyframes flint-delegation-ring-pulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.52;
+  }
+  70%, 100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-delegation-capsule__avatar-ring,
+  .flint-delegation-capsule__status-dot {
+    animation: none;
+  }
+}

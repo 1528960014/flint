@@ -79,9 +79,11 @@ describe('NotificationItem accessibility', () => {
     ).toBe('actions.close');
     const closeButton = container.querySelector('[data-openbitfun-part="itemClose"] [data-openbitfun-component="icon-button"]');
     expect(closeButton?.getAttribute('data-openbitfun-shape')).toBe('circle');
-    expect(closeButton?.getAttribute('data-openbitfun-variant')).toBe('fill');
+    expect(closeButton?.getAttribute('data-openbitfun-variant')).toBe('quiet');
     expect(closeButton?.getAttribute('data-size')).toBe('xs');
     expect(item?.classList.contains('notification-item--closable')).toBe(true);
+    expect(container.querySelector('.notification-item__header [data-openbitfun-part="itemTitle"]')).not.toBeNull();
+    expect(container.querySelector('.notification-item__header [data-openbitfun-part="itemTopActions"]')).not.toBeNull();
   });
 
   it('uses shared catalog icons for supported notification semantics', () => {
@@ -182,5 +184,27 @@ describe('NotificationItem accessibility', () => {
     });
 
     expect(writeText).toHaveBeenCalledExactlyOnceWith('Copied');
+  });
+
+  it('uses single-line header alignment when title is omitted', () => {
+    const notification: Notification = {
+      id: 'message-only',
+      type: 'success',
+      variant: 'toast',
+      title: '',
+      message: '已保存到剪贴板',
+      timestamp: 1,
+      duration: 3000,
+      closable: true,
+      status: 'active',
+    };
+
+    act(() => root.render(<NotificationItem notification={notification} />));
+
+    const item = container.querySelector('.notification-item');
+    expect(item?.classList.contains('notification-item--single-line')).toBe(true);
+    expect(container.querySelector('[data-openbitfun-part="itemTitle"]')).toBeNull();
+    expect(container.querySelector('.notification-item__header [data-openbitfun-part="itemMessage"]')?.textContent).toBe('已保存到剪贴板');
+    expect(container.querySelector('.notification-item__header [data-openbitfun-part="itemTopActions"]')).not.toBeNull();
   });
 });

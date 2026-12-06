@@ -1,0 +1,170 @@
+.subagent-diorama {
+  --diorama-base-top: color-mix(in srgb, var(--openbitfun-color-surface-raised) 86%, var(--openbitfun-color-content-primary) 14%);
+  --diorama-base-top-hi: color-mix(in srgb, var(--openbitfun-color-surface-raised) 76%, var(--openbitfun-color-content-primary) 24%);
+  --diorama-base-side: color-mix(in srgb, var(--openbitfun-color-surface-scene) 74%, var(--openbitfun-color-surface-subtle) 26%);
+  --diorama-base-side-hi: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-content-primary) 8%);
+  --diorama-base-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
+  --diorama-base-shadow: color-mix(in srgb, #000000 72%, transparent);
+  --diorama-prop-fill: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, var(--openbitfun-color-content-primary) 12%);
+  --diorama-prop-fill-2: color-mix(in srgb, var(--openbitfun-color-surface-raised) 78%, var(--openbitfun-color-content-primary) 22%);
+  --diorama-prop-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  --diorama-stone-top: color-mix(in srgb, var(--openbitfun-color-surface-raised) 82%, var(--openbitfun-color-content-primary) 18%);
+  --diorama-stone-side: color-mix(in srgb, var(--openbitfun-color-surface-scene) 80%, var(--openbitfun-color-content-primary) 8%);
+  --diorama-wood-top: color-mix(in srgb, #6e4a30 42%, var(--openbitfun-color-surface-raised) 58%);
+  --diorama-wood-side: color-mix(in srgb, #472e1c 48%, var(--openbitfun-color-surface-scene) 52%);
+
+  position: relative;
+  width: 204px;
+  height: 150px;
+  z-index: 3;
+  margin-top: 8px;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+
+  &__back-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  &__actor-slot {
+    position: absolute;
+    left: calc(50% + var(--diorama-actor-dx, 0px));
+    top: var(--diorama-actor-top, 10px);
+    width: var(--diorama-actor-size, 110px);
+    height: var(--diorama-actor-size, 110px);
+    transform: translateX(-50%);
+    z-index: 3;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1.25, 0.36, 1);
+  }
+
+  &.is-hovered &__actor-slot {
+    transform: translateX(-50%) translateY(-6px) scale(1.045);
+  }
+
+  &__front-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+  }
+
+  &__svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    overflow: visible;
+  }
+
+  &__contact-shadow {
+    transition: transform 0.28s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.28s ease;
+    transform-origin: 100px 107px;
+  }
+
+  &.is-hovered &__contact-shadow {
+    transform: scale(0.8);
+    opacity: 0.48;
+  }
+
+  &__orbit-ring {
+    transform-origin: 100px 108px;
+    animation: dioramaOrbitPulse 4.5s ease-in-out infinite;
+  }
+
+  &__hover-board {
+    animation: dioramaBoardFloat 2.4s ease-in-out infinite;
+  }
+
+  &__twinkle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: dioramaTwinkle 2.8s ease-in-out infinite;
+
+    &--alt {
+      animation-duration: 3.4s;
+      animation-delay: 1.1s;
+    }
+  }
+
+  &__pulse {
+    animation: dioramaScreenPulse 2.2s ease-in-out infinite;
+
+    &--delay-1 {
+      animation-delay: 0.4s;
+    }
+
+    &--delay-2 {
+      animation-delay: 0.8s;
+    }
+  }
+
+  &__float-shard {
+    animation: dioramaShardFloat 3.1s ease-in-out infinite;
+
+    &--alt {
+      animation-duration: 3.6s;
+      animation-delay: 0.9s;
+    }
+  }
+}
+
+:root[data-openbitfun-appearance-mode='light'] .subagent-diorama {
+  --diorama-base-top: #ffffff;
+  --diorama-base-top-hi: #f8faff;
+  --diorama-base-side: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 78%, var(--openbitfun-color-border-default) 22%);
+  --diorama-base-side-hi: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 75%, var(--openbitfun-color-surface-subtle) 25%);
+  --diorama-base-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 13%, transparent);
+  --diorama-base-shadow: color-mix(in srgb, #0f172a 17%, transparent);
+  --diorama-prop-fill: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 84%, var(--openbitfun-color-border-default) 16%);
+  --diorama-prop-fill-2: #ffffff;
+  --diorama-prop-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 14%, transparent);
+  --diorama-stone-top: #f2f4f8;
+  --diorama-stone-side: #d6dbe6;
+  --diorama-wood-top: #f3e6da;
+  --diorama-wood-side: #ddc6b2;
+}
+
+@keyframes dioramaOrbitPulse {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 0.95; }
+}
+
+@keyframes dioramaBoardFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes dioramaTwinkle {
+  0%, 100% { opacity: 0.45; transform: scale(0.88); }
+  50% { opacity: 0.98; transform: scale(1.08); }
+}
+
+@keyframes dioramaScreenPulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes dioramaShardFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subagent-diorama {
+    &__actor-slot,
+    &__contact-shadow {
+      transition: none;
+    }
+
+    &__orbit-ring,
+    &__hover-board,
+    &__twinkle,
+    &__pulse,
+    &__float-shard {
+      animation: none;
+    }
+  }
+}

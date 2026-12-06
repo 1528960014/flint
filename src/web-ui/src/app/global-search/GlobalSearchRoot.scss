@@ -143,6 +143,8 @@ $chevron-box-slack: 5px;
   flex-direction: column;
   background: var(--global-search-surface);
   color: var(--openbitfun-color-content-primary);
+  -webkit-font-smoothing: auto;
+  font-synthesis-weight: none;
 
   &__header {
     flex: 0 0 auto;
@@ -344,10 +346,10 @@ $chevron-box-slack: 5px;
     }
 
     &--standard {
-      min-height: 42px;
-      padding: 5px 8px;
-      gap: 8px;
-      border-radius: 7px;
+      min-height: 46px;
+      padding: 7px 10px;
+      gap: 10px;
+      border-radius: var(--openbitfun-radius-md);
     }
   }
 
@@ -416,8 +418,16 @@ $chevron-box-slack: 5px;
     font-size: var(--openbitfun-type-meta-font-size);
   }
 
+  &__highlight {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+    color: var(--openbitfun-color-content-primary);
+    font-weight: inherit;
+  }
+
   &__result-context {
-    max-width: 150px;
+    max-width: 196px;
     flex: 0 1 auto;
     text-align: right;
   }
@@ -760,6 +770,10 @@ $chevron-box-slack: 5px;
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
       border-color var(--flint-dur-fast) var(--flint-ease-snappy),
       box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
 
     &:hover {
       border-color: var(--openbitfun-color-border-default);

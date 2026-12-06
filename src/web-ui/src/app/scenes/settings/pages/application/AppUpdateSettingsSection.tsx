@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@openbitfun/ui';
+import { Button, Switch } from '@openbitfun/ui';
+import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import {
   ConfigMessage,
   ConfigPageRow,
@@ -36,6 +37,8 @@ export const AppUpdateSettingsSection: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [autoUpdate, setAutoUpdate] = useState(true);
+  const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
   const [message, setMessage] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
@@ -58,7 +61,27 @@ export const AppUpdateSettingsSection: React.FC = () => {
 
   useEffect(() => {
     void loadStatus();
+    void configManager
+      .getOptionalConfig<boolean>('app.auto_update')
+      .then((val) => {
+        if (typeof val === 'boolean') setAutoUpdate(val);
+      })
+      .catch(() => undefined);
   }, [loadStatus]);
+
+  const handleAutoUpdateToggle = useCallback(async (enabled: boolean) => {
+    const previous = autoUpdate;
+    setAutoUpdate(enabled);
+    setSavingAutoUpdate(true);
+    try {
+      await configManager.setConfig('app.auto_update', enabled);
+    } catch (error) {
+      log.error('Failed to update app.auto_update', error);
+      setAutoUpdate(previous);
+    } finally {
+      setSavingAutoUpdate(false);
+    }
+  }, [autoUpdate]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -191,6 +214,18 @@ export const AppUpdateSettingsSection: React.FC = () => {
     >
       <div className="flint-app-update" data-openbitfun-component="application-settings" data-openbitfun-part="updates">
         <ConfigMessage message={message} />
+
+        <ConfigPageRow
+          label={t('updates.autoCheck.label', { defaultValue: '自动检查更新' })}
+          description={t('updates.autoCheck.description', { defaultValue: '启动与空闲时自动检查是否有新版本发布' })}
+          align="center"
+        >
+          <Switch
+            checked={autoUpdate}
+            disabled={savingAutoUpdate}
+            onChange={(event) => void handleAutoUpdateToggle(event.target.checked)}
+          />
+        </ConfigPageRow>
 
         <ConfigPageRow
           label={t('updates.currentVersionLabel')}

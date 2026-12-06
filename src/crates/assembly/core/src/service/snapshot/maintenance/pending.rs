@@ -47,17 +47,32 @@ impl PendingDeletion {
         Ok(Self::directory(projects).join(format!("{digest:x}.json")))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn prepare(
         projects: &Path,
         scope: &Scope,
         session_id: &str,
     ) -> SnapshotResult<Option<Self>> {
-        let history = history_path(scope, session_id);
-        checked_path(&scope.context.snapshots_dir, &history)?;
+        let Some(resolved_root) = resolve_storage_root(projects)? else {
+            return Ok(None);
+        };
+        let resolved_scope = scope.rebase(projects, &resolved_root)?;
+        Self::prepare_resolved(projects, &resolved_root, &resolved_scope, session_id)
+    }
+
+    pub(super) fn prepare_resolved(
+        projects: &Path,
+        resolved_root: &Path,
+        resolved_scope: &Scope,
+        session_id: &str,
+    ) -> SnapshotResult<Option<Self>> {
+        checked_path(resolved_root, &resolved_scope.context.snapshots_dir)?;
+        let history = history_path(resolved_scope, session_id);
+        checked_path(&resolved_scope.context.snapshots_dir, &history)?;
         if missing(&history)? {
             return Ok(None);
         }
-        let intent = Self::new(projects, scope, session_id)?;
+        let intent = Self::new(resolved_root, resolved_scope, session_id)?;
         let path = intent.path(projects)?;
         validate_journal_path(projects, &path)?;
         fs::create_dir_all(Self::directory(projects))?;
@@ -125,10 +140,14 @@ pub(crate) async fn prepare_session_deletion(
     let root = paths.projects_root();
     let id = session_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        checked_path(&root, &scope.context.snapshots_dir)?;
-        checked_path(&root, &scope.context.locks_dir)?;
-        checked_path(&root, &scope.sessions)?;
-        PendingDeletion::prepare(&root, &scope, &id)
+        let Some(resolved_root) = resolve_storage_root(&root)? else {
+            return Ok(None);
+        };
+        let resolved_scope = scope.rebase(&root, &resolved_root)?;
+        checked_path(&resolved_root, &resolved_scope.context.snapshots_dir)?;
+        checked_path(&resolved_root, &resolved_scope.context.locks_dir)?;
+        checked_path(&resolved_root, &resolved_scope.sessions)?;
+        PendingDeletion::prepare_resolved(&root, &resolved_root, &resolved_scope, &id)
     })
     .await
     .map_err(invalid)?
@@ -136,34 +155,50 @@ pub(crate) async fn prepare_session_deletion(
 
 // A crash after unlinking the history but before acknowledging the intent is
 // harmless. An intent for a surviving session can also be retired under its lock.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn acknowledge<'a>(
     projects: &Path,
     scope: &Scope,
     ids: impl Iterator<Item = &'a str>,
 ) -> SnapshotResult<()> {
+    match resolve_storage_root(projects)? {
+        Some(resolved_root) => {
+            let resolved_scope = scope.rebase(projects, &resolved_root)?;
+            acknowledge_resolved(projects, &resolved_root, &resolved_scope, ids)
+        }
+        None => acknowledge_resolved(projects, projects, scope, ids),
+    }
+}
+
+pub(super) fn acknowledge_resolved<'a>(
+    projects: &Path,
+    resolved_root: &Path,
+    resolved_scope: &Scope,
+    ids: impl Iterator<Item = &'a str>,
+) -> SnapshotResult<()> {
     for id in ids {
         openbitfun_core_types::validate_session_id(id).map_err(invalid)?;
-        let intent = PendingDeletion::new(projects, scope, id)?;
+        let intent = PendingDeletion::new(resolved_root, resolved_scope, id)?;
         let path = intent.path(projects)?;
         validate_journal_path(projects, &path)?;
         if missing(&path)? {
             continue;
         }
-        if !missing(&history_path(scope, id))? {
+        if !missing(&history_path(resolved_scope, id))? {
             // An interrupted or failed deletion can leave both the chat and the intent.
             // Retire that intent only after the original deleting writer has gone away.
-            if !fs::symlink_metadata(&scope.sessions).is_ok_and(|m| m.is_dir()) {
+            if !fs::symlink_metadata(&resolved_scope.sessions).is_ok_and(|m| m.is_dir()) {
                 continue;
             }
             let Ok(_guard) =
                 openbitfun_services_core::session::SessionWriteLock::try_acquire_for_maintenance(
-                    &scope.sessions,
+                    &resolved_scope.sessions,
                     id,
                 )
             else {
                 continue;
             };
-            if !fs::symlink_metadata(scope.sessions.join(id)).is_ok_and(|m| m.is_dir()) {
+            if !fs::symlink_metadata(resolved_scope.sessions.join(id)).is_ok_and(|m| m.is_dir()) {
                 continue;
             }
             fs::remove_file(path)?;

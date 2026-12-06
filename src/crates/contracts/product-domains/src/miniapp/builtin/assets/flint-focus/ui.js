@@ -118,6 +118,8 @@ function boot() {
       'focus.pause': () => setRunning(false),
       'focus.toggle': () => setRunning(!state.running),
       'focus.reset': () => { switchMode(state.mode); return { reset: true, remaining: fmt(state.left) }; },
+      'island.close': () => setRunning(false),
+      'sidebar_widget.close': () => setRunning(false),
     },
   });
 }

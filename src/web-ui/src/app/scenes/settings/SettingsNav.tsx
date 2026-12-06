@@ -28,6 +28,7 @@ import './SettingsNav.scss';
 import {
   SETTINGS_CATEGORIES,
   SETTINGS_PAGE_MANIFESTS,
+  preloadAllSettingsSearchNamespaces,
   preloadSettingsPage,
   type SettingsPageManifest,
   type SettingsSearchPhrase,
@@ -192,7 +193,12 @@ const SettingsNav: React.FC = () => {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      if (draftQuery.trim()) setHasSearched(true);
+      if (draftQuery.trim()) {
+        setHasSearched(true);
+        if (typeof preloadAllSettingsSearchNamespaces === 'function') {
+          void preloadAllSettingsSearchNamespaces().catch(() => undefined);
+        }
+      }
       setSearchQuery(draftQuery);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);

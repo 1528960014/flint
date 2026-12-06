@@ -6,7 +6,8 @@ const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'u
 describe('merged settings pages', () => {
   it.each([
     ['../application/InputSettingsPage.tsx', ['../application/KeyboardShortcutsSection.tsx']],
-    ['../ai/SessionMemorySettingsPage.tsx', ['../ai/DefaultHarnessSection.tsx', '../ai/SessionTitleSection.tsx', '../ai/PromptSuggestionSection.tsx', '../ai/BtwSettingsSection.tsx', '../ai/MemorySettingsSection.tsx']],
+    ['../ai/SessionSettingsPage.tsx', ['../ai/DefaultHarnessSection.tsx', '../ai/SessionTitleSection.tsx', '../ai/PromptSuggestionSection.tsx', '../ai/BtwSettingsSection.tsx']],
+    ['../ai/MemorySettingsPage.tsx', ['../ai/MemorySettingsSection.tsx']],
     ['../development/WorkspaceGitSettingsPage.tsx', ['../development/WorkspaceSearchSection.tsx', '../development/GitCommitSettingsSection.tsx', '../development/WorktreeSettingsSection.tsx']],
     ['../tools/AutomationSettingsPage.tsx', ['../tools/QuickActionsSettingsSection.tsx', '../tools/HooksSettingsSection.tsx']],
   ])('keeps one page header and scroll owner for %s', (page, sections) => {

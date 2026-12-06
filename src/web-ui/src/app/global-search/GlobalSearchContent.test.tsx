@@ -14,6 +14,7 @@ const fixtures = vi.hoisted(() => ({
   providers: [],
   activate: vi.fn(),
   search: vi.fn(),
+  notifyError: vi.fn(),
   setActiveWorkspace: vi.fn(),
   selectAssistantWorkspace: vi.fn(),
   openAssistant: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({ useWorkspaceConte
 }) }));
 vi.mock('@/app/scenes/my-agent/myAgentStore', () => ({ useMyAgentStore: () => fixtures.selectAssistantWorkspace }));
 vi.mock('@/app/scenes/profile/nurseryStore', () => ({ useNurseryStore: () => fixtures.openAssistant }));
-vi.mock('@/shared/notification-system', () => ({ notificationService: { error: vi.fn() } }));
+vi.mock('@/shared/notification-system', () => ({ notificationService: { error: fixtures.notifyError } }));
 vi.mock('./globalSearchActivator', () => ({ activateGlobalSearchTarget: fixtures.activate }));
 vi.mock('./federatedSearchEngine', () => ({ runFederatedSearch: fixtures.search }));
 vi.mock('./globalSearchRegistry', () => ({ globalSearchRegistry: {
@@ -70,6 +71,7 @@ describe('GlobalSearchContent accessibility', () => {
     vi.useFakeTimers();
     fixtures.activate.mockReset();
     fixtures.search.mockReset();
+    fixtures.notifyError.mockReset();
     fixtures.search.mockImplementation((_providers, _request, _signal, onUpdate) => onUpdate(snapshot));
     HTMLElement.prototype.scrollIntoView = vi.fn();
     HTMLElement.prototype.scrollTo = vi.fn();
@@ -312,6 +314,38 @@ describe('GlobalSearchContent accessibility', () => {
     expect(container.textContent).not.toContain('Open terminal');
     act(() => publishOld(snapshot));
     expect(container.textContent).not.toContain('Open terminal');
+  });
+
+  it('cycles search scopes with Tab / Shift+Tab and highlights matched text', async () => {
+    act(() => root.render(<GlobalSearchContent initialQuery="terminal" autoFocus />));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+
+    const marks = container.querySelectorAll('mark.global-search__highlight');
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks[0]?.textContent?.toLowerCase()).toBe('terminal');
+
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(fixtures.search.mock.calls.at(-1)?.[1]?.scope).toBe('actions');
+
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(fixtures.search.mock.calls.at(-1)?.[1]?.scope).toBe('all');
+  });
+
+  it('surfaces the concrete activation error message to the user on failure', async () => {
+    fixtures.activate.mockRejectedValueOnce(new Error('该会话已不可用'));
+    act(() => root.render(<GlobalSearchContent autoFocus />));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(fixtures.notifyError).toHaveBeenCalledWith('该会话已不可用', { duration: 5000 });
   });
 
 });

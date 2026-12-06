@@ -8,29 +8,39 @@ import type { SettingsPageId } from './settingsTypes';
 const CONFIG_PATHS: Partial<Record<SettingsPageId, readonly string[]>> = {
   'application.general': ['app.close_button_behavior', 'app.notifications.dialog_completion_notify', 'app.notifications.permission_request_notify'],
   'application.input': ['app.ai_experience', 'app.flow_chat.auto_show_selection_toolbar'],
-  'ai.session-memory': ['app.flow_chat', 'app.ai_experience', 'ai.models', 'ai.task_models', 'memories'],
-  'ai.execution': ['ai.models', 'ai.enable_deferred_tool_loading', 'ai.subagent_max_concurrency', 'ai.swarm_max_concurrency', 'ai.tool_execution_timeout_secs', 'ai.subagent_batch_execution_policy', 'ai.user_question_timeout_secs', 'ai.tool_presentation_mode'],
+  'application.network': ['ai.proxy'],
+  'ai.media': ['media', 'ai.models', 'app.ai_experience', 'app.voice_call'],
+  'ai.session': ['app.flow_chat', 'app.ai_experience', 'ai.models', 'ai.task_models'],
+  'ai.memory': ['memories', 'ai.models'],
+  'ai.execution': ['ai.models', 'ai.enable_deferred_tool_loading', 'ai.subagent_max_concurrency', 'ai.swarm_max_concurrency', 'ai.tool_execution_timeout_secs', 'ai.subagent_batch_execution_policy', 'ai.user_question_timeout_secs', 'ai.tool_presentation_mode', 'ai.max_rounds', 'ai.max_turn_tokens'],
   'ai.permissions': ['tool_permissions', 'app.flow_chat.show_permission_mode_control'],
   'development.editor': ['editor'],
-  'development.workspace': ['app.ai_experience', 'app.worktrees'],
+  'development.workspace': ['app.ai_experience', 'app.worktrees', 'workspace'],
   'development.terminal': ['terminal'],
   'tools.automation': ['app.ai_experience', 'app.hooks'],
   'tools.desktop-control': ['ai.computer_use_enabled', 'ai.browser_control_preferred_browser', 'ai.browser_control_auto_connect_on_startup'],
-  'data.diagnostics': ['app.logging.level', 'app.logging.include_sensitive_diagnostics'],
+  'data.diagnostics': ['app.logging.level', 'app.logging.include_sensitive_diagnostics', 'app.logging.flow_chat_diagnostics', 'app.logging.model_exchange_tracing'],
 };
 
 const OPTIONAL_PATHS = new Set([
   ...(CONFIG_PATHS['application.general'] ?? []),
   'app.flow_chat.auto_show_selection_toolbar',
   'app.flow_chat.show_permission_mode_control',
+  'app.voice_call',
+  'ai.proxy',
+  'ai.max_rounds',
+  'ai.max_turn_tokens',
   'ai.tool_presentation_mode',
   'ai.user_question_timeout_secs',
   'app.worktrees',
+  'workspace',
+  'app.logging.flow_chat_diagnostics',
+  'app.logging.model_exchange_tracing',
 ]);
 
 export async function preloadSettingsData(pageId: SettingsPageId): Promise<void> {
   const paths = [...(CONFIG_PATHS[pageId] ?? []), ...(pageId === 'ai.execution' ? [modelSelectionsConfigPath()] : [])];
-  if (pageId === 'ai.session-memory' && supportsBtwModelDefaults()) paths.push('ai.btw');
+  if (pageId === 'ai.session' && supportsBtwModelDefaults()) paths.push('ai.btw');
   await Promise.allSettled(paths.map(path => {
     if (configManager.hasCachedConfig(path)) return;
     return OPTIONAL_PATHS.has(path)

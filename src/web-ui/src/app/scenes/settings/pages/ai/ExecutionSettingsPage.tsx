@@ -1,4 +1,6 @@
 import SubagentModelOverrideSection from './SubagentModelOverrideSection';
+import ChiefOrchestrationSection from './ChiefOrchestrationSection';
+import ExecutionBudgetSection from './ExecutionBudgetSection';
 import { filterSelectableTextChatModels } from '@/infrastructure/config/services/modelCategory';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { modelSelectionsConfigPath, effectiveModelSelections, readModelSelections } from '@/infrastructure/config/services/modelSelections';
@@ -25,6 +27,7 @@ import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
   Combobox,
+  Disclosure,
   Icon,
   IconButton,
   NumberInput,
@@ -411,92 +414,7 @@ const ExecutionSettingsPage: React.FC = () => {
         <ConfigLoadingState label={t('loading.text')} />
       ) : (
         <>
-
-          <ConfigPageSection
-            title={t('deferredToolLoading.sectionTitle')}
-          >
-            <ConfigPageRow
-              label={t('common.enable')}
-              description={!enableDeferredToolLoading ? t('deferredToolLoading.warning') : undefined}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <Switch
-                  checked={enableDeferredToolLoading}
-                  onChange={(event) => handleDeferredToolLoadingChange(event.target.checked)}
-                  disabled={deferredToolLoadingConfigSaving}
-                />
-              </div>
-            </ConfigPageRow>
-          </ConfigPageSection>
-
-          <ConfigPageSection
-            title={t('toolPresentation.sectionTitle')}
-          >
-            <ConfigPageRow
-              label={t('toolPresentation.mode')}
-              description={t('toolPresentation.description')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <Select
-                  size="sm"
-                  value={toolPresentationMode}
-                  options={[
-                    { value: 'native', label: t('toolPresentation.native') },
-                    { value: 'ptc', label: t('toolPresentation.ptc'), tooltip: t('toolPresentation.ptcTooltip') },
-                    { value: 'ptc_python', label: t('toolPresentation.ptcPython'), tooltip: t('toolPresentation.ptcPythonTooltip') },
-                  ]}
-                  disabled={toolPresentationModeSaving}
-                  onValueChange={handleToolPresentationModeChange}
-                />
-              </div>
-            </ConfigPageRow>
-          </ConfigPageSection>
-
-          {/* ── Tool execution behavior ────────────────────────────── */}
-          <ConfigPageSection
-            title={t('toolExecution.sectionTitle')}
-          >
-            <ConfigPageRow
-              label={tTools('config.executionTimeout')}
-              description={tTools('config.executionTimeoutDesc')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <NumberInput
-                  value={executionTimeout === '' ? 0 : parseInt(executionTimeout, 10)}
-                  onValueChange={(val) => handleToolTimeoutChange(val === 0 ? '' : String(val))}
-                  min={0}
-                  max={3600}
-                  step={5}
-                  unit={tTools('config.seconds')}
-                  size="sm"
-                  variant="compact"
-                  disabled={toolExecConfigLoading}
-                />
-              </div>
-            </ConfigPageRow>
-            <ConfigPageRow
-              label={tTools('config.userQuestionTimeout')}
-              description={tTools('config.userQuestionTimeoutDesc')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <NumberInput
-                  value={userQuestionTimeout === '' ? 0 : parseInt(userQuestionTimeout, 10)}
-                  onValueChange={(val) => void handleUserQuestionTimeoutChange(val === 0 ? '0' : String(val))}
-                  min={0}
-                  max={3600}
-                  step={5}
-                  unit={tTools('config.seconds')}
-                  size="sm"
-                  variant="compact"
-                  disabled={toolExecConfigLoading}
-                />
-              </div>
-            </ConfigPageRow>
-          </ConfigPageSection>
+          <ChiefOrchestrationSection />
 
           <ConfigPageSection
             title={tTools('section.subagents.title')}
@@ -590,8 +508,97 @@ const ExecutionSettingsPage: React.FC = () => {
             </ConfigPageRow>
           </ConfigPageSection>
 
-          <ToolJsonRepairSection />
-          <ReviewCapacitySection />
+          <ExecutionBudgetSection />
+
+          <Disclosure summary={t('executionAdvanced.summary', { defaultValue: '高级引擎、工具协议与审核容量' })}>
+            <ConfigPageSection
+              title={t('deferredToolLoading.sectionTitle')}
+            >
+              <ConfigPageRow
+                label={t('common.enable')}
+                description={!enableDeferredToolLoading ? t('deferredToolLoading.warning') : undefined}
+                align="center"
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <Switch
+                    checked={enableDeferredToolLoading}
+                    onChange={(event) => handleDeferredToolLoadingChange(event.target.checked)}
+                    disabled={deferredToolLoadingConfigSaving}
+                  />
+                </div>
+              </ConfigPageRow>
+            </ConfigPageSection>
+
+            <ConfigPageSection
+              title={t('toolPresentation.sectionTitle')}
+            >
+              <ConfigPageRow
+                label={t('toolPresentation.mode')}
+                description={t('toolPresentation.description')}
+                align="center"
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <Select
+                    size="sm"
+                    value={toolPresentationMode}
+                    options={[
+                      { value: 'native', label: t('toolPresentation.native') },
+                      { value: 'ptc', label: t('toolPresentation.ptc'), tooltip: t('toolPresentation.ptcTooltip') },
+                      { value: 'ptc_python', label: t('toolPresentation.ptcPython'), tooltip: t('toolPresentation.ptcPythonTooltip') },
+                    ]}
+                    disabled={toolPresentationModeSaving}
+                    onValueChange={handleToolPresentationModeChange}
+                  />
+                </div>
+              </ConfigPageRow>
+            </ConfigPageSection>
+
+            <ConfigPageSection
+              title={t('toolExecution.sectionTitle')}
+            >
+              <ConfigPageRow
+                label={tTools('config.executionTimeout')}
+                description={tTools('config.executionTimeoutDesc')}
+                align="center"
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <NumberInput
+                    value={executionTimeout === '' ? 0 : parseInt(executionTimeout, 10)}
+                    onValueChange={(val) => handleToolTimeoutChange(val === 0 ? '' : String(val))}
+                    min={0}
+                    max={3600}
+                    step={5}
+                    unit={tTools('config.seconds')}
+                    size="sm"
+                    variant="compact"
+                    disabled={toolExecConfigLoading}
+                  />
+                </div>
+              </ConfigPageRow>
+              <ConfigPageRow
+                label={tTools('config.userQuestionTimeout')}
+                description={tTools('config.userQuestionTimeoutDesc')}
+                align="center"
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <NumberInput
+                    value={userQuestionTimeout === '' ? 0 : parseInt(userQuestionTimeout, 10)}
+                    onValueChange={(val) => void handleUserQuestionTimeoutChange(val === 0 ? '0' : String(val))}
+                    min={0}
+                    max={3600}
+                    step={5}
+                    unit={tTools('config.seconds')}
+                    size="sm"
+                    variant="compact"
+                    disabled={toolExecConfigLoading}
+                  />
+                </div>
+              </ConfigPageRow>
+            </ConfigPageSection>
+
+            <ToolJsonRepairSection />
+            <ReviewCapacitySection />
+          </Disclosure>
 
         </>
       )}

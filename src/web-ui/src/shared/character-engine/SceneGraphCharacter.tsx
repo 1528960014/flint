@@ -27,8 +27,10 @@ export interface SceneGraphCharacterProps {
   initialPhase?: number;
   /** Horizontally mirror the character (e.g. left-ward drag run). */
   flipX?: boolean;
-  /** 'tight' zooms past Peeko's outer animation margin for crisp avatars; 'stage' keeps full animation headroom. */
-  framing?: 'tight' | 'stage';
+  /** 'tight' zooms past Peeko's outer animation margin for crisp avatars; 'stage' keeps full animation headroom; 'raw' applies no CSS transform for exact bbox seating. */
+  framing?: 'tight' | 'stage' | 'raw';
+  /** Called immediately after the compiled SVG is mounted with its initial frame applied. */
+  onSvgReady?: (svg: SVGSVGElement, viewBox: [number, number, number, number]) => void;
   /** Play once and stop at the final frame (overrides animation.once when provided). */
   once?: boolean;
   onOnceComplete?: () => void;
@@ -48,6 +50,7 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
   initialPhase = 0,
   flipX = false,
   framing = 'tight',
+  onSvgReady,
   once,
   onOnceComplete,
   size,
@@ -58,6 +61,8 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
   const hostRef = useRef<HTMLDivElement>(null);
   const onOnceCompleteRef = useRef(onOnceComplete);
   onOnceCompleteRef.current = onOnceComplete;
+  const onSvgReadyRef = useRef(onSvgReady);
+  onSvgReadyRef.current = onSvgReady;
 
   const [inView, setInView] = useState(true);
   const [pageVisible, setPageVisible] = useState(() =>
@@ -130,6 +135,7 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
         applySceneFrame(built, startPhase, resolveHref, true);
 
         host.replaceChildren(built.svg);
+        onSvgReadyRef.current?.(built.svg, compiled.vb);
 
         if (!shouldRunLoop) return;
 
@@ -193,7 +199,11 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
       ref={hostRef}
       className={[
         'scene-graph-character',
-        framing === 'tight' ? 'scene-graph-character--tight' : 'scene-graph-character--stage',
+        framing === 'tight'
+          ? 'scene-graph-character--tight'
+          : framing === 'stage'
+            ? 'scene-graph-character--stage'
+            : 'scene-graph-character--raw',
         flipX ? 'scene-graph-character--flip-x' : '',
         className,
       ].filter(Boolean).join(' ')}

@@ -127,4 +127,60 @@ describe('installed MiniApp card actions', () => {
     expect(document.activeElement).toBe(more());
     expect(remove).not.toHaveBeenCalled();
   });
+
+  it('renders only icon and name without description or metadata in grid and list views', async () => {
+    for (const viewMode of ['grid', 'list'] as const) {
+      await act(async () => {
+        root.render(
+          <MiniAppInstalledCard
+            app={{ ...app, version: 3 }}
+            itemKey="local:notes"
+            viewMode={viewMode}
+            lastOpenedAt={Date.now() - 60_000}
+            isRunning
+            statuses={[{ label: 'library.customizing', tone: 'accent' }]}
+            onOpenDetails={openDetails}
+            onLaunch={launch}
+            onAddToSystem={addToSystem}
+            onDelete={remove}
+            systemAppSupported
+          />,
+        );
+      });
+
+      expect(container.querySelector('.miniapp-installed-card__icon-tile')).not.toBeNull();
+      expect(container.querySelector('.miniapp-installed-card__name')?.textContent).toBe('Notes');
+      expect(container.querySelector('.miniapp-installed-card__running-dot')).not.toBeNull();
+      expect(container.querySelector('.miniapp-installed-card__description')).toBeNull();
+      expect(container.querySelector('.miniapp-installed-card__meta')).toBeNull();
+      expect(container.textContent).not.toContain('Notes app');
+      expect(container.textContent).not.toContain('v3');
+      expect(start().getAttribute('title')).toBe('Notes · library.customizing');
+      expect(container.querySelectorAll('[data-openbitfun-part="actions"] button')).toHaveLength(3);
+    }
+  });
+
+  it('surfaces remote-unsupported reason via tooltip without stacking pills on the card face', async () => {
+    await act(async () => {
+      root.render(
+        <MiniAppInstalledCard
+          app={app}
+          itemKey="local:notes"
+          statuses={[{ label: 'library.remoteUnsupported', tone: 'warning' }]}
+          launchDisabled
+          launchDisabledReason="library.remoteUnsupported"
+          onOpenDetails={openDetails}
+          onLaunch={launch}
+          onAddToSystem={addToSystem}
+          onDelete={remove}
+          systemAppSupported={false}
+        />,
+      );
+    });
+
+    expect(start().disabled).toBe(true);
+    expect(start().getAttribute('title')).toBe('library.remoteUnsupported');
+    expect(container.querySelector('.miniapp-installed-card__meta')).toBeNull();
+    expect(container.textContent).toBe('Notes');
+  });
 });

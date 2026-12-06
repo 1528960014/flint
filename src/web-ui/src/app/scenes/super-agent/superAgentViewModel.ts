@@ -157,6 +157,17 @@ export function deriveMissionEffectiveStatus(
   return mission.status;
 }
 
+export function stripMarkdownSummary(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/(\*\*|__|\*|_|~~|`)/g, '')
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function humanizeMissionSummary(
   mission: MissionRecord,
   workers: WorkerRunRecord[],
@@ -170,15 +181,22 @@ export function humanizeMissionSummary(
     if (report === 'Worker turn cancelled' || report === 'Mission cancelled') {
       return '任务已中止，可随时重新派发。';
     }
-    return report;
+    if (report === 'Host exited before the receiving turn settled') {
+      return '客户端上次退出前该任务尚未完成，可直接重试或关闭归档。';
+    }
+    return stripMarkdownSummary(report) || report;
   }
 
   const latestWorker = workers.find((w) => w.missionId === mission.id && !w.supersededBy);
   const handoffSummary = latestWorker?.handoff?.summary?.trim();
-  if (handoffSummary && handoffSummary !== 'Worker turn completed') return handoffSummary;
+  if (handoffSummary && handoffSummary !== 'Worker turn completed') {
+    return stripMarkdownSummary(handoffSummary) || handoffSummary;
+  }
 
   const missionSummary = mission.summary?.trim();
-  if (missionSummary && missionSummary !== mission.title.trim()) return missionSummary;
+  if (missionSummary && missionSummary !== mission.title.trim()) {
+    return stripMarkdownSummary(missionSummary) || missionSummary;
+  }
 
   if (delegation) {
     if (delegation.status === 'queued') {
@@ -190,6 +208,9 @@ export function humanizeMissionSummary(
     if (isActiveDelegationStatus(delegation.status)) {
       return '正在目标助理会话中推进，点击「看现场」可实时查看或插话。';
     }
+    if (delegation.status === 'interrupted') {
+      return '任务因客户端退出中断，可直接重试或关闭归档。';
+    }
     if (delegation.status === 'failed') {
       return '委派启动或执行失败，点击「重试」或「看现场」排查。';
     }
@@ -199,12 +220,18 @@ export function humanizeMissionSummary(
     if (latestWorker.status === 'completed' || latestWorker.status === 'merged') {
       return '执行已完成，点击「看现场」查看完整输出。';
     }
+    if (latestWorker.status === 'interrupted') {
+      return '后台子任务因客户端退出中断，可直接恢复执行或关闭归档。';
+    }
     if (latestWorker.status === 'failed') {
       return '该任务执行中断或失败，可点「看现场」查看详情或重试。';
     }
     if (isActiveWorkerStatus(latestWorker.status)) {
       return '正在后台推进中，点击「看现场」可实时查看或插话。';
     }
+  }
+  if (mission.status === 'interrupted') {
+    return '任务因客户端退出中断，可直接重试或关闭归档。';
   }
   return '点击「看现场」查看执行详情或继续推进。';
 }
@@ -318,9 +345,11 @@ export function buildChiefFirstTurnPrompt(params: {
     `可用助理团队：\n${roster}`,
     `调度指引：`,
     `- 你可以直接回答用户问题，也可以主动调用 super_agent_* 工具协同团队。`,
+    `- 需要先规划方案让用户在右侧画布上审阅/调整后再启动时，调用 super_agent_propose_workflow，传入 title、summary 和结构化 steps（每步含 id、title、summary、leadAssistantId、dependsOnStepIds、doneMeans、readonly 等），系统会直接把可编辑作战图推送到画布待用户确认启动。`,
     `- 需要把任务分派给某位助理时，调用 super_agent_dispatch，传 callerTier="chief"、leadAssistantId（上述 id 或名字）、title、summary（完整要求）即可直接在该助理会话中启动执行；普通目录或无项目时也可直接委派（可选传 workspacePath）；仅需只读调研时再传 templateIds=["researcher"]。`,
     `- 需要多位助理按先后顺序接力协作时，可在后续任务的 super_agent_dispatch 中传入 dependsOnMissionIds=[前置任务ID]（及可选 workflowId），系统会在前置任务完成后自动启动下游助理；若前置失败或中止，下游排队任务会自动取消。`,
     `- 需要汇报团队进度或巡检异常时，优先调用 super_agent_overview / super_agent_patrol / super_agent_chief_search 获取实时数据后再答复。`,
+    `- 需要忽略或清空过时预警时，调用 super_agent_dismiss_alert（传 alertId 清理单条，或 dismissAll=true 及可选 kind 批量清理）；需要取消或归档排队/运行中/已中断任务时，调用 super_agent_cancel_mission（传 missionId 关闭单条，或 clearInterrupted=true 一键归档全部历史中断单，不会误伤其他运行中任务）。`,
     `- 回复简洁清晰、避免内部术语。`,
     ``,
     userText,

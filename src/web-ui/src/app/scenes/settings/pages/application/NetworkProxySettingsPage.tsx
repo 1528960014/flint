@@ -1,0 +1,213 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Button, Disclosure, Input, Switch } from '@openbitfun/ui';
+import { useTranslation } from 'react-i18next';
+import {
+  ConfigActionBar,
+  ConfigLoadingState,
+  ConfigPageRow,
+  ConfigPageSection,
+  ConfigRetryState,
+} from '@/infrastructure/config/components/common';
+import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
+import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import type { ProxyConfig } from '@/infrastructure/config/types';
+import { useNotification } from '@/shared/notification-system';
+import { createLogger } from '@/shared/utils/logger';
+import { SettingsPage } from '../shared/SettingsPage';
+
+const log = createLogger('NetworkProxySettingsPage');
+
+const EMPTY_PROXY: ProxyConfig = {
+  enabled: false,
+  url: '',
+  username: '',
+  password: '',
+};
+
+const PROXY_URL_PATTERN = /^(https?|socks5h?):\/\/.+/i;
+
+function normalizeProxy(value: ProxyConfig | null | undefined): ProxyConfig {
+  return {
+    enabled: Boolean(value?.enabled),
+    url: value?.url ?? '',
+    username: value?.username ?? '',
+    password: value?.password ?? '',
+  };
+}
+
+function sameProxy(a: ProxyConfig, b: ProxyConfig): boolean {
+  return (
+    a.enabled === b.enabled
+    && a.url.trim() === b.url.trim()
+    && (a.username ?? '') === (b.username ?? '')
+    && (a.password ?? '') === (b.password ?? '')
+  );
+}
+
+const NetworkProxySettingsPage: React.FC = () => {
+  const { t } = useTranslation('settings/models');
+  const { t: tDefault } = useTranslation('settings/default-model');
+  const { t: tSettings } = useTranslation('settings');
+  const notification = useNotification();
+  const seed = useConfigSeed(['ai.proxy']);
+  const seeded = seed.loaded ? normalizeProxy(seed.get<ProxyConfig | null>('ai.proxy', null)) : null;
+
+  const [committed, setCommitted] = useState<ProxyConfig>(seeded ?? EMPTY_PROXY);
+  const [draft, setDraft] = useState<ProxyConfig>(seeded ?? EMPTY_PROXY);
+  const [loading, setLoading] = useState(!seed.loaded);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const loadProxy = useCallback(async () => {
+    setLoading(true);
+    setLoadFailed(false);
+    try {
+      const value = await configManager.getOptionalConfig<ProxyConfig>('ai.proxy');
+      const next = normalizeProxy(value);
+      setCommitted(next);
+      setDraft(next);
+    } catch (error) {
+      log.error('Failed to load proxy settings', error);
+      setLoadFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!seed.loaded) {
+      void loadProxy();
+    }
+  }, [loadProxy, seed.loaded]);
+
+  const isDirty = !sameProxy(committed, draft);
+  const trimmedUrl = draft.url.trim();
+  const isUrlMalformed = draft.enabled && trimmedUrl.length > 0 && !PROXY_URL_PATTERN.test(trimmedUrl);
+  const isInvalid = draft.enabled && (!trimmedUrl || isUrlMalformed);
+
+  const handleSave = useCallback(async () => {
+    if (isInvalid || !isDirty) return;
+    setSaving(true);
+    setSaveError(null);
+    const payload: ProxyConfig = {
+      enabled: draft.enabled,
+      url: draft.url.trim(),
+      username: draft.username?.trim() || undefined,
+      password: draft.password || undefined,
+    };
+    try {
+      await configManager.setConfig('ai.proxy', payload);
+      const saved = normalizeProxy(payload);
+      setCommitted(saved);
+      setDraft(saved);
+      notification.success(t('proxy.saveSuccess'));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : t('messages.saveFailed');
+      log.error('Failed to save proxy settings', error);
+      setSaveError(msg);
+    } finally {
+      setSaving(false);
+    }
+  }, [draft, isDirty, isInvalid, notification, t]);
+
+  const handleValidateUrl = useCallback(() => {
+    if (!draft.enabled) {
+      notification.info(tSettings('networkProxy.directMode', { defaultValue: '当前未启用代理（直连模式）' }));
+      return;
+    }
+    if (!trimmedUrl || isUrlMalformed) {
+      notification.error(tSettings('networkProxy.invalidUrl', { defaultValue: '代理地址需以 http://、https:// 或 socks5:// 开头' }));
+      return;
+    }
+    notification.success(tSettings('networkProxy.urlValid', { url: trimmedUrl, defaultValue: `代理格式校验通过：${trimmedUrl}` }));
+  }, [draft.enabled, isUrlMalformed, notification, tSettings, trimmedUrl]);
+
+  return (
+    <SettingsPage pageId="application.network">
+      {loading ? (
+        <ConfigLoadingState label={t('messages.loading')} rows={4} />
+      ) : loadFailed ? (
+        <ConfigRetryState message={t('messages.loadFailed')} retryLabel={t('actions.retry', { defaultValue: '重试' })} onRetry={() => void loadProxy()} />
+      ) : (
+        <>
+          <ConfigPageSection
+            title={tDefault('sections.proxy')}
+            description={tSettings('networkProxy.description', { defaultValue: '支持 HTTP / HTTPS / SOCKS5 代理，修改后自动应用于模型与网络请求' })}
+            extra={(
+              <Button size="sm" variant="outline" onClick={handleValidateUrl}>
+                {tSettings('networkProxy.checkFormat', { defaultValue: '校验配置' })}
+              </Button>
+            )}
+          >
+            <ConfigPageRow label={t('proxy.enable')} align="center">
+              <Switch
+                checked={draft.enabled}
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((prev) => ({ ...prev, enabled: event.target.checked }));
+                }}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow
+              label={t('proxy.url')}
+              description={isUrlMalformed
+                ? tSettings('networkProxy.invalidUrl', { defaultValue: '代理地址需以 http://、https:// 或 socks5:// 开头' })
+                : t('proxy.urlHint')}
+              align="center"
+            >
+              <Input
+                size="sm"
+                value={draft.url}
+                placeholder={t('proxy.urlPlaceholder')}
+                disabled={!draft.enabled}
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((prev) => ({ ...prev, url: event.target.value }));
+                }}
+              />
+            </ConfigPageRow>
+
+            <Disclosure summary={tSettings('networkProxy.authDisclosure', { defaultValue: '高级：代理认证凭据（仅企业内网代理需要）' })}>
+              <ConfigPageRow label={t('proxy.username')} align="center">
+                <Input
+                  size="sm"
+                  value={draft.username ?? ''}
+                  placeholder={t('proxy.usernamePlaceholder')}
+                  disabled={!draft.enabled}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, username: event.target.value }))}
+                />
+              </ConfigPageRow>
+              <ConfigPageRow label={t('proxy.password')} align="center">
+                <Input
+                  size="sm"
+                  type="password"
+                  value={draft.password ?? ''}
+                  placeholder={t('proxy.passwordPlaceholder')}
+                  disabled={!draft.enabled}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, password: event.target.value }))}
+                />
+              </ConfigPageRow>
+            </Disclosure>
+
+            <ConfigActionBar
+              status={saving ? 'saving' : saveError ? 'error' : isDirty ? 'unsaved' : 'saved'}
+              statusMessage={saveError ?? undefined}
+              saving={saving}
+              saveDisabled={isInvalid || !isDirty}
+              discardDisabled={!isDirty}
+              saveLabel={t('proxy.save')}
+              onSave={() => void handleSave()}
+              onDiscard={() => {
+                setSaveError(null);
+                setDraft(committed);
+              }}
+            />
+          </ConfigPageSection>
+        </>
+      )}
+    </SettingsPage>
+  );
+};
+
+export default NetworkProxySettingsPage;

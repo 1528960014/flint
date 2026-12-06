@@ -10,47 +10,66 @@ function readSibling(filename: string): string {
 }
 
 describe('Skills scene presentation', () => {
-  it('keeps the installed collection in the shared page scroll region', () => {
+  it('keeps the installed grouped shelves in the shared page scroll region without forced installed pagination', () => {
     const source = readSibling('./SkillsScene.tsx');
 
-    expect(source).toContain('{installedPagination.skills.map((skill) => (');
     expect(source).toContain('<ScrollArea className="skills-scene__scroll" ref={scrollRef}>');
     expect(source).not.toMatch(/<ScrollArea\s+className="skills-main__/);
-    expect(source.match(/<SkillsPagination\b/g)).toHaveLength(2);
-    expect(source.match(/<SkillsGrid\b/g)).toHaveLength(2);
-    expect(source).toContain('total={installedFiltered.length}');
+    expect(source).toContain('className="skills-shelves"');
+    expect(source).toContain('className="skills-recent-strip"');
+    expect(source).toContain('groupedShelves.map');
+    // Marketplace still uses paginated server-backed grid; installed uses smooth grouped scroll.
+    expect(source.match(/<SkillsPagination\b/g)).toHaveLength(1);
+    expect(source.match(/<SkillsGrid\b/g)).toHaveLength(1);
   });
 
-  it('lays out skill items in two columns inside the page scroll region', () => {
+  it('uses an airy responsive 4->3->2->1 gallery grid and compact list mode aligned with Spark', () => {
     const stylesheet = readSibling('./SkillsScene.scss');
     const gridStart = stylesheet.indexOf('.skills-main__grid,');
     const gridEnd = stylesheet.indexOf('.skills-card-skeleton {', gridStart);
 
-    expect(stylesheet.slice(gridStart, gridEnd)).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
+    expect(stylesheet).toContain('1380px');
+    expect(stylesheet.slice(gridStart, gridEnd)).toContain('grid-template-columns: repeat(4, minmax(0, 1fr));');
+    expect(stylesheet.slice(gridStart, gridEnd)).toContain('.skills-main__grid--list');
     expect(stylesheet.slice(gridStart, gridEnd)).not.toContain('overflow:');
     expect(stylesheet).toContain('scrollbar-gutter: stable both-edges;');
-    expect(stylesheet).toContain('@container skills-content (max-width: 480px)');
+    expect(stylesheet).toContain('@container skills-content (max-width: 1080px)');
+    expect(stylesheet).toContain('@container skills-content (max-width: 760px)');
+    expect(stylesheet).toContain('@container skills-content (max-width: 520px)');
     expect(stylesheet).toContain('grid-template-columns: minmax(0, 1fr);');
   });
 
-  it('uses a centered title and a compact market entry above the shared content frame', () => {
+  it('uses a Spark-aligned centered hero header, compact search bar, and quiet inline meta triggers', () => {
     const stylesheet = readSibling('./SkillsScene.scss');
     const source = readSibling('./SkillsScene.tsx');
     const titleStart = stylesheet.indexOf('.skills-scene__title {');
     const titleEnd = stylesheet.indexOf('\n}', titleStart);
-    const marketStart = source.indexOf('className="skills-scene__market-button"');
-    const marketEnd = source.indexOf('</Button>', marketStart);
 
-    expect(stylesheet).toContain('@include configLayout.content-frame;');
     expect(stylesheet.slice(titleStart, titleEnd)).toContain('text-align: center;');
-    expect(source.slice(marketStart, marketEnd)).toContain('variant="text"');
-    expect(source.slice(marketStart, marketEnd)).toContain('size="sm"');
+    expect(source).toContain('className="skills-hero"');
+    expect(source).toContain('className="skills-hero__wordmark"');
+    expect(source).toContain('className="skills-hero__search-box"');
+    expect(source).toContain('className="skills-scene__market-button"');
+    expect(source).toContain('skills-hero__diag-trigger');
     expect(source).not.toContain('NavigationPanel');
     expect(source).not.toContain('skills-navigation');
-    expect(source).not.toContain('titleListAll');
   });
 
-  it('presents add skill as the same compact primary action used to create an agent', () => {
+  it('uses a borderless category bar with Spark-style high-contrast active pill and grid/list view switcher', () => {
+    const stylesheet = readSibling('./SkillsScene.scss');
+    const source = readSibling('./SkillsScene.tsx');
+
+    expect(source).toContain('className="skills-toolbar"');
+    expect(source).toContain('className="skills-toolbar__pill');
+    expect(source).toContain('className="skills-toolbar__view-switch"');
+    expect(stylesheet).toContain('background: var(--openbitfun-color-content-primary);');
+    expect(stylesheet).toContain('color: var(--openbitfun-color-surface-scene);');
+    // Lightweight section headers without colored icon boxes or verbose subtitles.
+    expect(source).not.toContain('skills-shelf__icon');
+    expect(source).not.toContain('skills-shelf__desc');
+  });
+
+  it('presents add skill as the same compact primary action used across gallery scenes', () => {
     const source = readSibling('./SkillsScene.tsx');
     const actionStart = source.indexOf('className="skills-controls__add"');
     const actionEnd = source.indexOf('</Button>', actionStart);
@@ -63,36 +82,33 @@ describe('Skills scene presentation', () => {
     expect(action).toContain("{t('toolbar.addTooltip')}");
   });
 
-  it('lets the skills page inherit the surrounding scene surface', () => {
+  it('keeps cards clean at rest with crisp Windows typography and hover-revealed floating actions', () => {
     const stylesheet = readSibling('./SkillsScene.scss');
-    const listSurfaceStart = stylesheet.indexOf('.skills-main__table {');
-    const listSurfaceEnd = stylesheet.indexOf('\n}', listSurfaceStart);
+    const cardStyles = readSibling('./components/SkillCard.scss');
+    const card = readSibling('./components/SkillCard.tsx');
 
-    expect(stylesheet).not.toContain('background: var(--openbitfun-color-surface-canvas);');
-    expect(stylesheet.slice(listSurfaceStart, listSurfaceEnd)).not.toContain('background:');
-    expect(stylesheet.slice(listSurfaceStart, listSurfaceEnd)).not.toContain('border:');
-    expect(readSibling('./components/SkillCard.scss')).toContain('background: var(--openbitfun-color-action-quiet-hover);');
-  });
-
-  it('aligns the groups with the shared page frame', () => {
-    const stylesheet = readSibling('./SkillsScene.scss');
     expect(stylesheet).toContain('.skills-page .skill-groups {');
     expect(stylesheet).toContain('--skill-groups-inline-inset: 0px;');
+    expect(stylesheet).toContain('-webkit-font-smoothing: auto;');
+    expect(stylesheet).toContain('font-synthesis-weight: none;');
+    expect(cardStyles).toContain('-webkit-font-smoothing: auto;');
+    expect(cardStyles).toContain('font-synthesis-weight: none;');
+    expect(card).toContain("lines={layout === 'list' ? 1 : 2}");
+    // Hover-revealed floating action pill avoids visual clutter at rest.
+    expect(cardStyles).toContain('.skills-card__float-actions {');
+    expect(cardStyles).toContain('opacity: 0;');
   });
 
-  it('keeps skill items to two text lines and management actions in the detail view', () => {
+  it('keeps destructive delete actions in the detail dialog while exposing hover quick-try and toggle affordances', () => {
     const source = readSibling('./SkillsScene.tsx');
-    const stylesheet = readSibling('./components/SkillCard.scss');
     const card = readSibling('./components/SkillCard.tsx');
 
     expect(source.match(/<SkillCard\b/g)).toHaveLength(2);
-    expect(card).toContain('className="skills-card__actions"');
+    expect(card).toContain('skills-card__float-actions');
+    expect(card).toContain('skills-card__try-btn');
     expect(source).not.toContain('data-openbitfun-part="installedCardDelete"');
-    expect(card).not.toContain('lines={2}');
     expect(source).toContain('data-openbitfun-part="detailStatus"');
     expect(source).toContain('installed.handleGlobalSkillToggle(selectedInstalledSkill, event.target.checked)');
     expect(source).toContain('setDeleteTarget(selectedInstalledSkill)');
-    expect(stylesheet).toContain("grid-template-areas: 'identity actions';");
-    expect(stylesheet).toContain('.skills-card__actions {');
   });
 });

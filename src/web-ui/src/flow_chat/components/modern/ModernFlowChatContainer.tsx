@@ -1999,7 +1999,36 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
       return false;
     }
     const targetByOrdinal = turnRailItems.find(turn => turn.ordinal === requestedOrdinal);
-    return targetByOrdinal ? navigateToTurn(targetByOrdinal) : false;
+    if (targetByOrdinal) {
+      return navigateToTurn(targetByOrdinal);
+    }
+
+    const historyReady = await flowChatStore.ensureSessionFullHistory(
+      sessionId,
+      'flowchat-focus-navigation',
+    );
+    if (!historyReady || activeSessionIdRef.current !== sessionId) {
+      return false;
+    }
+    const hydratedSession = flowChatStore.getState().sessions.get(sessionId);
+    const hydratedTurn = hydratedSession?.dialogTurns[requestedOrdinal];
+    if (!hydratedTurn) {
+      return false;
+    }
+
+    restoreTailPresentation({ discardRecentHistory: true });
+    updateViewportIntent({
+      kind: 'turn',
+      sessionId,
+      ordinal: requestedOrdinal,
+      turnId: hydratedTurn.id,
+      source: 'canonical-tail',
+    });
+    setQueuedTurnNavigation({
+      ordinal: requestedOrdinal,
+      turnId: hydratedTurn.id,
+    });
+    return true;
   }, [
     activeSession?.sessionId,
     navigateToTurn,

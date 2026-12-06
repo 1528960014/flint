@@ -55,6 +55,41 @@ describe('GlobalPageHeader', () => {
     expect(onReturn).toHaveBeenCalledOnce();
   });
 
+  it('deduplicates generic placeholder session titles like 新会话 so the return button stays clean', () => {
+    act(() => {
+      root.render(
+        <GlobalPageHeader
+          sceneId="super-agent"
+          hasReturnTarget
+          returnHintTitle="新会话"
+          onReturn={vi.fn()}
+        />,
+      );
+    });
+
+    const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="workbench-return-button"]')!;
+    expect(backBtn.textContent).toBe('返回会话');
+    expect(container.querySelector('.openbitfun-global-page-header__hint')).toBeNull();
+  });
+
+  it('shows compact pane count badge when returning to suspended multi-pane snap layout', () => {
+    act(() => {
+      root.render(
+        <GlobalPageHeader
+          sceneId="miniapps"
+          hasReturnTarget
+          returnHintTitle="页面版式与位置优化"
+          suspendedPaneCount={2}
+          onReturn={vi.fn()}
+        />,
+      );
+    });
+
+    const meta = container.querySelector('.openbitfun-global-page-header__meta');
+    expect(meta?.textContent).toBe('2 栏');
+    expect(container.querySelector('.openbitfun-global-page-header__hint')).toBeNull();
+  });
+
   it('omits the return button when no workbench session exists yet', () => {
     act(() => {
       root.render(
@@ -68,5 +103,30 @@ describe('GlobalPageHeader', () => {
 
     expect(container.querySelector('[data-testid="workbench-return-button"]')).toBeNull();
     expect(container.querySelector('[data-testid="workbench-global-page-title"]')?.textContent).toContain('Spark 首页');
+  });
+
+  it('exposes returning state and prewarms on hover/focus for snappy back transitions', () => {
+    const onPrewarmReturn = vi.fn();
+    act(() => {
+      root.render(
+        <GlobalPageHeader
+          sceneId="super-agent"
+          hasReturnTarget
+          returnHintTitle="Juice 平台注册机开发"
+          isReturning
+          onPrewarmReturn={onPrewarmReturn}
+          onReturn={vi.fn()}
+        />,
+      );
+    });
+
+    const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="workbench-return-button"]')!;
+    expect(backBtn.getAttribute('data-returning')).toBe('true');
+    expect(backBtn.getAttribute('aria-busy')).toBe('true');
+
+    act(() => {
+      backBtn.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(onPrewarmReturn).toHaveBeenCalledOnce();
   });
 });

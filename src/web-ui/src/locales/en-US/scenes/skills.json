@@ -39,11 +39,14 @@
   },
   "toolbar": {
     "searchPlaceholder": "Search skills...",
-    "addTooltip": "Add Skill"
+    "addTooltip": "Add Skill",
+    "viewGrid": "Grid view",
+    "viewList": "List view"
   },
   "filters": {
     "source": "{{source}}",
     "all": "All",
+    "allSources": "All sources",
     "builtin": "Built-in",
     "user": "User",
     "project": "Project",
@@ -67,7 +70,30 @@
       "devops": "DevOps & Data",
       "planning": "Plan & Workflow",
       "general": "General"
+    },
+    "sceneDescriptions": {
+      "recent": "Your most-used skills, ready for one-click launch",
+      "browser": "Browser automation, DevTools debugging & desktop control",
+      "coding": "Git workflow, root-cause debugging & Spark app creation",
+      "testing": "Code review, test coverage & pre-delivery verification",
+      "office": "Document drafting, structured notes & office files",
+      "design": "Color systems, UI aesthetics & visual craft",
+      "devops": "SQL tuning, CI/CD pipelines & infrastructure ops",
+      "planning": "Task breakdown, orchestration & custom skill authoring",
+      "general": "Cross-scenario helpers and general productivity tools"
     }
+  },
+  "shelf": {
+    "availableCount": "{{count}} available",
+    "countShort": "{{count}}",
+    "expandAll": "Show all",
+    "collapse": "Collapse",
+    "quickTry": "Try",
+    "recentTitle": "Frequently Used",
+    "disabledBadge": "Disabled",
+    "searchResults": "Search Results",
+    "resultCount": "{{count}} items",
+    "noticeChip": "{{count}} notices"
   },
   "section": {
     "user": {
@@ -284,6 +310,7 @@
   },
   "localize": {
     "action": "Translate to Chinese ({{count}})",
+    "compactAction": "Translate ({{count}})",
     "singleAction": "AI translate summary",
     "progress": "Translating {{completed}}/{{total}} · Cancel",
     "success": "Generated localized descriptions for {{count}} skills",

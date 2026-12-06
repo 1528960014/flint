@@ -86,7 +86,8 @@ const NavBar: React.FC<NavBarProps> = ({
     onMaximize?.();
   }, [onMaximize]);
 
-  const rootClassName = `openbitfun-nav-bar${isCollapsed ? ' openbitfun-nav-bar--collapsed' : ''}${isMacOS ? ' openbitfun-nav-bar--macos' : ''} ${className}`;
+  const hasCenteredBrand = !isCollapsed && !title;
+  const rootClassName = `openbitfun-nav-bar${isCollapsed ? ' openbitfun-nav-bar--collapsed' : ''}${hasCenteredBrand ? ' openbitfun-nav-bar--has-brand' : ''}${isMacOS ? ' openbitfun-nav-bar--macos' : ''} ${className}`;
 
   if (isCollapsed) {
     return (

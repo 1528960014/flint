@@ -79,12 +79,23 @@ impl Drop for WriterLease {
     }
 }
 
+fn same_lease_path(own: &WriterLease, candidate: &Path) -> bool {
+    own.path == candidate
+        || (own.path.file_name() == candidate.file_name()
+            && dunce::canonicalize(&own.path)
+                .ok()
+                .zip(dunce::canonicalize(candidate).ok())
+                .is_some_and(|(a, b)| a == b))
+}
+
 pub(super) fn exclusive(locks: &Path, own: Option<&WriterLease>) -> SnapshotResult<File> {
     let (mut gate, dir) = gate(locks)?;
     gate.try_lock().map_err(invalid)?;
     for entry in entries(&dir)? {
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "writer") || own.is_some_and(|w| w.path == path) {
+        if path.extension().is_none_or(|e| e != "writer")
+            || own.is_some_and(|w| same_lease_path(w, &path))
+        {
             continue;
         }
         if !entry.file_type()?.is_file() {

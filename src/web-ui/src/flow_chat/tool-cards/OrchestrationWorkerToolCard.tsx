@@ -13,11 +13,21 @@ import { useI18n } from '@/infrastructure/i18n';
 import { projectBackgroundWorkers, useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import type { BackgroundWorkerRow, BackgroundWorkerRowStatus } from '@/core/orchestration/types';
 import { useSuperAgentStore } from '@/core/super-agent/useSuperAgentStore';
-import type { DelegationRecord, WorkerRunRecord } from '@/core/super-agent/types';
+import type {
+  AssistantProfileCard,
+  DelegationRecord,
+  MissionArtifact,
+  MissionRecord,
+  WorkerRunRecord,
+} from '@/core/super-agent/types';
 import { openBackgroundWorkerSession } from '@/flow_chat/services/openBackgroundWorkerSession';
+import { useOptionalWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
+import type { WorkspaceInfo } from '@/shared/types';
+import { resolveAssistantName } from '@/shared/utils/assistantName';
 import type { FlowToolItem, ToolCardProps } from '../types/flow-chat';
+import { DelegationCapsuleCard } from './DelegationCapsuleCard';
 import { SubagentElementDealStrip, type SubagentDealStripState } from './SubagentElementDealStrip';
 import {
   extractOrchestrationToolErrorText,
@@ -34,6 +44,7 @@ const PARAMETER_STREAMING_STATUSES = new Set<FlowToolItem['status']>([
 ]);
 
 interface WorkerStripEntry {
+  kind: 'subagent' | 'delegation';
   identity: string;
   workerId?: string;
   subagentType: string;
@@ -45,6 +56,67 @@ interface WorkerStripEntry {
   elapsedLabel?: string;
   sessionId?: string;
   workspaceId?: string;
+  // Delegation-specific structured fields (Scheme A capsule)
+  assistantName?: string;
+  avatarPresetId?: string | null;
+  avatarEmoji?: string | null;
+  avatarStableKey?: string | null;
+  taskTitle?: string;
+  latestReport?: string;
+  goal?: string;
+  doneMeans?: string;
+  artifacts?: MissionArtifact[];
+  startedAt?: string | null;
+  endedAt?: string | null;
+  isTerminal?: boolean;
+}
+
+interface ResolvedAssistantMeta {
+  name: string;
+  avatarPresetId?: string;
+  avatarEmoji?: string;
+  stableKey?: string;
+  workspaceId?: string;
+}
+
+function resolveTargetAssistantMeta(params: {
+  targetAssistantId?: string;
+  targetWorkspaceId?: string;
+  assistantWorkspaces: readonly WorkspaceInfo[];
+  profiles: readonly AssistantProfileCard[];
+  fallbackLabel: string;
+}): ResolvedAssistantMeta {
+  const { targetAssistantId, targetWorkspaceId, assistantWorkspaces, profiles, fallbackLabel } = params;
+  const rawId = targetAssistantId?.trim() ?? '';
+  const rawWsId = targetWorkspaceId?.trim() ?? '';
+  const loweredId = rawId.toLowerCase();
+
+  const matchedWorkspace = assistantWorkspaces.find((ws) => {
+    if (rawWsId && ws.id === rawWsId) return true;
+    if (!rawId) return false;
+    if (ws.assistantId?.trim() === rawId || ws.id === rawId) return true;
+    return resolveAssistantName(ws).trim().toLowerCase() === loweredId;
+  });
+
+  const matchedProfile = profiles.find((profile) => {
+    if (!rawId) return false;
+    if (profile.assistantId === rawId) return true;
+    return profile.displayName?.trim().toLowerCase() === loweredId;
+  });
+
+  const resolvedName =
+    (matchedWorkspace ? resolveAssistantName(matchedWorkspace).trim() : '')
+    || matchedProfile?.displayName?.trim()
+    || rawId
+    || fallbackLabel;
+
+  return {
+    name: resolvedName,
+    avatarPresetId: matchedWorkspace?.identity?.avatar,
+    avatarEmoji: matchedWorkspace?.identity?.emoji,
+    stableKey: matchedWorkspace?.assistantId?.trim() || matchedWorkspace?.id || rawId || undefined,
+    workspaceId: matchedWorkspace?.id || rawWsId || undefined,
+  };
 }
 
 function readString(source: unknown, ...keys: string[]): string {
@@ -219,6 +291,9 @@ function buildStripEntries(params: {
   projectedById: Map<string, BackgroundWorkerRow>;
   workerRecordsById: Map<string, WorkerRunRecord>;
   delegationsById: Map<string, DelegationRecord>;
+  missionsById: Map<string, MissionRecord>;
+  assistantWorkspaces: readonly WorkspaceInfo[];
+  profiles: readonly AssistantProfileCard[];
   t: (key: string) => string;
 }): WorkerStripEntry[] {
   const {
@@ -233,6 +308,9 @@ function buildStripEntries(params: {
     projectedById,
     workerRecordsById,
     delegationsById,
+    missionsById,
+    assistantWorkspaces,
+    profiles,
     t,
   } = params;
 
@@ -244,7 +322,9 @@ function buildStripEntries(params: {
   const payload = !isFailed ? unwrapOrchestrationToolPayload(rawResult) : null;
 
   const inputTitle = readString(input, 'title');
-  const inputSummary = readString(input, 'summary', 'prompt', 'doneMeans', 'done_means');
+  const inputGoal = readString(input, 'summary', 'prompt');
+  const inputDoneMeans = readString(input, 'doneMeans', 'done_means');
+  const inputSummary = inputGoal || inputDoneMeans;
   const inputModel = readString(input, 'modelId', 'model_id', 'model')
     || normalizeEngineBadge(readString(input, 'engine'));
 
@@ -257,6 +337,7 @@ function buildStripEntries(params: {
   ): WorkerStripEntry => {
     if (isParameterStreaming) {
       return {
+        kind: 'subagent',
         identity,
         subagentType,
         roleLabel,
@@ -268,6 +349,7 @@ function buildStripEntries(params: {
     }
     if (isFailed) {
       return {
+        kind: 'subagent',
         identity,
         subagentType,
         roleLabel,
@@ -279,6 +361,7 @@ function buildStripEntries(params: {
     }
     if (isCancelled) {
       return {
+        kind: 'subagent',
         identity,
         subagentType,
         roleLabel,
@@ -289,6 +372,7 @@ function buildStripEntries(params: {
       };
     }
     return {
+      kind: 'subagent',
       identity,
       subagentType,
       roleLabel,
@@ -307,36 +391,92 @@ function buildStripEntries(params: {
 
     if (delegationPayload || readString(input, 'callerTier', 'caller_tier').toLowerCase() === 'chief') {
       const delegationId = readString(delegationPayload, 'delegationId', 'delegation_id');
+      const missionId = readString(delegationPayload, 'missionId', 'mission_id')
+        || (payload?.mission && typeof payload.mission === 'object'
+          ? readString(payload.mission, 'id')
+          : '');
       const liveRow = delegationId ? projectedById.get(delegationId) : undefined;
       const liveDelegation = delegationId ? delegationsById.get(delegationId) : undefined;
-      const targetAssistant = liveDelegation?.targetAssistantId
+      const liveMission = (liveDelegation?.missionId ? missionsById.get(liveDelegation.missionId) : undefined)
+        ?? (missionId ? missionsById.get(missionId) : undefined);
+
+      const rawTargetAssistantId = liveDelegation?.targetAssistantId
         || readString(delegationPayload, 'targetAssistantId', 'target_assistant_id')
         || readString(input, 'leadAssistantId', 'lead_assistant_id');
-      const roleLabel = targetAssistant
-        ? `${t('turnCheckpoint.dealStrip.roleDelegation')} · ${targetAssistant}`
-        : t('turnCheckpoint.dealStrip.roleDelegation');
+      const rawTargetWorkspaceId = liveRow?.workspaceId
+        ?? liveDelegation?.targetWorkspaceId
+        ?? readString(delegationPayload, 'targetWorkspaceId', 'target_workspace_id');
+
+      const assistantMeta = resolveTargetAssistantMeta({
+        targetAssistantId: rawTargetAssistantId,
+        targetWorkspaceId: rawTargetWorkspaceId,
+        assistantWorkspaces,
+        profiles,
+        fallbackLabel: t('turnCheckpoint.dealStrip.roleDelegation'),
+      });
+
       const title = liveRow?.title
         || liveDelegation?.title
         || readString(delegationPayload, 'title')
         || inputTitle;
-      const summary = liveRow?.lastReport
-        || liveDelegation?.lastReport
-        || liveDelegation?.summary
+      const goal = liveDelegation?.summary
         || readString(delegationPayload, 'summary')
-        || inputSummary;
-      const modelName = normalizeEngineBadge(liveRow?.engine ?? liveDelegation?.engine ?? readString(delegationPayload, 'engine'))
-        || inputModel;
+        || inputGoal;
+      const latestReport = liveRow?.lastReport
+        || liveDelegation?.lastReport
+        || readString(delegationPayload, 'lastReport', 'last_report')
+        || undefined;
+      const modelName = normalizeEngineBadge(
+        liveRow?.engine
+        ?? liveDelegation?.engine
+        ?? readString(delegationPayload, 'engine'),
+      ) || inputModel;
+      const sessionId = liveRow?.sessionId
+        ?? liveDelegation?.sessionId
+        ?? (readString(delegationPayload, 'sessionId', 'session_id') || undefined);
+      const workspaceId = assistantMeta.workspaceId
+        ?? (rawTargetWorkspaceId || undefined);
 
       if (!delegationPayload || isFailed || isCancelled || isParameterStreaming) {
-        return [
-          buildFallbackStrip(
-            delegationId || toolId,
-            'delegation',
-            roleLabel,
-            modelName,
-            joinDetails(title, summary),
-          ),
-        ];
+        const fallbackState: SubagentDealStripState = isParameterStreaming
+          ? 'running'
+          : isFailed
+            ? 'failed'
+            : isCancelled
+              ? 'cancelled'
+              : 'running';
+        const fallbackStatus = isParameterStreaming
+          ? t('toolCards.default.preparing')
+          : isFailed
+            ? t('turnCheckpoint.dealStrip.stateFailed')
+            : isCancelled
+              ? t('turnCheckpoint.dealStrip.stateCancelled')
+              : t('turnCheckpoint.dealStrip.stateRunning');
+        return [{
+          kind: 'delegation',
+          identity: delegationId || toolId,
+          workerId: delegationId || undefined,
+          subagentType: 'delegation',
+          roleLabel: assistantMeta.name,
+          modelName,
+          description: joinDetails(title, errorText || latestReport || goal),
+          state: fallbackState,
+          statusLabel: fallbackStatus,
+          sessionId,
+          workspaceId,
+          assistantName: assistantMeta.name,
+          avatarPresetId: assistantMeta.avatarPresetId,
+          avatarEmoji: assistantMeta.avatarEmoji,
+          avatarStableKey: assistantMeta.stableKey,
+          taskTitle: title || undefined,
+          latestReport: isFailed ? (errorText || latestReport) : latestReport,
+          goal: goal || undefined,
+          doneMeans: inputDoneMeans || undefined,
+          artifacts: liveMission?.artifacts,
+          startedAt: liveRow?.startedAt ?? liveDelegation?.createdAt ?? null,
+          endedAt: liveRow?.updatedAt ?? liveDelegation?.updatedAt ?? null,
+          isTerminal: isFailed || isCancelled,
+        }];
       }
 
       const effectiveStatus: BackgroundWorkerRowStatus | string =
@@ -345,21 +485,38 @@ function buildStripEntries(params: {
         ?? readString(delegationPayload, 'status')
         ?? 'starting';
       const mapped = mapWorkerStatusToStrip(effectiveStatus, t);
-      const startedAt = liveRow?.startedAt ?? liveDelegation?.createdAt ?? readString(delegationPayload, 'createdAt');
-      const endedAt = liveRow?.updatedAt ?? liveDelegation?.updatedAt ?? readString(delegationPayload, 'updatedAt');
+      const startedAt = liveRow?.startedAt
+        ?? liveDelegation?.createdAt
+        ?? (readString(delegationPayload, 'createdAt', 'created_at') || undefined);
+      const endedAt = liveRow?.updatedAt
+        ?? liveDelegation?.updatedAt
+        ?? (readString(delegationPayload, 'updatedAt', 'updated_at') || undefined);
 
       return [{
+        kind: 'delegation',
         identity: delegationId || toolId,
         workerId: delegationId || undefined,
         subagentType: 'delegation',
-        roleLabel,
+        roleLabel: assistantMeta.name,
         modelName,
-        description: joinDetails(title, summary),
+        description: joinDetails(title, latestReport || goal),
         state: mapped.state,
         statusLabel: mapped.statusLabel,
         elapsedLabel: computeElapsedLabel(startedAt, endedAt, mapped.isTerminal),
-        sessionId: liveRow?.sessionId ?? liveDelegation?.sessionId ?? readString(delegationPayload, 'sessionId') ?? undefined,
-        workspaceId: liveRow?.workspaceId ?? liveDelegation?.targetWorkspaceId ?? readString(delegationPayload, 'targetWorkspaceId') ?? undefined,
+        sessionId,
+        workspaceId,
+        assistantName: assistantMeta.name,
+        avatarPresetId: assistantMeta.avatarPresetId,
+        avatarEmoji: assistantMeta.avatarEmoji,
+        avatarStableKey: assistantMeta.stableKey,
+        taskTitle: title || undefined,
+        latestReport,
+        goal: goal || undefined,
+        doneMeans: inputDoneMeans || undefined,
+        artifacts: liveMission?.artifacts,
+        startedAt: startedAt ?? null,
+        endedAt: endedAt ?? null,
+        isTerminal: mapped.isTerminal,
       }];
     }
 
@@ -399,6 +556,7 @@ function buildStripEntries(params: {
         const endedAt = liveRecord?.finishedAt ?? liveRow?.updatedAt ?? liveRecord?.updatedAt ?? readString(workerPayload, 'updatedAt');
 
         return {
+          kind: 'subagent',
           identity: workerId || `${toolId}:${index}:${templateId}`,
           workerId: workerId || undefined,
           subagentType: templateId,
@@ -460,6 +618,7 @@ function buildStripEntries(params: {
     const endedAt = liveRecord?.finishedAt ?? liveRow?.updatedAt ?? liveRecord?.updatedAt ?? readString(payload, 'updatedAt');
 
     return [{
+      kind: 'subagent',
       identity: workerId,
       workerId,
       subagentType: templateId,
@@ -501,6 +660,7 @@ function buildStripEntries(params: {
   const endedAt = liveRow?.updatedAt ?? readString(payload, 'updatedAt', 'updated_at');
 
   return [{
+    kind: 'subagent',
     identity: workerId,
     workerId,
     subagentType: 'worker',
@@ -518,6 +678,8 @@ function buildStripEntries(params: {
 export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem }) => {
   const { t, currentLanguage } = useI18n('flow-chat');
   const { t: tComponents } = useI18n('components');
+  const workspaceContext = useOptionalWorkspaceContext();
+  const assistantWorkspaces = workspaceContext?.allAssistantWorkspacesList ?? [];
   const liveWorkers = useOrchestrationStore((state) => state.workers);
   const loadWorkers = useOrchestrationStore((state) => state.loadWorkers);
   const overview = useSuperAgentStore((state) => state.overview);
@@ -558,6 +720,16 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
     return map;
   }, [overview?.delegations]);
 
+  const missionsById = useMemo(() => {
+    const map = new Map<string, MissionRecord>();
+    for (const mission of overview?.missions ?? []) {
+      map.set(mission.id, mission);
+    }
+    return map;
+  }, [overview?.missions]);
+
+  const profiles = useMemo(() => overview?.profiles ?? [], [overview?.profiles]);
+
   const toolId = toolItem.id ?? toolItem.toolCall?.id ?? 'orchestration-worker';
   const toolKind = matchOrchestrationWorkerTool(toolItem.toolName) ?? 'super_agent_dispatch';
   const isParameterStreaming = Boolean(toolItem.isParamsStreaming)
@@ -581,12 +753,18 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
         projectedById,
         workerRecordsById,
         delegationsById,
+        missionsById,
+        assistantWorkspaces,
+        profiles,
         t,
       }),
     [
+      assistantWorkspaces,
       delegationsById,
       input,
       isParameterStreaming,
+      missionsById,
+      profiles,
       projectedById,
       t,
       toolId,
@@ -622,25 +800,52 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
       data-orchestration-tool={toolKind}
       data-tool-card-id={toolId}
     >
-      {entries.map((entry) => (
-        <SubagentElementDealStrip
-          key={entry.identity}
-          identity={entry.identity}
-          subagentType={entry.subagentType}
-          agentTypeLabel={entry.roleLabel}
-          modelName={entry.modelName}
-          description={entry.description}
-          state={entry.state}
-          statusLabel={entry.statusLabel}
-          elapsedLabel={entry.elapsedLabel}
-          onOpenAgent={
-            entry.sessionId
-              ? handleOpenWorkerSession(entry.sessionId, entry.workspaceId)
-              : undefined
-          }
-          openAgentLabel={openLabel}
-        />
-      ))}
+      {entries.map((entry) =>
+        entry.kind === 'delegation' ? (
+          <DelegationCapsuleCard
+            key={entry.identity}
+            identity={entry.identity}
+            assistantName={entry.assistantName ?? entry.roleLabel}
+            avatarPresetId={entry.avatarPresetId}
+            avatarEmoji={entry.avatarEmoji}
+            avatarStableKey={entry.avatarStableKey}
+            taskTitle={entry.taskTitle}
+            latestReport={entry.latestReport}
+            goal={entry.goal}
+            doneMeans={entry.doneMeans}
+            engineLabel={entry.modelName}
+            artifacts={entry.artifacts}
+            state={entry.state}
+            statusLabel={entry.statusLabel}
+            startedAt={entry.startedAt}
+            endedAt={entry.endedAt}
+            isTerminal={Boolean(entry.isTerminal)}
+            onOpenSession={
+              entry.sessionId
+                ? handleOpenWorkerSession(entry.sessionId, entry.workspaceId)
+                : undefined
+            }
+          />
+        ) : (
+          <SubagentElementDealStrip
+            key={entry.identity}
+            identity={entry.identity}
+            subagentType={entry.subagentType}
+            agentTypeLabel={entry.roleLabel}
+            modelName={entry.modelName}
+            description={entry.description}
+            state={entry.state}
+            statusLabel={entry.statusLabel}
+            elapsedLabel={entry.elapsedLabel}
+            onOpenAgent={
+              entry.sessionId
+                ? handleOpenWorkerSession(entry.sessionId, entry.workspaceId)
+                : undefined
+            }
+            openAgentLabel={openLabel}
+          />
+        ),
+      )}
     </div>
   );
 };

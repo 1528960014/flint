@@ -29,6 +29,18 @@ export function findFlowChatFocusElement(container: HTMLElement, itemId: string)
     ? successor : element;
 }
 
+/** Find the first rendered message element belonging to a Turn inside a virtual row. */
+export function findFlowChatFocusTurnElement(container: HTMLElement, turnId: string): HTMLElement | null {
+  const candidates = container.querySelectorAll<HTMLElement>('[data-turn-id]');
+  for (const candidate of candidates) {
+    if (candidate.getAttribute('data-turn-id') !== turnId) continue;
+    if (candidate.closest('.virtual-item-wrapper')) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function resolveFlowChatFocusTarget(
   request: FlowChatFocusItemRequest,
   currentVirtualItems: VirtualItem[],
@@ -40,7 +52,7 @@ export function resolveFlowChatFocusTarget(
   let resolvedTurnId = request.turnId?.trim() || undefined;
   let expandExploreGroupId: string | undefined = undefined;
 
-  if (targetSession && turnIndex && turnIndex >= 1 && !resolvedTurnId) {
+  if (targetSession && turnIndex !== undefined && turnIndex >= 1 && !resolvedTurnId) {
     resolvedTurnId = loadedSessionTurnIdForAbsoluteIndex(targetSession, turnIndex);
   }
   if (targetSession && resolvedTurnId && resolvedTurnIndex === undefined) {
@@ -87,6 +99,6 @@ export function resolveFlowChatFocusTarget(
     resolvedTurnIndex,
     focusItemId: itemId,
     expandExploreGroupId,
-    preferTurnNavigation: source === 'btw-back',
+    preferTurnNavigation: source === 'btw-back' || (source === 'global-search' && !itemId),
   };
 }

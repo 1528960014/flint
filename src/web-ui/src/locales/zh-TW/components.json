@@ -92,7 +92,17 @@
     "zoomIn": "放大",
     "reset": "重設圖表檢視",
     "fullscreen": "展開圖表",
-    "closeFullscreen": "關閉展開的圖表"
+    "closeFullscreen": "關閉展開的圖表",
+    "architectureTitle": "架構總覽",
+    "viewMode": "圖表檢視模式",
+    "viewCards": "卡片",
+    "viewDiagram": "原圖",
+    "allGroups": "全部",
+    "groupsCount": "{{count}} 組",
+    "itemsCount": "{{count}} 項",
+    "expandAll": "展開全部",
+    "collapseAll": "收起",
+    "zoomHint": "按住 Ctrl 滾輪縮放，點擊展開可自由拖曳"
   },
   "flowChatCards": {
     "todoCard": {

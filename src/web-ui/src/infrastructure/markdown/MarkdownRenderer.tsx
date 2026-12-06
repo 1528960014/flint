@@ -80,6 +80,7 @@ const log = createLogger('Markdown');
 
 const MarkdownMathRenderer = lazyWithRecovery(() => import('./MarkdownMathRenderer'));
 const MermaidBlock = lazyWithRecovery(() => import('./MermaidBlock').then(module => ({ default: module.MermaidBlock })));
+const ArchitectureBlock = lazyWithRecovery(() => import('./ArchitectureBlock').then(module => ({ default: module.ArchitectureBlock })));
 const ThinkingMarkdown = lazyWithRecovery(() => import('./ThinkingMarkdown'));
 const InlineFragment = ({ children }: { children?: ReactNode }) => <>{children}</>;
 
@@ -1483,6 +1484,17 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
         return (
           <React.Suspense fallback={<pre className="markdown-mermaid-loading"><code>{code}</code></pre>}>
             <MermaidBlock
+              code={code}
+              isStreaming={streaming}
+            />
+          </React.Suspense>
+        );
+      }
+
+      if (!thinking && (normalizedLanguage === 'arch' || normalizedLanguage === 'flint-arch')) {
+        return (
+          <React.Suspense fallback={<pre className="markdown-mermaid-loading"><code>{code}</code></pre>}>
+            <ArchitectureBlock
               code={code}
               isStreaming={streaming}
             />

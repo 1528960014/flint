@@ -531,3 +531,319 @@ fn deletion_intents_stay_with_their_ssh_profile_after_a_workspace_rebind() {
         .join("same-id.json")
         .is_file());
 }
+
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let link: PathBuf = link.components().collect();
+        let target: PathBuf = target.components().collect();
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mklink /J {} -> {} failed: {}",
+            link.display(),
+            target.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[tokio::test]
+async fn linked_projects_root_supports_inspect_cleanup_writer_lease_and_pending_intents() {
+    let home = tempfile::tempdir().unwrap();
+    let real_projects = tempfile::tempdir().unwrap();
+    let projects = home.path().join("projects");
+    link_dir(real_projects.path(), &projects);
+
+    let workspace = scope(&projects);
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    history(&workspace, "old", 40, &["own", "shared"]);
+    history(&workspace, "recent", 1, &["shared"]);
+    history(&workspace, "gone", 1, &["orphan"]);
+
+    let own = handle(&workspace, "own", hash_a, false);
+    let shared = handle(&workspace, "shared", hash_b, false);
+    let baseline = handle(&workspace, "baseline_x", hash_b, true);
+    let orphan = handle(&workspace, "orphan", "cccccccccccccccccccccccccccccccc", false);
+    for (hash, payload) in [
+        (hash_a, b"exclusive".as_slice()),
+        (hash_b, b"shared-data".as_slice()),
+        ("cccccccccccccccccccccccccccccccc", b"orphan-blob".as_slice()),
+    ] {
+        fs::write(
+            workspace
+                .context
+                .snapshot_by_hash_dir
+                .join(format!("{hash}.snap")),
+            payload,
+        )
+        .unwrap();
+    }
+
+    pending::PendingDeletion::prepare(&projects, &workspace, "gone")
+        .unwrap()
+        .unwrap();
+    fs::remove_dir_all(workspace.sessions.join("gone")).unwrap();
+
+    let overview = inspect_roots(
+        &projects,
+        BTreeMap::from([(workspace.context.snapshots_dir.clone(), Some(scope(&projects)))]),
+        Period::ThirtyDays,
+    )
+    .unwrap();
+    assert!(overview.scan_errors.is_empty(), "{:?}", overview.scan_errors);
+    assert_eq!(overview.workspaces.len(), 1);
+    assert!(
+        overview.workspaces[0].warning.is_none(),
+        "{:?}",
+        overview.workspaces[0].warning
+    );
+    assert_eq!(overview.unidentified_bytes, 0);
+    assert!(overview.total_bytes > 0);
+    assert_eq!(overview.total_bytes, overview.workspaces[0].bytes);
+    let old_candidate = overview.workspaces[0]
+        .candidates
+        .iter()
+        .find(|c| c.session_id == "old" && !c.removed)
+        .cloned()
+        .expect("old candidate should be discovered through linked projects root");
+    assert!(overview.workspaces[0]
+        .candidates
+        .iter()
+        .any(|c| c.session_id == "gone" && c.removed));
+
+    // A writer lease registered via the logical junction path must match when
+    // exclusive locking runs against the canonicalized target directory.
+    let own_lease = WriterLease::register(&workspace.context.locks_dir).unwrap();
+    let canonical_locks = dunce::canonicalize(&workspace.context.locks_dir).unwrap();
+    let exclusive = writer_lease::exclusive(&canonical_locks, Some(&own_lease)).unwrap();
+    drop(exclusive);
+    drop(own_lease);
+
+    let cleaned = clean_scope(
+        scope(&projects),
+        Cleanup::Confirmed(Period::ThirtyDays, vec![old_candidate]),
+        projects.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(cleaned.errors.is_empty(), "{:?}", cleaned.errors);
+    assert_eq!(cleaned.removed_sessions, 1);
+    assert!(cleaned.freed_bytes > 0);
+    assert!(!own.exists());
+    assert!(!workspace
+        .context
+        .snapshot_by_hash_dir
+        .join(format!("{hash_a}.snap"))
+        .exists());
+    assert!(shared.exists() && baseline.exists());
+    assert!(workspace
+        .context
+        .snapshot_by_hash_dir
+        .join(format!("{hash_b}.snap"))
+        .is_file());
+
+    let pending_ids = pending::pending_by_store(&projects)
+        .unwrap()
+        .into_values()
+        .next()
+        .unwrap();
+    assert_eq!(pending_ids, vec!["gone".to_string()]);
+    let pending_cleaned = clean_scope(
+        scope(&projects),
+        Cleanup::Pending(pending_ids),
+        projects.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        pending_cleaned.errors.is_empty(),
+        "{:?}",
+        pending_cleaned.errors
+    );
+    assert_eq!(pending_cleaned.removed_sessions, 1);
+    assert!(!orphan.exists());
+    assert!(pending::pending_by_store(&projects).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn linked_projects_root_still_blocks_internal_directory_links() {
+    let home = tempfile::tempdir().unwrap();
+    let real_projects = tempfile::tempdir().unwrap();
+    let projects = home.path().join("projects");
+    link_dir(real_projects.path(), &projects);
+
+    let external = tempfile::tempdir().unwrap();
+    let sentinel = external.path().join("keep");
+    fs::write(&sentinel, b"do-not-touch").unwrap();
+
+    let valid = scope(&projects);
+    history(&valid, "valid", 40, &[]);
+
+    // Internal link 1: `<projects>/other/snapshots -> external`
+    let linked_store = projects.join("other").join("snapshots");
+    fs::create_dir_all(linked_store.parent().unwrap()).unwrap();
+    link_dir(external.path(), &linked_store);
+
+    // Internal link 2: `<projects>/linked-project -> external`
+    let linked_project = projects.join("linked-project");
+    link_dir(external.path(), &linked_project);
+
+    // Internal link 3: subdirectory link inside valid snapshots directory
+    let linked_sub = valid.context.snapshots_dir.join("linked-sub");
+    link_dir(external.path(), &linked_sub);
+
+    let valid_bytes = tree_bytes(&valid.context.snapshots_dir, false).unwrap();
+    let overview = inspect_roots(
+        &projects,
+        BTreeMap::from([(valid.context.snapshots_dir.clone(), Some(scope(&projects)))]),
+        Period::All,
+    )
+    .unwrap();
+    assert_eq!(overview.scan_errors.len(), 1, "{:?}", overview.scan_errors);
+    assert_eq!(overview.unidentified_bytes, 0);
+    assert_eq!(overview.workspaces.len(), 1);
+    assert_eq!(overview.workspaces[0].bytes, valid_bytes);
+    assert_eq!(overview.workspaces[0].candidates.len(), 1);
+
+    // Internal link 4: `<projects>/project/sessions -> external`
+    fs::remove_dir_all(&valid.sessions).unwrap();
+    link_dir(external.path(), &valid.sessions);
+
+    let overview_with_linked_sessions = inspect_roots(
+        &projects,
+        BTreeMap::from([(valid.context.snapshots_dir.clone(), Some(scope(&projects)))]),
+        Period::All,
+    )
+    .unwrap();
+    assert!(
+        overview_with_linked_sessions.workspaces[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("Linked storage path")),
+        "{:?}",
+        overview_with_linked_sessions.workspaces[0].warning
+    );
+    assert!(overview_with_linked_sessions.workspaces[0]
+        .candidates
+        .is_empty());
+
+    let clean_err = clean_scope(
+        scope(&projects),
+        Cleanup::Confirmed(Period::All, vec![]),
+        projects.clone(),
+    )
+    .await
+    .err()
+    .expect("cleanup must reject an internal linked sessions directory");
+    assert!(
+        clean_err.to_string().contains("Linked storage path"),
+        "{clean_err}"
+    );
+    assert!(sentinel.is_file());
+}
+
+#[tokio::test]
+async fn broken_or_non_directory_storage_roots_return_clear_errors() {
+    let home = tempfile::tempdir().unwrap();
+
+    // Missing root (never created) is treated as empty without error.
+    let missing = home.path().join("not-created-yet");
+    let empty = inspect_roots(&missing, BTreeMap::new(), Period::All).unwrap();
+    assert_eq!((empty.total_bytes, empty.unidentified_bytes), (0, 0));
+    assert!(empty.workspaces.is_empty() && empty.scan_errors.is_empty());
+
+    // Dangling link/junction must fail loudly rather than look empty.
+    let ephemeral_target = tempfile::tempdir().unwrap();
+    let dangling = home.path().join("dangling-projects");
+    link_dir(ephemeral_target.path(), &dangling);
+    drop(ephemeral_target);
+    assert!(inspect_roots(&dangling, BTreeMap::new(), Period::All).is_err());
+    let dummy = Scope {
+        id: "p".into(),
+        name: "P".into(),
+        location: "local".into(),
+        remote: false,
+        sessions: dangling.join("p/sessions"),
+        context: WorkspaceRuntimeContext::new(
+            WorkspaceRuntimeTarget::LocalWorkspace {
+                workspace_root: home.path().join("worktree"),
+            },
+            dangling.join("p"),
+        ),
+    };
+    assert!(
+        clean_scope(dummy, Cleanup::Confirmed(Period::All, vec![]), dangling)
+            .await
+            .is_err()
+    );
+
+    // Regular file at storage root must fail loudly.
+    let file_root = home.path().join("projects-file");
+    fs::write(&file_root, b"not-a-dir").unwrap();
+    assert!(inspect_roots(&file_root, BTreeMap::new(), Period::All).is_err());
+
+    // Symlink pointing to a regular file must also fail loudly.
+    #[cfg(unix)]
+    {
+        let link_to_file = home.path().join("projects-file-link");
+        std::os::unix::fs::symlink(&file_root, &link_to_file).unwrap();
+        assert!(inspect_roots(&link_to_file, BTreeMap::new(), Period::All).is_err());
+    }
+    #[cfg(windows)]
+    {
+        let link_to_file = home.path().join("projects-file-link");
+        if std::os::windows::fs::symlink_file(&file_root, &link_to_file).is_ok() {
+            assert!(inspect_roots(&link_to_file, BTreeMap::new(), Period::All).is_err());
+        }
+    }
+}
+
+#[test]
+fn linked_legacy_mirror_root_counts_valid_snapshots_and_ignores_internal_links() {
+    let home = tempfile::tempdir().unwrap();
+    let real_mirrors = tempfile::tempdir().unwrap();
+    let mirrors = home.path().join("remote_ssh");
+    link_dir(real_mirrors.path(), &mirrors);
+
+    let history = real_mirrors
+        .path()
+        .join("ssh-server/nested/project/snapshots/operations/old.json");
+    fs::create_dir_all(history.parent().unwrap()).unwrap();
+    fs::write(&history, b"history").unwrap();
+
+    let external = tempfile::tempdir().unwrap();
+    let secret = external
+        .path()
+        .join("snapshots/operations/secret.json");
+    fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, b"must-not-count").unwrap();
+    link_dir(
+        external.path(),
+        &real_mirrors.path().join("ssh-server").join("linked-escape"),
+    );
+
+    let mut overview = StorageOverview::default();
+    inspect_legacy_mirrors(&mirrors, &mut overview);
+    assert!(overview.scan_errors.is_empty(), "{:?}", overview.scan_errors);
+    assert_eq!((overview.total_bytes, overview.unidentified_bytes), (7, 7));
+
+    // Dangling legacy mirror root reports a scan error.
+    let ephemeral_target = tempfile::tempdir().unwrap();
+    let dangling = home.path().join("dangling-remote-ssh");
+    link_dir(ephemeral_target.path(), &dangling);
+    drop(ephemeral_target);
+    let mut broken_overview = StorageOverview::default();
+    inspect_legacy_mirrors(&dangling, &mut broken_overview);
+    assert_eq!(broken_overview.scan_errors.len(), 1);
+}

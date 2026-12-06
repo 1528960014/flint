@@ -1,9 +1,14 @@
-import { useId, useMemo, useState } from 'react';
-import { Button, DialogBody, DialogClose, DialogHeader, DialogTitle, Icon, Sheet, Switch, Textarea } from '@openbitfun/ui';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Button, DialogBody, DialogClose, DialogHeader, DialogTitle, Icon, Input, Sheet, Switch, Textarea } from '@openbitfun/ui';
+import { useTranslation } from 'react-i18next';
 import { FlintPluginStorage } from '@/core/modules/pluginStorage';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { useSceneStore } from '@/app/stores/sceneStore';
+import { ConfigPageRow, ConfigPageSection } from '@/infrastructure/config/components/common';
+import { SkillMarketSettings } from '@/infrastructure/config/components/SkillMarketSettings';
+import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import { useNotification } from '@/shared/notification-system';
 import { CHECKLIST_MODULE_ID, moduleRegistry, pluginSceneId, type FlintPluginModule } from '@/app/scenes/modules';
 import { useFlintModules } from '@/app/scenes/useFlintModules';
 import { installLocalPlugin, localPluginCatalogReadable } from '@/app/scenes/extensions/localPlugins';
@@ -18,11 +23,72 @@ function DrawerPluginPanel({ plugin }: { plugin: Readonly<FlintPluginModule> }) 
 
 export default function ModulesPanelsSettingsPage() {
   const { t } = useI18n('common');
+  const { t: tSettings } = useTranslation('settings');
+  const notification = useNotification();
   const modules = useFlintModules();
   const [drawer, setDrawer] = useState<string>();
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
+  const [backendPlugins, setBackendPlugins] = useState<unknown[]>([]);
+  const [newPluginSpec, setNewPluginSpec] = useState('');
+  const [savingPlugin, setSavingPlugin] = useState(false);
   const importId = useId();
+
+  useEffect(() => {
+    let active = true;
+    void configManager
+      .getOptionalConfig<unknown[]>('plugin')
+      .then((list) => {
+        if (active && Array.isArray(list)) setBackendPlugins(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const specOf = (item: unknown): string => {
+    if (typeof item === 'string') return item;
+    if (item && typeof item === 'object' && 'spec' in item && typeof (item as { spec?: unknown }).spec === 'string') {
+      return (item as { spec: string }).spec;
+    }
+    return JSON.stringify(item);
+  };
+
+  const handleAddBackendPlugin = useCallback(async () => {
+    const spec = newPluginSpec.trim();
+    if (!spec) return;
+    if (backendPlugins.some((item) => specOf(item) === spec)) {
+      notification.info(tSettings('modulesExtra.pluginExists', { defaultValue: '该后端插件已在列表中' }));
+      return;
+    }
+    const next = [...backendPlugins, spec];
+    setSavingPlugin(true);
+    try {
+      await configManager.setConfig('plugin', next);
+      setBackendPlugins(next);
+      setNewPluginSpec('');
+      notification.success(tSettings('modulesExtra.pluginAdded', { defaultValue: '已添加后端插件声明' }));
+    } catch {
+      notification.error(tSettings('modulesExtra.pluginSaveFailed', { defaultValue: '保存后端插件失败' }));
+    } finally {
+      setSavingPlugin(false);
+    }
+  }, [backendPlugins, newPluginSpec, notification, tSettings]);
+
+  const handleRemoveBackendPlugin = useCallback(async (index: number) => {
+    const next = backendPlugins.filter((_, idx) => idx !== index);
+    setSavingPlugin(true);
+    try {
+      await configManager.setConfig('plugin', next);
+      setBackendPlugins(next);
+      notification.success(tSettings('modulesExtra.pluginRemoved', { defaultValue: '已移除后端插件' }));
+    } catch {
+      notification.error(tSettings('modulesExtra.pluginSaveFailed', { defaultValue: '保存后端插件失败' }));
+    } finally {
+      setSavingPlugin(false);
+    }
+  }, [backendPlugins, notification, tSettings]);
 
   const optionalModules = useMemo(
     () => modules.filter(({ definition }) => (
@@ -47,6 +113,56 @@ export default function ModulesPanelsSettingsPage() {
         data-testid="settings-modules-panels-page"
       >
         {error && <p className="flint-modules-settings__error" role="alert">{error}</p>}
+
+        <ConfigPageSection
+          title={tSettings('modulesExtra.skillMarketTitle', { defaultValue: 'Skill 市场源' })}
+          description={tSettings('modulesExtra.skillMarketDesc', { defaultValue: '统一管理技能市场索引与私有仓库访问令牌' })}
+        >
+          <SkillMarketSettings onSaved={() => notification.success(tSettings('modulesExtra.skillMarketSaved', { defaultValue: 'Skill 市场源已保存' }))} />
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={tSettings('modulesExtra.backendPluginsTitle', { defaultValue: '后端插件声明（GlobalConfig.plugin）' })}
+          description={tSettings('modulesExtra.backendPluginsDesc', { defaultValue: '管理 OpenCode / Flint 后端插件包声明，无需手动修改 app.json' })}
+        >
+          <ConfigPageRow
+            label={tSettings('modulesExtra.addPluginLabel', { defaultValue: '添加后端插件' })}
+            description={tSettings('modulesExtra.addPluginDesc', { defaultValue: '填写插件包名或本地路径后点击添加' })}
+            align="center"
+          >
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <Input
+                size="sm"
+                value={newPluginSpec}
+                disabled={savingPlugin}
+                placeholder="@openbitfun/plugin-example"
+                onChange={(e) => setNewPluginSpec(e.target.value)}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                loading={savingPlugin}
+                disabled={!newPluginSpec.trim()}
+                onClick={() => void handleAddBackendPlugin()}
+              >
+                {tSettings('modulesExtra.addPluginBtn', { defaultValue: '添加' })}
+              </Button>
+            </div>
+          </ConfigPageRow>
+          {backendPlugins.map((item, idx) => (
+            <ConfigPageRow key={`${specOf(item)}-${idx}`} label={specOf(item)} align="center">
+              <Button
+                size="sm"
+                variant="outline"
+                tone="danger"
+                disabled={savingPlugin}
+                onClick={() => void handleRemoveBackendPlugin(idx)}
+              >
+                {tSettings('modulesExtra.removePluginBtn', { defaultValue: '移除' })}
+              </Button>
+            </ConfigPageRow>
+          ))}
+        </ConfigPageSection>
 
         <section className="flint-modules-settings__section">
           <div className="flint-modules-settings__section-header">

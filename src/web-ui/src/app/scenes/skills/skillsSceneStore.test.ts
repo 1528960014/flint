@@ -47,4 +47,10 @@ describe('Skills entry navigation', () => {
     useSkillsSceneStore.getState().setActiveTab('discover');
     expect(useSkillsSceneStore.getState()).toMatchObject({ activeTab: 'discover', nativeNavigationRequest: 0 });
   });
+
+  it('switches installed display mode between grid and list', () => {
+    expect(useSkillsSceneStore.getState().displayMode).toBe('grid');
+    useSkillsSceneStore.getState().setDisplayMode('list');
+    expect(useSkillsSceneStore.getState().displayMode).toBe('list');
+  });
 });

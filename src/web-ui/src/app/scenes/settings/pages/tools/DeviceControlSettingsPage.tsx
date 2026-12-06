@@ -26,6 +26,7 @@ import {
   DialogHeader,
   DialogHeading,
   DialogTitle,
+  Disclosure,
   Icon,
   Select,
   StatusPill,
@@ -1118,7 +1119,11 @@ const DeviceControlSettingsPage: React.FC = () => {
 
         </>
       )}
-      {IS_TAURI_DESKTOP && !peerModeActive && <ExternalControlSection />}
+      {IS_TAURI_DESKTOP && !peerModeActive && (
+        <Disclosure summary="高级：本地对外控制 HTTP API 与令牌签发">
+          <ExternalControlSection />
+        </Disclosure>
+      )}
     </SettingsPage>
   );
 };

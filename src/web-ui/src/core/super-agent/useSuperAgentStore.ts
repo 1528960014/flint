@@ -17,15 +17,18 @@ import type {
   ChiefMemorySearchResponse,
   DispatchMissionRequest,
   DispatchMissionResult,
+  LaunchWorkflowDraftResult,
   ProactiveAlert,
   ReinforceSquadRequest,
   ResolveApprovalsRequest,
   ResumeWorkerRequest,
   SuperAgentOverview,
   UpdateAssistantProfileRequest,
+  UpsertWorkflowDraftRequest,
   VectorModelConfig,
   VectorModelConfigWrite,
   WorkerRunRecord,
+  WorkflowDraftRecord,
 } from './types';
 
 const log = createLogger('useSuperAgentStore');
@@ -55,6 +58,9 @@ interface SuperAgentState {
   updateChiefConfig: (patch: ChiefConfigPatch) => Promise<ChiefConfig>;
   updateVectorConfig: (config: VectorModelConfigWrite) => Promise<VectorModelConfig>;
   updateProfile: (request: UpdateAssistantProfileRequest) => Promise<AssistantProfileCard>;
+  upsertWorkflowDraft: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
+  discardWorkflowDraft: (draftId: string) => Promise<boolean>;
+  launchWorkflowDraft: (draftId: string) => Promise<LaunchWorkflowDraftResult>;
   dispatchMission: (request: DispatchMissionRequest) => Promise<DispatchMissionResult>;
   cancelMission: (missionId: string) => Promise<{ cancelledWorkerIds: string[] }>;
   reinforceSquad: (request: ReinforceSquadRequest) => Promise<WorkerRunRecord>;
@@ -303,6 +309,37 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
           : [...overview.profiles, profile];
         return { overview: { ...overview, profiles } };
       },
+    ),
+
+    upsertWorkflowDraft: (request) => mutate(
+      `draft:${request.id ?? 'new'}`,
+      () => superAgentApi.upsertWorkflowDraft(request),
+      ({ overview }, draft) => {
+        if (!overview) return {};
+        const existing = overview.workflowDrafts ?? [];
+        const exists = existing.some((d) => d.id === draft.id);
+        const workflowDrafts = exists
+          ? existing.map((d) => (d.id === draft.id ? draft : d))
+          : [draft, ...existing];
+        return { overview: { ...overview, workflowDrafts } };
+      },
+    ),
+
+    discardWorkflowDraft: (draftId) => mutate(
+      `draft-discard:${draftId}`,
+      async () => (await superAgentApi.discardWorkflowDraft(draftId)).discarded,
+      ({ overview }, discarded) => {
+        if (!overview || !discarded) return {};
+        const workflowDrafts = (overview.workflowDrafts ?? []).filter((d) => d.id !== draftId);
+        return { overview: { ...overview, workflowDrafts } };
+      },
+    ),
+
+    launchWorkflowDraft: (draftId) => mutate(
+      `draft-launch:${draftId}`,
+      () => superAgentApi.launchWorkflowDraft(draftId),
+      undefined,
+      'await',
     ),
 
     dispatchMission: (request) => mutate(

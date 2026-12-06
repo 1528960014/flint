@@ -44,7 +44,7 @@ function queryTokens(query: string): string[] {
   const tokens = query
     .split(WORD_BOUNDARY)
     .map(token => token.trim())
-    .filter(token => token.length >= 2 || CJK.test(token));
+    .filter(token => token.length >= 2 || CJK.test(token) || /^[a-z0-9]$/iu.test(token));
   if (tokensCache.size > 256) tokensCache.clear();
   tokensCache.set(query, tokens);
   return tokens;
@@ -149,4 +149,69 @@ export function scoreTextMatch(query: string, fields: Array<string | null | unde
     }
   }
   return best;
+}
+
+export interface SearchHighlightSegment {
+  text: string;
+  matched: boolean;
+}
+
+/**
+ * Splits display text into matched / unmatched slices for search result highlighting.
+ * Handles Chinese, English, case-insensitive substrings, and multi-term space queries.
+ */
+export function splitSearchHighlightSegments(
+  text: string,
+  rawQuery: string,
+): SearchHighlightSegment[] {
+  if (!text) return [];
+  const cleaned = rawQuery.trim().replace(/^[>#@]\s*/u, '');
+  if (!cleaned) return [{ text, matched: false }];
+
+  const lowerText = text.toLocaleLowerCase();
+  const terms = Array.from(new Set(
+    [cleaned, ...cleaned.split(WORD_BOUNDARY)]
+      .map(term => term.trim().toLocaleLowerCase())
+      .filter(Boolean),
+  )).sort((left, right) => right.length - left.length);
+
+  if (terms.length === 0) return [{ text, matched: false }];
+
+  const ranges: Array<[number, number]> = [];
+  for (const term of terms) {
+    let cursor = 0;
+    while (cursor < lowerText.length) {
+      const index = lowerText.indexOf(term, cursor);
+      if (index < 0) break;
+      ranges.push([index, index + term.length]);
+      cursor = index + term.length;
+    }
+  }
+
+  if (ranges.length === 0) return [{ text, matched: false }];
+
+  ranges.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of ranges) {
+    const previous = merged[merged.length - 1];
+    if (!previous || start > previous[1]) {
+      merged.push([start, end]);
+    } else if (end > previous[1]) {
+      previous[1] = end;
+    }
+  }
+
+  const segments: SearchHighlightSegment[] = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) {
+      segments.push({ text: text.slice(cursor, start), matched: false });
+    }
+    segments.push({ text: text.slice(start, end), matched: true });
+    cursor = end;
+  }
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor), matched: false });
+  }
+  return segments;
 }

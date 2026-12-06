@@ -131,4 +131,46 @@ describe('Spark 3.0 M1 surface store, command queuing, and global search', () =>
       title: 'Flint Wave',
     });
   });
+
+  it('prevents dismissed island/sidebar cards from respawning on periodic updates and drops orphan keepAlive', () => {
+    const store = useSparkSurfaceStore.getState();
+    store.updateIsland('bilibili-lite', { title: 'B站极简版', playing: true });
+    store.updateSidebarWidget('bilibili-lite', { title: 'B站极简版', playing: true });
+    store.setKeepAlive('bilibili-lite', true, 'audio');
+
+    store.dismissIsland('bilibili-lite');
+    expect(useSparkSurfaceStore.getState().island).toBeNull();
+    // Sidebar widget is still visible, so keepAlive remains until all projections are dismissed.
+    expect(useSparkSurfaceStore.getState().keepAliveApps['bilibili-lite']).toBeDefined();
+
+    // Periodic refresh from a background timer must not respawn the dismissed island.
+    store.updateIsland('bilibili-lite', { title: 'B站极简版', playing: true, progress: 0.4 });
+    expect(useSparkSurfaceStore.getState().island).toBeNull();
+
+    store.dismissSidebarWidget('bilibili-lite');
+    expect(useSparkSurfaceStore.getState().sidebarWidget).toBeNull();
+    expect(useSparkSurfaceStore.getState().keepAliveApps['bilibili-lite']).toBeUndefined();
+
+    // Periodic sidebar refresh is also blocked until the app resets its surface lifecycle.
+    store.updateSidebarWidget('bilibili-lite', { title: 'B站极简版', playing: true });
+    expect(useSparkSurfaceStore.getState().sidebarWidget).toBeNull();
+
+    // Clearing surfaces resets dismissal so a fresh session can project again.
+    store.clearAppSurfaces('bilibili-lite');
+    store.updateIsland('bilibili-lite', { title: '新会话', playing: true });
+    expect(useSparkSurfaceStore.getState().island?.title).toBe('新会话');
+  });
+
+  it('tracks visible surface counts cleanly to prevent SparkKeepAliveHost duplicate mounts', () => {
+    const releaseStage = useSparkSurfaceStore.getState().registerVisibleSurface('flint-wave');
+    const releaseTile = useSparkSurfaceStore.getState().registerVisibleSurface('flint-wave');
+    expect(useSparkSurfaceStore.getState().visibleSurfaceCounts['flint-wave']).toBe(2);
+
+    releaseStage();
+    releaseStage(); // idempotent
+    expect(useSparkSurfaceStore.getState().visibleSurfaceCounts['flint-wave']).toBe(1);
+
+    releaseTile();
+    expect(useSparkSurfaceStore.getState().visibleSurfaceCounts['flint-wave']).toBeUndefined();
+  });
 });

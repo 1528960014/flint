@@ -27,6 +27,8 @@ export interface ThinkingBlockProps extends Omit<HTMLAttributes<HTMLDivElement>,
   status?: string;
   context?: 'default' | 'subagent-projection';
   label: string;
+  /** Compact trailing metadata slot on the prism header (e.g., elapsed duration and character chips). */
+  meta?: ReactNode;
   /** Accessible name and tooltip for the completed reasoning side icon. */
   capsuleLabel?: string;
   /** Dock a settled disclosure beside a continuation marked data-thinking-continuation. */
@@ -58,7 +60,7 @@ export interface ThinkingBlockProps extends Omit<HTMLAttributes<HTMLDivElement>,
 export const ThinkingBlock = forwardRef<HTMLDivElement, ThinkingBlockProps>(function ThinkingBlock({
   children, expanded, streaming = false, visuallyStreaming = streaming,
   streamingExpanded = false, onStreamingExpandedChange, retainStreamingViewport = false,
-  reasoningKind = 'reasoning', status, context = 'default', label, capsuleLabel = label, onToggle, onOpenDetails, collapseIntoNext = false, resolveContinuation, scrollOwner = 'self',
+  reasoningKind = 'reasoning', status, context = 'default', label, meta, capsuleLabel = label, onToggle, onOpenDetails, collapseIntoNext = false, resolveContinuation, scrollOwner = 'self',
   coordinateContinuation = false, handoffIdentity, onContinuationReadyChange, virtualized = false,
   contentRef, expandContainerRef, mountContent = true, contentProps, scrollState = { hasScroll: false, atTop: true, atBottom: true },
   className = '', style, ...props
@@ -142,8 +144,14 @@ export const ThinkingBlock = forwardRef<HTMLDivElement, ThinkingBlockProps>(func
         <span className="thinking-annotation-line thinking-annotation-line--after" aria-hidden="true" />
         <label data-overflow-trigger className="thinking-label-target" htmlFor={toggleId}>
           <OverflowText data-openbitfun-component="model-thinking-display" data-openbitfun-part="label"
-            className="thinking-label" title={docked ? '' : reasoningKind === 'summary' && !expanded ? label : undefined}>{handoff.label}</OverflowText>
+            className={`thinking-label${visuallyStreaming && !docked ? ' thinking-label--streaming' : ''}`}
+            title={docked ? '' : reasoningKind === 'summary' && !expanded ? label : undefined}>{handoff.label}</OverflowText>
         </label>
+        {meta && !docked && (
+          <span className="thinking-meta-chips" data-openbitfun-component="model-thinking-display" data-openbitfun-part="meta" aria-hidden="true">
+            {meta}
+          </span>
+        )}
       </div>
     </div>
     <div id={contentId} aria-hidden={!expanded} {...inertProps(!expanded)}

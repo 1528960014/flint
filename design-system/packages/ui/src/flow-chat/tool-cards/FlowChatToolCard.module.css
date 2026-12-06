@@ -23,6 +23,7 @@
 
   .prominentRoot {
     --_tool-card-action-size: var(--openbitfun-space-5);
+    position: relative;
     overflow: hidden;
     margin-block: 0;
     border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
@@ -32,6 +33,10 @@
     transition:
       border-color var(--_tool-card-transition),
       background-color var(--_tool-card-transition);
+  }
+
+  .prominentRoot[data-openbitfun-state~="loading"] {
+    border-color: var(--openbitfun-color-accent-border-subtle);
   }
 
   .prominentRoot:is(:hover, :focus-within),
@@ -534,6 +539,41 @@
     transition: background-color var(--_tool-card-transition);
   }
 
+  /* Keep non-capsule ambient rows frameless at rest; clip the 2px sweeping progress rail only while running. */
+  .ambientRoot:not([data-tool-capsule="true"])[data-openbitfun-state~="loading"] {
+    overflow: hidden;
+  }
+
+  /* Bottom 2px sweeping progress rail while any prominent or non-capsule ambient tool is running. */
+  .prominentRoot[data-openbitfun-state~="loading"]::after,
+  .ambientRoot:not([data-tool-capsule="true"])[data-openbitfun-state~="loading"]::after {
+    content: "";
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: -38%;
+    inline-size: 38%;
+    block-size: 2px;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--openbitfun-color-accent-default),
+      var(--openbitfun-color-accent-secondary),
+      transparent
+    );
+    animation: openbitfun-flow-chat-progress-rail 1.55s ease-in-out infinite;
+  }
+
+  @keyframes openbitfun-flow-chat-progress-rail {
+    from {
+      inset-inline-start: -38%;
+    }
+
+    to {
+      inset-inline-start: 100%;
+    }
+  }
+
   .ambientRoot[data-openbitfun-direct-action="true"] {
     border-radius: var(--openbitfun-radius-sm);
     cursor: pointer;
@@ -914,6 +954,14 @@
     .prominentRoot[data-openbitfun-state~="loading"] .actionLabel,
     .prominentRoot[data-openbitfun-state~="loading"] .content {
       animation: none;
+    }
+
+    .prominentRoot[data-openbitfun-state~="loading"]::after,
+    .ambientRoot:not([data-tool-capsule="true"])[data-openbitfun-state~="loading"]::after {
+      animation: none;
+      inset-inline-start: 0;
+      inline-size: 100%;
+      opacity: 0.45;
     }
   }
 

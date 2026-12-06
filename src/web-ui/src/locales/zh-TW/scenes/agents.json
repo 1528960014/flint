@@ -118,6 +118,18 @@
       "fast": "快速模型",
       "primary": "主力模型",
       "updateFailed": "更新子智能體模型失敗"
+    },
+    "diorama": {
+      "switchPedestal": "切換公仔底座",
+      "compass": "黃金航海羅盤台",
+      "scout-hover": "疾風衝鋒懸浮盤",
+      "forest-stone": "翠林苔石圓台",
+      "arcane-rune": "秘法符文稿台",
+      "astral-ring": "星軌占星法陣台",
+      "tactical": "戰術沙盤節點台",
+      "audit-stone": "石刻校準盾台",
+      "craft-wood": "暖木工坊禪台",
+      "uniform": "極簡壓克力圓台"
     }
   },
   "element": {

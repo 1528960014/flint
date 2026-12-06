@@ -169,6 +169,7 @@ function normalizeConfig(value: unknown): WebSearchConfig {
 
 const WebSearchSettingsPage: React.FC = () => {
   const { t } = useI18n('settings/web-search');
+  const { t: tSettings } = useI18n('settings');
   const { success: notifySuccess, error: notifyError } = useNotification();
   const protocolRef = useRef<HTMLDivElement>(null);
   const loadRequestIdRef = useRef(0);
@@ -421,7 +422,10 @@ const WebSearchSettingsPage: React.FC = () => {
   if (loading) {
     return (
       <ConfigPageLayout>
-        <ConfigPageHeader title={t('title')} />
+        <ConfigPageHeader
+          title={t('title')}
+          subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
+        />
         <ConfigPageContent><ConfigLoadingState label={t('messages.loading')} rows={5} /></ConfigPageContent>
       </ConfigPageLayout>
     );
@@ -430,7 +434,10 @@ const WebSearchSettingsPage: React.FC = () => {
   if (loadFailed) {
     return (
       <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
-        <ConfigPageHeader title={t('title')} />
+        <ConfigPageHeader
+          title={t('title')}
+          subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
+        />
         <ConfigPageContent>
           <ConfigRetryState
             message={t('messages.loadFailed')}
@@ -447,6 +454,7 @@ const WebSearchSettingsPage: React.FC = () => {
     <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
       <ConfigPageHeader
         title={t('title')}
+        subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
       />
       <ConfigPageContent>
         <ConfigMessage message={operationMessage} />

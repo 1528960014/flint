@@ -22,10 +22,7 @@ import { startupTrace } from './shared/utils/startupTrace';
 import { scheduleAfterStartupSignal } from './shared/utils/startupTaskScheduling';
 import { installInteractionModalityTracking } from './shared/utils/motionPreference';
 import { installTextInputGuard } from '../../shared/text-input/textInputGuard';
-import {
-  buildReactCrashLogPayload,
-  isMinifiedReactErrorMessage,
-} from './shared/utils/reactProductionError';
+import { installGlobalErrorHandlers } from './shared/utils/globalErrorHandlers';
 
 // Install console forwarding before app startup so early console output is persisted too.
 bootstrapLogger();
@@ -61,139 +58,7 @@ async function traceStartupStep<T>(
   }
 }
 
-/** Dedupe only for white-screen heuristic (empty #root), not for Error Boundary logs. */
-const WHITE_SCREEN_LOGGED_FLAG = '__openbitfun_white_screen_crash_logged__';
-function hasLoggedWhiteScreenCrash(): boolean {
-  return Boolean((window as any)[WHITE_SCREEN_LOGGED_FLAG]);
-}
-function markWhiteScreenCrashLogged(): void {
-  (window as any)[WHITE_SCREEN_LOGGED_FLAG] = true;
-}
-
-function serializeError(err: unknown): Record<string, unknown> {
-  if (err instanceof Error) {
-    return {
-      name: err.name,
-      message: err.message,
-      stack: err.stack,
-    };
-  }
-  return { value: String(err) };
-}
-
-function isRootEmpty(): boolean {
-  const root = document.getElementById('root');
-  if (!root) {
-    return true;
-  }
-  return root.childElementCount === 0;
-}
-
-function registerGlobalErrorHandlers() {
-  const flag = '__openbitfun_global_error_handlers_registered__';
-  const w = window as any;
-  if (w[flag]) {
-    return;
-  }
-  w[flag] = true;
-
-  const scheduleCrashLog = (payload: { location: string; message: string; data?: Record<string, unknown> }) => {
-    // Always persist uncaught errors so they appear in webview.log for diagnostics.
-    // Mark white-screen crashes separately to allow callers to deduplicate.
-    queueMicrotask(() => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const isWhiteScreen = isRootEmpty();
-          const crashType = isWhiteScreen ? 'white-screen' : 'page-error';
-          // Deduplicate only white-screen crashes to avoid duplicate startup logs.
-          if (isWhiteScreen && hasLoggedWhiteScreenCrash()) {
-            return;
-          }
-          if (isWhiteScreen) {
-            markWhiteScreenCrashLogged();
-          }
-          log.error(`[CRASH:${crashType}] Uncaught error`, {
-            location: payload.location,
-            message: payload.message,
-            ...payload.data,
-          });
-        });
-      });
-    });
-  };
-
-  window.addEventListener(
-    'error',
-    (event: Event) => {
-      if (event instanceof ErrorEvent) {
-        const msg = event.message || '';
-        // Minified React errors often reach window.error even when #root is not empty;
-        // always persist so production builds get react.dev/errors/{code} in webview.log.
-        if (isMinifiedReactErrorMessage(msg)) {
-          const err =
-            event.error instanceof Error ? event.error : new Error(msg);
-          log.error('[CRASH] window:error (minified React)', {
-            location: 'window:error',
-            ...buildReactCrashLogPayload(err),
-            filename: event.filename,
-            lineno: event.lineno,
-            colno: event.colno,
-          });
-        }
-        scheduleCrashLog({
-          location: 'window:error',
-          message: msg || 'window error',
-          data: {
-            filename: event.filename,
-            lineno: event.lineno,
-            colno: event.colno,
-            error: serializeError(event.error),
-          },
-        });
-        return;
-      }
-
-    // Resource load errors rarely cause a white screen; log only if root is empty.
-      const target = event.target as any;
-      scheduleCrashLog({
-        location: 'window:resource-error',
-        message: 'resource load error',
-        data: {
-          tagName: target?.tagName,
-          src: target?.src,
-          href: target?.href,
-        },
-      });
-    },
-    true
-  );
-
-  window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
-    const reason = event.reason;
-    const msg =
-      reason instanceof Error
-        ? reason.message
-        : typeof reason === 'string'
-          ? reason
-          : '';
-    if (isMinifiedReactErrorMessage(msg)) {
-      const err = reason instanceof Error ? reason : new Error(msg);
-      log.error('[CRASH] unhandledrejection (minified React)', {
-        location: 'window:unhandledrejection',
-        ...buildReactCrashLogPayload(err),
-      });
-    }
-    scheduleCrashLog({
-      location: 'window:unhandledrejection',
-      message: 'unhandled rejection',
-      data: {
-        reason: serializeError(event.reason),
-      },
-    });
-  });
-}
-
-registerGlobalErrorHandlers();
+installGlobalErrorHandlers({ logger: log });
 installInteractionModalityTracking();
 const removeTextInputGuard = installTextInputGuard(document);
 if (import.meta.hot) import.meta.hot.dispose(removeTextInputGuard);

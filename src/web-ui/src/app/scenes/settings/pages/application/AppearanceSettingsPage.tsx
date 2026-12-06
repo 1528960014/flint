@@ -1,5 +1,5 @@
 import '@/app/scenes/settings/pages/application/AppearanceSettingsPage.scss';
-import { Button } from '@openbitfun/ui';
+import { Button, Disclosure } from '@openbitfun/ui';
 import { Paintbrush } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { flowChatSessionConfigForWorkspace, pickPrimaryAssistantWorkspace } from '@/app/utils/projectSessionWorkspace';
@@ -28,6 +28,7 @@ import SessionPanelSettingsSection from './SessionPanelSettingsSection';
 import FlowChatWidthSettingsSection from './FlowChatWidthSettingsSection';
 import SidebarSettingsSection from './SidebarSettingsSection';
 import CharacterPacksSettingsSection from './CharacterPacksSettingsSection';
+import DesktopCardsSettingsSection from './DesktopCardsSettingsSection';
 
 function findSkinDesignSession(workspaceId: string, surfaceId: DeviceSurfaceId) {
   const { activeSessionId, sessions } = flowChatManager.getFlowChatState();
@@ -59,6 +60,7 @@ function findSkinDesignSession(workspaceId: string, surfaceId: DeviceSurfaceId) 
 
 function AppearanceSettingsPage() {
   const { t } = useI18n('settings/appearance');
+  const { t: tSettings } = useI18n('settings');
   const creationPending = useRef(false);
   const [creatingSkin, setCreatingSkin] = useState(false);
 
@@ -107,7 +109,10 @@ function AppearanceSettingsPage() {
       data-openbitfun-component="appearance-settings"
       data-openbitfun-part="root"
     >
-      <ConfigPageHeader title={t('title')} />
+      <ConfigPageHeader
+        title={t('title')}
+        subtitle={tSettings('navigation.pages.appearance.description', { defaultValue: '' }) || undefined}
+      />
       <ConfigPageContent
         className="openbitfun-appearance-settings__content"
         data-openbitfun-component="appearance-settings"
@@ -115,23 +120,28 @@ function AppearanceSettingsPage() {
       >
         <ConfigPageSectionStack data-testid="appearance-settings">
           <AppearancePackageConfigSection />
-          <VisualSkinConfigSection createAction={(
-            <Button
-              variant="outline"
-              size="sm"
-              leadingIcon={<Paintbrush size={14} aria-hidden="true" />}
-              loading={creatingSkin}
-              disabled={creatingSkin}
-              onClick={() => void handleCreateSkin()}
-            >
-              {t('skin.create')}
-            </Button>
-          )} />
           <FontPreferencePanel />
-          <CharacterPacksSettingsSection />
-          <SidebarSettingsSection />
           <FlowChatWidthSettingsSection />
-          <SessionPanelSettingsSection />
+          <SidebarSettingsSection />
+          <Disclosure summary="个性化、皮肤包、角色体系与小卡片">
+            <ConfigPageSectionStack>
+              <VisualSkinConfigSection createAction={(
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<Paintbrush size={14} aria-hidden="true" />}
+                  loading={creatingSkin}
+                  disabled={creatingSkin}
+                  onClick={() => void handleCreateSkin()}
+                >
+                  {t('skin.create')}
+                </Button>
+              )} />
+              <CharacterPacksSettingsSection />
+              <SessionPanelSettingsSection />
+              {typeof window !== 'undefined' && '__TAURI__' in window && <DesktopCardsSettingsSection />}
+            </ConfigPageSectionStack>
+          </Disclosure>
         </ConfigPageSectionStack>
       </ConfigPageContent>
     </ConfigPageLayout>

@@ -20,19 +20,20 @@ afterEach(() => {
 });
 
 describe('settings information architecture', () => {
-  it('groups flat pages by ownership and folds modules into tools', () => {
+  it('groups flat pages by ownership across the redesigned 5 categories', () => {
     expect(Object.fromEntries(SETTINGS_CATEGORIES.map(category => [category.id, category.pages.map(page => page.id)]))).toEqual({
-      application: ['application.general', 'application.appearance', 'application.input'],
-      ai: ['ai.models', 'ai.session-memory', 'ai.execution', 'ai.permissions'],
+      application: ['application.general', 'application.appearance', 'application.input', 'application.network', 'application.remote'],
+      ai: ['ai.models', 'ai.media', 'ai.session', 'ai.memory', 'ai.execution', 'ai.permissions'],
       development: ['development.editor', 'development.terminal', 'development.workspace'],
-      tools: ['tools.external-import', 'tools.web-search', 'tools.desktop-control', 'tools.mcp', 'tools.external-agents', 'tools.automation', 'tools.modules'],
-      data: ['data.usage', 'data.storage', 'data.archived', 'data.diagnostics'],
+      tools: ['tools.mcp', 'tools.web-search', 'tools.desktop-control', 'tools.external-agents', 'tools.automation', 'tools.modules'],
+      data: ['data.usage', 'data.storage', 'data.backup', 'data.archived', 'data.diagnostics'],
     });
-    expect(new Set(SETTINGS_PAGE_MANIFESTS.map(page => page.id)).size).toBe(21);
+    expect(new Set(SETTINGS_PAGE_MANIFESTS.map(page => page.id)).size).toBe(25);
     expect(SETTINGS_PAGE_MANIFESTS.filter(page => page.views?.length).map(page => page.id)).toEqual(['tools.external-agents']);
-    expect(getSettingsPageManifest('tools.external-agents').views?.map(view => view.id)).toEqual(['local', 'ssh', 'json']);
+    expect(getSettingsPageManifest('tools.external-agents').views?.map(view => view.id)).toEqual(['local', 'accounts', 'ssh', 'json']);
     expect(getSettingsPageManifest('application.input').sections?.map(section => section.id)).toEqual(['message-sending', 'text-selection', 'shortcuts']);
-    expect(getSettingsPageManifest('ai.session-memory').sections?.map(section => section.id)).toEqual(['session', 'btw', 'memory', 'memory-workbench']);
+    expect(getSettingsPageManifest('ai.session').sections?.map(section => section.id)).toEqual(['session', 'btw']);
+    expect(getSettingsPageManifest('ai.memory').sections?.map(section => section.id)).toEqual(['memory', 'memory-workbench']);
     expect(getSettingsPageManifest('tools.modules')).toBeDefined();
     expect(resolveSettingsDestination({ pageId: 'application.appearance', sectionId: 'sidebar-navigation' }))
       .toEqual({ pageId: 'application.appearance', sectionId: 'sidebar-navigation' });
@@ -49,28 +50,33 @@ describe('settings information architecture', () => {
     ]));
   });
 
-  it('keeps models with network settings and external import under tools', () => {
+  it('separates network proxy from models and places backup/import under data', () => {
     expect(getSettingsPageManifest('ai.models').searchPhrases).toEqual(expect.arrayContaining([
       { namespace: 'settings/default-model', key: 'sections.defaults' },
+    ]));
+    expect(getSettingsPageManifest('application.network').searchPhrases).toEqual(expect.arrayContaining([
       { namespace: 'settings/default-model', key: 'sections.proxy' },
     ]));
     expect(SETTINGS_PAGE_MANIFESTS.some(page => /assistant|integrations|review/.test(page.id))).toBe(false);
-    expect(getSettingsPageManifest('tools.external-import').categoryId).toBe('tools');
+    expect(getSettingsPageManifest('data.backup').categoryId).toBe('data');
     expect(isLegacyEcosystemCompatibilityDestination('external-sources')).toBe(true);
     expect(isLegacyEcosystemCompatibilityDestination({ pageId: 'tools.integrations' })).toBe(true);
   });
 
   it.each([
-    ['external-sources', { pageId: 'tools.external-import' }],
-    ['tools.integrations', { pageId: 'tools.external-import' }],
+    ['external-sources', { pageId: 'data.backup', sectionId: 'external-import' }],
+    ['tools.integrations', { pageId: 'data.backup', sectionId: 'external-import' }],
+    ['tools.external-import', { pageId: 'data.backup', sectionId: 'external-import' }],
     ['application.voice', { pageId: 'application.input' }],
     ['shortcuts', { pageId: 'application.input', sectionId: 'shortcuts' }],
     ['application.shortcuts', { pageId: 'application.input', sectionId: 'shortcuts' }],
     ['application.development', { pageId: 'development.terminal' }],
     ['terminal', { pageId: 'development.terminal' }],
     ['editor', { pageId: 'development.editor' }],
-    ['ai.memory', { pageId: 'ai.session-memory', sectionId: 'memory' }],
-    ['workspace.session', { pageId: 'ai.session-memory', sectionId: 'session' }],
+    ['ai.memory', { pageId: 'ai.memory' }],
+    ['memories', { pageId: 'ai.memory', sectionId: 'memory' }],
+    ['ai.session-memory', { pageId: 'ai.session', sectionId: 'session' }],
+    ['workspace.session', { pageId: 'ai.session', sectionId: 'session' }],
     ['workspace.worktrees', { pageId: 'development.workspace', sectionId: 'worktrees' }],
     ['tools.execution', { pageId: 'ai.execution' }],
     ['session-permissions', { pageId: 'ai.permissions' }],
@@ -96,10 +102,10 @@ describe('settings information architecture', () => {
 
   it.each(['application.input', 'application.voice'])('migrates the old BTW section on %s without redirecting the whole input page', pageId => {
     const destination = resolveSettingsDestination({ pageId, sectionId: 'btw-close-confirmation' });
-    expect(destination).toEqual({ pageId: 'ai.session-memory', sectionId: 'btw' });
+    expect(destination).toEqual({ pageId: 'ai.session', sectionId: 'btw' });
     expect(resolveSettingsDestination(destination)).toEqual(destination);
     useSettingsStore.getState().openDestination({ pageId, sectionId: 'btw-close-confirmation' });
-    expect(useSettingsStore.getState().activePageId).toBe('ai.session-memory');
+    expect(useSettingsStore.getState().activePageId).toBe('ai.session');
     expect(useSettingsStore.getState().activeSectionId).toBe('btw');
     expect(resolveSettingsDestination({ pageId: 'application.input' })).toEqual({ pageId: 'application.input' });
   });

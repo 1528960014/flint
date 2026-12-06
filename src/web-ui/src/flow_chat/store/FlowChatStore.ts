@@ -6432,11 +6432,48 @@ export class FlowChatStore {
     const metadata = await sessionAPI.loadSessionMetadata(sessionId, workspaceId);
     scope.assertCurrent('load linked session metadata');
     if (!metadata || metadata.status === 'archived') {
+      // A newly created draft or live in-memory session may not have persisted
+      // metadata on disk yet; keep it addressable instead of reporting missing.
+      if (!metadata && existing && existing.persistedStatus !== 'archived') {
+        if (!existing.workspaceId && !existing.config.workspaceId) {
+          this.setState(prev => {
+            const current = prev.sessions.get(sessionId);
+            if (!current || current.workspaceId || current.config.workspaceId) return prev;
+            const sessions = new Map(prev.sessions);
+            sessions.set(sessionId, {
+              ...current,
+              workspaceId,
+              projectWorkspaceId: current.projectWorkspaceId ?? workspaceId,
+              workspacePath: current.workspacePath || workspacePath,
+              projectWorkspacePath: current.projectWorkspacePath || workspacePath,
+              config: {
+                ...current.config,
+                workspaceId,
+                projectWorkspaceId: current.config.projectWorkspaceId ?? workspaceId,
+                workspacePath: current.config.workspacePath || workspacePath,
+                projectWorkspacePath: current.config.projectWorkspacePath || workspacePath,
+              },
+            });
+            return { ...prev, sessions };
+          });
+        }
+        return true;
+      }
       return false;
     }
 
+    // Legacy or ACP persisted records may omit workspaceId on disk even though
+    // the caller loaded them from an authoritative workspace storage directory.
+    const enrichedMetadata = metadata.workspaceId
+      ? metadata
+      : {
+          ...metadata,
+          workspaceId,
+          projectWorkspaceId: metadata.projectWorkspaceId ?? workspaceId,
+        };
+
     await this.processPersistedSessionMetadataList(
-      [metadata],
+      [enrichedMetadata],
       workspacePath,
       remoteConnectionId,
       remoteSshHost,

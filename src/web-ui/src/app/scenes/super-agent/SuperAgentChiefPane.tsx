@@ -4,6 +4,7 @@ import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
+import { sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
 import {
   compareSessionsForDisplay,
   sessionBelongsToWorkspaceNavRow,
@@ -26,6 +27,37 @@ import {
 } from './superAgentViewModel';
 
 const CHIEF_DRAFT_SENTINEL_SESSION_ID = '__super_agent_chief_draft__';
+
+function migrateSentinelComposerDraft(
+  fromSessionId: string,
+  toSessionId: string,
+  surfaceId: string,
+): void {
+  if (!toSessionId || fromSessionId === toSessionId) return;
+  const composer = sessionComposerStore.getState();
+  const source = composer.getDraft(fromSessionId, surfaceId);
+  const target = composer.getDraft(toSessionId, surfaceId);
+  const hasSourceContent =
+    source.value.length > 0
+    || source.contexts.length > 0
+    || Object.keys(source.pendingLargePastes).length > 0;
+  const targetIsEmpty =
+    target.value.length === 0
+    && target.contexts.length === 0
+    && Object.keys(target.pendingLargePastes).length === 0;
+  if (!hasSourceContent || !targetIsEmpty) return;
+
+  if (source.value.length > 0) {
+    composer.setValue(toSessionId, source.value, surfaceId);
+  }
+  if (source.contexts.length > 0) {
+    composer.setContexts(toSessionId, source.contexts, surfaceId);
+  }
+  if (Object.keys(source.pendingLargePastes).length > 0) {
+    composer.setPendingLargePastes(toSessionId, source.pendingLargePastes, surfaceId);
+  }
+  composer.clearDraft(fromSessionId);
+}
 
 export interface SuperAgentChiefPaneProps {
   chiefDisplayName: string;
@@ -59,33 +91,54 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
   const [draftSessionId, setDraftSessionId] = useState<string | null>(null);
   const [briefingDismissed, setBriefingDismissed] = useState(false);
   const lastNewChatNonceRef = useRef(newChatNonce);
+  const draftSessionIdRef = useRef<string | null>(draftSessionId);
+  draftSessionIdRef.current = draftSessionId;
+  const onSessionIdChangeRef = useRef(onSessionIdChange);
+  onSessionIdChangeRef.current = onSessionIdChange;
+  const onClearQuoteRef = useRef(onClearQuote);
+  onClearQuoteRef.current = onClearQuote;
+  const hostWorkspaceRef = useRef(hostWorkspace);
+  hostWorkspaceRef.current = hostWorkspace;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+  const assistantsRef = useRef(assistants);
+  assistantsRef.current = assistants;
+  const quoteDraftRef = useRef(quoteDraft);
+  quoteDraftRef.current = quoteDraft;
+  const chiefDisplayNameRef = useRef(chiefDisplayName);
+  chiefDisplayNameRef.current = chiefDisplayName;
+  const chiefSessionIdRef = useRef(chiefSessionId);
+  chiefSessionIdRef.current = chiefSessionId;
 
   // When hostWorkspace is ready:
   // 1) If chiefSessionId exists, verify it belongs to hostWorkspace and hydrate history.
-  // 2) Otherwise (unless user explicitly requested a blank chat), try the latest Chief session
-  //    or reserve a real workspace-bound draft so ChatInput shows Chief's real engine & models.
+  // 2) Otherwise (unless user explicitly requested a blank chat), keep any active blank draft
+  //    already bound to hostWorkspace, else try the latest Chief session or reserve a real
+  //    workspace-bound draft so ChatInput shows Chief's real engine & models.
   useEffect(() => {
     if (!isActive || !hostWorkspace?.id || !hostWorkspace.rootPath) return;
     let cancelled = false;
     const forceBlank = newChatNonce !== lastNewChatNonceRef.current;
     lastNewChatNonceRef.current = newChatNonce;
+    const hostWorkspaceId = hostWorkspace.id;
+    const hostWorkspaceRootPath = hostWorkspace.rootPath;
 
     const syncSession = async () => {
       try {
         if (chiefSessionId && !forceBlank) {
           let session = flowChatStore.getState().sessions.get(chiefSessionId);
-          if (session && session.workspaceId && session.workspaceId !== hostWorkspace.id) {
+          if (session && session.workspaceId && session.workspaceId !== hostWorkspaceId) {
             // Stale persisted session from an older build bound to a non-Chief assistant workspace.
-            if (!cancelled) onSessionIdChange(null);
+            if (!cancelled) onSessionIdChangeRef.current(null);
           } else {
             if (!session || session.externalPlaceholder) {
               const ok = await flowChatStore.ensurePersistedSessionMetadata(
                 chiefSessionId,
-                hostWorkspace.id,
+                hostWorkspaceId,
               );
               if (cancelled) return;
               if (!ok) {
-                onSessionIdChange(null);
+                onSessionIdChangeRef.current(null);
               } else {
                 session = flowChatStore.getState().sessions.get(chiefSessionId);
               }
@@ -104,10 +157,22 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
           }
         }
 
+        if (!forceBlank && !chiefSessionId && draftSessionIdRef.current) {
+          const existingDraft = flowChatStore.getState().sessions.get(draftSessionIdRef.current);
+          if (
+            existingDraft
+            && (!existingDraft.workspaceId || existingDraft.workspaceId === hostWorkspaceId)
+          ) {
+            // Preserve the user's in-progress blank draft instead of replacing it
+            // or snapping back to a previous session while they are typing.
+            return;
+          }
+        }
+
         if (!forceBlank) {
           const existingChiefSessions = [...flowChatStore.getState().sessions.values()].filter(
             (s) =>
-              sessionBelongsToWorkspaceNavRow(s, hostWorkspace.id)
+              sessionBelongsToWorkspaceNavRow(s, hostWorkspaceId)
               && !s.isTransient
               && s.persistedStatus !== 'archived'
               && s.sessionKind !== 'subagent',
@@ -115,18 +180,24 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
           existingChiefSessions.sort(compareSessionsForDisplay);
           const latest = existingChiefSessions[0];
           if (latest && !cancelled) {
+            if (!chiefSessionId && !draftSessionIdRef.current) {
+              migrateSentinelComposerDraft(CHIEF_DRAFT_SENTINEL_SESSION_ID, latest.sessionId, surfaceId);
+            }
             setDraftSessionId(null);
-            onSessionIdChange(latest.sessionId);
+            onSessionIdChangeRef.current(latest.sessionId);
             return;
           }
+        } else {
+          setDraftSessionId(null);
         }
 
         if (typeof flowChatManager.createChatDraft === 'function') {
           const reserved = await flowChatManager.createChatDraft({
-            workspaceId: hostWorkspace.id,
-            workspacePath: hostWorkspace.rootPath,
+            workspaceId: hostWorkspaceId,
+            workspacePath: hostWorkspaceRootPath,
           });
           if (!cancelled && reserved) {
+            migrateSentinelComposerDraft(CHIEF_DRAFT_SENTINEL_SESSION_ID, reserved, surfaceId);
             setDraftSessionId(reserved);
           }
         }
@@ -139,9 +210,11 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [chiefSessionId, hostWorkspace?.id, hostWorkspace?.rootPath, isActive, newChatNonce, onSessionIdChange]);
+  }, [chiefSessionId, hostWorkspace?.id, hostWorkspace?.rootPath, isActive, newChatNonce, surfaceId]);
 
   const activeSessionId = chiefSessionId || draftSessionId;
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
 
   const sendChiefMessage = useCallback(async (
     rawText: string,
@@ -151,27 +224,28 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
   ) => {
     const trimmed = rawText.trim();
     if ((!trimmed && contexts.length === 0) || sendingRef.current) return;
-    if (!hostWorkspace) {
+    const currentHostWorkspace = hostWorkspaceRef.current;
+    if (!currentHostWorkspace) {
       const error = new Error('未找到可用的 Chief 助理工作区，请稍候或在配置中启用。');
       notificationService.error(error.message);
       throw error;
     }
 
-    const activeQuote = quoteDraft;
+    const activeQuote = quoteDraftRef.current;
     sendingRef.current = true;
 
     try {
-      let sessionId = activeSessionId;
+      let sessionId = activeSessionIdRef.current;
       const existing = sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined;
-      const belongsToChief = !existing?.workspaceId || existing.workspaceId === hostWorkspace.id;
+      const belongsToChief = !existing?.workspaceId || existing.workspaceId === currentHostWorkspace.id;
       if (!sessionId || !existing || !belongsToChief) {
         sessionId = await flowChatManager.createChatSession({
-          workspaceId: hostWorkspace.id,
-          workspacePath: hostWorkspace.rootPath,
+          workspaceId: currentHostWorkspace.id,
+          workspacePath: currentHostWorkspace.rootPath,
         });
       }
-      if (sessionId !== chiefSessionId) {
-        onSessionIdChange(sessionId);
+      if (sessionId !== chiefSessionIdRef.current) {
+        onSessionIdChangeRef.current(sessionId);
       }
       setDraftSessionId(null);
 
@@ -190,9 +264,9 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
             : baseModelText;
           return isFirstTurn
             ? buildChiefFirstTurnPrompt({
-                chiefDisplayName,
-                overview,
-                assistants,
+                chiefDisplayName: chiefDisplayNameRef.current,
+                overview: overviewRef.current,
+                assistants: assistantsRef.current,
                 userText: quotedModelText,
               })
             : quotedModelText;
@@ -208,7 +282,7 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
         undefined,
         prepared.options,
       );
-      if (activeQuote) onClearQuote();
+      if (activeQuote) onClearQuoteRef.current();
       announceSuperAgentMessageSubmitted(sessionId);
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
@@ -220,17 +294,7 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
     } finally {
       sendingRef.current = false;
     }
-  }, [
-    activeSessionId,
-    assistants,
-    chiefDisplayName,
-    chiefSessionId,
-    hostWorkspace,
-    onClearQuote,
-    onSessionIdChange,
-    overview,
-    quoteDraft,
-  ]);
+  }, []);
 
   const handleComposerSubmit = useCallback(async (submission: ChatInputSubmission) => {
     await sendChiefMessage(

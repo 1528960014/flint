@@ -80,8 +80,11 @@ function normalizeRoundForDisplay(round: ModelRound, continuedAfterInterruption:
   const variant = continuedAfterInterruption ? 'continued' : 'ordinary';
   const cached = entry?.[variant];
   if (cached) return cached;
-  const nonSteeringItems = round.items.filter(item => item.type !== 'user-steering');
-  let normalized = nonSteeringItems.length === round.items.length ? round : { ...round, items: nonSteeringItems };
+  const rawItems = Array.isArray(round.items) ? round.items : [];
+  const nonSteeringItems = rawItems.filter(item => item.type !== 'user-steering');
+  let normalized = nonSteeringItems.length === rawItems.length && Array.isArray(round.items)
+    ? round
+    : { ...round, items: nonSteeringItems };
   // Older runtimes recorded a cancelled stream as a superseded retry.
   // Repair only that terminal attempt in the display projection.
   const lastAttempt = round.attempts?.reduce<ModelRoundAttempt | undefined>(

@@ -51,7 +51,7 @@ import {
   buildGlobalSearchResultPresentation,
   type GlobalSearchDrilldownGroupId,
 } from './globalSearchResultPresentation';
-import { parseGlobalSearchQuery } from './searchMatching';
+import { parseGlobalSearchQuery, splitSearchHighlightSegments } from './searchMatching';
 import {
   type GlobalSearchGroupId,
   type GlobalSearchItem,
@@ -145,6 +145,28 @@ function resultVariant(group: GlobalSearchGroupId): 'action' | 'entity' | 'stand
   return 'standard';
 }
 
+const GLOBAL_SEARCH_SCOPES: readonly GlobalSearchScope[] = [
+  'all',
+  'actions',
+  'items',
+  'content',
+  'sessions',
+  'sparks',
+  'memory',
+  'themes',
+];
+
+function renderHighlightedText(text: string, query: string): React.ReactNode {
+  if (!query.trim()) return text;
+  const segments = splitSearchHighlightSegments(text, query);
+  if (segments.length <= 1 && !segments[0]?.matched) return text;
+  return segments.map((segment, index) => (
+    segment.matched
+      ? <mark key={index} className="global-search__highlight">{segment.text}</mark>
+      : <React.Fragment key={index}>{segment.text}</React.Fragment>
+  ));
+}
+
 export interface GlobalSearchContentProps {
   /** Suspend provider work while the owning surface is not active. */
   active?: boolean;
@@ -177,8 +199,13 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
   const {
     currentWorkspace,
     openedWorkspacesList,
+    allAssistantWorkspacesList,
     setActiveWorkspace,
   } = useWorkspaceContext();
+  const assistantWorkspacesList = useMemo(
+    () => allAssistantWorkspacesList ?? [],
+    [allAssistantWorkspacesList],
+  );
   const selectAssistantWorkspace = useMyAgentStore((state) => state.setSelectedAssistantWorkspaceId);
   const openAssistant = useNurseryStore((state) => state.openAssistant);
   const [query, setQuery] = useState(initialQuery);
@@ -256,6 +283,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     surfaceScope.epoch, query, effectiveScope, currentWorkspace?.id,
     currentLanguage,
     openedWorkspacesList.map(workspace => [workspace.id, workspace.rootPath, workspace.connectionId]),
+    assistantWorkspacesList.map(workspace => [workspace.id, workspace.rootPath]),
   ]);
   const retryProvider = (providerId: string) => {
     if (!surfaceScope.isCurrent() || snapshot.isSearching) return;
@@ -289,6 +317,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
           query: parsedQuery.query,
           scope: effectiveScope,
           workspaces: openedWorkspacesList,
+          assistantWorkspaces: assistantWorkspacesList,
           currentWorkspace,
           limitPerGroup: SEARCH_LIMIT_PER_GROUP,
           locale: currentLanguage,
@@ -315,6 +344,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     retryRevision,
     currentWorkspace,
     openedWorkspacesList,
+    assistantWorkspacesList,
     parsedQuery.query,
     effectiveScope,
     parsedQuery.prefix,
@@ -331,8 +361,9 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     () => buildGlobalSearchResultPresentation(items, {
       hasQuery: Boolean(parsedQuery.query),
       drilldownGroup,
+      scope: effectiveScope,
     }),
-    [drilldownGroup, items, parsedQuery.query],
+    [drilldownGroup, effectiveScope, items, parsedQuery.query],
   );
   const navigableItems = resultPresentation.navigableItems;
   const activeIndex = activeId
@@ -367,7 +398,10 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
         targetKind: item.target.kind,
         error,
       });
-      notificationService.error(tCommon('nav.search.errors.activationFailed'), { duration: 5000 });
+      const detail = error instanceof Error ? error.message.trim() : '';
+      const fallback = tCommon('nav.search.errors.activationFailed');
+      const message = detail && detail !== fallback ? detail : fallback;
+      notificationService.error(message, { duration: 5000 });
     }
   }, [onBeforeActivate, openAssistant, selectAssistantWorkspace, setActiveWorkspace, tCommon]);
 
@@ -401,12 +435,22 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
       setActiveId(navigableItems.at(-1)?.id ?? null);
       return;
     }
+    if (event.key === 'Tab' && !parsedQuery.scopeForcedByPrefix) {
+      event.preventDefault();
+      const currentIndex = GLOBAL_SEARCH_SCOPES.indexOf(effectiveScope);
+      const offset = event.shiftKey ? -1 : 1;
+      const nextIndex = (currentIndex + offset + GLOBAL_SEARCH_SCOPES.length) % GLOBAL_SEARCH_SCOPES.length;
+      setScope(GLOBAL_SEARCH_SCOPES[nextIndex]);
+      setDrilldownGroup(null);
+      setActiveId(null);
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       const item = navigableItems[activeIndex >= 0 ? activeIndex : 0];
       if (item) void activateItem(item);
     }
-  }, [activateItem, activeIndex, navigableItems]);
+  }, [activateItem, activeIndex, effectiveScope, navigableItems, parsedQuery.scopeForcedByPrefix]);
 
   const focusSearchInput = useCallback(() => {
     window.requestAnimationFrame(() => inputRef.current?.focus());
@@ -508,18 +552,22 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
               className="global-search__scopes"
               size="sm"
               value={effectiveScope}
-              items={(['all', 'actions', 'items', 'content', 'sessions', 'sparks', 'memory', 'themes'] as const).map((candidate) => {
-                const forcedPrefix: string | undefined = parsedQuery.prefix;
+              items={GLOBAL_SEARCH_SCOPES.map((candidate) => {
+                const allowedForcedScope: GlobalSearchScope = parsedQuery.prefix === '#'
+                  ? 'items'
+                  : parsedQuery.prefix === '@'
+                    ? 'all'
+                    : 'actions';
                 return {
                   value: candidate,
                   label: tCommon(`nav.search.scopes.${candidate}`),
-                  disabled: parsedQuery.scopeForcedByPrefix
-                    && !(candidate === 'actions' || (forcedPrefix !== undefined && candidate === forcedPrefix)),
+                  disabled: parsedQuery.scopeForcedByPrefix && candidate !== allowedForcedScope,
                 };
               })}
               onValueChange={(candidate) => {
                 setScope(candidate as GlobalSearchScope);
                 setDrilldownGroup(null);
+                setActiveId(null);
               }}
             />
           </div>
@@ -548,9 +596,12 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
             const groupItems = groupView.items;
             const labelId = `${instanceId}-group-${groupId}`;
             const defaultActionGroup = groupId === 'actions' && !parsedQuery.query;
+            const defaultSessionGroup = groupId === 'sessions' && !parsedQuery.query;
             const groupLabel = defaultActionGroup
               ? tCommon('nav.search.groups.frequentActions')
-              : tCommon(`nav.search.groups.${groupId}`);
+              : defaultSessionGroup
+                ? tCommon('nav.search.groups.recentSessions')
+                : tCommon(`nav.search.groups.${groupId}`);
             const groupDetailPage = drilldownGroup === groupId;
             return (
               <section
@@ -625,14 +676,19 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
                     const actionIconRole = item.target.kind === 'action'
                       ? GLOBAL_SEARCH_ACTION_ICON_ROLES[item.target.actionId]
                       : undefined;
+                    const highlightQuery = parsedQuery.query;
                     const resultCopy = (
                       <span className="global-search__result-copy">
                         <span className="global-search__result-title-row">
-                          <OverflowText className="global-search__result-title">{item.title}</OverflowText>
+                          <OverflowText className="global-search__result-title">
+                            {renderHighlightedText(item.title, highlightQuery)}
+                          </OverflowText>
                           {item.badge ? <span className="global-search__badge">{item.badge}</span> : null}
                         </span>
                         {item.subtitle && !(defaultActionGroup && itemVariant === 'action') ? (
-                          <OverflowText className="global-search__result-subtitle">{item.subtitle}</OverflowText>
+                          <OverflowText className="global-search__result-subtitle">
+                            {renderHighlightedText(item.subtitle, highlightQuery)}
+                          </OverflowText>
                         ) : null}
                       </span>
                     );
@@ -671,7 +727,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
                           size="sm"
                         >
                           <span className="global-search__action-card-title-row">
-                            <span>{item.title}</span>
+                            <span>{renderHighlightedText(item.title, highlightQuery)}</span>
                             {item.badge ? <span className="global-search__badge">{item.badge}</span> : null}
                           </span>
                         </ActionCard>
@@ -692,7 +748,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
                           size="md"
                         >
                           <span className="global-search__action-card-title-row">
-                            <span>{item.title}</span>
+                            <span>{renderHighlightedText(item.title, highlightQuery)}</span>
                             {item.badge ? <span className="global-search__badge">{item.badge}</span> : null}
                           </span>
                         </ActionCard>
@@ -726,9 +782,6 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
           })}
         </ScrollArea>
 
-        {(Boolean(parsedQuery.query)
-          || Boolean(drilldownGroup)
-          || snapshot.diagnostics.length > 0) ? (
         <footer className="global-search__footer" data-openbitfun-component="global-search" data-openbitfun-part="footer">
           {snapshot.diagnostics.length > 0 ? (
             <div
@@ -802,6 +855,11 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
           <span className="global-search__footer-keys" aria-hidden="true">
             <KeyHint>↑↓</KeyHint> {tCommon('nav.search.footer.navigate')}
             <KeyHint>↵</KeyHint> {tCommon('nav.search.footer.open')}
+            {!parsedQuery.scopeForcedByPrefix ? (
+              <>
+                <KeyHint>Tab</KeyHint> {tCommon('nav.search.footer.switchScope')}
+              </>
+            ) : null}
             {variant === 'modal' || drilldownGroup ? (
               <>
                 <KeyHint>Esc</KeyHint>{' '}
@@ -810,7 +868,6 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
             ) : null}
           </span>
         </footer>
-        ) : null}
       </div>
   );
 };

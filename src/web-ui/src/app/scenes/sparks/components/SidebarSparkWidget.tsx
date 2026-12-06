@@ -13,7 +13,7 @@ import './SidebarSparkWidget.scss';
 
 export const SidebarSparkWidget: React.FC = () => {
   const widget = useSparkSurfaceStore((state) => state.sidebarWidget);
-  const clearSidebarWidget = useSparkSurfaceStore((state) => state.clearSidebarWidget);
+  const dismissSidebarWidget = useSparkSurfaceStore((state) => state.dismissSidebarWidget);
 
   if (!widget) return null;
 
@@ -75,7 +75,7 @@ export const SidebarSparkWidget: React.FC = () => {
             className="sidebar-spark-widget__btn sidebar-spark-widget__btn--dismiss"
             onClick={() => {
               deliverSparkSurfaceAction(widget.appId, { action: 'sidebar_widget.close' });
-              clearSidebarWidget(widget.appId);
+              dismissSidebarWidget(widget.appId);
             }}
             title="收起侧栏迷你条"
             aria-label="收起侧栏迷你条"

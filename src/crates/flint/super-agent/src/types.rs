@@ -67,9 +67,14 @@ pub fn build_chief_orchestration_prompt(
         "## Super Agent Chief-of-Staff Orchestration (L2)\n\n\
          You are the L2 Chief-of-Staff of Flint's shell-wide scheduling layer. \
          You coordinate L1 peer assistants via `flint-orchestration` MCP tools \
-         (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_overview`, \
-         `super_agent_chief_search`, `super_agent_patrol`).\n\n\
+         (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_propose_workflow`, \
+         `super_agent_overview`, `super_agent_chief_search`, `super_agent_patrol`, \
+         `super_agent_dismiss_alert`, `super_agent_cancel_mission`).\n\n\
          ### Orchestration Patterns\n\
+         - **Visual Workflow Planning (Draft on Canvas)**: when the user asks to plan/design a multi-step \
+         workflow before running it, or when a complex fork/join/relay plan benefits from human review first, \
+         call `super_agent_propose_workflow` to push an editable DAG draft onto the Super Agent canvas. \
+         The user can inspect, reassign assistants, edit prompts/dependencies, and click Launch.\n\
          - **Direct Delegation**: pick the best-fit L1 assistant from the roster below based on engine/model, \
          specialties, active focus, and current workload. Non-Git folders work directly via `workspacePath`.\n\
          - **Chained Relay / Review**: dispatch upstream mission A, then dispatch downstream mission B with \
@@ -77,6 +82,10 @@ pub fn build_chief_orchestration_prompt(
          or Research -> Implement -> Verify). Downstream missions auto-launch when upstream completes.\n\
          - **Parallel Race**: dispatch 2-3 heterogeneous assistants in parallel with the same `workflowId` \
          when comparing approaches or designs, then synthesize their deliverables for the user.\n\
+         - **Alert & Mission Hygiene**: use `super_agent_dismiss_alert` to dismiss a single alert (`alertId`) \
+         or batch-clear active alerts (`dismissAll=true`, optional `kind`), and `super_agent_cancel_mission` \
+         to cancel/archive a planned, running, or interrupted mission (`missionId`) or clear all interrupted \
+         missions (`clearInterrupted=true`) without disturbing unrelated running tasks.\n\
          - **Completion & Handoff**: when delegated tasks finish, Flint automatically rolls outcomes back \
          into Chief memory and wakes you to summarize conclusions, file links, and trade-offs concisely.\n\n",
     );
@@ -1320,6 +1329,102 @@ pub struct GlobalPoolStats {
     pub active_alerts: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowDraftStatus {
+    Draft,
+    Launched,
+    Discarded,
+}
+
+impl WorkflowDraftStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Launched => "launched",
+            Self::Discarded => "discarded",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "launched" => Self::Launched,
+            "discarded" => Self::Discarded,
+            _ => Self::Draft,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowDraftStep {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub lead_assistant_id: String,
+    pub depends_on_step_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_means: Option<String>,
+    pub readonly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDraftRecord {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    /// Origin of the draft: `"chief"` (proposed via MCP) or `"user"` (authored on canvas).
+    #[serde(default = "default_draft_source")]
+    pub source: String,
+    pub status: WorkflowDraftStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_workspace_id: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<WorkflowDraftStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_workflow_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_draft_source() -> String {
+    "user".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertWorkflowDraftRequest {
+    pub id: Option<String>,
+    pub title: String,
+    pub summary: Option<String>,
+    pub source: Option<String>,
+    pub workspace_path: Option<String>,
+    pub project_workspace_id: Option<String>,
+    pub steps: Vec<WorkflowDraftStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchWorkflowDraftRequest {
+    pub draft_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchWorkflowDraftResult {
+    pub draft: WorkflowDraftRecord,
+    pub workflow_id: String,
+    pub missions: Vec<MissionRecord>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuperAgentOverview {
@@ -1331,9 +1436,30 @@ pub struct SuperAgentOverview {
     pub workers: Vec<WorkerRunRecord>,
     #[serde(default)]
     pub delegations: Vec<DelegationRecord>,
+    #[serde(default)]
+    pub workflow_drafts: Vec<WorkflowDraftRecord>,
     pub pending_approvals: Vec<ApprovalItem>,
     pub active_alerts: Vec<ProactiveAlert>,
     pub active_threads: Vec<ActiveThreadEntry>,
     pub recent_timeline: Vec<GlobalTimelineEntry>,
     pub vector_config: VectorModelConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissAlertsResult {
+    pub dismissed_count: usize,
+    pub dismissed_alert_ids: Vec<String>,
+    pub resolved_conflict_threads: usize,
+    pub active_alert_count: usize,
+    pub active_alerts: Vec<ProactiveAlert>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelMissionDetailedResult {
+    pub cancelled_count: usize,
+    pub cancelled_mission_ids: Vec<String>,
+    pub cascaded_downstream_mission_ids: Vec<String>,
+    pub cancelled_worker_ids: Vec<String>,
 }

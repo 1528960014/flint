@@ -5,10 +5,10 @@
       "empty": "No matching settings"
     },
     "categories": {
-      "application": "Application & Interface",
-      "ai": "Models & Agents",
-      "development": "Programming & Development",
-      "tools": "Tools & Integrations",
+      "application": "Application & Environment",
+      "ai": "AI & Agents",
+      "development": "Development",
+      "tools": "Tools & Extensions",
       "data": "Data & Maintenance"
     },
     "pages": {
@@ -18,31 +18,51 @@
       },
       "appearance": {
         "label": "Appearance",
-        "description": "Customize themes and fonts"
+        "description": "Customize themes, fonts, and layout, with skins and desktop cards under Advanced"
+      },
+      "network": {
+        "label": "Network & Proxy",
+        "description": "Configure proxy settings for models and network requests"
+      },
+      "remote": {
+        "label": "Remote & Devices",
+        "description": "Manage saved SSH hosts, mobile companion, and device preferences"
       },
       "terminal": {
         "label": "Terminal",
-        "description": "Choose the shell for new terminals and commands in local workspaces"
+        "description": "Configure default shell, font, cursor style, and scrollback buffer"
       },
       "editor": {
         "label": "Editor",
-        "description": "Adjust code display, indentation, and automatic formatting"
+        "description": "Adjust common editing preferences and auto-save, with fine-grained options under Advanced"
       },
       "models": {
         "label": "Models",
-        "description": "Connect model providers and choose models for each type of task"
+        "description": "Connect model providers and choose default models for each type of task"
+      },
+      "media": {
+        "label": "Voice & Media",
+        "description": "Configure image generation, voice input (STT), and real-time voice call"
+      },
+      "session": {
+        "label": "Sessions",
+        "description": "Configure default execution mode, session titles, prompt suggestions, and side questions"
+      },
+      "memory": {
+        "label": "Memory",
+        "description": "Manage long-term memory, unified vector retrieval, and the memory workbench"
       },
       "execution": {
-        "label": "Execution & Collaboration",
-        "description": "Configure tool timeouts, agent concurrency, and review capacity"
+        "label": "Orchestration & Execution",
+        "description": "Configure Chief orchestration, subagent concurrency, and execution budget guardrails"
       },
       "browserDesktopControl": {
         "label": "Browser & Desktop Control",
-        "description": "Connect a browser and allow screen access and desktop control"
+        "description": "Configure link behavior and desktop control permissions, with engine ops under Advanced"
       },
       "automation": {
         "label": "Automation",
-        "description": "Set up reusable AI prompts and commands triggered by events"
+        "description": "Manage scheduled jobs overview, reusable AI quick actions, and lifecycle hooks"
       },
       "webSearch": {
         "label": "Web Search",
@@ -53,16 +73,20 @@
         "description": "Connect MCP servers to give agents access to external tools and data"
       },
       "acp": {
-        "label": "ACP",
-        "description": "Connect external agents on this host or an SSH host through ACP"
+        "label": "External Agents (ACP)",
+        "description": "Connect local or SSH external agents and manage Antigravity accounts"
       },
       "modules": {
-        "label": "Modules & panels",
-        "description": "Toggle optional modules and import local declarative panels"
+        "label": "Plugins & Marketplace",
+        "description": "Manage optional modules, declarative panels, backend plugins, and Skill marketplace sources"
       },
       "usage": {
         "label": "Call Statistics",
         "description": "View model request counts, token usage, and cache hit rates"
+      },
+      "backup": {
+        "label": "Import & Backup",
+        "description": "Export, import, or reset Flint settings and migrate data from other AI apps"
       },
       "archivedSessions": {
         "label": "Archived Sessions",
@@ -70,10 +94,10 @@
       },
       "diagnostics": {
         "label": "Logs & Diagnostics",
-        "description": "Configure logging and export diagnostic information"
+        "description": "Configure logging, model exchange tracing, and export diagnostics"
       },
       "input": {
-        "label": "Input & Interaction",
+        "label": "Input & Shortcuts",
         "description": "Configure message sending, text selection actions, and keyboard shortcuts"
       },
       "sessionMemory": {
@@ -81,12 +105,12 @@
         "description": "Configure default execution modes, session titles, and memory behavior"
       },
       "permissions": {
-        "label": "Permission Rules",
+        "label": "Permissions & Security",
         "description": "Configure default approval behavior and global tool permission rules"
       },
       "workspaceGit": {
         "label": "Workspace & Git",
-        "description": "Configure file search, commit attribution, and worktrees, and manage isolated working directories"
+        "description": "Configure file defaults, search, Git commit attribution, and worktrees"
       },
       "externalImport": {
         "label": "External import",
@@ -94,21 +118,24 @@
       },
       "storage": {
         "label": "Storage",
-        "description": "View storage on this device and clean up file snapshots"
+        "description": "View data directories and storage on this device and clean up snapshots"
       }
     },
     "views": {
       "local": "Local",
+      "accounts": "Antigravity Accounts",
       "ssh": "SSH",
       "json": "Advanced JSON"
     },
     "sections": {
+      "updates": "App Updates",
       "text-selection": "Text selection",
       "message-sending": "Message sending",
       "shortcuts": "Keyboard Shortcuts",
       "session": "Session Defaults",
       "memory": "Memory",
       "memoryWorkbench": "Memory workbench",
+      "chief": "Chief Orchestration",
       "workspace-search": "Workspace Search",
       "worktrees": "Worktrees",
       "git": "Git Commits",
@@ -116,7 +143,9 @@
       "hooks": "Event Hooks",
       "desktop-cards": "Desktop cards",
       "sidebar-navigation": "Left sidebar",
-      "btw": "Side questions"
+      "btw": "Side questions",
+      "backup": "Config Backup & Reset",
+      "external-import": "Import from Other AI Apps"
     }
   },
   "changeGuard": {
@@ -661,5 +690,237 @@
     "sessionCount": "Sessions · {{sessions}}",
     "removedSession": "Session removed",
     "noCandidates": "No sessions match this cleanup scope"
+  },
+  "mediaVoice": {
+    "voiceInput": {
+      "title": "Voice Input (STT)",
+      "description": "Convert speech to text using local offline models or cloud recognition",
+      "enable": "Enable voice input",
+      "provider": "Recognition engine",
+      "providerLocal": "Local offline (SenseVoice)",
+      "providerCloud": "Cloud recognition",
+      "language": "Default language",
+      "langAuto": "Auto detect",
+      "maxSeconds": "Max recording duration",
+      "saved": "Voice input settings saved",
+      "saveFailed": "Failed to save voice input settings"
+    },
+    "voiceCall": {
+      "title": "Real-Time Voice Call",
+      "description": "Configure controller-local full-duplex voice timbre, speed, and loudness offset",
+      "enable": "Enable real-time voice call",
+      "apiKey": "Voice service API key",
+      "apiKeyDesc": "Stored locally on this controller only; never synced to remote workspaces",
+      "voice": "Default voice ID",
+      "speed": "Speech rate",
+      "speedDesc": "Integer offset relative to default speed (-50% to +100%, 0 is default)",
+      "loudness": "Volume offset",
+      "loudnessDesc": "Integer offset relative to default loudness (-50% to +100%, 0 is default)",
+      "saved": "Real-time voice call settings saved",
+      "saveFailed": "Failed to save voice call settings"
+    }
+  },
+  "chiefOrchestration": {
+    "title": "Super-Agent Chief Orchestration",
+    "description": "Configure the Chief engine, default model, concurrent write worker cap, and proactive patrol",
+    "patrolNow": "Patrol Now",
+    "engine": "Chief execution engine",
+    "model": "Chief default model",
+    "followPrimary": "Follow primary default model",
+    "proactivePatrol": "Enable Proactive Patrol",
+    "proactivePatrolDesc": "Periodically detect cross-assistant write overlap, stalled workers, and pending approvals",
+    "maxWriteWorkers": "Max concurrent write workers",
+    "maxRetryRounds": "Max retry rounds on failure",
+    "patrolCooldown": "Proactive patrol cooldown",
+    "applyLabel": "Apply Chief orchestration changes",
+    "save": "Save Orchestration",
+    "saved": "Chief orchestration settings saved",
+    "saveFailed": "Failed to save Chief orchestration settings",
+    "patrolDone": "Patrol complete: {{count}} alert(s) found",
+    "patrolFailed": "Proactive patrol failed"
+  },
+  "executionBudget": {
+    "title": "Per-Turn Execution Budget Guardrails",
+    "description": "Cap reasoning rounds and token usage per turn to prevent runaway loops",
+    "maxRounds": "Max reasoning rounds (max_rounds)",
+    "maxRoundsDesc": "Default 128 rounds; pauses and returns control once reached",
+    "maxTurnTokens": "Max tokens per turn (max_turn_tokens)",
+    "maxTurnTokensDesc": "Default 20M tokens; stops the turn if the budget is exceeded",
+    "saved": "Execution budget guardrails saved",
+    "saveFailed": "Failed to save execution budget"
+  },
+  "workspaceGeneral": {
+    "disclosureTitle": "Advanced: File Encoding, Line Endings & Default Excludes",
+    "title": "File I/O & Ignore Rules",
+    "description": "Control default text encoding, line endings, and excluded paths for workspace scans",
+    "encoding": "Default file encoding",
+    "lineEnding": "Default line ending",
+    "lineEndingAuto": "Follow system",
+    "trimTrailing": "Trim trailing whitespace on save",
+    "finalNewline": "Insert final newline on save",
+    "excludePatterns": "Default exclude directories / patterns",
+    "excludePatternsDesc": "Comma-separated patterns skipped by workspace search and file watchers",
+    "saved": "Workspace file rules saved",
+    "saveFailed": "Failed to save workspace settings"
+  },
+  "networkProxy": {
+    "description": "Supports HTTP, HTTPS, and SOCKS5 proxies for model and network requests",
+    "checkFormat": "Validate",
+    "directMode": "Proxy is disabled (direct connection)",
+    "invalidUrl": "Proxy URL must start with http://, https://, or socks5://",
+    "urlValid": "Proxy format looks valid: {{url}}",
+    "authDisclosure": "Advanced: Proxy authentication (for corporate proxies)"
+  },
+  "remoteDevices": {
+    "actions": {
+      "refresh": "Refresh",
+      "retry": "Retry",
+      "cancel": "Cancel",
+      "save": "Save"
+    },
+    "ssh": {
+      "title": "SSH Remote Hosts",
+      "description": "View, add, test, and manage saved SSH connections shared by workspaces and remote ACP views",
+      "add": "Add Host",
+      "addDialogTitle": "Add SSH Remote Host",
+      "loading": "Loading SSH connections…",
+      "loadFailed": "Failed to load SSH hosts",
+      "empty": "No saved SSH hosts yet. Click \"Add Host\" to create one.",
+      "test": "Test",
+      "delete": "Delete",
+      "requiredFields": "Please enter both host address and username",
+      "saved": "SSH host saved",
+      "saveFailed": "Failed to save SSH host",
+      "testSuccess": "SSH handshake succeeded: {{name}}",
+      "testFailed": "SSH connection test failed",
+      "deleteTitle": "Delete SSH host?",
+      "deleteConfirm": "Delete saved connection \"{{name}}\" ({{endpoint}})?",
+      "deleted": "SSH host deleted",
+      "deleteFailed": "Failed to delete SSH host",
+      "name": "Display Name",
+      "host": "Host Address",
+      "port": "Port",
+      "username": "Username",
+      "authType": "Authentication",
+      "authPrivateKey": "Private Key File",
+      "authPassword": "Password",
+      "keyPath": "Private Key Path",
+      "password": "Password"
+    },
+    "forwards": {
+      "title": "Active Port Forwards",
+      "description": "Currently active SSH tunnel port mappings",
+      "stop": "Stop",
+      "stopped": "Port forward stopped",
+      "stopFailed": "Failed to stop port forward"
+    },
+    "companion": {
+      "title": "Mobile Companion & Multi-Device",
+      "description": "Manage remote companion permissions and Relay connection status",
+      "status": "Relay & companion status",
+      "botConnected": "Connected Bot: {{bot}}",
+      "clientsDesc": "Connected remote clients: {{count}}",
+      "connected": "Relay Connected",
+      "standby": "Standby",
+      "allowControl": "Allow remote device control",
+      "allowControlDesc": "When off, paired devices are read-only and cannot issue write commands",
+      "saved": "Remote control permission updated",
+      "saveFailed": "Failed to update remote control permission"
+    }
+  },
+  "modulesExtra": {
+    "skillMarketTitle": "Skill Marketplace Sources",
+    "skillMarketDesc": "Manage skill marketplace indexes and private repository tokens",
+    "skillMarketSaved": "Skill marketplace sources saved",
+    "backendPluginsTitle": "Backend Plugin Specs (GlobalConfig.plugin)",
+    "backendPluginsDesc": "Manage OpenCode / Flint backend plugin package specs without editing app.json",
+    "addPluginLabel": "Add backend plugin",
+    "addPluginDesc": "Enter a plugin package name or local path",
+    "addPluginBtn": "Add",
+    "removePluginBtn": "Remove",
+    "pluginExists": "This backend plugin is already listed",
+    "pluginAdded": "Backend plugin added",
+    "pluginRemoved": "Backend plugin removed",
+    "pluginSaveFailed": "Failed to save backend plugins"
+  },
+  "storageExtra": {
+    "directoriesTitle": "Local Data & Log Directories",
+    "directoriesDesc": "Quickly locate local memory and runtime log folders for manual archiving or troubleshooting",
+    "memoryDirLabel": "Memory & config data directory",
+    "logDirLabel": "Runtime & session log directory",
+    "pathLoading": "Loading path…",
+    "openFolder": "Open Folder",
+    "openFailed": "Failed to open folder"
+  },
+  "memoryExtra": {
+    "openWorkbenchLabel": "Browse, search, and manage long-term memories",
+    "openWorkbenchDesc": "Inspect global and assistant memories with semantic search, editing, and forgetting",
+    "openWorkbenchBtn": "Open Memory Workbench",
+    "chiefVectorDisclosure": "Super-Agent Chief Vector Retrieval (Ollama / OpenAI-compatible)",
+    "chiefVectorTitle": "Chief Hybrid Retrieval (FTS5 + Vector RRF)",
+    "chiefVectorDesc": "Manage Chief semantic vector retrieval provider and embedding dimensions",
+    "chiefVectorEnable": "Enable Chief hybrid vector retrieval",
+    "chiefVectorProvider": "Embedding provider",
+    "providerLocalOllama": "Local Ollama",
+    "providerLocalOpenAI": "Local OpenAI-compatible server",
+    "providerCloudOpenAI": "Cloud OpenAI-compatible API",
+    "chiefVectorEndpoint": "Endpoint URL",
+    "chiefVectorModel": "Embedding model name",
+    "chiefVectorDimensions": "Vector dimensions (optional)",
+    "chiefVectorApiKey": "API Key (leave blank to keep unchanged)",
+    "chiefVectorSaveLabel": "Save vector retrieval config",
+    "chiefVectorSaveBtn": "Save Config",
+    "chiefVectorSaved": "Chief hybrid retrieval settings saved",
+    "chiefVectorSaveFailed": "Failed to save Chief hybrid retrieval settings"
+  },
+  "backupImport": {
+    "title": "Flint Config Backup & Reset",
+    "description": "Export, import, validate, or reset global configuration files",
+    "exportLabel": "Export global configuration",
+    "exportDesc": "Export models, shortcuts, workspaces, and preferences as a JSON backup",
+    "exportBtn": "Export JSON",
+    "exportSuccess": "Flint configuration backup exported",
+    "exportFailed": "Failed to export configuration",
+    "importLabel": "Import configuration backup",
+    "importDesc": "Restore settings from a previously exported JSON backup",
+    "importBtn": "Choose Backup File",
+    "importSuccess": "Configuration imported and applied",
+    "importFailed": "Failed to import configuration; please check JSON format",
+    "validateLabel": "Validate current configuration",
+    "validateDesc": "Check configuration files for corruption or conflicting fields",
+    "validateBtn": "Validate Now",
+    "validateSuccess": "Configuration validation passed with no errors",
+    "validateIssues": "Configuration validation found {{count}} issue(s)",
+    "validateFailed": "Configuration validation failed",
+    "resetLabel": "Reset all settings to defaults",
+    "resetDesc": "Restore all global settings to factory defaults",
+    "resetBtn": "Reset All Settings",
+    "resetConfirmTitle": "Reset all Flint settings?",
+    "resetConfirmMessage": "All global settings will be restored to factory defaults (a rollback backup is automatically saved under backups/). Continue?",
+    "resetSuccess": "All global settings reset to defaults",
+    "resetFailed": "Failed to reset settings"
+  },
+  "diagnosticsExtra": {
+    "advancedTracingTitle": "Advanced Tracing (Model Exchange & FlowChat Diagnostics)",
+    "devSwitchesTitle": "Developer Diagnostic Switches",
+    "modelExchangeLabel": "Model request / response tracing",
+    "modelExchangeDesc": "Record model API exchanges to troubleshoot provider and tool-calling issues",
+    "modeOff": "Off",
+    "modeUsageOnly": "Usage only",
+    "modeFull": "Full payload",
+    "modelExchangeSaved": "Model exchange tracing mode updated",
+    "flowChatLabel": "FlowChat state-machine diagnostics",
+    "flowChatDesc": "Record detailed FlowChat viewport and state-machine diagnostic logs",
+    "flowChatSaved": "FlowChat diagnostics setting updated"
+  },
+  "automationExtra": {
+    "scheduledJobsTitle": "Scheduled Jobs Overview",
+    "scheduledJobsDesc": "Review all scheduled automation jobs across global, project, and assistant scopes",
+    "manageJobsLabel": "Manage all scheduled jobs",
+    "manageJobsDesc": "Jump to the tasks and automation panel to inspect schedules and run logs",
+    "viewAllJobsBtn": "View All Jobs"
+  },
+  "acpExtra": {
+    "antigravityAccountsTitle": "Antigravity Account Pool (Google OAuth)"
   }
 }

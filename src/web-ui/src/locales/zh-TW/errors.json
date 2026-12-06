@@ -172,9 +172,19 @@
     "retry": "重試"
   },
   "boundary": {
-    "title": "Application Error",
-    "reload": "Reload",
-    "technicalDetails": "Technical Details",
-    "unknown": "Unknown error"
+    "title": "應用程式發生異常",
+    "reload": "重新載入",
+    "technicalDetails": "錯誤詳情",
+    "unknown": "未知錯誤",
+    "copyDetails": "複製錯誤資訊",
+    "copied": "已複製錯誤資訊",
+    "copyFailed": "複製失敗，請手動展開詳情複製",
+    "logHintTitle": "工作階段日誌位置",
+    "webviewLogLabel": "WebView 日誌",
+    "sessionLogDirLabel": "日誌目錄",
+    "logFallbackHint": "完整崩潰堆疊已寫入目前工作階段日誌目錄的 webview.log",
+    "errorTypeLabel": "錯誤類型",
+    "stackLabel": "呼叫堆疊",
+    "componentStackLabel": "元件堆疊"
   }
 }

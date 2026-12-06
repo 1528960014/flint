@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Folder, Trash2 } from 'lucide-react';
+import { Folder, FolderOpen, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Disclosure, OverflowText, Select, captureConfirmationAnchor } from '@openbitfun/ui';
+import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
+import { configAPI } from '@/infrastructure/api/service-api/ConfigAPI';
 import { snapshotStorageAPI, type StorageOverview, type StoragePeriod, type WorkspaceUsage } from '@/infrastructure/api/service-api/SnapshotStorageAPI';
-import { ConfigLoadingState, ConfigMessage, ConfigPageSection, ConfigRefreshButton } from '@/infrastructure/config/components/common';
+import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
+import { ConfigLoadingState, ConfigMessage, ConfigPageRow, ConfigPageSection, ConfigRefreshButton } from '@/infrastructure/config/components/common';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { i18nService } from '@/infrastructure/i18n';
 import { isTauriRuntime } from '@/infrastructure/runtime';
+import { useNotification } from '@/shared/notification-system';
 import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
 import styles from './StorageSettingsPage.module.scss';
@@ -247,9 +251,89 @@ function FileSnapshotStorageSection({ isActive }: { isActive: boolean }) {
   );
 }
 
+function LocalDataDirectoriesSection() {
+  const { t } = useTranslation('settings');
+  const notification = useNotification();
+  const [logDir, setLogDir] = useState<string>('');
+  const [memoryDir, setMemoryDir] = useState<string>('');
+  const [opening, setOpening] = useState<'logs' | 'memory' | null>(null);
+  const supported = isTauriRuntime();
+
+  useEffect(() => {
+    if (!supported) return;
+    let active = true;
+    void Promise.all([
+      configAPI.getRuntimeLoggingInfo().catch(() => null),
+      agentAPI.getMemoryPaths().catch(() => null),
+    ]).then(([logInfo, memPaths]) => {
+      if (!active) return;
+      if (logInfo?.sessionLogDir) setLogDir(logInfo.sessionLogDir);
+      if (memPaths?.memoriesRootDir) setMemoryDir(memPaths.memoriesRootDir);
+    });
+    return () => {
+      active = false;
+    };
+  }, [supported]);
+
+  if (!supported) return null;
+
+  const reveal = async (kind: 'logs' | 'memory', targetPath: string) => {
+    if (!targetPath) return;
+    setOpening(kind);
+    try {
+      await workspaceAPI.revealInExplorer(targetPath);
+    } catch {
+      notification.error(t('storageExtra.openFailed', { defaultValue: '打开目录失败' }));
+    } finally {
+      setOpening(null);
+    }
+  };
+
+  return (
+    <ConfigPageSection
+      title={t('storageExtra.directoriesTitle', { defaultValue: '本机数据与日志目录' })}
+      description={t('storageExtra.directoriesDesc', { defaultValue: '快速定位本机持久化记忆与运行日志目录以便手动归档或排查' })}
+    >
+      <ConfigPageRow
+        label={t('storageExtra.memoryDirLabel', { defaultValue: '记忆与配置数据目录' })}
+        description={memoryDir || t('storageExtra.pathLoading', { defaultValue: '读取路径中…' })}
+        align="center"
+      >
+        <Button
+          size="sm"
+          variant="outline"
+          leadingIcon={<FolderOpen size={14} />}
+          loading={opening === 'memory'}
+          disabled={!memoryDir || opening !== null}
+          onClick={() => void reveal('memory', memoryDir)}
+        >
+          {t('storageExtra.openFolder', { defaultValue: '打开目录' })}
+        </Button>
+      </ConfigPageRow>
+      <ConfigPageRow
+        label={t('storageExtra.logDirLabel', { defaultValue: '运行与会话日志目录' })}
+        description={logDir || t('storageExtra.pathLoading', { defaultValue: '读取路径中…' })}
+        align="center"
+      >
+        <Button
+          size="sm"
+          variant="outline"
+          leadingIcon={<FolderOpen size={14} />}
+          loading={opening === 'logs'}
+          disabled={!logDir || opening !== null}
+          onClick={() => void reveal('logs', logDir)}
+        >
+          {t('storageExtra.openFolder', { defaultValue: '打开目录' })}
+        </Button>
+      </ConfigPageRow>
+    </ConfigPageSection>
+  );
+}
+
 export default function StorageSettingsPage({ isActive = true }: SettingsPageProps) {
   return (
     <SettingsPage pageId="data.storage" data-openbitfun-component="snapshot-storage" data-openbitfun-part="root">
+      <LocalDataDirectoriesSection />
       <FileSnapshotStorageSection isActive={isActive} />
     </SettingsPage>
   );

@@ -1,16 +1,13 @@
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  FileCode2,
-  FolderOpen,
+  ChevronUp,
   GitBranch,
-  Play,
   Plus,
+  RefreshCw,
   Terminal,
 } from 'lucide-react';
-import { Button, Icon, IconButton, OverflowText, Switch, Tooltip } from '@openbitfun/ui';
+import { Button, IconButton, OverflowText, Tooltip } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
@@ -24,23 +21,22 @@ import type { ContentResourceScope } from '@/shared/types/contentResource';
 import { useGitState } from '@/tools/git/hooks/useGitState';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import { collectChangedFilesFromItems } from '@/flow_chat/components/modern/TurnChangedFilesBar';
-import { moduleRegistry } from '@/app/scenes/modules';
-import { useFlintModules } from '@/app/scenes/useFlintModules';
 import ItemsPanel from './items/ItemsPanel';
+import { InspectorChangesTab, type InspectorChangeRow } from './inspector/InspectorChangesTab';
+import { InspectorFilesTab } from './inspector/InspectorFilesTab';
+import { InspectorRunTab } from './inspector/InspectorRunTab';
 import { expandSessionAuxPane } from './sessionPanelLayout';
 import './ConductorInspector.scss';
 
-type InspectorTab = 'items' | 'changes' | 'files' | 'checks' | 'extensions';
-type DockTab = 'run' | 'terminal';
+export type { InspectorChangeRow };
 
-export interface InspectorChangeRow {
-  path: string;
-  dir: string;
-  name: string;
-  status: string;
-  added?: number;
-  removed?: number;
-}
+const LazyBranchQuickSwitch = lazy(() =>
+  import('@/tools/git/components/BranchQuickSwitch').then(module => ({ default: module.BranchQuickSwitch })),
+);
+
+type InspectorTab = 'items' | 'changes' | 'files' | 'run';
+
+const ACTIVE_WORKER_STATUSES = new Set(['starting', 'working', 'waiting']);
 
 function splitDisplayPath(rawPath: string): { dir: string; name: string } {
   const normalized = rawPath.replace(/\\/g, '/');
@@ -62,22 +58,61 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
   sessionId,
 }) => {
   const { t } = useI18n('components');
-  const { t: tCommon } = useI18n('common');
   const { workspace, workspaceName } = useCurrentWorkspace();
   const scope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
   const target = workspace && (!workspacePath || workspace.rootPath === workspacePath) ? workspace : null;
   const canOpen = Boolean(target && (target.workspaceKind !== 'remote' || target.connectionId));
 
-  const [activeTab, setActiveTab] = useState<InspectorTab>('changes');
-  const [dockTab, setDockTab] = useState<DockTab>('run');
-  const [dockExpanded, setDockExpanded] = useState(true);
-
-  // M8A: warm flint-amber needs-you badge on the Items tab, shared with the kanban.
+  // Shared live orchestration state: items, bgJobs, workers.
   const orchestrationItems = useOrchestrationStore(state => state.items);
+  const bgJobs = useOrchestrationStore(state => state.bgJobs);
+  const workers = useOrchestrationStore(state => state.workers);
+  const loadItems = useOrchestrationStore(state => state.loadItems);
+  const loadBgJobs = useOrchestrationStore(state => state.loadBgJobs);
+  const readBgJobLog = useOrchestrationStore(state => state.readBgJobLog);
+
   const needsYouCount = useMemo(
     () => orchestrationItems.filter(item => item.status === 'needs_you' && item.questions.length > 0).length,
     [orchestrationItems],
   );
+
+  const [activeTab, setActiveTab] = useState<InspectorTab>(() => (needsYouCount > 0 ? 'items' : 'changes'));
+  const [dockExpanded, setDockExpanded] = useState(false);
+
+  useEffect(() => {
+    const handleSelectInspectorTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: InspectorTab }>).detail;
+      if (
+        detail?.tab === 'items'
+        || detail?.tab === 'changes'
+        || detail?.tab === 'files'
+        || detail?.tab === 'run'
+      ) {
+        setActiveTab(detail.tab);
+      }
+    };
+    window.addEventListener('flint:inspector-select-tab', handleSelectInspectorTab);
+    return () => window.removeEventListener('flint:inspector-select-tab', handleSelectInspectorTab);
+  }, []);
+  const [branchPickerOpen, setBranchPickerOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [dockTailLines, setDockTailLines] = useState<string[] | null>(null);
+  const branchBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const visibleJobs = useMemo(() => bgJobs.filter(job => !job.dismissed), [bgJobs]);
+  const runningJobs = useMemo(() => visibleJobs.filter(job => job.status === 'running'), [visibleJobs]);
+  const activeWorkers = useMemo(() => workers.filter(worker => ACTIVE_WORKER_STATUSES.has(worker.status)), [workers]);
+  const liveRunCount = runningJobs.length + activeWorkers.length;
+  const latestJob = runningJobs[0] ?? visibleJobs[0] ?? null;
+
+  useEffect(() => {
+    if (!dockExpanded || !latestJob) return;
+    let cancelled = false;
+    void readBgJobLog(latestJob.id, 18).then(detail => {
+      if (!cancelled && detail) setDockTailLines(detail.tailLines);
+    });
+    return () => { cancelled = true; };
+  }, [dockExpanded, latestJob, readBgJobLog]);
 
   const lastClosed = useCanvasStore(state => state.closedTabs[0]);
   const canvasScopeKey = useCanvasStore(state => state.scopeKey);
@@ -113,77 +148,99 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     () => (sessionId ? flowChatStore.getState().sessions.get(sessionId) ?? null : null),
   );
 
-  const modules = useFlintModules();
-
   const changeRows = useMemo<InspectorChangeRow[]>(() => {
-    const map = new Map<string, InspectorChangeRow>();
+    const rows: InspectorChangeRow[] = [];
+    const byPath = new Map<string, InspectorChangeRow>();
 
-    // 1. Live git repository status entries
-    for (const entry of [...(gitState.staged ?? []), ...(gitState.unstaged ?? [])]) {
+    // 1. Staged entries
+    for (const entry of gitState.staged ?? []) {
       const { dir, name } = splitDisplayPath(entry.path);
-      if (!map.has(entry.path)) {
-        map.set(entry.path, {
-          path: entry.path,
-          dir,
-          name,
-          status: (entry.workdir_status || entry.index_status || entry.status || 'M').slice(0, 1).toUpperCase(),
-        });
-      }
-    }
-    for (const untrackedPath of gitState.untracked ?? []) {
-      const { dir, name } = splitDisplayPath(untrackedPath);
-      if (!map.has(untrackedPath)) {
-        map.set(untrackedPath, {
-          path: untrackedPath,
-          dir,
-          name,
-          status: 'A',
-        });
-      }
+      const row: InspectorChangeRow = {
+        path: entry.path,
+        dir,
+        name,
+        status: (entry.index_status || entry.status || 'M').slice(0, 1).toUpperCase(),
+        group: 'staged',
+      };
+      rows.push(row);
+      byPath.set(entry.path, row);
     }
 
-    // 2. Session-modified files with line diff counts from assistant turns
+    // 2. Unstaged working-tree entries
+    for (const entry of gitState.unstaged ?? []) {
+      const { dir, name } = splitDisplayPath(entry.path);
+      const row: InspectorChangeRow = {
+        path: entry.path,
+        dir,
+        name,
+        status: (entry.workdir_status || entry.status || 'M').slice(0, 1).toUpperCase(),
+        group: 'unstaged',
+      };
+      rows.push(row);
+      if (!byPath.has(entry.path)) byPath.set(entry.path, row);
+    }
+
+    // 3. Untracked new files
+    for (const untrackedPath of gitState.untracked ?? []) {
+      if (byPath.has(untrackedPath)) continue;
+      const { dir, name } = splitDisplayPath(untrackedPath);
+      const row: InspectorChangeRow = {
+        path: untrackedPath,
+        dir,
+        name,
+        status: 'A',
+        group: 'untracked',
+      };
+      rows.push(row);
+      byPath.set(untrackedPath, row);
+    }
+
+    // 4. Session-modified files with line diff counts from assistant turns
     if (activeSession?.dialogTurns) {
       const allTurnItems = activeSession.dialogTurns.flatMap(turn =>
         turn.modelRounds.flatMap(round => round.items),
       );
       const sessionFiles = collectChangedFilesFromItems(allTurnItems);
       for (const file of sessionFiles) {
-        const { dir, name } = splitDisplayPath(file.path);
-        const existing = map.get(file.path);
+        const existing = byPath.get(file.path);
         if (existing) {
           existing.added = (existing.added ?? 0) + file.added;
           existing.removed = (existing.removed ?? 0) + file.removed;
         } else {
-          map.set(file.path, {
+          const { dir, name } = splitDisplayPath(file.path);
+          const row: InspectorChangeRow = {
             path: file.path,
             dir,
             name,
             status: 'M',
+            group: 'session',
             added: file.added,
             removed: file.removed,
-          });
+          };
+          rows.push(row);
+          byPath.set(file.path, row);
         }
       }
     }
 
-    return Array.from(map.values());
+    return rows;
   }, [activeSession, gitState.staged, gitState.unstaged, gitState.untracked]);
 
   const branchName = gitState.currentBranch || 'main';
   const totalAdded = changeRows.reduce((sum, row) => sum + (row.added ?? 0), 0);
   const totalRemoved = changeRows.reduce((sum, row) => sum + (row.removed ?? 0), 0);
+  const canSwitchBranch = Boolean(canOpen && isTauriRuntime() && target?.id);
 
-  const browseFiles = () => {
+  const browseFiles = useCallback(() => {
     if (!canOpen || !target || !scope.isCurrent()) return;
     useWorkspaceResourceState.getState().updateLayout(scope.key('workspace-resources', target.id), {
       filesCollapsed: false,
       fileView: 'tree',
     });
     useNavSceneStore.getState().openWorkspaceResources(target.id);
-  };
+  }, [canOpen, target, scope]);
 
-  const createTerminal = () => {
+  const createTerminal = useCallback(() => {
     if (!canOpen || !target || !scope.isCurrent()) return;
     window.dispatchEvent(new CustomEvent('terminal-create-requested', {
       detail: {
@@ -196,9 +253,20 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
         },
       },
     }));
-  };
+  }, [canOpen, target, scope]);
 
-  const handleOpenChangedFile = (row: InspectorChangeRow) => {
+  const handleRefresh = useCallback(() => {
+    setRefreshing(true);
+    void Promise.allSettled([
+      gitState.refresh?.({ force: true }),
+      loadItems(),
+      loadBgJobs(sessionId ?? undefined),
+    ]).finally(() => {
+      window.setTimeout(() => setRefreshing(false), 380);
+    });
+  }, [gitState, loadItems, loadBgJobs, sessionId]);
+
+  const handleOpenChangedFile = useCallback((row: InspectorChangeRow) => {
     if (!target) return;
     const fullPath = row.path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(row.path)
       ? row.path
@@ -218,7 +286,11 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
       },
     }, 'active');
     expandSessionAuxPane();
-  };
+  }, [target, addCanvasTab, scope.surfaceId]);
+
+  const dockSummaryLabel = liveRunCount > 0
+    ? t('inspector.dockRunning', { count: liveRunCount })
+    : t('inspector.dockIdle');
 
   return (
     <div
@@ -227,20 +299,49 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
       data-openbitfun-part="root"
       data-testid="conductor-inspector"
     >
-      {/* Top workspace / branch header strip */}
-      <div className="flint-conductor-inspector__header" data-openbitfun-component="conductor-inspector" data-openbitfun-part="header">
-        <div className="flint-conductor-inspector__branch">
-          <GitBranch size={13} aria-hidden="true" />
-          <OverflowText className="flint-conductor-inspector__branch-name">
-            {branchName}
-          </OverflowText>
+      {/* 1. Compact Workspace Context Strip */}
+      <div
+        className="flint-conductor-inspector__header"
+        data-openbitfun-component="conductor-inspector"
+        data-openbitfun-part="header"
+      >
+        <div className="flint-conductor-inspector__branch-group">
+          {canSwitchBranch ? (
+            <button
+              ref={branchBtnRef}
+              type="button"
+              className="flint-conductor-inspector__branch-pill"
+              aria-expanded={branchPickerOpen}
+              onClick={() => setBranchPickerOpen(prev => !prev)}
+            >
+              <GitBranch size={12} aria-hidden="true" />
+              <OverflowText className="flint-conductor-inspector__branch-name">
+                {branchName}
+              </OverflowText>
+              <ChevronDown size={11} className="flint-conductor-inspector__branch-caret" aria-hidden="true" />
+            </button>
+          ) : (
+            <div className="flint-conductor-inspector__branch">
+              <GitBranch size={12} aria-hidden="true" />
+              <OverflowText className="flint-conductor-inspector__branch-name">
+                {branchName}
+              </OverflowText>
+            </div>
+          )}
+
           {(totalAdded > 0 || totalRemoved > 0) && (
-            <span className="flint-conductor-inspector__diff-summary">
+            <button
+              type="button"
+              className="flint-conductor-inspector__diff-summary"
+              title={t('inspector.changes')}
+              onClick={() => setActiveTab('changes')}
+            >
               {totalAdded > 0 && <span className="is-added">+{totalAdded}</span>}
               {totalRemoved > 0 && <span className="is-removed">-{totalRemoved}</span>}
-            </span>
+            </button>
           )}
         </div>
+
         <div className="flint-conductor-inspector__header-actions">
           {canReopen && (
             <Button
@@ -255,19 +356,47 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
               {t('canvas.empty.reopen', { title: lastClosed!.tab.title })}
             </Button>
           )}
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!canOpen}
-            onClick={browseFiles}
-            leadingIcon={<FolderOpen size={12} aria-hidden="true" />}
-          >
-            {t('inspector.openFiles')}
-          </Button>
+          <Tooltip content={t('inspector.refresh')} placement="bottom">
+            <IconButton
+              size="xs"
+              variant="quiet"
+              aria-label={t('inspector.refresh')}
+              data-testid="inspector-refresh-btn"
+              icon={<RefreshCw size={13} className={refreshing ? 'is-spin' : undefined} />}
+              onClick={handleRefresh}
+            />
+          </Tooltip>
+          <Tooltip content={t('canvas.empty.newTerminal')} placement="bottom">
+            <IconButton
+              size="xs"
+              variant="quiet"
+              disabled={!canOpen}
+              aria-label={t('canvas.empty.newTerminal')}
+              data-testid="inspector-header-terminal-btn"
+              icon={<Terminal size={13} />}
+              onClick={createTerminal}
+            />
+          </Tooltip>
         </div>
       </div>
 
-      {/* Upper Tier: Underline Tab Bar */}
+      {canSwitchBranch && branchPickerOpen && (
+        <Suspense fallback={null}>
+          <LazyBranchQuickSwitch
+            isOpen={branchPickerOpen}
+            onClose={() => setBranchPickerOpen(false)}
+            repositoryPath={gitScope}
+            currentBranch={branchName}
+            anchorRef={branchBtnRef}
+            onSwitchSuccess={() => {
+              setBranchPickerOpen(false);
+              void gitState.refresh?.({ force: true });
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* 2. Four Real-Capability Underline Tabs */}
       <div
         className="flint-conductor-inspector__tabs"
         role="tablist"
@@ -290,6 +419,7 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
             </span>
           )}
         </button>
+
         <button
           type="button"
           role="tab"
@@ -303,6 +433,7 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
             <span className="flint-conductor-inspector__tab-count">{changeRows.length}</span>
           )}
         </button>
+
         <button
           type="button"
           role="tab"
@@ -313,142 +444,55 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
         >
           <span>{t('inspector.files')}</span>
         </button>
+
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === 'checks'}
-          className={`flint-conductor-inspector__tab${activeTab === 'checks' ? ' is-active' : ''}`}
-          data-testid="inspector-tab-checks"
-          onClick={() => setActiveTab('checks')}
+          aria-selected={activeTab === 'run'}
+          className={`flint-conductor-inspector__tab${activeTab === 'run' ? ' is-active' : ''}`}
+          data-testid="inspector-tab-run"
+          onClick={() => setActiveTab('run')}
         >
-          <span>{t('inspector.checks')}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'extensions'}
-          className={`flint-conductor-inspector__tab${activeTab === 'extensions' ? ' is-active' : ''}`}
-          data-testid="inspector-tab-extensions"
-          onClick={() => setActiveTab('extensions')}
-        >
-          <span>{t('inspector.extensions')}</span>
+          {liveRunCount > 0 && <span className="flint-conductor-inspector__live-dot" aria-hidden="true" />}
+          <span>{t('inspector.run')}</span>
+          {liveRunCount > 0 && (
+            <span className="flint-conductor-inspector__tab-count">{liveRunCount}</span>
+          )}
         </button>
       </div>
 
-      {/* Upper Tier Body */}
-      <div className="flint-conductor-inspector__body" role="tabpanel" data-openbitfun-component="conductor-inspector" data-openbitfun-part="body">
+      {/* 3. Main Tab Panel Body */}
+      <div
+        className="flint-conductor-inspector__body"
+        role="tabpanel"
+        data-openbitfun-component="conductor-inspector"
+        data-openbitfun-part="body"
+      >
         {activeTab === 'items' && <ItemsPanel />}
+
         {activeTab === 'changes' && (
-          changeRows.length > 0 ? (
-            <ul className="flint-conductor-inspector__file-list" data-testid="inspector-changes-list">
-              {changeRows.map(row => (
-                <li key={row.path}>
-                  <button
-                    type="button"
-                    className="flint-conductor-inspector__file-row"
-                    title={row.path}
-                    onClick={() => handleOpenChangedFile(row)}
-                  >
-                    <FileCode2 size={13} className="flint-conductor-inspector__file-icon" aria-hidden="true" />
-                    <span className="flint-conductor-inspector__file-path">
-                      {row.dir && <span className="flint-conductor-inspector__file-dir">{row.dir}</span>}
-                      <span className="flint-conductor-inspector__file-name">{row.name}</span>
-                    </span>
-                    <span className="flint-conductor-inspector__file-meta">
-                      {(row.added ?? 0) > 0 && (
-                        <span className="flint-conductor-inspector__stat-added">+{row.added}</span>
-                      )}
-                      {(row.removed ?? 0) > 0 && (
-                        <span className="flint-conductor-inspector__stat-removed">-{row.removed}</span>
-                      )}
-                      {!(row.added || row.removed) && (
-                        <span className="flint-conductor-inspector__file-status">{row.status}</span>
-                      )}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="flint-conductor-inspector__empty-note">
-              <CheckCircle2 size={15} aria-hidden="true" />
-              <span>{t('inspector.noChanges')}</span>
-            </div>
-          )
+          <InspectorChangesTab rows={changeRows} onOpenFile={handleOpenChangedFile} />
         )}
 
         {activeTab === 'files' && (
-          <div className="flint-conductor-inspector__panel-section">
-            <div className="flint-conductor-inspector__info-row">
-              <span className="flint-conductor-inspector__info-label">{t('inspector.workspace')}</span>
-              <OverflowText className="flint-conductor-inspector__info-value">
-                {(target && workspaceName) || t('canvas.empty.title')}
-              </OverflowText>
-            </div>
-            {target?.rootPath && (
-              <div className="flint-conductor-inspector__path-preview" title={target.rootPath}>
-                {target.rootPath}
-              </div>
-            )}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!canOpen}
-              onClick={browseFiles}
-              leadingIcon={<FolderOpen size={13} aria-hidden="true" />}
-            >
-              {t('canvas.empty.browseFiles')}
-            </Button>
-          </div>
+          <InspectorFilesTab
+            workspace={target}
+            workspaceName={workspaceName}
+            canOpen={canOpen}
+            onBrowseFiles={browseFiles}
+          />
         )}
 
-        {activeTab === 'checks' && (
-          <div className="flint-conductor-inspector__panel-section">
-            <div className="flint-conductor-inspector__check-row">
-              <CheckCircle2 size={14} className="flint-conductor-inspector__check-ok" aria-hidden="true" />
-              <span>{changeRows.length === 0 ? t('inspector.checksClean') : t('inspector.checksDirty', { count: changeRows.length })}</span>
-            </div>
-            <div className="flint-conductor-inspector__check-row">
-              <GitBranch size={14} className="flint-conductor-inspector__check-muted" aria-hidden="true" />
-              <span>{t('inspector.branch')}: {branchName}</span>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'extensions' && (
-          <div className="flint-conductor-inspector__extensions-list">
-            {modules
-              .filter(({ definition }) => !definition.required && definition.id !== 'plugin.flint-checklist')
-              .map(({ definition, enabled }) => {
-                const name = definition.labelKey ? tCommon(definition.labelKey) : definition.label;
-                return (
-                  <div key={definition.id} className="flint-conductor-inspector__ext-row">
-                    <Icon name={definition.icon} size="xs" aria-hidden="true" />
-                    <span className="flint-conductor-inspector__ext-name">{name}</span>
-                    <Switch
-                      aria-label={tCommon('modules.enable', { name })}
-                      checked={enabled}
-                      onCheckedChange={next => { moduleRegistry.setEnabled(definition.id, next); }}
-                    />
-                  </div>
-                );
-              })}
-            <Button
-              size="xs"
-              variant="quiet"
-              onClick={() => {
-                void import('@/app/scenes/settings/settingsStore').then(({ useSettingsStore }) => {
-                  useSettingsStore.getState().openDestination({ pageId: 'tools.modules' });
-                });
-              }}
-            >
-              {t('inspector.openExtensions')}
-            </Button>
-          </div>
+        {activeTab === 'run' && (
+          <InspectorRunTab
+            sessionId={sessionId}
+            canOpen={canOpen}
+            onCreateTerminal={createTerminal}
+          />
         )}
       </div>
 
-      {/* Lower Tier: Collapsible Run / Terminal Dock */}
+      {/* 4. Ultra-Slim 32px Collapsible Status Dock (collapsed by default) */}
       <div
         className={`flint-conductor-inspector__dock${dockExpanded ? ' is-expanded' : ' is-collapsed'}`}
         data-openbitfun-component="conductor-inspector"
@@ -458,41 +502,25 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
         <div className="flint-conductor-inspector__dock-header">
           <button
             type="button"
-            className="flint-conductor-inspector__dock-toggle"
+            className="flint-conductor-inspector__dock-summary-btn"
             aria-expanded={dockExpanded}
             aria-label={t('inspector.toggleDock')}
             data-testid="inspector-dock-toggle"
             onClick={() => setDockExpanded(prev => !prev)}
           >
-            {dockExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-          </button>
-
-          <button
-            type="button"
-            className={`flint-conductor-inspector__dock-tab${dockTab === 'run' ? ' is-active' : ''}`}
-            onClick={() => { setDockTab('run'); setDockExpanded(true); }}
-          >
-            <Play size={11} aria-hidden="true" />
-            <span>{t('inspector.run')}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`flint-conductor-inspector__dock-tab${dockTab === 'terminal' ? ' is-active' : ''}`}
-            onClick={() => { setDockTab('terminal'); setDockExpanded(true); }}
-          >
-            <Terminal size={11} aria-hidden="true" />
-            <span>{t('inspector.terminal')}</span>
+            {dockExpanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronUp size={12} aria-hidden="true" />}
+            {liveRunCount > 0 && <span className="flint-conductor-inspector__live-dot" aria-hidden="true" />}
+            <span className="flint-conductor-inspector__dock-summary-text">{dockSummaryLabel}</span>
           </button>
 
           <div className="flint-conductor-inspector__dock-actions">
-            <Tooltip content={t('canvas.empty.newTerminal')} placement="top">
+            <Tooltip content={t('inspector.dockNewTerminal')} placement="top">
               <IconButton
                 size="xs"
                 variant="quiet"
                 disabled={!canOpen}
-                aria-label={t('canvas.empty.newTerminal')}
-                icon={<Plus size={13} />}
+                aria-label={t('inspector.dockNewTerminal')}
+                icon={<Plus size={12} />}
                 onClick={createTerminal}
               />
             </Tooltip>
@@ -501,21 +529,32 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
 
         {dockExpanded && (
           <div className="flint-conductor-inspector__dock-body" data-testid="inspector-dock-body">
-            {dockTab === 'run' ? (
-              <div className="flint-conductor-inspector__run-stage">
-                <button
-                  type="button"
-                  className="flint-conductor-inspector__run-btn"
-                  disabled={!canOpen}
-                  onClick={createTerminal}
-                  data-testid="inspector-start-dev-btn"
-                >
-                  <Play size={13} fill="currentColor" aria-hidden="true" />
-                  <span>{t('inspector.startDev')}</span>
-                </button>
-              </div>
+            {latestJob ? (
+              <>
+                <div className="flint-conductor-inspector__dock-drawer-head">
+                  <span className="flint-conductor-inspector__dock-drawer-title" title={latestJob.title}>
+                    {latestJob.title}
+                  </span>
+                  <button
+                    type="button"
+                    className="flint-conductor-inspector__inline-filter"
+                    onClick={() => {
+                      setDockExpanded(false);
+                      setActiveTab('run');
+                    }}
+                  >
+                    {t('inspector.viewAllRuns')}
+                  </button>
+                </div>
+                <pre className="flint-conductor-inspector__dock-log">
+                  {dockTailLines && dockTailLines.length > 0
+                    ? dockTailLines.join('\n')
+                    : (latestJob.lastOutputLine || `$ ${latestJob.command}`)}
+                </pre>
+              </>
             ) : (
-              <div className="flint-conductor-inspector__run-stage">
+              <div className="flint-conductor-inspector__dock-empty">
+                <span className="flint-conductor-inspector__muted-copy">{t('inspector.noBgJobs')}</span>
                 <Button
                   size="xs"
                   variant="outline"
@@ -523,7 +562,7 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
                   onClick={createTerminal}
                   leadingIcon={<Terminal size={12} aria-hidden="true" />}
                 >
-                  {t('canvas.empty.newTerminal')}
+                  {t('inspector.dockNewTerminal')}
                 </Button>
               </div>
             )}

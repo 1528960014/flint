@@ -2,15 +2,19 @@ import { BoundedResourceCache } from '@/shared/utils/BoundedResourceCache';
 import { Icon as CatalogIcon } from '@openbitfun/ui';
 /**
  * MermaidBlock component
- * Renders Mermaid diagrams in Markdown
+ * Renders Mermaid diagrams in Markdown.
+ * Clean hierarchical trees / fan-out architectures / mindmaps automatically upgrade
+ * to a chat-friendly Bento card view with one-click toggle back to the raw Mermaid diagram.
  */
 
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useI18n } from '@/infrastructure/i18n';
 import { MermaidService } from '@/tools/mermaid-editor/services/MermaidService';
 import { mermaidAppearanceAdapter } from '@/infrastructure/appearance/adapters/MermaidAppearanceAdapter';
-import { Loader2, AlertCircle, Code2 } from 'lucide-react';
+import { Loader2, AlertCircle, Code2, LayoutGrid, GitBranch } from 'lucide-react';
 import { createLogger } from '@/shared/utils/logger';
+import { parseMermaidAsBento } from './mermaidArchitectureParser';
+import { ArchitectureBentoView } from './ArchitectureBentoView';
 import './MermaidBlock.scss';
 import { MermaidViewport } from './MermaidViewport';
 
@@ -37,16 +41,31 @@ export interface MermaidBlockProps {
 }
 
 type RenderState = 'streaming' | 'loading' | 'rendered' | 'error';
+type ViewMode = 'bento' | 'diagram';
 
 export const MermaidBlock: React.FC<MermaidBlockProps> = ({
   code,
   isStreaming = false,
-  className = ''
+  className = '',
 }) => {
   const { t } = useI18n('components');
-  const cacheKey = getCacheKey(code.trim());
+  const trimmedCode = code.trim();
+  const bentoModel = useMemo(
+    () => (isStreaming ? null : parseMermaidAsBento(trimmedCode)),
+    [trimmedCode, isStreaming],
+  );
+  const hasBento = bentoModel !== null;
+
+  const [preferredView, setPreferredView] = useState<ViewMode>('bento');
+  useEffect(() => {
+    setPreferredView('bento');
+  }, [trimmedCode]);
+  const activeView: ViewMode = hasBento ? preferredView : 'diagram';
+  const showingBento = !isStreaming && hasBento && activeView === 'bento';
+
+  const cacheKey = getCacheKey(trimmedCode);
   const cachedSvg = svgCache.get(cacheKey);
-  
+
   const [state, setState] = useState<RenderState>(() => {
     if (isStreaming) return 'streaming';
     if (cachedSvg) return 'rendered';
@@ -56,19 +75,25 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
   const [error, setError] = useState<string>('');
   const [showCode, setShowCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  
+
   const [currentAppearanceRevision, setCurrentAppearanceRevision] = useState(
     mermaidAppearanceAdapter.getRevision(),
   );
-  
+
   const mermaidService = useRef(MermaidService.getInstance());
+
   useEffect(() => {
     if (isStreaming) {
       setState('streaming');
       return;
     }
 
-    const trimmedCode = code.trim();
+    // When showing the native Bento architecture view, defer Mermaid SVG rendering
+    // until the user explicitly switches to the diagram view.
+    if (showingBento) {
+      return;
+    }
+
     const key = getCacheKey(trimmedCode);
     const cached = svgCache.get(key);
     if (cached) {
@@ -95,7 +120,7 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
       });
     }, 200);
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [code, isStreaming, t, currentAppearanceRevision]);
+  }, [trimmedCode, isStreaming, showingBento, t, currentAppearanceRevision]);
 
   useEffect(() => {
     return mermaidAppearanceAdapter.subscribe(() => {
@@ -116,7 +141,89 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
     }
   }, [code]);
 
+  const viewToggle = hasBento ? (
+    <div
+      className="mermaid-block__view-switch"
+      role="group"
+      aria-label={t('mermaidBlock.viewMode')}
+    >
+      <button
+        type="button"
+        className={`mermaid-block__view-btn ${activeView === 'bento' ? 'is-active' : ''}`}
+        aria-pressed={activeView === 'bento'}
+        onClick={() => setPreferredView('bento')}
+        title={t('mermaidBlock.viewCards')}
+      >
+        <LayoutGrid size={12} />
+        <span>{t('mermaidBlock.viewCards')}</span>
+      </button>
+      <button
+        type="button"
+        className={`mermaid-block__view-btn ${activeView === 'diagram' ? 'is-active' : ''}`}
+        aria-pressed={activeView === 'diagram'}
+        onClick={() => setPreferredView('diagram')}
+        title={t('mermaidBlock.viewDiagram')}
+      >
+        <GitBranch size={12} />
+        <span>{t('mermaidBlock.viewDiagram')}</span>
+      </button>
+    </div>
+  ) : null;
+
+  const sourceAndCopyActions = (
+    <div data-openbitfun-component="mermaid-block" data-openbitfun-part="actions" className="mermaid-block__actions-inline">
+      <button
+        type="button"
+        data-openbitfun-component="mermaid-block"
+        data-openbitfun-part="action"
+        className={`mermaid-icon-btn ${showCode ? 'is-active' : ''}`}
+        onClick={() => setShowCode(!showCode)}
+        title={showCode ? t('mermaidBlock.hideCode') : t('mermaidBlock.showCode')}
+        aria-label={showCode ? t('mermaidBlock.hideCode') : t('mermaidBlock.showCode')}
+      >
+        <Code2 size={14} />
+      </button>
+      <button
+        type="button"
+        data-openbitfun-component="mermaid-block"
+        data-openbitfun-part="action"
+        data-openbitfun-state={copied ? 'copied' : undefined}
+        className={`mermaid-icon-btn ${copied ? 'copied' : ''}`}
+        onClick={handleCopy}
+        title={t('mermaidBlock.copyCode')}
+        aria-label={t('mermaidBlock.copyCode')}
+      >
+        {copied ? <CatalogIcon name="check-line" size="sm" /> : <CatalogIcon name="duplicate" size="sm" />}
+      </button>
+    </div>
+  );
+
+  const effectiveState: RenderState = showingBento ? 'rendered' : state;
+
   const renderContent = () => {
+    if (showingBento && bentoModel) {
+      return (
+        <div data-openbitfun-component="mermaid-block" data-openbitfun-part="rendered" className="mermaid-block__rendered">
+          <ArchitectureBentoView
+            model={bentoModel}
+            headerActions={(
+              <>
+                {viewToggle}
+                {sourceAndCopyActions}
+              </>
+            )}
+          />
+          {showCode && (
+            <div data-openbitfun-component="mermaid-block" data-openbitfun-part="source" className="mermaid-block__source">
+              <pre data-openbitfun-component="mermaid-block" data-openbitfun-part="code" className="mermaid-code">
+                <code>{code}</code>
+              </pre>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     switch (state) {
       case 'streaming':
         return (
@@ -133,6 +240,11 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
       case 'loading':
         return (
           <div data-openbitfun-component="mermaid-block" data-openbitfun-part="loading" className="mermaid-block__loading">
+            {viewToggle && (
+              <div className="mermaid-block__loading-bar">
+                {viewToggle}
+              </div>
+            )}
             <div className="mermaid-block__loading-indicator">
               <Loader2 size={20} className="spinning" />
               <span>{t('mermaidBlock.rendering')}</span>
@@ -143,29 +255,11 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
       case 'rendered':
         return (
           <div data-openbitfun-component="mermaid-block" data-openbitfun-part="rendered" className="mermaid-block__rendered">
-            <MermaidViewport svg={svgContent} />
-            <div data-openbitfun-component="mermaid-block" data-openbitfun-part="actions" className="mermaid-block__actions">
-              <button
-                data-openbitfun-component="mermaid-block"
-                data-openbitfun-part="action"
-                className="mermaid-icon-btn"
-                onClick={() => setShowCode(!showCode)}
-                title={showCode ? t('mermaidBlock.hideCode') : t('mermaidBlock.showCode')}
-              >
-                <Code2 size={14} />
-              </button>
-              <button
-                data-openbitfun-component="mermaid-block"
-                data-openbitfun-part="action"
-                data-openbitfun-state={copied ? 'copied' : undefined}
-                className={`mermaid-icon-btn ${copied ? 'copied' : ''}`}
-                onClick={handleCopy}
-                title={t('mermaidBlock.copyCode')}
-              >
-                {copied ? <CatalogIcon name="check-line" size="sm" /> : <CatalogIcon name="duplicate" size="sm" />}
-              </button>
-            </div>
-
+            <MermaidViewport
+              svg={svgContent}
+              leadingTools={viewToggle}
+              trailingTools={sourceAndCopyActions}
+            />
             {showCode && (
               <div data-openbitfun-component="mermaid-block" data-openbitfun-part="source" className="mermaid-block__source">
                 <pre data-openbitfun-component="mermaid-block" data-openbitfun-part="code" className="mermaid-code">
@@ -189,13 +283,16 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
               </pre>
             </div>
             <div data-openbitfun-component="mermaid-block" data-openbitfun-part="actions" className="mermaid-block__actions">
+              {viewToggle}
               <button
+                type="button"
                 data-openbitfun-component="mermaid-block"
                 data-openbitfun-part="action"
                 data-openbitfun-state={copied ? 'copied' : undefined}
                 className={`mermaid-icon-btn ${copied ? 'copied' : ''}`}
                 onClick={handleCopy}
                 title={t('mermaidBlock.copyCode')}
+                aria-label={t('mermaidBlock.copyCode')}
               >
                 {copied ? <CatalogIcon name="check-line" size="sm" /> : <CatalogIcon name="duplicate" size="sm" />}
               </button>
@@ -209,7 +306,20 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
   };
 
   return (
-    <div className={`mermaid-block mermaid-block--${state} ${className}`} data-openbitfun-component="mermaid-block" data-openbitfun-part="root" data-openbitfun-state={state === 'error' ? 'error' : state === 'streaming' ? 'streaming' : state === 'loading' ? 'loading' : undefined}>
+    <div
+      className={`mermaid-block mermaid-block--${effectiveState} ${className}`}
+      data-openbitfun-component="mermaid-block"
+      data-openbitfun-part="root"
+      data-openbitfun-state={
+        effectiveState === 'error'
+          ? 'error'
+          : effectiveState === 'streaming'
+            ? 'streaming'
+            : effectiveState === 'loading'
+              ? 'loading'
+              : undefined
+      }
+    >
       {renderContent()}
     </div>
   );

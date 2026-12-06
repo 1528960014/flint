@@ -10,7 +10,7 @@ import type {
 } from '@/infrastructure/config/types';
 import { peerHostRefusalMessage } from '@/infrastructure/peer-device/peerHostRefusal';
 import { createLogger } from '@/shared/utils/logger';
-import { Alert, Button, ConfirmDialog, IconButton, Input, Select, Switch, Tooltip } from '@openbitfun/ui';
+import { Alert, Button, ConfirmDialog, Disclosure, IconButton, Input, Select, Switch, Tooltip } from '@openbitfun/ui';
 import { Archive, FolderOpen } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -23,12 +23,23 @@ const log = createLogger('DiagnosticsSettingsPage');
 
 function LoggingSection() {
   const { t } = useTranslation('settings/application');
-  const seed = useConfigSeed(['app.logging.level', 'app.logging.include_sensitive_diagnostics']);
+  const { t: tSettings } = useTranslation('settings');
+  const seed = useConfigSeed([
+    'app.logging.level',
+    'app.logging.include_sensitive_diagnostics',
+    'app.logging.flow_chat_diagnostics',
+    'app.logging.model_exchange_tracing',
+  ]);
   const [cachedRuntime] = useState(() => loggingRuntime.peek());
   const editRevision = useRef(0);
   const hasLoaded = useRef(seed.loaded && cachedRuntime !== undefined);
   const [configLevel, setConfigLevel] = useState<BackendLogLevel>(seed.get<BackendLogLevel | null>('app.logging.level', null) ?? cachedRuntime?.effectiveLevel ?? 'info');
   const [includeSensitiveDiagnostics, setIncludeSensitiveDiagnostics] = useState(seed.get('app.logging.include_sensitive_diagnostics', false) ?? false);
+  const [flowChatDiagnostics, setFlowChatDiagnostics] = useState(seed.get('app.logging.flow_chat_diagnostics', false) ?? false);
+  const [modelExchangeMode, setModelExchangeMode] = useState<'off' | 'usage_only' | 'full'>(() => {
+    const raw = seed.get<{ mode?: string } | null>('app.logging.model_exchange_tracing', null)?.mode;
+    return raw === 'usage_only' || raw === 'full' ? raw : 'off';
+  });
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeLoggingInfo | null>(cachedRuntime ?? null);
   const [loading, setLoading] = useState(!hasLoaded.current);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -61,15 +72,28 @@ function LoggingSection() {
       setLoading(!hasLoaded.current);
       setLoadFailed(false);
 
-      const [savedLevel, savedIncludeSensitiveDiagnostics, info] = await Promise.all([
+      const [
+        savedLevel,
+        savedIncludeSensitiveDiagnostics,
+        savedFlowChatDiagnostics,
+        savedModelExchangeTracing,
+        info,
+      ] = await Promise.all([
         configManager.getConfig<BackendLogLevel>('app.logging.level'),
         configManager.getConfig<boolean>('app.logging.include_sensitive_diagnostics'),
+        configManager.getOptionalConfig<boolean>('app.logging.flow_chat_diagnostics').catch(() => undefined),
+        configManager.getOptionalConfig<{ mode?: string }>('app.logging.model_exchange_tracing').catch(() => undefined),
         loggingRuntime.read(() => configAPI.getRuntimeLoggingInfo()),
       ]);
 
       if (revision === editRevision.current) {
         setConfigLevel(savedLevel || info.effectiveLevel || 'info');
         setIncludeSensitiveDiagnostics(savedIncludeSensitiveDiagnostics ?? false);
+        if (typeof savedFlowChatDiagnostics === 'boolean') {
+          setFlowChatDiagnostics(savedFlowChatDiagnostics);
+        }
+        const mode = savedModelExchangeTracing?.mode;
+        setModelExchangeMode(mode === 'usage_only' || mode === 'full' ? mode : 'off');
       }
       setRuntimeInfo(info);
       hasLoaded.current = true;
@@ -274,6 +298,60 @@ function LoggingSection() {
             </Button>
           </ConfigPageRow>
         </ConfigPageSection>
+        <Disclosure summary={tSettings('diagnosticsExtra.advancedTracingTitle', { defaultValue: '高级追踪（模型报文与 FlowChat 诊断）' })}>
+          <ConfigPageSection title={tSettings('diagnosticsExtra.devSwitchesTitle', { defaultValue: '开发期诊断开关' })}>
+            <ConfigPageRow
+              label={tSettings('diagnosticsExtra.modelExchangeLabel', { defaultValue: '模型请求 / 响应报文追踪' })}
+              description={tSettings('diagnosticsExtra.modelExchangeDesc', { defaultValue: '记录模型接口请求与响应报文，便于排查接口与工具调用问题' })}
+              align="center"
+            >
+              <Select
+                size="sm"
+                value={modelExchangeMode}
+                disabled={saving}
+                options={[
+                  { value: 'off', label: tSettings('diagnosticsExtra.modeOff', { defaultValue: '关闭' }) },
+                  { value: 'usage_only', label: tSettings('diagnosticsExtra.modeUsageOnly', { defaultValue: '仅记录用量' }) },
+                  { value: 'full', label: tSettings('diagnosticsExtra.modeFull', { defaultValue: '完整报文' }) },
+                ]}
+                onValueChange={(val) => {
+                  const next = String(Array.isArray(val) ? val[0] : val) as 'off' | 'usage_only' | 'full';
+                  const previous = modelExchangeMode;
+                  editRevision.current += 1;
+                  setModelExchangeMode(next);
+                  void configManager.setConfig('app.logging.model_exchange_tracing', { mode: next })
+                    .then(() => showMessage('success', tSettings('diagnosticsExtra.modelExchangeSaved', { defaultValue: '已更新模型报文追踪模式' })))
+                    .catch(() => {
+                      setModelExchangeMode(previous);
+                      showMessage('error', t('logging.messages.saveFailed'));
+                    });
+                }}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow
+              label={tSettings('diagnosticsExtra.flowChatLabel', { defaultValue: 'FlowChat 状态机诊断日志' })}
+              description={tSettings('diagnosticsExtra.flowChatDesc', { defaultValue: '记录流式对话视口与状态机细节诊断信息' })}
+              align="center"
+            >
+              <Switch
+                checked={flowChatDiagnostics}
+                disabled={saving}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  const previous = flowChatDiagnostics;
+                  editRevision.current += 1;
+                  setFlowChatDiagnostics(next);
+                  void configManager.setConfig('app.logging.flow_chat_diagnostics', next)
+                    .then(() => showMessage('success', tSettings('diagnosticsExtra.flowChatSaved', { defaultValue: '已更新 FlowChat 诊断开关' })))
+                    .catch(() => {
+                      setFlowChatDiagnostics(previous);
+                      showMessage('error', t('logging.messages.saveFailed'));
+                    });
+                }}
+              />
+            </ConfigPageRow>
+          </ConfigPageSection>
+        </Disclosure>
         <ConfirmDialog
           open={exportConfirmOpen}
           onOpenChange={() => setExportConfirmOpen(false)}

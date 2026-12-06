@@ -35,6 +35,7 @@ vi.mock('./settingsRegistry', () => {
     getSettingsPageManifest: (id: string) => pages.find(page => page.id === id),
     isSettingsPageId: (value: string) => pages.some((page) => page.id === value),
     preloadSettingsPage: vi.fn(async () => undefined),
+    preloadAllSettingsSearchNamespaces: vi.fn(async () => undefined),
   };
 });
 

@@ -37,7 +37,9 @@ export function excerptSessionFamily(sessions: ReadonlyMap<string, Session>, ses
 export function queuedConversationExcerpts(messages: readonly QueuedMessage[]): ConversationExcerptContext[] {
   return messages.flatMap(message => [
     ...metadataExcerpts(message.userMessageMetadata),
-    ...(message.composerDraft?.contexts.filter(isConversationExcerpt) ?? []),
+    ...(Array.isArray(message.composerDraft?.contexts)
+      ? message.composerDraft.contexts.filter(isConversationExcerpt)
+      : []),
   ]);
 }
 

@@ -89,6 +89,9 @@ export interface SparkSurfaceState {
   sidebarWidget: SparkSidebarWidgetProjection | null;
   pip: SparkPipProjection | null;
   keepAliveApps: Record<string, SparkKeepAliveEntry>;
+  visibleSurfaceCounts: Record<string, number>;
+  dismissedIslandApps: Record<string, true>;
+  dismissedSidebarApps: Record<string, true>;
   pendingCommands: Record<string, QueuedCommand[]>;
   updateIsland: (
     appId: string,
@@ -96,13 +99,16 @@ export interface SparkSurfaceState {
   ) => void;
   setIslandCollapsed: (collapsed: boolean) => void;
   clearIsland: (appId?: string) => void;
+  dismissIsland: (appId: string) => void;
   updateSidebarWidget: (
     appId: string,
     patch: Omit<SparkSidebarWidgetProjection, 'appId' | 'updatedAt'>,
   ) => void;
   clearSidebarWidget: (appId?: string) => void;
+  dismissSidebarWidget: (appId: string) => void;
   setPipState: (pip: Omit<SparkPipProjection, 'updatedAt'> | null) => void;
   setKeepAlive: (appId: string, enabled: boolean, reason?: string) => void;
+  registerVisibleSurface: (appId: string) => () => void;
   enqueueCommand: (appId: string, event: SparkSurfaceActionEvent) => void;
   drainPendingCommands: (appId: string) => QueuedCommand[];
   clearAppSurfaces: (appId: string) => void;
@@ -114,52 +120,113 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
   sidebarWidget: null,
   pip: null,
   keepAliveApps: {},
+  visibleSurfaceCounts: {},
+  dismissedIslandApps: {},
+  dismissedSidebarApps: {},
   pendingCommands: {},
 
   updateIsland: (appId, patch) =>
-    set((state) => ({
-      island: {
-        ...(state.island?.appId === appId ? state.island : {}),
-        ...patch,
-        appId,
-        title: String(patch.title || state.island?.title || appId).slice(0, 80),
-        subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : state.island?.subtitle,
-        progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.island?.progress,
-        spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.island?.spectrum,
-        collapsed: patch.collapsed ?? (state.island?.appId === appId ? state.island.collapsed : false),
-        updatedAt: Date.now(),
-      },
-    })),
+    set((state) => {
+      if (state.dismissedIslandApps[appId]) return state;
+      return {
+        island: {
+          ...(state.island?.appId === appId ? state.island : {}),
+          ...patch,
+          appId,
+          title: String(patch.title || state.island?.title || appId).slice(0, 80),
+          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : state.island?.subtitle,
+          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.island?.progress,
+          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.island?.spectrum,
+          collapsed: patch.collapsed ?? (state.island?.appId === appId ? state.island.collapsed : false),
+          updatedAt: Date.now(),
+        },
+      };
+    }),
 
   setIslandCollapsed: (collapsed) =>
     set((state) => (state.island ? { island: { ...state.island, collapsed } } : state)),
 
   clearIsland: (appId) =>
     set((state) => {
-      if (!state.island) return state;
-      if (appId && state.island.appId !== appId) return state;
-      return { island: null };
+      const nextDismissed = { ...state.dismissedIslandApps };
+      if (appId) delete nextDismissed[appId];
+      else if (state.island) delete nextDismissed[state.island.appId];
+      if (!state.island) {
+        return appId && state.dismissedIslandApps[appId]
+          ? { dismissedIslandApps: nextDismissed }
+          : state;
+      }
+      if (appId && state.island.appId !== appId) {
+        return state.dismissedIslandApps[appId]
+          ? { dismissedIslandApps: nextDismissed }
+          : state;
+      }
+      return { island: null, dismissedIslandApps: nextDismissed };
+    }),
+
+  dismissIsland: (appId) =>
+    set((state) => {
+      const nextIsland = state.island?.appId === appId ? null : state.island;
+      const stillHasSidebar = state.sidebarWidget?.appId === appId;
+      const nextKeepAlive = { ...state.keepAliveApps };
+      if (!stillHasSidebar) {
+        delete nextKeepAlive[appId];
+      }
+      return {
+        island: nextIsland,
+        keepAliveApps: nextKeepAlive,
+        dismissedIslandApps: { ...state.dismissedIslandApps, [appId]: true },
+      };
     }),
 
   updateSidebarWidget: (appId, patch) =>
-    set((state) => ({
-      sidebarWidget: {
-        ...(state.sidebarWidget?.appId === appId ? state.sidebarWidget : {}),
-        ...patch,
-        appId,
-        title: String(patch.title || state.sidebarWidget?.title || appId).slice(0, 80),
-        subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : state.sidebarWidget?.subtitle,
-        progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.sidebarWidget?.progress,
-        spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.sidebarWidget?.spectrum,
-        updatedAt: Date.now(),
-      },
-    })),
+    set((state) => {
+      if (state.dismissedSidebarApps[appId]) return state;
+      return {
+        sidebarWidget: {
+          ...(state.sidebarWidget?.appId === appId ? state.sidebarWidget : {}),
+          ...patch,
+          appId,
+          title: String(patch.title || state.sidebarWidget?.title || appId).slice(0, 80),
+          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : state.sidebarWidget?.subtitle,
+          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.sidebarWidget?.progress,
+          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.sidebarWidget?.spectrum,
+          updatedAt: Date.now(),
+        },
+      };
+    }),
 
   clearSidebarWidget: (appId) =>
     set((state) => {
-      if (!state.sidebarWidget) return state;
-      if (appId && state.sidebarWidget.appId !== appId) return state;
-      return { sidebarWidget: null };
+      const nextDismissed = { ...state.dismissedSidebarApps };
+      if (appId) delete nextDismissed[appId];
+      else if (state.sidebarWidget) delete nextDismissed[state.sidebarWidget.appId];
+      if (!state.sidebarWidget) {
+        return appId && state.dismissedSidebarApps[appId]
+          ? { dismissedSidebarApps: nextDismissed }
+          : state;
+      }
+      if (appId && state.sidebarWidget.appId !== appId) {
+        return state.dismissedSidebarApps[appId]
+          ? { dismissedSidebarApps: nextDismissed }
+          : state;
+      }
+      return { sidebarWidget: null, dismissedSidebarApps: nextDismissed };
+    }),
+
+  dismissSidebarWidget: (appId) =>
+    set((state) => {
+      const nextSidebar = state.sidebarWidget?.appId === appId ? null : state.sidebarWidget;
+      const stillHasIsland = state.island?.appId === appId;
+      const nextKeepAlive = { ...state.keepAliveApps };
+      if (!stillHasIsland) {
+        delete nextKeepAlive[appId];
+      }
+      return {
+        sidebarWidget: nextSidebar,
+        keepAliveApps: nextKeepAlive,
+        dismissedSidebarApps: { ...state.dismissedSidebarApps, [appId]: true },
+      };
     }),
 
   setPipState: (pip) =>
@@ -184,6 +251,27 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
       delete next[appId];
       return { keepAliveApps: next };
     }),
+
+  registerVisibleSurface: (appId) => {
+    set((state) => ({
+      visibleSurfaceCounts: {
+        ...state.visibleSurfaceCounts,
+        [appId]: (state.visibleSurfaceCounts[appId] ?? 0) + 1,
+      },
+    }));
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      set((state) => {
+        const nextCount = (state.visibleSurfaceCounts[appId] ?? 1) - 1;
+        const next = { ...state.visibleSurfaceCounts };
+        if (nextCount <= 0) delete next[appId];
+        else next[appId] = nextCount;
+        return { visibleSurfaceCounts: next };
+      });
+    };
+  },
 
   enqueueCommand: (appId, event) =>
     set((state) => {
@@ -214,11 +302,17 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
       delete nextKeepAlive[appId];
       const nextPending = { ...state.pendingCommands };
       delete nextPending[appId];
+      const nextDismissedIsland = { ...state.dismissedIslandApps };
+      delete nextDismissedIsland[appId];
+      const nextDismissedSidebar = { ...state.dismissedSidebarApps };
+      delete nextDismissedSidebar[appId];
       return {
         island: state.island?.appId === appId ? null : state.island,
         sidebarWidget: state.sidebarWidget?.appId === appId ? null : state.sidebarWidget,
         pip: state.pip?.appId === appId ? null : state.pip,
         keepAliveApps: nextKeepAlive,
+        dismissedIslandApps: nextDismissedIsland,
+        dismissedSidebarApps: nextDismissedSidebar,
         pendingCommands: nextPending,
       };
     }),
@@ -230,6 +324,9 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
       sidebarWidget: null,
       pip: null,
       keepAliveApps: {},
+      visibleSurfaceCounts: {},
+      dismissedIslandApps: {},
+      dismissedSidebarApps: {},
       pendingCommands: {},
     });
   },

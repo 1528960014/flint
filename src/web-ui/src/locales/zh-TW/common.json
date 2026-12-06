@@ -155,6 +155,7 @@
       "typeMoreForContent": "至少輸入兩個字元以搜尋檔案與內容",
       "sessionSearchHintDefault": "輸入關鍵詞，搜尋所有會話",
       "sessionWorkspaceHint": "位於 {{workspace}}",
+      "untitledSession": "未命名會話",
       "resultCount": "{{count}} 個",
       "back": "返回",
       "backToOverview": "返回搜尋概覽",
@@ -174,6 +175,7 @@
         "frequentActions": "常用命令",
         "messages": "訊息",
         "sessions": "會話",
+        "recentSessions": "最近會話",
         "files": "檔案",
         "workspaces": "項目",
         "assistants": "$t(shared:agents.Claw)",
@@ -197,6 +199,7 @@
         "openTodos": "開啟自動化",
         "openItemsInbox": "開啟事項收件匣",
         "openSettings": "開啟設定",
+        "openMemoryWorkbench": "開啟記憶工作台",
         "openKeyboardShortcuts": "開啟鍵盤快速鍵",
         "openIntegrations": "開啟外部匯入",
         "toggleInspector": "切換右側檢查器",
@@ -215,6 +218,7 @@
         "openTodos": "檢視排程與事件自動化",
         "openItemsInbox": "檢視所有專案中需要你處理的智慧體事項",
         "openSettings": "設定 Flint",
+        "openMemoryWorkbench": "瀏覽、搜尋並管理持久化記憶",
         "openKeyboardShortcuts": "查看和自訂鍵盤快速鍵",
         "openIntegrations": "匯入其他 AI 應用程式的內容，整合並管理可用能力",
         "toggleInspector": "顯示或隱藏右側檢查器面板",
@@ -222,11 +226,14 @@
       },
       "badges": {
         "userMessage": "你",
-        "assistantMessage": "$t(shared:agents.Claw)"
+        "assistantMessage": "$t(shared:agents.Claw)",
+        "currentSession": "目前",
+        "sparkCommand": "命令"
       },
       "footer": {
         "navigate": "選擇",
         "open": "開啟",
+        "switchScope": "切換分類",
         "back": "返回",
         "close": "關閉"
       },
@@ -234,6 +241,7 @@
         "activationFailed": "無法開啟該結果",
         "remoteFileSearchUnavailable": "遠端項目 {{workspace}} 暫不支援檔案搜尋",
         "sessionUnavailable": "該會話已不可用",
+        "noActiveSession": "目前沒有可壓縮的活躍會話",
         "compactFailed": "壓縮會話失敗"
       },
       "diagnosticTarget": "搜尋裝置：{{host}}",
@@ -1039,9 +1047,6 @@
     "notifications": "通知",
     "settingsMenu": {
       "floatingWindow": "懸浮窗",
-      "feedback": "使用者回饋",
-      "feedbackUnavailable": "使用者回饋尚未設定。",
-      "feedbackOpenFailed": "無法開啟使用者回饋。",
       "openSettings": "開啟設定",
       "checkForUpdates": "檢查更新",
       "checkingUpdates": "正在檢查更新...",

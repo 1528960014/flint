@@ -196,12 +196,20 @@ function boot() {
   document.getElementById('btn-island')?.addEventListener('click', () => {
     state.islandOn = !state.islandOn;
     render();
-    pushHostSurfaces(true);
+    if (state.islandOn) {
+      window.sparkSurface?.clearIsland().then(() => pushHostSurfaces(true)).catch(() => {});
+    } else {
+      pushHostSurfaces(true);
+    }
   });
   document.getElementById('btn-sidebar')?.addEventListener('click', () => {
     state.sidebarOn = !state.sidebarOn;
     render();
-    pushHostSurfaces(true);
+    if (state.sidebarOn) {
+      window.sparkSurface?.clearSidebarWidget().then(() => pushHostSurfaces(true)).catch(() => {});
+    } else {
+      pushHostSurfaces(true);
+    }
   });
   document.getElementById('btn-tile')?.addEventListener('click', () => {
     window.sparkSurface?.mountTile({ title: 'Flint Wave' }).catch(() => {});

@@ -62,7 +62,7 @@ describe('activateInteractiveCapability', () => {
     ['feature.computer-use', undefined, { pageId: 'tools.desktop-control' }],
     ['setting.application.input', 'auto-show-selection-toolbar', { pageId: 'application.input', sectionId: 'text-selection' }],
     ['setting.application.appearance', 'language', { pageId: 'application.general' }],
-    ['setting.workspace.session', 'default-agent-harness', { pageId: 'ai.session-memory', sectionId: 'session' }],
+    ['setting.workspace.session', 'default-agent-harness', { pageId: 'ai.session', sectionId: 'session' }],
     ['setting.workspace.session', 'accelerated-search', { pageId: 'development.workspace', sectionId: 'workspace-search' }],
     ['setting.tools.execution', 'permission-mode', { pageId: 'ai.permissions' }],
     ['setting.tools.execution', 'timeouts', { pageId: 'ai.execution' }],
@@ -88,7 +88,7 @@ describe('activateInteractiveCapability', () => {
 
   it('opens external import in Settings using its stable capability ID', async () => {
     await activateInteractiveCapability('feature.ecosystem-compatibility');
-    expect(mocks.openDestination).toHaveBeenCalledWith({ kind: 'settings', pageId: 'tools.external-import' });
+    expect(mocks.openDestination).toHaveBeenCalledWith({ kind: 'settings', pageId: 'data.backup', sectionId: 'external-import' });
     expect(mocks.openScene).toHaveBeenCalledWith('settings');
   });
 

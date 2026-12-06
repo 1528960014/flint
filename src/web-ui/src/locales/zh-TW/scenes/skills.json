@@ -39,11 +39,14 @@
   },
   "toolbar": {
     "searchPlaceholder": "搜尋技能...",
-    "addTooltip": "新增技能"
+    "addTooltip": "新增技能",
+    "viewGrid": "網格檢視",
+    "viewList": "列表檢視"
   },
   "filters": {
     "source": "{{source}}",
     "all": "全部",
+    "allSources": "全部來源",
     "builtin": "內建",
     "user": "用戶級",
     "project": "項目級",
@@ -67,7 +70,30 @@
       "devops": "維運與資料庫",
       "planning": "規劃與協作",
       "general": "通用能力"
+    },
+    "sceneDescriptions": {
+      "recent": "你最常呼叫的順手技能，點一下直接開用",
+      "browser": "瀏覽器自動化、頁面除錯與桌面軟體操控",
+      "coding": "程式碼提交、系統排錯與 Spark 應用開發",
+      "testing": "程式碼評審、測試加固與交付前實測驗證",
+      "office": "文件排版、資料整理與辦公檔案處理",
+      "design": "配色體系、介面版式與互動質感設計",
+      "devops": "資料庫調校、流水線與基礎設施維運",
+      "planning": "任務拆解、協作編排與技能規範沉澱",
+      "general": "跨場景通用輔助與效率增強能力"
     }
+  },
+  "shelf": {
+    "availableCount": "{{count}} 項可用",
+    "countShort": "{{count}} 個",
+    "expandAll": "展開全部",
+    "collapse": "收起",
+    "quickTry": "試一試",
+    "recentTitle": "最近常用",
+    "disabledBadge": "已停用",
+    "searchResults": "搜尋結果",
+    "resultCount": "{{count}} 個",
+    "noticeChip": "{{count}} 項提示"
   },
   "section": {
     "user": {
@@ -284,6 +310,7 @@
   },
   "localize": {
     "action": "一鍵譯成中文（{{count}}）",
+    "compactAction": "譯成中文 ({{count}})",
     "singleAction": "AI 譯成中文說明",
     "progress": "正在產生中文說明 {{completed}}/{{total}} · 取消",
     "success": "已為 {{count}} 個技能產生中文說明",

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowUp, ExternalLink, Eye, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
+import { Archive, ArrowLeft, ArrowUp, ExternalLink, Eye, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import ChatPane from '@/app/scenes/session/ChatPane';
@@ -12,6 +12,7 @@ import {
   prepareSuperAgentSubmission,
 } from './superAgentSubmission';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
+import { sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
 import {
   compareSessionsForDisplay,
   sessionBelongsToWorkspaceNavRow,
@@ -51,6 +52,8 @@ export interface SuperAgentLivePaneProps {
   onOpenLiveTarget?: (target: LiveTarget) => void;
   hasMissionArtifacts?: boolean;
   onOpenPreviewForMission?: (missionId: string) => void;
+  hasAssistantArtifacts?: boolean;
+  onOpenPreviewForAssistant?: (assistantId: string) => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onOpenFullScreenAssistant: (workspaceId: string) => void;
   onSteerWorker: (workerId: string, content: string) => Promise<boolean>;
@@ -73,6 +76,8 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   onOpenLiveTarget,
   hasMissionArtifacts = false,
   onOpenPreviewForMission,
+  hasAssistantArtifacts = false,
+  onOpenPreviewForAssistant,
   onQuoteToChief,
   onOpenFullScreenAssistant,
   onSteerWorker,
@@ -196,6 +201,23 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
       .createChatDraft({ workspaceId: ownerWorkspaceId, workspacePath: ownerWorkspacePath })
       .then((sid) => {
         if (!cancelled && sid) {
+          const sentinelId = `${LIVE_DRAFT_SENTINEL_PREFIX}:${targetKey}`;
+          const composer = sessionComposerStore.getState();
+          const source = composer.getDraft(sentinelId, surfaceId);
+          const targetDraft = composer.getDraft(sid, surfaceId);
+          if (
+            targetDraft.value.length === 0
+            && targetDraft.contexts.length === 0
+            && Object.keys(targetDraft.pendingLargePastes).length === 0
+            && (source.value.length > 0 || source.contexts.length > 0 || Object.keys(source.pendingLargePastes).length > 0)
+          ) {
+            if (source.value.length > 0) composer.setValue(sid, source.value, surfaceId);
+            if (source.contexts.length > 0) composer.setContexts(sid, source.contexts, surfaceId);
+            if (Object.keys(source.pendingLargePastes).length > 0) {
+              composer.setPendingLargePastes(sid, source.pendingLargePastes, surfaceId);
+            }
+            composer.clearDraft(sentinelId);
+          }
           setDraftSessionByKey((prev) => ({ ...prev, [targetKey]: sid }));
         }
       })
@@ -203,7 +225,7 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isActive, ownerWorkspaceId, ownerWorkspacePath, resolvedSessionId, target.type, targetKey]);
+  }, [isActive, ownerWorkspaceId, ownerWorkspacePath, resolvedSessionId, surfaceId, target.type, targetKey]);
 
   // Ensure persisted session metadata & history are hydrated when inspecting a live session
   useEffect(() => {
@@ -259,26 +281,38 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     });
   }, [targetKey]);
 
+  const ownerWorkspaceIdRef = useRef(ownerWorkspaceId);
+  ownerWorkspaceIdRef.current = ownerWorkspaceId;
+  const ownerWorkspacePathRef = useRef(ownerWorkspacePath);
+  ownerWorkspacePathRef.current = ownerWorkspacePath;
+  const resolvedSessionIdRef = useRef(resolvedSessionId);
+  resolvedSessionIdRef.current = resolvedSessionId;
+  const targetKeyRef = useRef(targetKey);
+  targetKeyRef.current = targetKey;
+
   const handleLiveSubmit = useCallback(async (submission: ChatInputSubmission) => {
     const trimmed = submission.text.trim();
     const contexts = submission.contexts ?? [];
     if ((!trimmed && contexts.length === 0) || sendingRef.current) return;
-    if (!ownerWorkspaceId || !ownerWorkspacePath) {
+    const currentWorkspaceId = ownerWorkspaceIdRef.current;
+    const currentWorkspacePath = ownerWorkspacePathRef.current;
+    if (!currentWorkspaceId || !currentWorkspacePath) {
       const error = new Error('该助理未绑定本地工作区，暂时无法直接发起对话。');
       notificationService.error(error.message);
       throw error;
     }
     sendingRef.current = true;
     try {
-      let sid = resolvedSessionId;
+      let sid = resolvedSessionIdRef.current;
       const existing = sid ? flowChatStore.getState().sessions.get(sid) : undefined;
       if (!sid || !existing) {
         sid = await flowChatManager.createChatSession({
-          workspaceId: ownerWorkspaceId,
-          workspacePath: ownerWorkspacePath,
+          workspaceId: currentWorkspaceId,
+          workspacePath: currentWorkspacePath,
         });
+        const currentTargetKey = targetKeyRef.current;
         setForceDraftKey(null);
-        setCreatedSessionByKey((prev) => ({ ...prev, [targetKey]: sid! }));
+        setCreatedSessionByKey((prev) => ({ ...prev, [currentTargetKey]: sid! }));
       }
       const prepared = await prepareSuperAgentSubmission({
         sessionId: sid,
@@ -306,16 +340,17 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     } finally {
       sendingRef.current = false;
     }
-  }, [ownerWorkspaceId, ownerWorkspacePath, resolvedSessionId, targetKey]);
+  }, []);
 
+  const assistantDisplayLabel = resolved.assistant?.displayLabel;
   const chatInputRegistration = useMemo<ChatInputRegistration>(() => ({
     registrationId: `super-agent-live:${targetKey}`,
-    placeholder: resolved.assistant
-      ? `直接对 ${resolved.assistant.displayLabel} 现场插话或纠偏…`
+    placeholder: assistantDisplayLabel
+      ? `直接对 ${assistantDisplayLabel} 现场插话或纠偏…`
       : '输入消息…',
     workspacePath: ownerWorkspacePath ?? '',
     onSubmit: handleLiveSubmit,
-  }), [handleLiveSubmit, ownerWorkspacePath, resolved.assistant, targetKey]);
+  }), [assistantDisplayLabel, handleLiveSubmit, ownerWorkspacePath, targetKey]);
 
   const canRenderChatPane = Boolean(resolvedSessionId || (target.type === 'assistant' && ownerWorkspaceId && ownerWorkspacePath));
 
@@ -355,6 +390,17 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   const canResumeCurrentWorker = Boolean(
     resolved.worker && (resolved.worker.status === 'interrupted' || resolved.worker.status === 'failed'),
   );
+  const isInterruptedMission = resolved.effectiveStatus === 'interrupted';
+  const canResumeInterruptedWorker = Boolean(
+    isInterruptedMission && !resolved.delegation && resolved.worker?.status === 'interrupted',
+  );
+  const handleInterruptedRetry = () => {
+    if (canResumeInterruptedWorker && resolved.worker) {
+      void onResumeWorker(resolved.worker.id);
+    } else if (resolved.mission && onRetryMission) {
+      onRetryMission(resolved.mission);
+    }
+  };
 
   return (
     <div className="sa2-live-pane" data-testid="sa-live-pane">
@@ -392,14 +438,26 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
           <span className="sa2-live-title" title={titleLabel}>{titleLabel}</span>
 
           {resolved.effectiveStatus && (
-            <span className="sa2-pill sa2-pill--accent">
+            <span
+              className={`sa2-pill ${
+                resolved.effectiveStatus === 'interrupted' || resolved.effectiveStatus === 'needs_approval'
+                  ? 'sa2-pill--warn'
+                  : resolved.effectiveStatus === 'failed'
+                    ? 'sa2-pill--danger'
+                    : resolved.effectiveStatus === 'completed'
+                      ? 'sa2-pill--ok'
+                      : resolved.effectiveStatus === 'cancelled'
+                        ? 'sa2-pill--muted'
+                        : 'sa2-pill--accent'
+              }`}
+            >
               {localizeMissionStatus(resolved.effectiveStatus, t)}
             </span>
           )}
         </div>
 
         <div className="sa2-live-header__actions">
-          {resolved.mission && hasMissionArtifacts && onOpenPreviewForMission && (
+          {resolved.mission && hasMissionArtifacts && onOpenPreviewForMission ? (
             <button
               type="button"
               className="sa2-ghost-btn"
@@ -410,17 +468,59 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
               <Eye size={11} />
               预览
             </button>
-          )}
-          {resolved.mission && resolved.effectiveStatus === 'running' && onCancelMission && (
+          ) : resolved.assistant && hasAssistantArtifacts && onOpenPreviewForAssistant ? (
+            <button
+              type="button"
+              className="sa2-ghost-btn"
+              data-testid="sa-live-assistant-preview-btn"
+              onClick={() => onOpenPreviewForAssistant(resolved.assistant!.id)}
+              title={`查看 ${resolved.assistant.displayLabel} 的产物`}
+            >
+              <Eye size={11} />
+              看产物
+            </button>
+          ) : null}
+          {resolved.mission && (resolved.effectiveStatus === 'running' || resolved.effectiveStatus === 'planned') && onCancelMission && (
             <button
               type="button"
               className="sa2-ghost-btn sa2-ghost-btn--danger"
+              data-testid="sa-live-cancel-btn"
               disabled={busyAction === `cancel:${resolved.mission.id}`}
               onClick={() => onCancelMission(resolved.mission!.id)}
               title="中止当前任务"
             >
               <Square size={11} />
               中止
+            </button>
+          )}
+          {resolved.mission && isInterruptedMission && (canResumeInterruptedWorker || onRetryMission) && (
+            <button
+              type="button"
+              className="sa2-ghost-btn sa2-ghost-btn--accent"
+              data-testid="sa-live-header-retry-btn"
+              disabled={
+                canResumeInterruptedWorker && resolved.worker
+                  ? busyAction === `resume:${resolved.worker.id}`
+                  : busyAction === 'dispatch'
+              }
+              onClick={handleInterruptedRetry}
+              title={canResumeInterruptedWorker ? '恢复中断的子任务' : '重派此中断任务'}
+            >
+              <RotateCcw size={11} />
+              重试
+            </button>
+          )}
+          {resolved.mission && isInterruptedMission && onCancelMission && (
+            <button
+              type="button"
+              className="sa2-ghost-btn sa2-ghost-btn--danger"
+              data-testid="sa-live-cancel-btn"
+              disabled={busyAction === `cancel:${resolved.mission.id}`}
+              onClick={() => onCancelMission(resolved.mission!.id)}
+              title="关闭并归档此中断任务"
+            >
+              <Archive size={11} />
+              关闭归档
             </button>
           )}
           {target.type === 'assistant' && resolvedSessionId && (
@@ -543,6 +643,19 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
                     <RotateCcw size={12} />
                     重新执行
                   </Button>
+                  {resolved.worker.status === 'interrupted' && resolved.mission && onCancelMission && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-testid="sa-live-archive-btn"
+                      disabled={busyAction === `cancel:${resolved.mission.id}`}
+                      onClick={() => onCancelMission(resolved.mission!.id)}
+                    >
+                      <Archive size={12} />
+                      关闭归档
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -581,9 +694,11 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
                     className={`sa2-pill ${
                       resolved.effectiveStatus === 'failed'
                         ? 'sa2-pill--danger'
-                        : resolved.effectiveStatus === 'completed'
-                          ? 'sa2-pill--ok'
-                          : 'sa2-pill--muted'
+                        : resolved.effectiveStatus === 'interrupted' || resolved.effectiveStatus === 'needs_approval'
+                          ? 'sa2-pill--warn'
+                          : resolved.effectiveStatus === 'completed'
+                            ? 'sa2-pill--ok'
+                            : 'sa2-pill--muted'
                     }`}
                   >
                     {localizeMissionStatus(resolved.effectiveStatus, t)}
@@ -613,7 +728,11 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
               )}
 
               <div className="sa2-worker-actions" style={{ marginTop: 12, flexWrap: 'wrap' }}>
-                {onRetryMission && (resolved.effectiveStatus === 'failed' || resolved.effectiveStatus === 'cancelled') && (
+                {onRetryMission && (
+                  resolved.effectiveStatus === 'failed'
+                  || resolved.effectiveStatus === 'cancelled'
+                  || resolved.effectiveStatus === 'interrupted'
+                ) && (
                   <Button
                     type="button"
                     variant="primary"
@@ -624,6 +743,19 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
                   >
                     <RotateCcw size={12} />
                     一键重新派发
+                  </Button>
+                )}
+                {resolved.effectiveStatus === 'interrupted' && onCancelMission && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busyAction === `cancel:${resolved.mission.id}`}
+                    data-testid="sa-live-archive-btn"
+                    onClick={() => onCancelMission(resolved.mission!.id)}
+                  >
+                    <Archive size={12} />
+                    关闭归档
                   </Button>
                 )}
                 {resolved.assistant?.workspaceId && onOpenLiveTarget && (

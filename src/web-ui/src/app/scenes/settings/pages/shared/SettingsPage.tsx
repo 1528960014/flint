@@ -17,9 +17,15 @@ interface SettingsPageProps extends React.HTMLAttributes<HTMLDivElement> {
 export function SettingsPage({ pageId, children, ...props }: SettingsPageProps) {
   const { t } = useTranslation('settings');
   const page = getSettingsPageManifest(pageId);
+  const subtitle = page.descriptionKey
+    ? t(page.descriptionKey, { defaultValue: '' })
+    : '';
   return (
     <ConfigPageLayout {...props}>
-      <ConfigPageHeader title={t(page.labelKey)} />
+      <ConfigPageHeader
+        title={t(page.labelKey)}
+        subtitle={subtitle || undefined}
+      />
       <ConfigPageContent>{children}</ConfigPageContent>
     </ConfigPageLayout>
   );

@@ -195,18 +195,38 @@ function LegacyPendingQueuePanel({
     [recoveryInFlight, sessionId, t],
   );
 
-  const pendingHostItems = hostItems?.filter(item => item.status === 'pending' && !isSystemWakeupOrigin(item.origin)) ?? [];
+  const pendingHostItems = Array.isArray(hostItems)
+    ? hostItems.filter(item => Boolean(item) && item.status === 'pending' && !isSystemWakeupOrigin(item.origin))
+    : [];
   const hostIds = new Set(pendingHostItems.map(item => item.id));
-  const visibleItems: QueuedMessage[] = [...items, ...pendingHostItems.map(item => ({
-    id: item.id,
-    sessionId: item.sessionId,
-    content: item.content,
-    displayMessage: item.composerDraft?.value,
-    composerDraft: item.composerDraft,
-    timestamp: Date.parse(item.createdAt),
-    status: item.mode === 'steer' ? 'sending_now' as const : 'queued' as const,
-    retryCount: 0,
-  }))];
+  const visibleItems: QueuedMessage[] = [...items, ...pendingHostItems.map(item => {
+    const rawDraft = item.composerDraft as unknown;
+    const normalizedDraft = rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)
+      ? {
+          value: typeof (rawDraft as { value?: unknown }).value === 'string'
+            ? (rawDraft as { value: string }).value
+            : item.content,
+          contexts: Array.isArray((rawDraft as { contexts?: unknown }).contexts)
+            ? (rawDraft as { contexts: NonNullable<QueuedMessage['composerDraft']>['contexts'] }).contexts
+            : [],
+          pendingLargePastes: (rawDraft as { pendingLargePastes?: unknown }).pendingLargePastes
+            && typeof (rawDraft as { pendingLargePastes?: unknown }).pendingLargePastes === 'object'
+            && !Array.isArray((rawDraft as { pendingLargePastes?: unknown }).pendingLargePastes)
+            ? (rawDraft as { pendingLargePastes: Record<string, string> }).pendingLargePastes
+            : {},
+        }
+      : undefined;
+    return {
+      id: item.id,
+      sessionId: item.sessionId,
+      content: item.content,
+      displayMessage: normalizedDraft?.value,
+      composerDraft: normalizedDraft,
+      timestamp: Date.parse(item.createdAt),
+      status: item.mode === 'steer' ? 'sending_now' as const : 'queued' as const,
+      retryCount: 0,
+    };
+  })];
 
   if (!sessionId || visibleItems.length === 0) {
     return null;
@@ -231,7 +251,9 @@ function LegacyPendingQueuePanel({
     const isFailed = isFailedQueuedMessage(item);
     const previewText = item.displayMessage ?? item.content;
     const attachmentCount = isHostItem
-      ? item.composerDraft?.contexts.filter(context => context.type === 'image').length ?? 0
+      ? (Array.isArray(item.composerDraft?.contexts)
+          ? item.composerDraft.contexts.filter(context => context?.type === 'image').length
+          : 0)
       : getQueuedMessageAttachmentCount(item);
     const itemState: ChatComposerQueueItemState = isSending
       ? 'sending'

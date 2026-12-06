@@ -155,6 +155,7 @@
       "typeMoreForContent": "至少输入两个字符以搜索文件与内容",
       "sessionSearchHintDefault": "输入关键词，搜索所有会话",
       "sessionWorkspaceHint": "位于 {{workspace}}",
+      "untitledSession": "未命名会话",
       "resultCount": "{{count}} 个",
       "back": "返回",
       "backToOverview": "返回搜索概览",
@@ -174,6 +175,7 @@
         "frequentActions": "常用命令",
         "messages": "消息",
         "sessions": "会话",
+        "recentSessions": "最近会话",
         "files": "文件",
         "workspaces": "项目",
         "assistants": "$t(shared:agents.Claw)",
@@ -197,6 +199,7 @@
         "openTodos": "打开自动化",
         "openItemsInbox": "打开事项收件箱",
         "openSettings": "打开设置",
+        "openMemoryWorkbench": "打开记忆工作台",
         "openKeyboardShortcuts": "打开键盘快捷键",
         "openIntegrations": "打开外部导入",
         "toggleInspector": "切换右侧检查器",
@@ -215,6 +218,7 @@
         "openTodos": "查看定时任务与事件自动化",
         "openItemsInbox": "查看所有项目中需要你处理的智能体事项",
         "openSettings": "配置 Flint",
+        "openMemoryWorkbench": "浏览、搜索并管理持久化记忆",
         "openKeyboardShortcuts": "查看和自定义键盘快捷键",
         "openIntegrations": "导入其他 AI 应用的内容，集成并管理可用能力",
         "toggleInspector": "显示或隐藏右侧检查器面板",
@@ -222,11 +226,14 @@
       },
       "badges": {
         "userMessage": "你",
-        "assistantMessage": "$t(shared:agents.Claw)"
+        "assistantMessage": "$t(shared:agents.Claw)",
+        "currentSession": "当前",
+        "sparkCommand": "命令"
       },
       "footer": {
         "navigate": "选择",
         "open": "打开",
+        "switchScope": "切换分类",
         "back": "返回",
         "close": "关闭"
       },
@@ -234,6 +241,7 @@
         "activationFailed": "无法打开该结果",
         "remoteFileSearchUnavailable": "远程项目 {{workspace}} 暂不支持文件搜索",
         "sessionUnavailable": "该会话已不可用",
+        "noActiveSession": "当前没有可压缩的活跃会话",
         "compactFailed": "压缩会话失败"
       },
       "diagnosticTarget": "搜索设备：{{host}}",
@@ -1045,9 +1053,6 @@
     "notifications": "通知",
     "settingsMenu": {
       "floatingWindow": "悬浮窗",
-      "feedback": "用户反馈",
-      "feedbackUnavailable": "用户反馈尚未配置。",
-      "feedbackOpenFailed": "无法打开用户反馈。",
       "openSettings": "$t(shared:features.settings)",
       "checkForUpdates": "检查更新",
       "checkingUpdates": "正在检查更新...",

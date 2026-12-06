@@ -39,11 +39,14 @@
   },
   "toolbar": {
     "searchPlaceholder": "搜索技能...",
-    "addTooltip": "添加技能"
+    "addTooltip": "添加技能",
+    "viewGrid": "网格视图",
+    "viewList": "列表视图"
   },
   "filters": {
     "source": "{{source}}",
     "all": "全部",
+    "allSources": "全部来源",
     "builtin": "内置",
     "user": "用户级",
     "project": "项目级",
@@ -67,7 +70,30 @@
       "devops": "运维与数据库",
       "planning": "规划与协作",
       "general": "通用能力"
+    },
+    "sceneDescriptions": {
+      "recent": "你最常调用的顺手技能，点一下直接开用",
+      "browser": "浏览器自动化、页面调试与桌面软件操控",
+      "coding": "代码提交、系统排错与 Spark 应用开发",
+      "testing": "代码评审、用例加固与交付前真实验证",
+      "office": "文档排版、资料整理与办公文件处理",
+      "design": "配色体系、界面版式与交互质感设计",
+      "devops": "数据库优化、流水线与基础设施运维",
+      "planning": "任务拆解、协作编排与技能规范沉淀",
+      "general": "跨场景通用辅助与效率增强能力"
     }
+  },
+  "shelf": {
+    "availableCount": "{{count}} 项可用",
+    "countShort": "{{count}} 个",
+    "expandAll": "展开全部",
+    "collapse": "收起",
+    "quickTry": "试一试",
+    "recentTitle": "最近常用",
+    "disabledBadge": "已停用",
+    "searchResults": "搜索结果",
+    "resultCount": "{{count}} 个",
+    "noticeChip": "{{count}} 项提示"
   },
   "section": {
     "user": {
@@ -284,6 +310,7 @@
   },
   "localize": {
     "action": "一键译成中文（{{count}}）",
+    "compactAction": "译成中文 ({{count}})",
     "singleAction": "AI 译成中文说明",
     "progress": "正在生成中文说明 {{completed}}/{{total}} · 取消",
     "success": "已为 {{count}} 个技能生成中文说明",

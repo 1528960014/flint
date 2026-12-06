@@ -2,16 +2,17 @@
  * ItemsPanel — the right-side "Items" live items stream for the Conductor
  * Inspector.
  *
- * No item selected: filters plus the grouped item index. Selecting an item
- * swaps the pane for the Orca-grade detail (`ItemDetailPane`). Items are
+ * No item selected: clean inline filters plus the grouped item index. Selecting
+ * an item swaps the pane for the Orca-grade detail (`ItemDetailPane`). Items are
  * created and owned by assistants; this pane never offers an orphan quick
  * create form.
  *
- * Every mutation goes through the unified useOrchestrationStore so the sidebar
- * kanban (Tasks scene) stays synchronized.
+ * Every mutation goes through the unified useOrchestrationStore so all surfaces
+ * stay synchronized.
  */
 
 import React, { useCallback, useEffect, useMemo } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
 import { useOrchestrationStore, selectOpenItems, selectNeedsYouItems } from '@/core/orchestration/useOrchestrationStore';
@@ -40,13 +41,16 @@ const ItemsPanel: React.FC = () => {
     if (!itemsLoaded) void loadItems();
   }, [itemsLoaded, loadItems]);
 
+  const openItems = useMemo(() => selectOpenItems(items), [items]);
+  const needsYouCount = useMemo(() => selectNeedsYouItems(items).length, [items]);
+  const closedCount = Math.max(0, items.length - openItems.length);
+
   const filteredItems = useMemo(() => {
-    if (filter === 'open') return selectOpenItems(items);
+    if (filter === 'open') return openItems;
     if (filter === 'needs_you') return selectNeedsYouItems(items);
     return items;
-  }, [filter, items]);
+  }, [filter, items, openItems]);
 
-  const needsYouCount = useMemo(() => selectNeedsYouItems(items).length, [items]);
   const selectedItem: FlintItem | null = useMemo(
     () => items.find(candidate => candidate.id === selectedItemId) ?? null,
     [items, selectedItemId],
@@ -71,10 +75,16 @@ const ItemsPanel: React.FC = () => {
     : undefined;
 
   const filters: Array<{ id: FlintItemFilter; label: string; count: number }> = [
-    { id: 'open', label: t('itemsPanel.filterOpen'), count: selectOpenItems(items).length },
-    { id: 'all', label: t('itemsPanel.filterAll'), count: items.length },
+    { id: 'open', label: t('itemsPanel.filterOpen'), count: openItems.length },
     { id: 'needs_you', label: t('itemsPanel.filterNeedsYou'), count: needsYouCount },
+    { id: 'all', label: t('itemsPanel.filterAll'), count: items.length },
   ];
+
+  const summaryHint = needsYouCount > 0
+    ? t('itemsPanel.summaryNeedsYou', { count: needsYouCount })
+    : openItems.length > 0
+      ? t('itemsPanel.summaryOpen', { count: openItems.length })
+      : t('itemsPanel.summaryClear');
 
   const emptyMessage = items.length === 0
     ? t('itemsPanel.empty')
@@ -110,7 +120,7 @@ const ItemsPanel: React.FC = () => {
                   type="button"
                   role="tab"
                   aria-selected={filter === entry.id}
-                  className={`flint-items-panel__filter${filter === entry.id ? ' is-active' : ''}`}
+                  className={`flint-items-panel__filter${filter === entry.id ? ' is-active' : ''}${entry.id === 'needs_you' ? ' is-needs' : ''}`}
                   data-testid={`inspector-items-filter-${entry.id}`}
                   onClick={() => setItemsFilter(entry.id)}
                 >
@@ -119,6 +129,7 @@ const ItemsPanel: React.FC = () => {
                 </button>
               ))}
             </div>
+            <span className="flint-items-panel__toolbar-hint">{summaryHint}</span>
           </div>
 
           {!itemsLoaded && itemsLoadError ? (
@@ -139,15 +150,42 @@ const ItemsPanel: React.FC = () => {
                 items={filteredItems}
                 selectedItemId={selectedItemId}
                 seenEventIds={seenEventIds}
+                includeClosed={filter === 'all'}
                 onSelect={selectItem}
               />
+              {filter !== 'all' && closedCount > 0 && (
+                <div className="flint-items-panel__archive-footer">
+                  <span>{t('itemsPanel.archivedFooter', { count: closedCount })}</span>
+                  <button
+                    type="button"
+                    className="flint-items-panel__archive-btn"
+                    onClick={() => setItemsFilter('all')}
+                  >
+                    {t('itemsPanel.viewAll')}
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="flint-items-panel__empty" data-testid="inspector-items-empty">
-              <p className="flint-items-panel__empty-title">{emptyMessage}</p>
-              <p className="flint-items-panel__empty-hint">
-                {t('itemsPanel.emptyHint')}
-              </p>
+              <div className="flint-items-panel__empty-card">
+                <span className="flint-items-panel__empty-icon" aria-hidden="true">
+                  <CheckCircle2 size={17} />
+                </span>
+                <p className="flint-items-panel__empty-title">{emptyMessage}</p>
+                <p className="flint-items-panel__empty-hint">
+                  {t('itemsPanel.emptyHint')}
+                </p>
+                {filter !== 'all' && closedCount > 0 && (
+                  <button
+                    type="button"
+                    className="flint-items-panel__answer-chip"
+                    onClick={() => setItemsFilter('all')}
+                  >
+                    {t('itemsPanel.archivedFooter', { count: closedCount })}
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </>

@@ -3,6 +3,7 @@ import { create } from 'zustand';
 export type InstalledFilter = 'all' | 'builtin' | 'user' | 'project' | `source:${string}`;
 export type SkillsView = InstalledFilter | 'groups';
 export type SkillTab = 'installed' | 'discover';
+export type SkillsDisplayMode = 'grid' | 'list';
 
 interface SkillsSceneState {
   activeTab: SkillTab;
@@ -13,10 +14,12 @@ interface SkillsSceneState {
   searchDraft: string;
   marketQuery: string;
   installedView: SkillsView;
+  displayMode: SkillsDisplayMode;
   isAddFormOpen: boolean;
   setSearchDraft: (value: string) => void;
   submitMarketQuery: () => void;
   setInstalledView: (view: SkillsView) => void;
+  setDisplayMode: (mode: SkillsDisplayMode) => void;
   setAddFormOpen: (open: boolean) => void;
   toggleAddForm: () => void;
 }
@@ -36,10 +39,12 @@ export const useSkillsSceneStore = create<SkillsSceneState>((set) => ({
   searchDraft: '',
   marketQuery: '',
   installedView: 'all',
+  displayMode: 'grid',
   isAddFormOpen: false,
   setSearchDraft: (value) => set({ searchDraft: value }),
   submitMarketQuery: () => set((state) => ({ marketQuery: state.searchDraft.trim() })),
   setInstalledView: (view) => set({ installedView: view }),
+  setDisplayMode: (mode) => set({ displayMode: mode }),
   setAddFormOpen: (open) => set({ isAddFormOpen: open }),
   toggleAddForm: () => set((state) => ({ isAddFormOpen: !state.isAddFormOpen })),
 }));

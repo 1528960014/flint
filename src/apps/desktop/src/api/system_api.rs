@@ -365,9 +365,11 @@ pub async fn set_main_window_transient_geometry(
 pub async fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
     log::info!("Quit requested via quit_app command");
     crate::save_main_window_state(&app, "quit_app_command");
+    crate::cleanup_desktop_app_surfaces_and_workers(&app).await;
     crate::perform_process_exit_cleanup().await;
     crate::crash_diagnostics::mark_clean_shutdown("quit_app_command");
     log::info!("Desktop exit authorized after graceful shutdown: reason=quit_app_command");
+    crate::spawn_forced_exit_watchdog(0, "quit_app_command");
     app.exit(0);
     Ok(())
 }
@@ -375,6 +377,7 @@ pub async fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
 /// Restart the desktop process from the tray menu after graceful shutdown.
 pub(crate) async fn restart_app(app: tauri::AppHandle) {
     crate::save_main_window_state(&app, "tray_restart");
+    crate::cleanup_desktop_app_surfaces_and_workers(&app).await;
     crate::perform_process_exit_cleanup().await;
     crate::crash_diagnostics::mark_clean_shutdown("tray_restart");
     log::info!("Desktop restart authorized after graceful shutdown: reason=tray_restart");

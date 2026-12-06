@@ -473,6 +473,17 @@
   transform: scale(var(--flint-press-scale));
 }
 
+[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']) .openbitfun-global-page-header__identity::after {
+  content: '';
+  position: absolute;
+  inset-inline: 8px;
+  inset-block-end: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--openbitfun-color-content-primary);
+  pointer-events: none;
+}
+
 /* Reveal only on pane entry, not when a resize ends. */
 @media (prefers-reduced-motion: no-preference) {
   [data-openbitfun-component='split-view'][data-mode='split'] [data-split-surface='secondary'][data-split-active='true'] {
@@ -572,15 +583,47 @@
   animation: flint-stop-square-pulse 2s ease-in-out infinite;
 }
 
-[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add {
-  border-radius: var(--openbitfun-radius-sm);
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] {
+  inline-size: var(--openbitfun-control-chat-composer-control-height);
+  block-size: var(--openbitfun-control-chat-composer-control-height);
+  min-inline-size: var(--openbitfun-control-chat-composer-control-height);
+  min-block-size: var(--openbitfun-control-chat-composer-control-height);
+  border-radius: 8px;
+  border: 1px solid var(--flint-hairline);
   background: transparent;
-  color: var(--openbitfun-color-content-muted);
+  --_icon-button-background: var(--openbitfun-color-action-quiet-hover);
+  --_icon-button-background-hover: var(--openbitfun-color-action-neutral-surface-hover);
+  --_icon-button-background-active: var(--openbitfun-color-action-neutral-surface-pressed);
+  --_icon-button-content: var(--openbitfun-color-content-secondary);
+  box-shadow:
+    var(--flint-specular-subtle),
+    inset 0 -1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+  transform-origin: center;
 }
 
-[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add:hover:not(:disabled) {
-  background: var(--openbitfun-color-action-quiet-hover);
-  color: var(--openbitfun-color-content-primary);
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] [data-openbitfun-part='icon'] {
+  transition: transform 190ms var(--flint-ease-spring);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button']:hover:not(:disabled) {
+  border-color: var(--flint-hairline-elevated);
+  --_icon-button-content: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button']:active:not(:disabled) {
+  transform: scale(var(--flint-press-scale-icon));
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='boostTrigger'][data-openbitfun-state='open'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] {
+  border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent);
+  --_icon-button-background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+  --_icon-button-background-hover: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
+  --_icon-button-content: var(--openbitfun-color-accent-default);
+  box-shadow: none;
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-part='boostTrigger'][data-openbitfun-state='open'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] [data-openbitfun-part='icon'] {
+  transform: rotate(45deg);
 }
 
 [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface']:focus-within {
@@ -721,6 +764,10 @@
 
   [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__top-action-btn:active:not(:disabled) .openbitfun-nav-panel__top-action-icon-slot {
     transform: none;
+  }
+
+  [data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] [data-openbitfun-part='icon'] {
+    transition: none;
   }
 
   [data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] svg.lucide-square {

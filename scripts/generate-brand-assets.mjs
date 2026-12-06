@@ -16,7 +16,9 @@ const SOURCE_MARKS = {
 
 const BRAND_SIZE = 512;
 const APP_ICON_SIZE = 1024;
-const WINDOWS_ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
+// Put 256x256 first: tauri-codegen's `CachedIcon::new_ico` decodes entry #0
+// as `default_window_icon()` on Windows, while Shell/LoadImageW match by size.
+const WINDOWS_ICON_SIZES = [256, 128, 64, 48, 32, 24, 16];
 
 const DESKTOP_HICOLOR_SIZES = [16, 32, 48, 64, 96, 128, 256, 512];
 const EXPORT_SIZES = [16, 24, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048];
@@ -112,7 +114,7 @@ async function generateWindowsIcon(renderIcon) {
     directory.writeUInt8(0, entry + 2);
     directory.writeUInt8(0, entry + 3);
     directory.writeUInt16LE(1, entry + 4);
-    directory.writeUInt32LE(32, entry + 6);
+    directory.writeUInt16LE(32, entry + 6);
     directory.writeUInt32LE(png.length, entry + 8);
     directory.writeUInt32LE(offset, entry + 12);
     frames.push(png);

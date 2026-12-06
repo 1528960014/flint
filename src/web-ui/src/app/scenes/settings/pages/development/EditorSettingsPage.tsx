@@ -19,7 +19,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import { DEFAULT_EDITOR_CONFIG, type EditorConfigPartial, type EditorConfig as EditorConfigType } from '@/tools/editor/config';
 import { resolveEditorFontFamily } from '@/tools/editor/config/defaults';
-import { NumberInput, Select, Switch } from '@openbitfun/ui';
+import { Disclosure, NumberInput, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 const log = createLogger('EditorSettingsPage');
@@ -232,6 +232,7 @@ function reconcileEditorPatch(
 
 const EditorSettingsPage: React.FC = () => {
   const { t } = useI18n('settings/editor');
+  const { t: tSettings } = useI18n('settings');
 
 
   const fontWeightOptionsTranslated = [
@@ -412,6 +413,7 @@ const EditorSettingsPage: React.FC = () => {
       <ConfigPageLayout className="openbitfun-editor-config" data-openbitfun-component="editor-config" data-openbitfun-part="root" data-openbitfun-state="loading">
         <ConfigPageHeader
           title={t('title')}
+          subtitle={tSettings('navigation.pages.editor.description', { defaultValue: '' }) || undefined}
         />
         <ConfigPageContent>
           {isLoading ? (
@@ -432,6 +434,7 @@ const EditorSettingsPage: React.FC = () => {
     <ConfigPageLayout className="openbitfun-editor-config" data-openbitfun-component="editor-config" data-openbitfun-part="root">
       <ConfigPageHeader
         title={t('title')}
+        subtitle={tSettings('navigation.pages.editor.description', { defaultValue: '' }) || undefined}
         extra={isSaving || statusMessage ? (
           <ConfigFieldStatus
             status={isSaving
@@ -457,15 +460,6 @@ const EditorSettingsPage: React.FC = () => {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('appearance.fontWeight')} align="center">
-            <Select
-              options={fontWeightOptionsTranslated}
-              value={config.fontWeight}
-              onValueChange={(v) => updateConfig('fontWeight', v as typeof config.fontWeight)}
-              placeholder={t('appearance.fontWeight')}
-              size="sm"
-            />
-          </ConfigPageRow>
           <ConfigPageRow label={t('appearance.fontSize')} align="center">
             <NumberInput
               value={config.fontSize}
@@ -479,41 +473,6 @@ const EditorSettingsPage: React.FC = () => {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('appearance.lineHeight')} description={t('appearance.lineHeightDesc')} align="center">
-            <NumberInput
-              value={config.lineHeight}
-              onValueChange={(v) => updateConfig('lineHeight', Math.round(v * 10) / 10)}
-              min={1.0}
-              max={3.0}
-              step={0.1}
-              precision={1}
-              unit="em"
-              aria-label={t('appearance.lineHeight')}
-              disableWheel
-              size="sm"
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('appearance.cursorStyle')} align="center">
-            <Select
-              options={cursorStyleOptionsTranslated}
-              value={config.cursorStyle}
-              onValueChange={(v) => updateConfig('cursorStyle', v as typeof config.cursorStyle)}
-              size="sm"
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('appearance.cursorBlinking')} align="center">
-            <Select
-              options={cursorBlinkingOptionsTranslated}
-              value={config.cursorBlinking}
-              onValueChange={(v) => updateConfig('cursorBlinking', v as typeof config.cursorBlinking)}
-              size="sm"
-            />
-          </ConfigPageRow>
-        </ConfigPageSection>
-
-        <ConfigPageSection
-          title={t('sections.behavior.title')}
-        >
           <ConfigPageRow label={t('behavior.tabSize')} description={t('behavior.tabSizeDesc')} align="center">
             <NumberInput
               value={config.tabSize}
@@ -527,25 +486,6 @@ const EditorSettingsPage: React.FC = () => {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('behavior.insertSpaces')} description={t('behavior.insertSpacesDesc')} align="center">
-            <Switch
-              aria-label={t('behavior.insertSpaces')}
-              checked={config.insertSpaces}
-              onChange={(e) => updateConfig('insertSpaces', e.target.checked)}
-            />
-          </ConfigPageRow>
-          <ConfigPageRow
-            label={t('behavior.detectIndentation')}
-            description={t(supportsIndentDetection ? 'behavior.detectIndentationDesc' : 'behavior.detectIndentationUnsupported')}
-            align="center"
-          >
-            <Switch
-              aria-label={t('behavior.detectIndentation')}
-              checked={supportsIndentDetection && config.detectIndentation}
-              disabled={!supportsIndentDetection}
-              onChange={(e) => updateConfig('detectIndentation', e.target.checked)}
-            />
-          </ConfigPageRow>
           <ConfigPageRow label={t('behavior.wordWrap')} align="center">
             <Select
               options={wordWrapOptionsTranslated}
@@ -554,88 +494,17 @@ const EditorSettingsPage: React.FC = () => {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('behavior.lineNumbers')} align="center">
+          <ConfigPageRow label="自动保存" description="文件修改后自动写回磁盘" align="center">
             <Select
-              options={lineNumbersOptionsTranslated}
-              value={config.lineNumbers}
-              onValueChange={(v) => updateConfig('lineNumbers', v as typeof config.lineNumbers)}
+              options={[
+                { value: 'off', label: '关闭' },
+                { value: 'afterDelay', label: '延迟自动保存' },
+                { value: 'onFocusChange', label: '失焦时保存' },
+                { value: 'onWindowChange', label: '切换窗口时保存' },
+              ]}
+              value={config.autoSave}
+              onValueChange={(v) => updateConfig('autoSave', v as typeof config.autoSave)}
               size="sm"
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('behavior.smoothScrolling')} align="center">
-            <Switch
-              checked={config.smoothScrolling}
-              onChange={(e) => updateConfig('smoothScrolling', e.target.checked)}
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('behavior.scrollBeyondLastLine')} description={t('behavior.scrollBeyondLastLineDesc')} align="center">
-            <Switch
-              checked={config.scrollBeyondLastLine}
-              onChange={(e) => updateConfig('scrollBeyondLastLine', e.target.checked)}
-            />
-          </ConfigPageRow>
-        </ConfigPageSection>
-
-        <ConfigPageSection
-          title={t('sections.display.title')}
-        >
-          <ConfigPageRow label={t('display.minimap')} description={t('display.minimapDesc')} align="center">
-            <Switch
-              checked={config.minimap.enabled}
-              onChange={(e) => updateMinimapConfig('enabled', e.target.checked)}
-            />
-          </ConfigPageRow>
-          {config.minimap.enabled && (
-            <>
-              <ConfigPageRow label={t('display.minimapPosition')} align="center">
-                <Select
-                  options={minimapSideOptionsTranslated}
-                  value={config.minimap.side}
-                  onValueChange={(v) => updateMinimapConfig('side', v as string)}
-                  size="sm"
-                />
-              </ConfigPageRow>
-              <ConfigPageRow label={t('display.minimapSize')} align="center">
-                <Select
-                  options={minimapSizeOptionsTranslated}
-                  value={config.minimap.size}
-                  onValueChange={(v) => updateMinimapConfig('size', v as string)}
-                  size="sm"
-                />
-              </ConfigPageRow>
-            </>
-          )}
-          <ConfigPageRow label={t('display.whitespace')} align="center">
-            <Select
-              options={renderWhitespaceOptionsTranslated}
-              value={config.renderWhitespace}
-              onValueChange={(v) => updateConfig('renderWhitespace', v as typeof config.renderWhitespace)}
-              size="sm"
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('display.lineHighlight')} align="center">
-            <Select
-              options={renderLineHighlightOptionsTranslated}
-              value={config.renderLineHighlight}
-              onValueChange={(v) => updateConfig('renderLineHighlight', v as typeof config.renderLineHighlight)}
-              size="sm"
-            />
-          </ConfigPageRow>
-        </ConfigPageSection>
-
-        <ConfigPageSection
-          title={t('sections.advanced.title')}
-        >
-          <ConfigPageRow label={t('advanced.semanticHighlighting')} description={t('advanced.semanticHighlightingDesc')} align="center">
-            <Switch
-              checked={config.semanticHighlighting}
-              onChange={(e) => updateConfig('semanticHighlighting', e.target.checked)}
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('advanced.bracketPairColorization')} description={t('advanced.bracketPairColorizationDesc')} align="center">
-            <Switch
-              checked={config.bracketPairColorization}
-              onChange={(e) => updateConfig('bracketPairColorization', e.target.checked)}
             />
           </ConfigPageRow>
           <ConfigPageRow label={t('advanced.formatOnSave')} align="center">
@@ -644,19 +513,162 @@ const EditorSettingsPage: React.FC = () => {
               onChange={(e) => updateConfig('formatOnSave', e.target.checked)}
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('advanced.formatOnPaste')} align="center">
-            <Switch
-              checked={config.formatOnPaste}
-              onChange={(e) => updateConfig('formatOnPaste', e.target.checked)}
-            />
-          </ConfigPageRow>
-          <ConfigPageRow label={t('advanced.trimAutoWhitespace')} description={t('advanced.trimAutoWhitespaceDesc')} align="center">
-            <Switch
-              checked={config.trimAutoWhitespace}
-              onChange={(e) => updateConfig('trimAutoWhitespace', e.target.checked)}
-            />
-          </ConfigPageRow>
         </ConfigPageSection>
+
+        <Disclosure summary="高级显示与 Monaco 细粒度选项">
+          <ConfigPageSection title={t('sections.behavior.title')}>
+            <ConfigPageRow label={t('appearance.fontWeight')} align="center">
+              <Select
+                options={fontWeightOptionsTranslated}
+                value={config.fontWeight}
+                onValueChange={(v) => updateConfig('fontWeight', v as typeof config.fontWeight)}
+                placeholder={t('appearance.fontWeight')}
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('appearance.lineHeight')} description={t('appearance.lineHeightDesc')} align="center">
+              <NumberInput
+                value={config.lineHeight}
+                onValueChange={(v) => updateConfig('lineHeight', Math.round(v * 10) / 10)}
+                min={1.0}
+                max={3.0}
+                step={0.1}
+                precision={1}
+                unit="em"
+                aria-label={t('appearance.lineHeight')}
+                disableWheel
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('appearance.cursorStyle')} align="center">
+              <Select
+                options={cursorStyleOptionsTranslated}
+                value={config.cursorStyle}
+                onValueChange={(v) => updateConfig('cursorStyle', v as typeof config.cursorStyle)}
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('appearance.cursorBlinking')} align="center">
+              <Select
+                options={cursorBlinkingOptionsTranslated}
+                value={config.cursorBlinking}
+                onValueChange={(v) => updateConfig('cursorBlinking', v as typeof config.cursorBlinking)}
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('behavior.insertSpaces')} description={t('behavior.insertSpacesDesc')} align="center">
+              <Switch
+                aria-label={t('behavior.insertSpaces')}
+                checked={config.insertSpaces}
+                onChange={(e) => updateConfig('insertSpaces', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow
+              label={t('behavior.detectIndentation')}
+              description={t(supportsIndentDetection ? 'behavior.detectIndentationDesc' : 'behavior.detectIndentationUnsupported')}
+              align="center"
+            >
+              <Switch
+                aria-label={t('behavior.detectIndentation')}
+                checked={supportsIndentDetection && config.detectIndentation}
+                disabled={!supportsIndentDetection}
+                onChange={(e) => updateConfig('detectIndentation', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('behavior.lineNumbers')} align="center">
+              <Select
+                options={lineNumbersOptionsTranslated}
+                value={config.lineNumbers}
+                onValueChange={(v) => updateConfig('lineNumbers', v as typeof config.lineNumbers)}
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('behavior.smoothScrolling')} align="center">
+              <Switch
+                checked={config.smoothScrolling}
+                onChange={(e) => updateConfig('smoothScrolling', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('behavior.scrollBeyondLastLine')} description={t('behavior.scrollBeyondLastLineDesc')} align="center">
+              <Switch
+                checked={config.scrollBeyondLastLine}
+                onChange={(e) => updateConfig('scrollBeyondLastLine', e.target.checked)}
+              />
+            </ConfigPageRow>
+          </ConfigPageSection>
+
+          <ConfigPageSection title={t('sections.display.title')}>
+            <ConfigPageRow label={t('display.minimap')} description={t('display.minimapDesc')} align="center">
+              <Switch
+                checked={config.minimap.enabled}
+                onChange={(e) => updateMinimapConfig('enabled', e.target.checked)}
+              />
+            </ConfigPageRow>
+            {config.minimap.enabled && (
+              <>
+                <ConfigPageRow label={t('display.minimapPosition')} align="center">
+                  <Select
+                    options={minimapSideOptionsTranslated}
+                    value={config.minimap.side}
+                    onValueChange={(v) => updateMinimapConfig('side', v as string)}
+                    size="sm"
+                  />
+                </ConfigPageRow>
+                <ConfigPageRow label={t('display.minimapSize')} align="center">
+                  <Select
+                    options={minimapSizeOptionsTranslated}
+                    value={config.minimap.size}
+                    onValueChange={(v) => updateMinimapConfig('size', v as string)}
+                    size="sm"
+                  />
+                </ConfigPageRow>
+              </>
+            )}
+            <ConfigPageRow label={t('display.whitespace')} align="center">
+              <Select
+                options={renderWhitespaceOptionsTranslated}
+                value={config.renderWhitespace}
+                onValueChange={(v) => updateConfig('renderWhitespace', v as typeof config.renderWhitespace)}
+                size="sm"
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('display.lineHighlight')} align="center">
+              <Select
+                options={renderLineHighlightOptionsTranslated}
+                value={config.renderLineHighlight}
+                onValueChange={(v) => updateConfig('renderLineHighlight', v as typeof config.renderLineHighlight)}
+                size="sm"
+              />
+            </ConfigPageRow>
+          </ConfigPageSection>
+
+          <ConfigPageSection title={t('sections.advanced.title')}>
+            <ConfigPageRow label={t('advanced.semanticHighlighting')} description={t('advanced.semanticHighlightingDesc')} align="center">
+              <Switch
+                checked={config.semanticHighlighting}
+                onChange={(e) => updateConfig('semanticHighlighting', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('advanced.bracketPairColorization')} description={t('advanced.bracketPairColorizationDesc')} align="center">
+              <Switch
+                checked={config.bracketPairColorization}
+                onChange={(e) => updateConfig('bracketPairColorization', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('advanced.formatOnPaste')} align="center">
+              <Switch
+                checked={config.formatOnPaste}
+                onChange={(e) => updateConfig('formatOnPaste', e.target.checked)}
+              />
+            </ConfigPageRow>
+            <ConfigPageRow label={t('advanced.trimAutoWhitespace')} description={t('advanced.trimAutoWhitespaceDesc')} align="center">
+              <Switch
+                checked={config.trimAutoWhitespace}
+                onChange={(e) => updateConfig('trimAutoWhitespace', e.target.checked)}
+              />
+            </ConfigPageRow>
+          </ConfigPageSection>
+        </Disclosure>
 
         <ConfigMessage message={statusMessage} />
       </ConfigPageContent>

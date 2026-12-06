@@ -703,6 +703,7 @@ impl FlintMcpServerState {
         ));
         let coordinator_app = app.clone();
         let event_app = app.clone();
+        let stop_app = app.clone();
         let super_agent = Arc::new(
             SuperAgentMcpBackend::from_host(Arc::new(move || {
                 crate::api::flint_super_agent_api::product_coordinator(&coordinator_app)
@@ -710,6 +711,18 @@ impl FlintMcpServerState {
             .with_assistant_workspace_resolver(Arc::new(
                 crate::api::flint_super_agent_api::resolve_assistant_workspace,
             ))
+            .with_worker_stop_hook(Arc::new(move |worker_ids| {
+                let app = stop_app.clone();
+                tauri::async_runtime::spawn(async move {
+                    for id in worker_ids {
+                        if let Err(error) = super::workers::stop_worker_runtime(&app, &id).await {
+                            log::warn!(
+                                "Super-Agent MCP failed to stop cancelled worker runtime {id}: {error}"
+                            );
+                        }
+                    }
+                });
+            }))
             .with_state_changed_hook(Arc::new(move |event, payload| {
                 let app = event_app.clone();
                 tauri::async_runtime::spawn(async move {

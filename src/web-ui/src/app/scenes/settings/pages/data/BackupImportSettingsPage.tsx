@@ -1,0 +1,194 @@
+import React, { useCallback, useRef, useState } from 'react';
+import { Button } from '@openbitfun/ui';
+import { Download, RotateCcw, ShieldCheck, Upload } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  ConfigPageRow,
+  ConfigPageSection,
+  ConfigPageSectionStack,
+} from '@/infrastructure/config/components/common';
+import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import type { ConfigExport } from '@/infrastructure/config/types';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
+import { useNotification } from '@/shared/notification-system';
+import { createLogger } from '@/shared/utils/logger';
+import ExternalImportSection from '../../../ecosystem-compatibility/EcosystemCompatibilityScene';
+import { SettingsPage } from '../shared/SettingsPage';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+
+const log = createLogger('BackupImportSettingsPage');
+
+const BackupImportSettingsPage: React.FC = () => {
+  const { t } = useTranslation('settings');
+  const notification = useNotification();
+  const backupAnchor = useSettingsSectionAnchor('backup');
+  const externalImportAnchor = useSettingsSectionAnchor('external-import');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<'export' | 'import' | 'validate' | 'reset' | null>(null);
+
+  const handleExport = useCallback(async () => {
+    setBusy('export');
+    try {
+      const data = await configManager.exportConfig();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `flint-config-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      notification.success(t('backupImport.exportSuccess', { defaultValue: '已导出 Flint 配置备份文件' }));
+    } catch (error) {
+      log.error('Failed to export config', error);
+      notification.error(error instanceof Error ? error.message : t('backupImport.exportFailed', { defaultValue: '导出配置失败' }));
+    } finally {
+      setBusy(null);
+    }
+  }, [notification, t]);
+
+  const handleImportFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setBusy('import');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as ConfigExport;
+      await configManager.importConfig(parsed);
+      notification.success(t('backupImport.importSuccess', { defaultValue: '配置已导入并生效' }));
+    } catch (error) {
+      log.error('Failed to import config', error);
+      notification.error(error instanceof Error ? error.message : t('backupImport.importFailed', { defaultValue: '导入配置失败，请检查 JSON 格式' }));
+    } finally {
+      setBusy(null);
+    }
+  }, [notification, t]);
+
+  const handleValidate = useCallback(async () => {
+    setBusy('validate');
+    try {
+      const result = await configManager.validateConfig();
+      if (result.valid) {
+        notification.success(t('backupImport.validateSuccess', { defaultValue: '当前配置文件校验通过，未发现错误' }));
+      } else {
+        notification.error(t('backupImport.validateIssues', { count: result.errors.length, defaultValue: `配置校验发现 ${result.errors.length} 个问题` }));
+      }
+    } catch (error) {
+      log.error('Failed to validate config', error);
+      notification.error(t('backupImport.validateFailed', { defaultValue: '配置校验失败' }));
+    } finally {
+      setBusy(null);
+    }
+  }, [notification, t]);
+
+  const handleResetAll = useCallback(async () => {
+    const ok = await confirmDanger(
+      t('backupImport.resetConfirmTitle', { defaultValue: '重置所有 Flint 设置？' }),
+      t('backupImport.resetConfirmMessage', { defaultValue: '所有全局配置将被恢复为出厂默认值（后端会自动在 backups/ 生成回滚备份）。确定继续吗？' }),
+    );
+    if (!ok) return;
+    setBusy('reset');
+    try {
+      await configManager.resetConfig();
+      notification.success(t('backupImport.resetSuccess', { defaultValue: '已重置全部全局配置' }));
+    } catch (error) {
+      log.error('Failed to reset config', error);
+      notification.error(error instanceof Error ? error.message : t('backupImport.resetFailed', { defaultValue: '重置配置失败' }));
+    } finally {
+      setBusy(null);
+    }
+  }, [notification, t]);
+
+  return (
+    <SettingsPage pageId="data.backup">
+      <ConfigPageSectionStack>
+        <ConfigPageSection
+          id={backupAnchor}
+          title={t('backupImport.title', { defaultValue: 'Flint 配置备份与重置' })}
+          description={t('backupImport.description', { defaultValue: '导出、导入、校验或恢复全局配置文件' })}
+        >
+          <ConfigPageRow
+            label={t('backupImport.exportLabel', { defaultValue: '导出全局配置' })}
+            description={t('backupImport.exportDesc', { defaultValue: '将当前模型结构、快捷键、工作区与偏好导出为 JSON 备份' })}
+            align="center"
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              leadingIcon={<Download size={14} />}
+              loading={busy === 'export'}
+              disabled={busy !== null}
+              onClick={() => void handleExport()}
+            >
+              {t('backupImport.exportBtn', { defaultValue: '导出 JSON' })}
+            </Button>
+          </ConfigPageRow>
+          <ConfigPageRow
+            label={t('backupImport.importLabel', { defaultValue: '导入配置备份' })}
+            description={t('backupImport.importDesc', { defaultValue: '从之前导出的 JSON 备份恢复设置' })}
+            align="center"
+          >
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                style={{ display: 'none' }}
+                onChange={(event) => void handleImportFile(event)}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                leadingIcon={<Upload size={14} />}
+                loading={busy === 'import'}
+                disabled={busy !== null}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {t('backupImport.importBtn', { defaultValue: '选择备份文件' })}
+              </Button>
+            </>
+          </ConfigPageRow>
+          <ConfigPageRow
+            label={t('backupImport.validateLabel', { defaultValue: '校验当前配置完整性' })}
+            description={t('backupImport.validateDesc', { defaultValue: '检查配置文件是否存在损坏或冲突字段' })}
+            align="center"
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              leadingIcon={<ShieldCheck size={14} />}
+              loading={busy === 'validate'}
+              disabled={busy !== null}
+              onClick={() => void handleValidate()}
+            >
+              {t('backupImport.validateBtn', { defaultValue: '立即校验' })}
+            </Button>
+          </ConfigPageRow>
+          <ConfigPageRow
+            label={t('backupImport.resetLabel', { defaultValue: '重置所有设置为默认' })}
+            description={t('backupImport.resetDesc', { defaultValue: '恢复全部全局配置为出厂默认值' })}
+            align="center"
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              tone="danger"
+              leadingIcon={<RotateCcw size={14} />}
+              loading={busy === 'reset'}
+              disabled={busy !== null}
+              onClick={() => void handleResetAll()}
+            >
+              {t('backupImport.resetBtn', { defaultValue: '重置全部设置' })}
+            </Button>
+          </ConfigPageRow>
+        </ConfigPageSection>
+
+        <div id={externalImportAnchor}>
+          <ExternalImportSection />
+        </div>
+      </ConfigPageSectionStack>
+    </SettingsPage>
+  );
+};
+
+export default BackupImportSettingsPage;

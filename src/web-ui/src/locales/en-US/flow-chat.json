@@ -4089,7 +4089,13 @@
       "stateMerged": "Merged",
       "stateInterrupted": "Interrupted",
       "stateStopped": "Stopped",
-      "openWorkerSession": "Open worker session"
+      "openWorkerSession": "Open worker session",
+      "delegationLatest": "Progress",
+      "delegationError": "Error",
+      "delegationGoal": "Goal",
+      "delegationDoneMeans": "Done Means",
+      "openAssistantSession": "Open {{name}} chat",
+      "openAssistantSessionTooltip": "Jump to {{name}} chat"
     },
     "badgePending": "Checkpoint not loaded",
     "badgeExact": "Workspace checkpoint available",

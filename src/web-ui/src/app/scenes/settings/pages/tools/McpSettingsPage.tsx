@@ -158,6 +158,7 @@ function isLikelyRemoteAuthError(error: unknown): boolean {
 const McpSettingsPage: React.FC = () => {
   const { t: tPage } = useTranslation('settings/mcp-tools');
   const { t: tMcp } = useTranslation('settings/mcp');
+  const { t: tSettings } = useTranslation('settings');
   const notification = useNotification();
   const peerDevice = usePeerDeviceModeOptional();
   const remoteConnectionActive = peerDevice?.peerMode.active === true;
@@ -1103,7 +1104,10 @@ const McpSettingsPage: React.FC = () => {
       data-openbitfun-component="mcp-tools-config"
       data-openbitfun-part="root"
     >
-      <ConfigPageHeader title={tPage('title')} />
+      <ConfigPageHeader
+        title={tPage('title')}
+        subtitle={tSettings('navigation.pages.mcp.description', { defaultValue: '' }) || undefined}
+      />
 
       <ConfigPageContent data-openbitfun-component="mcp-tools-config" data-openbitfun-part="content">
         <ConfigPageSection

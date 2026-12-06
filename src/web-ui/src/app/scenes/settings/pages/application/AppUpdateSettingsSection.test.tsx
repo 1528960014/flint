@@ -20,6 +20,14 @@ vi.mock('react-i18next', () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
       opts?.tag ? `${key}:${opts.tag}` : key,
   }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}));
+
+vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
+  configManager: {
+    getOptionalConfig: vi.fn(async () => true),
+    setConfig: vi.fn(async () => {}),
+  },
 }));
 
 vi.mock('@openbitfun/ui', () => ({
@@ -35,6 +43,17 @@ vi.mock('@openbitfun/ui', () => ({
     <button type="button" disabled={disabled} onClick={onClick}>
       {children}
     </button>
+  ),
+  Switch: ({
+    checked,
+    disabled,
+    onChange,
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onChange?: React.ChangeEventHandler<HTMLInputElement>;
+  }) => (
+    <input type="checkbox" checked={Boolean(checked)} disabled={disabled} onChange={onChange} />
   ),
 }));
 
@@ -87,7 +106,7 @@ function baseStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
     installedReleaseTag: 'v1.0.12-preview.20261205',
     installedGitHead: '40f4843b0',
     installedFrontendRevision: 'bundled-abc',
-    installDir: 'E:\\Flint-Desktop-Preview',
+    installDir: 'C:\\Apps\\Flint-Preview',
     canSelfUpdate: true,
     repo: 'YunMengXue42/flint',
     staged: null,
@@ -143,7 +162,7 @@ describe('AppUpdateSettingsSection', () => {
       baseStatus({
         updateAvailable: true,
         staged: {
-          stageDir: 'E:\\Flint-Desktop-Preview\\_staged-update',
+          stageDir: 'C:\\Apps\\Flint-Preview\\_staged-update',
           source: 'local',
           releaseTag: null,
           sourceRevision: 'deadbeef1',
@@ -190,7 +209,7 @@ describe('AppUpdateSettingsSection', () => {
     mocks.downloadUpdate.mockResolvedValue({
       ...withRemote,
       staged: {
-        stageDir: 'E:\\Flint-Desktop-Preview\\_staged-update',
+        stageDir: 'C:\\Apps\\Flint-Preview\\_staged-update',
         source: 'github',
         releaseTag: 'v1.0.12-preview.20261206',
         sourceRevision: 'v1.0.12-preview.20261206',

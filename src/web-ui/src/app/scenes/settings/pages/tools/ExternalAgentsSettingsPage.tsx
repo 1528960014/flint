@@ -3,6 +3,7 @@ import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
 import type { SettingsPageProps } from '@/app/scenes/settings/settingsTypes';
 import AcpAgentsConfig, { type AcpConfigView } from '@/infrastructure/config/components/AcpAgentsConfig';
 import { ACPClientAPI } from '@/infrastructure/api/service-api/ACPClientAPI';
+import { Disclosure } from '@openbitfun/ui';
 import { AntigravityAccountsSection } from '@/features/antigravity';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNotification } from '@/shared/notification-system';
@@ -74,6 +75,7 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
   navigationRequestId,
 }) => {
   const { t } = useI18n('settings/acp-agents');
+  const { t: tSettings } = useI18n('settings');
   const { success: notifySuccess } = useNotification();
   const setActiveView = useSettingsStore((state) => state.setActiveView);
 
@@ -167,7 +169,15 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
         onViewChange={handleViewChange}
         settingsDraftEnabled
         viewId={lastNonJsonView}
-        localTopSlot={<AntigravityAccountsSection />}
+        localTopSlot={(
+          <Disclosure
+            key={viewId === 'accounts' ? 'accounts-open' : 'accounts'}
+            summary={tSettings('acpExtra.antigravityAccountsTitle', { defaultValue: 'Antigravity 账号池（Google OAuth）' })}
+            defaultOpen={viewId === 'accounts'}
+          >
+            <AntigravityAccountsSection />
+          </Disclosure>
+        )}
       />
       <SharedJsonConfigModal
         open={jsonModalOpen}

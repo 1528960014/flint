@@ -4,6 +4,17 @@ import { createLogger } from '@/shared/utils/logger';
 import { useMiniAppStore } from './miniAppStore';
 import { pickLocalizedString } from './utils/pickLocalizedString';
 import { detachMiniAppTab, useMiniAppPresentationStore } from './miniAppPresentationStore';
+import { useSparkSurfaceStore } from './sparkSurfaceStore';
+import { closeSparkPipWindow } from './sparkPipClient';
+
+function cleanupSparkSurfaces(appId: string): void {
+  const store = useSparkSurfaceStore.getState();
+  const shouldClosePip = store.pip?.appId === appId;
+  store.clearAppSurfaces(appId);
+  if (shouldClosePip) {
+    void closeSparkPipWindow().catch(() => {});
+  }
+}
 
 const log = createLogger('MiniAppLifecycle');
 const closing = new Map<string, { scope: SurfaceScope; request: Promise<void> }>();
@@ -61,6 +72,7 @@ export function requestMiniAppClose(appId: string, closeView: () => void | Promi
       if (snapshot && !snapshot.instances.some(instance => instance.appId === appId)) {
         useMiniAppStore.getState().markWorkerStopped(appId);
         streams.delete(key);
+        cleanupSparkSurfaces(appId);
       }
       return;
     }
@@ -81,6 +93,7 @@ export function requestMiniAppClose(appId: string, closeView: () => void | Promi
     }
     await closeView();
     scope.assertCurrent('close MiniApp view');
+    cleanupSparkSurfaces(appId);
     const claim = useMiniAppStore.getState().composerClaims[appId];
     if (claim?.surfaceId === scope.surfaceId) useMiniAppStore.getState().releaseComposer(appId, claim.token);
   }).catch(async error => {

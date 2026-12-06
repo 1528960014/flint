@@ -3,11 +3,13 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SuperAgentScene from './SuperAgentScene';
+import { SceneChromeHost, SceneChromeProvider } from '@/app/components/SceneTopBar/SceneChrome';
 import { useSuperAgentStore, type ApprovalItem } from '@/core/super-agent';
 import { notificationService } from '@/shared/notification-system';
 import { superAgentApi } from '@/core/super-agent/superAgentApi';
 import { openBackgroundWorkerSession } from '@/flow_chat/services/openBackgroundWorkerSession';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
+import { sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
 import type { ChatInputRegistration } from '@/flow_chat/components/chatInputRegistration';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -198,6 +200,13 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  function switchToListView() {
+    const listBtn = container.querySelector<HTMLButtonElement>('[data-testid="sa-workbench-view-list"]');
+    if (listBtn) {
+      act(() => listBtn.click());
+    }
+  }
+
   it('renders A+C dual-pane layout, disambiguates duplicate assistant names, and routes Chief chat without unintended dispatch', async () => {
     workspace.hasProject = false;
     const overview = await superAgentApi.overview();
@@ -227,10 +236,14 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     const dispatch = vi.spyOn(useSuperAgentStore.getState(), 'dispatchMission');
     await act(async () => root.render(<SuperAgentScene />));
 
-    // Left Chief ChatPane & right OpsPanel are both present
+    // Left Chief ChatPane & right OpsPanel (default Mission Canvas) are both present
     expect(container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-ops-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-canvas"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-chief-empty-state"]')).not.toBeNull();
+
+    // Switch to list view to inspect full team roster rows
+    switchToListView();
 
     // Topbar no longer renders duplicate peer member strip; right-side team list disambiguates duplicate names & excludes Chief
     expect(container.querySelector('[data-testid="sa-lead-tab-chief-1"]')).toBeNull();
@@ -288,6 +301,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
 
     // Explicit L1->L0 dispatch modal still blocks write templates when no Git project is open, but allows readonly researcher
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')?.click());
+    switchToListView();
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-row-alpha"]')!.click());
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-open-dispatch-btn"]')!.click());
     const title = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-title-input"]')!;
@@ -347,6 +361,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
 
     await act(async () => root.render(<SuperAgentScene />));
+    switchToListView();
 
     // Cancel running mission directly from card
     await act(async () => {
@@ -369,6 +384,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
 
     // Back to ops panel, then clear failed history & restore
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')!.click());
+    switchToListView();
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-clear-failed-btn"]')!.click());
     expect(container.querySelector('[data-testid="sa-mission-card-msn-failed"]')).toBeNull();
     expect(container.querySelector('[data-testid="sa-restore-hidden-btn"]')).not.toBeNull();
@@ -398,6 +414,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
 
     await act(async () => root.render(<SuperAgentScene />));
     expect(container.querySelector('[data-testid="sa-ops-panel"]')).not.toBeNull();
+    switchToListView();
 
     // Click "看现场" on mission card -> right pane mounts live ChatPane bound to receiving-session-42
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-live-msn-live"]')!.click());
@@ -457,6 +474,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(resolve).toHaveBeenCalledWith({ approvalIds: ['apr-1'], decision: 'approve' });
 
     // Open worker live pane and verify steer draft isolation on rejected delivery
+    switchToListView();
     act(() => container.querySelector<HTMLButtonElement>(`[data-testid="sa-mission-live-${first.mission.id}"]`)!.click());
     const steerInput = () => container.querySelector<HTMLInputElement>('[data-testid="sa-worker-steer-input"]')!;
     act(() => typeText(steerInput(), 'keep worker one draft'));
@@ -548,7 +566,8 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(container.querySelector('[data-testid="sa-approval-dock"]')).toBeNull();
     expect(container.querySelector('[data-testid="sa-workflow-pane"]')).toBeNull();
 
-    // Downstream mission displays quiet inline chain hint
+    // Downstream mission displays quiet inline chain hint in list view
+    switchToListView();
     const chainHint = container.querySelector<HTMLElement>(`[data-testid="sa-mission-chain-${downstream.mission.id}"]`);
     expect(chainHint).not.toBeNull();
     expect(chainHint!.textContent).toContain('Build prototype');
@@ -631,6 +650,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(chiefOptions?.imageDisplayData).toHaveLength(2);
 
     // Open assistant Live pane and verify image-only submission is also forwarded
+    switchToListView();
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="sa-team-row-alpha"]')!.click();
     });
@@ -693,7 +713,8 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     // Stage 3: 3-line continuity briefing appears when active/recent work exists
     expect(container.querySelector('[data-testid="sa-continuity-briefing"]')).not.toBeNull();
 
-    // Stage 2: Minimal linear workflow strip groups multi-step workflow and clicks straight into live pane
+    // Stage 2: Minimal linear workflow strip groups multi-step workflow and clicks straight into live pane (list view)
+    switchToListView();
     const strip = container.querySelector('[data-testid="sa-workflow-strip-wf_implement_review_1"]');
     expect(strip).not.toBeNull();
     expect(strip!.textContent).toContain('实现 + 独立挑刺');
@@ -722,5 +743,631 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(updatedProfile?.specialties).toEqual(['Rust 架构', '性能优化']);
     expect(updatedProfile?.activeFocus).toEqual(['Super Agent']);
     expect(updatedProfile?.notes).toBe('复杂工程重构优先找他');
+  });
+
+  it('hoists scene actions into the unified shell SceneTopBar and removes duplicate sa2-topbar when hosted in SceneChromeProvider', async () => {
+    await act(async () =>
+      root.render(
+        <SceneChromeProvider activeSceneId="super-agent">
+          <SceneChromeHost sceneId="super-agent" data-testid="shell-top-actions" />
+          <SuperAgentScene />
+        </SceneChromeProvider>,
+      ),
+    );
+
+    expect(container.querySelector('.sa2-topbar')).toBeNull();
+    const host = container.querySelector('[data-testid="shell-top-actions"]')!;
+    expect(host.querySelector('[data-testid="sa-brand-home-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="sa-new-chat-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="sa-patrol-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="sa-open-dispatch-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="sa-chief-settings-btn"]')).not.toBeNull();
+  });
+
+  it('closes the interrupted mission lifecycle across board cards, filters, bulk clear, and live pane', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-interrupted',
+            leadAssistantId: 'alpha',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'interrupted',
+            title: 'Interrupted migration task',
+            summary: 'Resume schema migration',
+            workspacePath: 'E:\\Desk\\repo',
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T08:00:00Z',
+          },
+          {
+            id: 'msn-ok',
+            leadAssistantId: 'beta-std',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'completed',
+            title: 'Completed task',
+            summary: 'All green',
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T07:50:00Z',
+          },
+        ],
+        delegations: [
+          {
+            delegationId: 'dlg-interrupted',
+            missionId: 'msn-interrupted',
+            targetAssistantId: 'alpha',
+            status: 'interrupted',
+            title: 'Interrupted migration task',
+            summary: 'Resume schema migration',
+            lastReport: 'Host exited before the receiving turn settled',
+            createdAt: '',
+            updatedAt: '2026-12-06T08:00:00Z',
+          },
+          {
+            delegationId: 'dlg-ok',
+            missionId: 'msn-ok',
+            targetAssistantId: 'beta-std',
+            status: 'completed',
+            title: 'Completed task',
+            summary: 'All green',
+            createdAt: '',
+            updatedAt: '2026-12-06T07:50:00Z',
+          },
+        ],
+      },
+    });
+
+    const cancelSpy = vi.spyOn(useSuperAgentStore.getState(), 'cancelMission').mockResolvedValue({
+      cancelledWorkerIds: ['dlg-interrupted'],
+    });
+    const dispatchSpy = vi.spyOn(useSuperAgentStore.getState(), 'dispatchMission').mockResolvedValue({
+      mission: {
+        id: 'msn-retried-int',
+        leadAssistantId: 'alpha',
+        delegatedByChief: true,
+        kind: 'solo',
+        status: 'running',
+        title: 'Interrupted migration task',
+        summary: 'Resume schema migration',
+        retryCount: 0,
+        maxRetries: 2,
+        createdAt: '',
+        updatedAt: '',
+      },
+      workers: [],
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+    switchToListView();
+
+    // Interrupted card appears under the "失败/中断" filter and exposes Retry, Close/Archive, and Hide
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-filter-failed"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-interrupted"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-ok"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-retry-msn-interrupted"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-cancel-msn-interrupted"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-hide-msn-interrupted"]')).not.toBeNull();
+
+    // Open live pane for the interrupted mission -> retry & close/archive are both available
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-live-msn-interrupted"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-header-retry-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-live-cancel-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-live-retry-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-live-archive-btn"]')).not.toBeNull();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-live-archive-btn"]')!.click();
+    });
+    expect(cancelSpy).toHaveBeenCalledWith('msn-interrupted');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-live-retry-btn"]')!.click();
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerTier: 'chief',
+        leadAssistantId: 'alpha',
+        title: 'Interrupted migration task',
+        workspacePath: 'E:\\Desk\\repo',
+      }),
+    );
+
+    // Back to board -> bulk clear includes interrupted missions and hides them cleanly
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')!.click());
+    switchToListView();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-clear-failed-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-interrupted"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-restore-hidden-btn"]')).not.toBeNull();
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-restore-hidden-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-interrupted"]')).not.toBeNull();
+  });
+
+  it('surfaces a sticky approval dock outside the board tab and filters preview artifacts by assistant', async () => {
+    const overview = await superAgentApi.overview();
+    const apr1: ApprovalItem = {
+      id: 'apr-dock-1',
+      missionId: 'msn-alpha',
+      workerId: 'wrk-alpha',
+      leadAssistantId: 'alpha',
+      kind: 'merge_worktree',
+      title: 'Merge navbar polish',
+      summary: '2 files changed',
+      status: 'pending',
+      options: [],
+      createdAt: '2026-12-06T08:10:00Z',
+    };
+    const apr2: ApprovalItem = {
+      id: 'apr-dock-2',
+      missionId: 'msn-beta',
+      workerId: 'wrk-beta',
+      leadAssistantId: 'beta-std',
+      kind: 'accept_readonly',
+      title: 'Accept benchmark notes',
+      summary: 'Benchmarks complete',
+      status: 'pending',
+      options: [],
+      createdAt: '2026-12-06T08:12:00Z',
+    };
+
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-alpha',
+            leadAssistantId: 'alpha',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'needs_approval',
+            title: 'Navbar polish',
+            summary: 'Alpha summary',
+            artifacts: [
+              { id: 'a1', kind: 'web', title: 'Alpha Demo', url: 'http://localhost:5173/alpha', createdAt: '' },
+            ],
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T08:10:00Z',
+          },
+          {
+            id: 'msn-beta',
+            leadAssistantId: 'beta-std',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'needs_approval',
+            title: 'Benchmark notes',
+            summary: 'Beta summary',
+            artifacts: [
+              { id: 'b1', kind: 'web', title: 'Beta Demo', url: 'http://localhost:5173/beta', createdAt: '' },
+            ],
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T08:12:00Z',
+          },
+        ],
+        pendingApprovals: [apr1, apr2],
+      },
+    });
+
+    const resolveSpy = vi.spyOn(useSuperAgentStore.getState(), 'resolveApprovals').mockResolvedValueOnce({
+      approvedCount: 1,
+      rejectedCount: 0,
+      conflictCount: 0,
+      failedCount: 0,
+      results: [],
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Zero sticky dock on Board tab (approvals are already visible inline)
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).toBeNull();
+
+    // Switch to Preview tab -> sticky approval dock appears with count, first title, preview, merge, and view-all
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-tab-preview"]')!.click());
+    const dock = container.querySelector('[data-testid="sa-approval-dock"]');
+    expect(dock).not.toBeNull();
+    expect(dock!.textContent).toContain('2 项待拍板');
+    expect(dock!.textContent).toContain('Merge navbar polish');
+    expect(container.querySelector('[data-testid="sa-approval-dock-preview"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-approval-dock-approve"]')?.textContent).toContain('合并');
+    expect(container.querySelector('[data-testid="sa-approval-dock-all"]')).not.toBeNull();
+
+    // Preview rail renders assistant filter when artifacts span >= 2 assistants
+    expect(container.querySelector('[data-testid="sa-preview-assistant-filters"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-assistant-alpha"]')!.click());
+    expect(container.querySelector('[data-testid="sa-preview-item-mission-artifact:msn-alpha:a1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-preview-item-mission-artifact:msn-beta:b1"]')).toBeNull();
+
+    // One-click clear restores both assistants' artifacts
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-preview-assistant-clear"]')!.click());
+    expect(container.querySelector('[data-testid="sa-preview-item-mission-artifact:msn-beta:b1"]')).not.toBeNull();
+
+    // Quick approve from sticky dock resolves the first pending approval
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-approval-dock-approve"]')!.click();
+    });
+    expect(resolveSpy).toHaveBeenCalledWith({ approvalIds: ['apr-dock-1'], decision: 'approve' });
+
+    // Clicking "查看全部" returns to Board tab and unmounts the dock
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-approval-dock-all"]')!.click());
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-approvals-section"]')).not.toBeNull();
+
+    // Opening Live pane also shows the sticky approval dock while approvals exist
+    switchToListView();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-row-alpha"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).not.toBeNull();
+
+    // Clearing pending approvals removes the dock completely (zero placeholder)
+    await act(async () => {
+      const current = useSuperAgentStore.getState().overview!;
+      useSuperAgentStore.setState({ overview: { ...current, pendingApprovals: [] } });
+    });
+    expect(container.querySelector('[data-testid="sa-approval-dock"]')).toBeNull();
+  });
+
+  it('renders a compact board-only team presence strip that filters missions and jumps to live/preview', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-team-a',
+            leadAssistantId: 'alpha',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'running',
+            title: 'Alpha live task',
+            summary: 'Working on alpha',
+            artifacts: [
+              { id: 'art-a', kind: 'web', title: 'Alpha Preview', url: 'http://localhost:5173/a', createdAt: '' },
+            ],
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T08:15:00Z',
+          },
+          {
+            id: 'msn-team-b',
+            leadAssistantId: 'beta-omp',
+            delegatedByChief: true,
+            kind: 'solo',
+            status: 'completed',
+            title: 'Beta completed task',
+            summary: 'Done by beta',
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '',
+            updatedAt: '2026-12-06T08:10:00Z',
+          },
+        ],
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Presence strip appears inside Board tab above canvas/missions
+    const strip = container.querySelector('[data-testid="sa-team-presence-strip"]');
+    expect(strip).not.toBeNull();
+    switchToListView();
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-team-a"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-team-b"]')).not.toBeNull();
+
+    // Click Alpha pill -> filters mission stream to Alpha only
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-presence-alpha"]')!.click());
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-team-a"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-team-b"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-missions-assistant-scope"]')?.textContent).toContain('Alpha');
+
+    // Quick jump to Alpha's filtered preview
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-presence-preview-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-preview-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-preview-assistant-filters"]')).not.toBeNull();
+
+    // Back to board, filter Alpha, then jump directly to Alpha live pane
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-tab-board"]')!.click());
+    expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-presence-live-btn"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).toBeNull();
+  });
+
+  it('keeps Chief draft session and chatInputRegistration stable across overview refreshes during a new chat', async () => {
+    const overview = await superAgentApi.overview();
+    mockSessions.set('chief-old-1', {
+      sessionId: 'chief-old-1',
+      workspaceId: 'ws-chief',
+      workspacePath: '/assistants/chief',
+      title: 'Old Chief Session',
+      dialogTurns: [{ id: 't1' }],
+      createdAt: 1000,
+      lastActiveAt: 2000,
+    });
+
+    let draftCounter = 0;
+    const createChatDraft = vi.fn(async () => {
+      draftCounter += 1;
+      const id = `chief-draft-${draftCounter}`;
+      mockSessions.set(id, {
+        sessionId: id,
+        workspaceId: 'ws-chief',
+        workspacePath: '/assistants/chief',
+        title: '',
+        dialogTurns: [],
+        createdAt: 3000 + draftCounter,
+        lastActiveAt: 3000 + draftCounter,
+      });
+      return id;
+    });
+    (flowChatManager as unknown as { createChatDraft?: typeof createChatDraft }).createChatDraft = createChatDraft;
+
+    try {
+      useSuperAgentStore.setState({ overview });
+      await act(async () => root.render(<SuperAgentScene />));
+      expect(
+        container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')?.getAttribute('data-session-id'),
+      ).toBe('chief-old-1');
+
+      // User starts a fresh Chief chat and begins typing.
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="sa-new-chat-btn"]')!.click();
+      });
+      expect(createChatDraft).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')?.getAttribute('data-session-id'),
+      ).toBe('chief-draft-1');
+
+      const registrationBefore = registeredChatInputs.get('super-agent-chief');
+      expect(registrationBefore).toBeDefined();
+
+      // Simulate multiple background overview refreshes while user is typing in Chief.
+      for (let tick = 1; tick <= 3; tick += 1) {
+        await act(async () => {
+          useSuperAgentStore.setState({
+            overview: {
+              ...overview,
+              poolStats: {
+                ...overview.poolStats,
+                activeWriteWorkers: tick,
+              },
+            },
+          });
+        });
+      }
+
+      // Must NOT snap back to chief-old-1, must NOT re-create draft, and registration stays referentially stable.
+      expect(
+        container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')?.getAttribute('data-session-id'),
+      ).toBe('chief-draft-1');
+      expect(createChatDraft).toHaveBeenCalledTimes(1);
+      expect(registeredChatInputs.get('super-agent-chief')).toBe(registrationBefore);
+    } finally {
+      delete (flowChatManager as unknown as { createChatDraft?: typeof createChatDraft }).createChatDraft;
+    }
+  });
+
+  it('migrates early keystrokes typed into the Chief draft sentinel when createChatDraft resolves asynchronously', async () => {
+    const overview = await superAgentApi.overview();
+    let resolveDraft!: (sessionId: string) => void;
+    const createChatDraft = vi.fn(
+      () => new Promise<string>((resolve) => {
+        resolveDraft = resolve;
+      }),
+    );
+    (flowChatManager as unknown as { createChatDraft?: typeof createChatDraft }).createChatDraft = createChatDraft;
+
+    try {
+      sessionComposerStore.getState().clearDraft('__super_agent_chief_draft__');
+      sessionComposerStore.getState().clearDraft('chief-async-draft-1');
+
+      useSuperAgentStore.setState({ overview });
+      await act(async () => root.render(<SuperAgentScene />));
+
+      expect(
+        container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')?.getAttribute('data-session-id'),
+      ).toBe('__super_agent_chief_draft__');
+
+      // User starts typing immediately before createChatDraft finishes.
+      sessionComposerStore.getState().setValue('__super_agent_chief_draft__', '你好小影');
+
+      mockSessions.set('chief-async-draft-1', {
+        sessionId: 'chief-async-draft-1',
+        workspaceId: 'ws-chief',
+        workspacePath: '/assistants/chief',
+        title: '',
+        dialogTurns: [],
+      });
+
+      await act(async () => {
+        resolveDraft('chief-async-draft-1');
+        await Promise.resolve();
+      });
+
+      expect(
+        container.querySelector('[data-testid="mock-chat-pane-super-agent-chief"]')?.getAttribute('data-session-id'),
+      ).toBe('chief-async-draft-1');
+      expect(sessionComposerStore.getState().getDraft('chief-async-draft-1').value).toBe('你好小影');
+      expect(sessionComposerStore.getState().getDraft('__super_agent_chief_draft__').value).toBe('');
+    } finally {
+      sessionComposerStore.getState().clearDraft('__super_agent_chief_draft__');
+      sessionComposerStore.getState().clearDraft('chief-async-draft-1');
+      delete (flowChatManager as unknown as { createChatDraft?: typeof createChatDraft }).createChatDraft;
+    }
+  });
+
+  it('auto-focuses Chief-proposed workflow drafts on the default Mission Canvas, supports editing and launch, and mounts dynamic live follow-ups', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        missions: [
+          {
+            id: 'msn-active-1',
+            leadAssistantId: 'alpha',
+            delegatedByChief: true,
+            workflowId: 'wf_live_1',
+            kind: 'solo',
+            status: 'running',
+            title: '全局检索排查',
+            summary: '### 核心排查\n正在定位跳转逻辑',
+            retryCount: 0,
+            maxRetries: 2,
+            createdAt: '2026-12-06T09:00:00Z',
+            updatedAt: '2026-12-06T09:05:00Z',
+          },
+        ],
+      },
+    });
+
+    const dispatchSpy = vi.spyOn(useSuperAgentStore.getState(), 'dispatchMission').mockResolvedValueOnce({
+      mission: {
+        id: 'msn-active-2',
+        leadAssistantId: 'beta-omp',
+        delegatedByChief: true,
+        workflowId: 'wf_live_1',
+        dependsOnMissionIds: ['msn-active-1'],
+        kind: 'solo',
+        status: 'planned',
+        title: '接力审查 · 全局检索排查',
+        summary: '',
+        retryCount: 0,
+        maxRetries: 2,
+        createdAt: '',
+        updatedAt: '',
+      },
+      workers: [],
+    });
+    const upsertSpy = vi.spyOn(useSuperAgentStore.getState(), 'upsertWorkflowDraft').mockImplementation(async (req) => ({
+      id: req.id ?? 'draft_chief_1',
+      title: req.title,
+      summary: req.summary ?? '',
+      source: req.source ?? 'chief',
+      status: 'draft',
+      steps: req.steps,
+      createdAt: '',
+      updatedAt: '',
+    }));
+    const launchSpy = vi.spyOn(useSuperAgentStore.getState(), 'launchWorkflowDraft').mockResolvedValueOnce({
+      draft: {
+        id: 'draft_chief_1',
+        title: '重构搜索并验收',
+        summary: '',
+        source: 'chief',
+        status: 'launched',
+        steps: [],
+        launchedWorkflowId: 'wf_plan_launched',
+        createdAt: '',
+        updatedAt: '',
+      },
+      workflowId: 'wf_plan_launched',
+      missions: [
+        {
+          id: 'msn-launched-1',
+          leadAssistantId: 'alpha',
+          delegatedByChief: true,
+          workflowId: 'wf_plan_launched',
+          kind: 'solo',
+          status: 'running',
+          title: '修复跳转逻辑',
+          summary: '',
+          retryCount: 0,
+          maxRetries: 2,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Default Board view is the Mission Canvas showing the focused live mission
+    expect(container.querySelector('[data-testid="sa-mission-canvas"]')).not.toBeNull();
+    const liveNode = container.querySelector<HTMLElement>('[data-testid="sa-mc-node-mission:msn-active-1"]')!;
+    expect(liveNode).not.toBeNull();
+    expect(liveNode.textContent).toContain('全局检索排查');
+    expect(liveNode.textContent).not.toContain('###');
+
+    // Clicking live node opens bottom inspector and allows mounting a dynamic follow-up relay
+    act(() => liveNode.click());
+    expect(container.querySelector('[data-testid="sa-canvas-live-inspector"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mc-followup-btn"]')!.click());
+    const followUpForm = container.querySelector<HTMLFormElement>('[data-testid="sa-mc-followup-form"]');
+    expect(followUpForm).not.toBeNull();
+
+    await act(async () => {
+      followUpForm!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callerTier: 'chief',
+        workflowId: 'wf_live_1',
+        dependsOnMissionIds: ['msn-active-1'],
+      }),
+    );
+
+    // Simulate Chief pushing a new workflow draft via super_agent_propose_workflow -> canvas auto-focuses it
+    await act(async () => {
+      const current = useSuperAgentStore.getState().overview!;
+      useSuperAgentStore.setState({
+        overview: {
+          ...current,
+          workflowDrafts: [
+            {
+              id: 'draft_chief_1',
+              title: '重构搜索并验收',
+              summary: 'Chief proposed 2-step plan',
+              source: 'chief',
+              status: 'draft',
+              steps: [
+                {
+                  id: 's1',
+                  title: '修复跳转逻辑',
+                  summary: 'Fix global search jump',
+                  leadAssistantId: 'alpha',
+                  dependsOnStepIds: [],
+                  readonly: false,
+                },
+                {
+                  id: 's2',
+                  title: '独立挑刺',
+                  summary: 'Review edge cases',
+                  leadAssistantId: 'beta-omp',
+                  dependsOnStepIds: ['s1'],
+                  readonly: true,
+                },
+              ],
+              createdAt: '2026-12-06T09:10:00Z',
+              updatedAt: '2026-12-06T09:10:00Z',
+            },
+          ],
+        },
+      });
+    });
+
+    expect(container.querySelector('[data-testid="sa-canvas-draft-banner"]')?.textContent).toContain('Super Agent 推送了规划草案');
+    expect(container.querySelector('[data-testid="sa-mc-node-draft:s1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sa-mc-node-draft:s2"]')).not.toBeNull();
+
+    // Append a 3rd downstream step directly on canvas, then launch
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mc-append-s2"]')!.click());
+    expect(container.querySelector('[data-testid="sa-draft-launch-btn"]')?.textContent).toContain('3 步');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-draft-launch-btn"]')!.click();
+    });
+    expect(upsertSpy).toHaveBeenCalled();
+    expect(launchSpy).toHaveBeenCalledWith('draft_chief_1');
   });
 });

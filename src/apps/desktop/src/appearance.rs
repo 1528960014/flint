@@ -665,6 +665,13 @@ pub fn create_main_window(
             }
             #[cfg(target_os = "windows")]
             {
+                apply_windows_dpi_window_icons(&window);
+                let icon_window = window.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                        apply_windows_dpi_window_icons(&icon_window);
+                    }
+                });
                 if let Err(error) = crate::window_webview_geometry::install(&window) {
                     error!("Failed to install main WebView geometry protection: {error}");
                 }
@@ -737,6 +744,69 @@ pub fn create_main_window(
                 "Failed to create main window: error={} duration_ms={}",
                 e,
                 total_started_at.elapsed().as_millis()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_dpi_window_icons(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON,
+        LR_DEFAULTSIZE, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0);
+
+    // SAFETY: `hwnd` belongs to the live main window on this thread, and
+    // `LR_SHARED` returns OS-owned shared HICON handles from the executable's
+    // embedded multi-size `RT_GROUP_ICON` resource (`IDI_APPLICATION` / #32512).
+    unsafe {
+        let Ok(hmodule) = GetModuleHandleW(None) else {
+            return;
+        };
+        let dpi = match GetDpiForWindow(hwnd) {
+            0 => 96,
+            value => value,
+        };
+        let load_metric_icon = |cx_metric, cy_metric| {
+            let cx = GetSystemMetricsForDpi(cx_metric, dpi);
+            let cy = GetSystemMetricsForDpi(cy_metric, dpi);
+            let (width, height, flags) = if cx > 0 && cy > 0 {
+                (cx, cy, LR_SHARED)
+            } else {
+                (0, 0, LR_DEFAULTSIZE | LR_SHARED)
+            };
+            LoadImageW(
+                Some(hmodule.into()),
+                IDI_APPLICATION,
+                IMAGE_ICON,
+                width,
+                height,
+                flags,
+            )
+        };
+
+        if let Ok(big_icon) = load_metric_icon(SM_CXICON, SM_CYICON) {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big_icon.0 as isize)),
+            );
+        }
+        if let Ok(small_icon) = load_metric_icon(SM_CXSMICON, SM_CYSMICON) {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small_icon.0 as isize)),
             );
         }
     }

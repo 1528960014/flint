@@ -502,6 +502,11 @@ pub trait SuperAgentBackend: Send + Sync {
     fn super_agent_chief_search(&self, arguments: Value) -> Result<Value, McpToolError>;
     fn super_agent_distill_cooldown(&self, arguments: Value) -> Result<Value, McpToolError>;
     fn super_agent_patrol(&self) -> Result<Value, McpToolError>;
+    fn super_agent_dismiss_alert(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn super_agent_cancel_mission(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn super_agent_propose_workflow(&self, _arguments: Value) -> Result<Value, McpToolError> {
+        Err(not_available("super_agent_propose_workflow"))
+    }
 }
 
 /// Optional host-managed detached background job adapter (`job_*`).
@@ -848,6 +853,15 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
                 sa.super_agent_distill_cooldown(arguments.clone())?,
             )),
             "super_agent_patrol" => Ok(McpToolCallResult::read(sa.super_agent_patrol()?)),
+            "super_agent_dismiss_alert" => Ok(McpToolCallResult::write(
+                sa.super_agent_dismiss_alert(arguments.clone())?,
+            )),
+            "super_agent_cancel_mission" => Ok(McpToolCallResult::write(
+                sa.super_agent_cancel_mission(arguments.clone())?,
+            )),
+            "super_agent_propose_workflow" => Ok(McpToolCallResult::write(
+                sa.super_agent_propose_workflow(arguments.clone())?,
+            )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown super_agent tool: {other}"
             ))),
@@ -859,9 +873,10 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
         name: &str,
         arguments: &Value,
     ) -> Result<McpToolCallResult, McpToolError> {
-        let jobs = self.background_jobs.as_ref().ok_or_else(|| {
-            McpToolError::unavailable("Flint background jobs are not enabled")
-        })?;
+        let jobs = self
+            .background_jobs
+            .as_ref()
+            .ok_or_else(|| McpToolError::unavailable("Flint background jobs are not enabled"))?;
         match name {
             "job_start" => {
                 let mut args = arguments.clone();
@@ -876,7 +891,9 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             }
             "job_status" => Ok(McpToolCallResult::read(jobs.job_status(arguments.clone())?)),
             "job_list" => Ok(McpToolCallResult::read(jobs.job_list(arguments.clone())?)),
-            "job_cancel" => Ok(McpToolCallResult::write(jobs.job_cancel(arguments.clone())?)),
+            "job_cancel" => Ok(McpToolCallResult::write(
+                jobs.job_cancel(arguments.clone())?,
+            )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown background job tool: {other}"
             ))),
@@ -1275,8 +1292,93 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "super_agent_patrol",
                 "Run L2 Chief's side-effect-free proactive patrol for cross-assistant write overlap, \
-                 stalled workers, and bundled approvals.",
+                 stalled workers, and bundled approvals, while auto-closing settled stale alerts.",
                 super::protocol::object_schema(props(vec![]), &[]),
+            ));
+            tools.push(McpToolDefinition::new(
+                "super_agent_dismiss_alert",
+                "Dismiss or snooze one active proactive Chief alert by alertId, or batch-clear active \
+                 alerts with dismissAll=true (optionally filtered by kind). If a dismissed conflict alert \
+                 no longer has active concurrency, its conflict thread is resolved automatically.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("alertId", schema::non_empty_string()),
+                        ("dismissAll", schema::boolean()),
+                        (
+                            "kind",
+                            json!({
+                                "type": "string",
+                                "enum": [
+                                    "cross_assistant_conflict",
+                                    "stalled_worker",
+                                    "batch_ready_for_approval",
+                                    "interrupted_recovery",
+                                    "cross_domain_suggestion"
+                                ]
+                            }),
+                        ),
+                        ("snoozeSecs", schema::integer(60)),
+                    ]),
+                    &[],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "super_agent_cancel_mission",
+                "Cancel and archive a planned, running, or interrupted Super-Agent mission by missionId \
+                 (cascading queued downstream dependents and stopping live runtimes), or batch-clear all \
+                 interrupted historical missions with clearInterrupted=true without disturbing unrelated \
+                 running tasks.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("missionId", schema::non_empty_string()),
+                        ("reason", schema::string()),
+                        ("clearInterrupted", schema::boolean()),
+                    ]),
+                    &[],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "super_agent_propose_workflow",
+                "Push an editable multi-step workflow blueprint draft onto the Super Agent Mission Canvas \
+                 for the user to inspect, adjust (reassign assistants, edit prompts/dependencies), and launch. \
+                 Use when the user asks to plan before running or when a complex fork/join/relay plan benefits \
+                 from visual review first.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("id", schema::string()),
+                        ("title", schema::non_empty_string()),
+                        ("summary", schema::string()),
+                        ("workspacePath", schema::string()),
+                        ("projectWorkspaceId", schema::string()),
+                        (
+                            "steps",
+                            json!({
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string", "minLength": 1 },
+                                        "title": { "type": "string", "minLength": 1 },
+                                        "summary": { "type": "string" },
+                                        "leadAssistantId": { "type": "string", "minLength": 1 },
+                                        "dependsOnStepIds": {
+                                            "type": "array",
+                                            "items": { "type": "string" }
+                                        },
+                                        "doneMeans": { "type": "string" },
+                                        "readonly": { "type": "boolean" },
+                                        "workspacePath": { "type": "string" },
+                                        "modelId": { "type": "string" }
+                                    },
+                                    "required": ["id", "title", "leadAssistantId"],
+                                    "additionalProperties": false
+                                }
+                            }),
+                        ),
+                    ]),
+                    &["title", "steps"],
+                ),
             ));
         }
 
@@ -1372,7 +1474,10 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             | "super_agent_handoff"
             | "super_agent_chief_search"
             | "super_agent_distill_cooldown"
-            | "super_agent_patrol" => self.call_super_agent(name, arguments),
+            | "super_agent_patrol"
+            | "super_agent_dismiss_alert"
+            | "super_agent_cancel_mission"
+            | "super_agent_propose_workflow" => self.call_super_agent(name, arguments),
             "job_start" | "job_status" | "job_list" | "job_cancel" => {
                 self.call_background_job(name, arguments)
             }

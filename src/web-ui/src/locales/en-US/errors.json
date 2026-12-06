@@ -174,7 +174,17 @@
   "boundary": {
     "title": "Application Error",
     "reload": "Reload",
-    "technicalDetails": "Technical Details",
-    "unknown": "Unknown error"
+    "technicalDetails": "Error Details",
+    "unknown": "Unknown error",
+    "copyDetails": "Copy Error Details",
+    "copied": "Error Details Copied",
+    "copyFailed": "Copy failed — expand details to copy manually",
+    "logHintTitle": "Session Log Location",
+    "webviewLogLabel": "WebView Log",
+    "sessionLogDirLabel": "Log Directory",
+    "logFallbackHint": "Full crash stack has been written to webview.log in the current session log directory",
+    "errorTypeLabel": "Error",
+    "stackLabel": "Stack Trace",
+    "componentStackLabel": "Component Stack"
   }
 }

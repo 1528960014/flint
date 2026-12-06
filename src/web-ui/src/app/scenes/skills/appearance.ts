@@ -8,6 +8,7 @@ export const skillsAppearanceDescriptor: AppearanceSurfaceDescriptor = {
     { id: 'pageActions' },
     { id: 'addForm' },
     { id: 'controls' },
+    { id: 'sceneStrip' },
     { id: 'main' }, { id: 'toolbar' },
     { id: 'installedTable' },
     { id: 'loading' }, { id: 'error' }, { id: 'empty' }, { id: 'list' }, { id: 'skeleton' },

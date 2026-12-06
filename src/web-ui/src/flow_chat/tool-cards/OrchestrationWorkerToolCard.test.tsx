@@ -19,6 +19,14 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const storeState = vi.hoisted(() => ({
   workers: [] as FlintBackgroundWorker[],
   overview: null as SuperAgentOverview | null,
+  assistantWorkspaces: [] as Array<{
+    id: string;
+    name: string;
+    rootPath: string;
+    workspaceKind: string;
+    assistantId?: string;
+    identity?: { name?: string; avatar?: string; emoji?: string };
+  }>,
   loadWorkers: vi.fn(async () => {}),
   ensureSubscribed: vi.fn(() => () => {}),
   openBackgroundWorkerSession: vi.fn(async () => {}),
@@ -26,9 +34,38 @@ const storeState = vi.hoisted(() => ({
 
 vi.mock('@/infrastructure/i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, string>) =>
+      params?.name ? `${key}:${params.name}` : key,
     currentLanguage: 'zh-CN',
   }),
+}));
+
+vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
+  useOptionalWorkspaceContext: () => ({
+    allAssistantWorkspacesList: storeState.assistantWorkspaces,
+  }),
+}));
+
+vi.mock('@/app/components/AssistantAvatar', () => ({
+  AssistantAvatar: ({
+    presetId,
+    emoji,
+    name,
+    status,
+  }: {
+    presetId?: string | null;
+    emoji?: string | null;
+    name?: string | null;
+    status?: string;
+  }) => (
+    <span
+      data-testid="mock-assistant-avatar"
+      data-preset={presetId ?? ''}
+      data-emoji={emoji ?? ''}
+      data-name={name ?? ''}
+      data-status={status ?? ''}
+    />
+  ),
 }));
 
 vi.mock('@/app/scenes/agents/components/SubagentCharacterTile', () => ({
@@ -175,6 +212,7 @@ describe('OrchestrationWorkerToolCard', () => {
   beforeEach(() => {
     storeState.workers = [];
     storeState.overview = null;
+    storeState.assistantWorkspaces = [];
     storeState.loadWorkers.mockClear();
     storeState.ensureSubscribed.mockClear();
     storeState.openBackgroundWorkerSession.mockClear();
@@ -340,5 +378,220 @@ describe('OrchestrationWorkerToolCard', () => {
     const strip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"][data-openbitfun-part="root"]');
     expect(strip?.getAttribute('data-state')).toBe('failed');
     expect(strip?.getAttribute('data-mode')).toBe('settled');
+  });
+
+  it('renders Scheme A delegation capsule with real assistant name, avatar, title, and integrated drawer', () => {
+    storeState.assistantWorkspaces = [
+      {
+        id: 'local_4c298fb450da6118861732c5485ac0ad',
+        name: '哈基米',
+        rootPath: '/tmp/flint/personal_assistant/workspace-demo0001',
+        workspaceKind: 'assistant',
+        assistantId: 'demo0001',
+        identity: {
+          name: '哈基米',
+          avatar: 'flint-char:v1:tufts:18',
+          emoji: '🐾',
+        },
+      },
+    ];
+    storeState.overview = {
+      chiefConfig: {} as SuperAgentOverview['chiefConfig'],
+      profiles: [
+        {
+          assistantId: 'demo0001',
+          displayName: '哈基米',
+          engine: 'acp:antigravity',
+          specialties: [],
+          preferredWorkerEngines: [],
+          totalCompleted: 1,
+          totalFailed: 0,
+          totalRejected: 0,
+          recentPitfalls: [],
+          notes: '',
+          updatedAt: '2026-12-06T05:03:51.000Z',
+        },
+      ],
+      templates: [],
+      missions: [
+        {
+          id: 'msn_spark_1',
+          leadAssistantId: 'demo0001',
+          delegatedByChief: true,
+          title: '简化 Spark 主页卡片：仅保留图标与名字',
+          summary: '移除描述与版本号，只留图标与名字',
+          kind: 'solo',
+          status: 'completed',
+          retryCount: 0,
+          maxRetries: 2,
+          artifacts: [
+            {
+              id: 'art_1',
+              kind: 'code',
+              title: 'MiniAppInstalledCard.tsx',
+              path: 'src/web-ui/src/app/scenes/sparks/components/MiniAppInstalledCard.tsx',
+              createdAt: '2026-12-06T05:05:00.000Z',
+            },
+          ],
+          createdAt: '2026-12-06T05:03:51.000Z',
+          updatedAt: '2026-12-06T05:05:19.000Z',
+        },
+      ],
+      workers: [],
+      delegations: [
+        {
+          delegationId: 'dlg_hakimi_1',
+          missionId: 'msn_spark_1',
+          targetAssistantId: 'demo0001',
+          targetWorkspaceId: 'local_4c298fb450da6118861732c5485ac0ad',
+          sessionId: 'sess-hakimi-1',
+          engine: 'acp:antigravity',
+          title: '简化 Spark 主页卡片：仅保留图标与名字',
+          summary: '移除描述与版本号，只留图标与名字',
+          status: 'completed',
+          lastReport: '已完成极简改造，38/38 单测通过',
+          createdAt: '2026-12-06T05:03:51.000Z',
+          updatedAt: '2026-12-06T05:05:19.000Z',
+        },
+      ],
+      pendingApprovals: [],
+      activeAlerts: [],
+      activeThreads: [],
+    };
+
+    const item = makeToolItem({
+      toolCall: {
+        id: 'call-dlg-1',
+        input: {
+          callerTier: 'chief',
+          leadAssistantId: 'demo0001',
+          title: '简化 Spark 主页卡片：仅保留图标与名字',
+          summary: '移除描述与版本号，只留图标与名字',
+          doneMeans: '相关 vitest 单测与 tsc --noEmit 全部通过',
+        },
+      },
+      toolResult: {
+        success: true,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                mission: { id: 'msn_spark_1', title: '简化 Spark 主页卡片：仅保留图标与名字' },
+                delegation: {
+                  delegationId: 'dlg_hakimi_1',
+                  missionId: 'msn_spark_1',
+                  targetAssistantId: 'demo0001',
+                  targetWorkspaceId: 'local_4c298fb450da6118861732c5485ac0ad',
+                  status: 'starting',
+                },
+              }),
+            },
+          ],
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
+    });
+
+    const capsule = container.querySelector('[data-openbitfun-component="delegation-capsule-card"][data-openbitfun-part="root"]');
+    expect(capsule).not.toBeNull();
+    expect(capsule?.getAttribute('data-state')).toBe('completed');
+    // Must use real AssistantAvatar, never the goblin SubagentCharacterTile
+    expect(container.querySelector('[data-testid="mock-character-tile"]')).toBeNull();
+    const avatar = container.querySelector('[data-testid="mock-assistant-avatar"]');
+    expect(avatar?.getAttribute('data-preset')).toBe('flint-char:v1:tufts:18');
+    expect(avatar?.getAttribute('data-name')).toBe('哈基米');
+    // Must show real assistant name & task title, never leak raw numeric ID
+    expect(container.textContent).toContain('哈基米');
+    expect(container.textContent).toContain('简化 Spark 主页卡片：仅保留图标与名字');
+    expect(container.textContent).not.toContain('demo0001');
+    expect(container.textContent).toContain('1m 28s');
+
+    // Quick jump button opens target assistant session
+    const jumpBtn = container.querySelector<HTMLButtonElement>('[data-testid="delegation-capsule-open"]');
+    expect(jumpBtn).not.toBeNull();
+    act(() => {
+      jumpBtn?.click();
+    });
+    expect(storeState.openBackgroundWorkerSession).toHaveBeenCalledWith(
+      'sess-hakimi-1',
+      'local_4c298fb450da6118861732c5485ac0ad',
+    );
+
+    // Clicking summary opens integrated drawer with structured progress, goal, doneMeans, engine, artifacts
+    const summaryBtn = container.querySelector<HTMLButtonElement>('[data-openbitfun-part="summary"]');
+    act(() => {
+      summaryBtn?.click();
+    });
+    const drawer = container.querySelector('[data-openbitfun-part="details"]');
+    expect(drawer).not.toBeNull();
+    expect(drawer?.textContent).toContain('已完成极简改造，38/38 单测通过');
+    expect(drawer?.textContent).toContain('移除描述与版本号，只留图标与名字');
+    expect(drawer?.textContent).toContain('相关 vitest 单测与 tsc --noEmit 全部通过');
+    expect(drawer?.textContent).toContain('Antigravity');
+    expect(drawer?.textContent).toContain('MiniAppInstalledCard.tsx');
+    expect(drawer?.textContent).toContain('turnCheckpoint.dealStrip.openAssistantSession:哈基米');
+  });
+
+  it('falls back to Super-Agent profile displayName when assistant workspace list is empty', () => {
+    storeState.overview = {
+      chiefConfig: {} as SuperAgentOverview['chiefConfig'],
+      profiles: [
+        {
+          assistantId: 'demo0001',
+          displayName: '哈基米',
+          engine: 'acp:antigravity',
+          specialties: [],
+          preferredWorkerEngines: [],
+          totalCompleted: 0,
+          totalFailed: 0,
+          totalRejected: 0,
+          recentPitfalls: [],
+          notes: '',
+          updatedAt: '2026-12-06T05:03:51.000Z',
+        },
+      ],
+      templates: [],
+      missions: [],
+      workers: [],
+      delegations: [],
+      pendingApprovals: [],
+      activeAlerts: [],
+      activeThreads: [],
+    };
+
+    const item = makeToolItem({
+      toolCall: {
+        id: 'call-dlg-profile-fallback',
+        input: {
+          callerTier: 'chief',
+          leadAssistantId: 'demo0001',
+          title: '核对打包配置',
+        },
+      },
+      toolResult: {
+        success: true,
+        result: {
+          delegation: {
+            delegationId: 'dlg_fallback_1',
+            targetAssistantId: 'demo0001',
+            status: 'running',
+            title: '核对打包配置',
+          },
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
+    });
+
+    const capsule = container.querySelector('[data-openbitfun-component="delegation-capsule-card"][data-openbitfun-part="root"]');
+    expect(capsule?.getAttribute('data-state')).toBe('running');
+    expect(container.textContent).toContain('哈基米');
+    expect(container.textContent).not.toContain('demo0001');
   });
 });

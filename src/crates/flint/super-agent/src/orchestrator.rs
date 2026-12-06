@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::memory_bridge::ChiefMemoryBridge;
@@ -24,12 +24,14 @@ use crate::types::{
     build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key, now_rfc3339,
     resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
     AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
-    ApprovalStatus, BatchApprovalResult, ChiefConfig, ChiefConfigPatch, DelegationRecord,
-    DelegationStatus, DigestCategory, DispatchMissionRequest, DispatchMissionResult,
-    HandoffOutcome, MergeReview, MissionArtifact, MissionKind, MissionRecord, MissionStatus,
-    ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, RecordMissionArtifactRequest,
-    ReinforceSquadRequest, ResumeWorkerRequest, SubagentTemplate, SuperAgentOverview,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    ApprovalStatus, BatchApprovalResult, CancelMissionDetailedResult, ChiefConfig,
+    ChiefConfigPatch, DelegationRecord, DelegationStatus, DigestCategory, DismissAlertsResult,
+    DispatchMissionRequest, DispatchMissionResult, HandoffOutcome, LaunchWorkflowDraftResult,
+    MergeReview, MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert,
+    ProactiveAlertKind, ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest,
+    ResumeWorkerRequest, SubagentTemplate, SuperAgentOverview, UpsertWorkflowDraftRequest,
+    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord,
+    WorkflowDraftStatus, WorkflowDraftStep,
 };
 
 #[derive(Debug, Clone)]
@@ -202,7 +204,7 @@ impl SuperAgentCoordinator {
         }
     }
 
-    fn cascade_blocked_downstream(&self, upstream_mission_id: &str, reason: &str) {
+    fn cascade_blocked_downstream(&self, upstream_mission_id: &str, reason: &str) -> Vec<String> {
         let affected = match self
             .store
             .cascade_blocked_downstream_missions(upstream_mission_id, reason)
@@ -212,12 +214,13 @@ impl SuperAgentCoordinator {
                 log::warn!(
                     "Super-Agent failed to cascade downstream missions for {upstream_mission_id}: {error:#}"
                 );
-                return;
+                return Vec::new();
             }
         };
         if affected.is_empty() {
-            return;
+            return Vec::new();
         }
+        let affected_ids: Vec<String> = affected.iter().map(|m| m.id.clone()).collect();
         let upstream_title = self
             .store
             .get_mission(upstream_mission_id)
@@ -241,10 +244,7 @@ impl SuperAgentCoordinator {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let item_ids: Vec<String> = affected
-            .iter()
-            .filter_map(|m| m.item_id.clone())
-            .collect();
+        let item_ids: Vec<String> = affected.iter().filter_map(|m| m.item_id.clone()).collect();
         let alert = ProactiveAlert {
             id: format!("alt_{}", Uuid::new_v4().simple()),
             kind: ProactiveAlertKind::StalledWorker,
@@ -266,7 +266,7 @@ impl SuperAgentCoordinator {
             draft_action: Some(json!({
                 "action": "inspect_cancelled_chain",
                 "upstreamMissionId": upstream_mission_id,
-                "cancelledMissionIds": affected.iter().map(|m| &m.id).collect::<Vec<_>>(),
+                "cancelledMissionIds": affected_ids,
             })),
             status: ProactiveAlertStatus::Active,
             created_at: now_str,
@@ -275,6 +275,7 @@ impl SuperAgentCoordinator {
         if let Err(error) = self.store.upsert_proactive_alert(&alert) {
             log::warn!("Super-Agent failed to emit downstream cancellation alert: {error:#}");
         }
+        affected_ids
     }
 
     pub fn transition_delegation(
@@ -288,8 +289,15 @@ impl SuperAgentCoordinator {
             .transition_delegation(delegation_id, status, report)?;
         if changed {
             if let Ok(Some(delegation)) = self.store.get_delegation(delegation_id) {
-                let mission = self.store.get_mission(&delegation.mission_id).ok().flatten();
-                if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) {
+                let mission = self
+                    .store
+                    .get_mission(&delegation.mission_id)
+                    .ok()
+                    .flatten();
+                if matches!(
+                    status,
+                    DelegationStatus::Completed | DelegationStatus::Failed
+                ) {
                     let workspace_path = mission.as_ref().and_then(|m| m.workspace_path.as_deref());
                     if let Err(error) =
                         self.memory
@@ -302,15 +310,32 @@ impl SuperAgentCoordinator {
                 }
                 if status == DelegationStatus::Completed {
                     self.schedule();
-                } else if matches!(status, DelegationStatus::Failed | DelegationStatus::Cancelled) {
+                } else if matches!(
+                    status,
+                    DelegationStatus::Failed | DelegationStatus::Cancelled
+                ) {
                     let reason = report.unwrap_or(match status {
                         DelegationStatus::Failed => "upstream delegation failed",
                         _ => "upstream delegation cancelled",
                     });
-                    self.cascade_blocked_downstream(&delegation.mission_id, reason);
+                    let _ = self.cascade_blocked_downstream(&delegation.mission_id, reason);
                 }
             } else if status == DelegationStatus::Completed {
                 self.schedule();
+            }
+            if matches!(
+                status,
+                DelegationStatus::Completed
+                    | DelegationStatus::Failed
+                    | DelegationStatus::Cancelled
+                    | DelegationStatus::Interrupted
+            ) {
+                if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+                    log::warn!(
+                        "Super-Agent failed to reconcile stale alerts after delegation {delegation_id} transitioned to {}: {error:#}",
+                        status.as_str()
+                    );
+                }
             }
         }
         Ok(changed)
@@ -349,6 +374,172 @@ impl SuperAgentCoordinator {
         self.store.append_mission_artifact(&mission_id, artifact)
     }
 
+    // -----------------------------------------------------------------------
+    // Workflow Draft Planning & Launch (Mission Canvas)
+    // -----------------------------------------------------------------------
+
+    pub fn upsert_workflow_draft(
+        &self,
+        req: UpsertWorkflowDraftRequest,
+    ) -> Result<WorkflowDraftRecord> {
+        let title = require_non_empty("title", &req.title)?;
+        if req.steps.is_empty() {
+            bail!("Workflow draft requires at least one step");
+        }
+        let normalized_steps = normalize_and_validate_draft_steps(req.steps)?;
+        // Topological check rejects cycles before saving.
+        let _ = topo_sort_draft_steps(&normalized_steps)?;
+
+        let existing = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| self.store.get_workflow_draft(id).ok().flatten());
+
+        let now = now_rfc3339();
+        let draft_id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("draft_{}", &Uuid::new_v4().simple().to_string()[..12]));
+
+        let source = req
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| existing.as_ref().map(|d| d.source.clone()))
+            .unwrap_or_else(|| "user".to_string());
+
+        let record = WorkflowDraftRecord {
+            id: draft_id,
+            title,
+            summary: req.summary.unwrap_or_default().trim().to_string(),
+            source,
+            status: WorkflowDraftStatus::Draft,
+            workspace_path: req
+                .workspace_path
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            project_workspace_id: req
+                .project_workspace_id
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            steps: normalized_steps,
+            launched_workflow_id: None,
+            created_at: existing
+                .as_ref()
+                .map(|d| d.created_at.clone())
+                .unwrap_or_else(|| now.clone()),
+            updated_at: now,
+        };
+        self.store.upsert_workflow_draft(&record)?;
+        Ok(record)
+    }
+
+    pub fn discard_workflow_draft(&self, draft_id: &str) -> Result<bool> {
+        let id = require_non_empty("draftId", draft_id)?;
+        self.store.discard_workflow_draft(&id)
+    }
+
+    pub fn launch_workflow_draft(&self, draft_id: &str) -> Result<LaunchWorkflowDraftResult> {
+        let id = require_non_empty("draftId", draft_id)?;
+        let draft = self
+            .store
+            .get_workflow_draft(&id)?
+            .ok_or_else(|| anyhow!("Workflow draft not found: {id}"))?;
+        let steps = draft.steps.clone();
+        let project_ws_id = draft.project_workspace_id.clone();
+        let ws_path = draft.workspace_path.clone();
+        self.launch_workflow_draft_resolved(&id, steps, project_ws_id, ws_path)
+    }
+
+    pub fn launch_workflow_draft_resolved(
+        &self,
+        draft_id: &str,
+        steps: Vec<WorkflowDraftStep>,
+        project_workspace_id: Option<String>,
+        workspace_path: Option<String>,
+    ) -> Result<LaunchWorkflowDraftResult> {
+        let id = require_non_empty("draftId", draft_id)?;
+        let draft = self
+            .store
+            .get_workflow_draft(&id)?
+            .ok_or_else(|| anyhow!("Workflow draft not found: {id}"))?;
+        if draft.status != WorkflowDraftStatus::Draft {
+            bail!(
+                "Workflow draft {} is already {}",
+                draft.id,
+                draft.status.as_str()
+            );
+        }
+        let normalized_steps = normalize_and_validate_draft_steps(steps)?;
+        let ordered = topo_sort_draft_steps(&normalized_steps)?;
+        let workflow_id = format!("wf_plan_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let mut step_to_mission_id: HashMap<String, String> = HashMap::new();
+        let mut launched_missions: Vec<MissionRecord> = Vec::with_capacity(ordered.len());
+
+        for step in ordered {
+            let depends_on_mission_ids: Vec<String> = step
+                .depends_on_step_ids
+                .iter()
+                .filter_map(|dep_step_id| step_to_mission_id.get(dep_step_id).cloned())
+                .collect();
+            let step_ws = step
+                .workspace_path
+                .clone()
+                .or_else(|| workspace_path.clone());
+            let result = self.dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: step.lead_assistant_id.clone(),
+                title: step.title.clone(),
+                summary: if step.summary.trim().is_empty() {
+                    Some(draft.summary.clone())
+                } else {
+                    Some(step.summary.clone())
+                },
+                kind: Some(MissionKind::Solo),
+                workflow_id: Some(workflow_id.clone()),
+                depends_on_mission_ids,
+                artifacts: Vec::new(),
+                item_id: None,
+                workspace_path: step_ws,
+                project_workspace_id: project_workspace_id.clone(),
+                template_ids: if step.readonly {
+                    vec!["researcher".to_string()]
+                } else {
+                    Vec::new()
+                },
+                allowed_paths: Vec::new(),
+                forbidden_paths: Vec::new(),
+                done_means: step.done_means.clone(),
+                model_id: step.model_id.clone(),
+            })?;
+            step_to_mission_id.insert(step.id.clone(), result.mission.id.clone());
+            launched_missions.push(result.mission);
+        }
+
+        let updated_draft = self
+            .store
+            .mark_workflow_draft_launched(&draft.id, &workflow_id)?
+            .unwrap_or(WorkflowDraftRecord {
+                status: WorkflowDraftStatus::Launched,
+                launched_workflow_id: Some(workflow_id.clone()),
+                updated_at: now_rfc3339(),
+                ..draft
+            });
+
+        Ok(LaunchWorkflowDraftResult {
+            draft: updated_draft,
+            workflow_id,
+            missions: launched_missions,
+        })
+    }
+
     pub fn begin_worker(&self, worker_id: &str) -> Result<bool> {
         self.store.begin_worker(worker_id, &EXECUTION_EPOCH)
     }
@@ -367,14 +558,48 @@ impl SuperAgentCoordinator {
             .ok_or_else(|| anyhow!("Worker not found: {worker_id}"))?;
         let cancelled = self.store.cancel(&worker.mission_id, Some(worker_id))?;
         self.schedule();
+        if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+            log::warn!(
+                "Super-Agent failed to reconcile stale alerts after cancelling worker {worker_id}: {error:#}"
+            );
+        }
         Ok(cancelled)
     }
 
     pub fn cancel_mission(&self, mission_id: &str) -> Result<Vec<String>> {
-        let cancelled = self.store.cancel(mission_id, None)?;
-        self.cascade_blocked_downstream(mission_id, "upstream mission cancelled");
+        Ok(self
+            .cancel_mission_detailed(mission_id, None)?
+            .cancelled_worker_ids)
+    }
+
+    pub fn cancel_mission_detailed(
+        &self,
+        mission_id: &str,
+        reason: Option<&str>,
+    ) -> Result<CancelMissionDetailedResult> {
+        let cancelled_worker_ids = self.store.cancel_with_reason(mission_id, None, reason)?;
+        let cascade_reason = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("upstream mission cancelled");
+        let cascaded_downstream_mission_ids =
+            self.cascade_blocked_downstream(mission_id, cascade_reason);
         self.schedule();
-        Ok(cancelled)
+        if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+            log::warn!(
+                "Super-Agent failed to reconcile stale alerts after cancelling mission {mission_id}: {error:#}"
+            );
+        }
+        let mut cancelled_mission_ids =
+            Vec::with_capacity(1 + cascaded_downstream_mission_ids.len());
+        cancelled_mission_ids.push(mission_id.to_string());
+        cancelled_mission_ids.extend(cascaded_downstream_mission_ids.iter().cloned());
+        Ok(CancelMissionDetailedResult {
+            cancelled_count: cancelled_mission_ids.len(),
+            cancelled_mission_ids,
+            cascaded_downstream_mission_ids,
+            cancelled_worker_ids,
+        })
     }
 
     pub fn update_chief_config(&self, patch: ChiefConfigPatch) -> Result<ChiefConfig> {
@@ -441,6 +666,9 @@ impl SuperAgentCoordinator {
             missions,
             workers,
             delegations: self.store.list_delegations()?,
+            workflow_drafts: self
+                .store
+                .list_workflow_drafts(Some(WorkflowDraftStatus::Draft))?,
             pending_approvals,
             active_alerts,
             active_threads,
@@ -827,6 +1055,11 @@ impl SuperAgentCoordinator {
         worker.finished_at = status.is_terminal().then(|| worker.updated_at.clone());
         self.store.settle_active_worker(&worker, None)?;
         self.schedule();
+        if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+            log::warn!(
+                "Super-Agent failed to reconcile stale alerts after worker {worker_id} exit: {error:#}"
+            );
+        }
         Ok(())
     }
 
@@ -971,6 +1204,12 @@ impl SuperAgentCoordinator {
             }
         }
         self.schedule();
+        if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+            log::warn!(
+                "Super-Agent failed to reconcile stale alerts after worker {} handoff: {error:#}",
+                worker.id
+            );
+        }
         if outcome != HandoffOutcome::Succeeded {
             if let Err(error) = self.memory.apply_handoff_to_profile(&handoff) {
                 log::warn!(
@@ -1414,9 +1653,16 @@ impl SuperAgentCoordinator {
     /// 2. Stalled workers past `stall_threshold_secs`
     /// 3. Multiple pending approvals ready for one-shot batch review
     pub fn run_chief_patrol(&self) -> Result<Vec<ProactiveAlert>> {
+        Ok(self.run_chief_patrol_with_cleanup()?.0)
+    }
+
+    /// Runs proactive patrol and also auto-closes any stale alerts/conflict threads
+    /// whose underlying delegation, worker, or concurrent conflict has already settled.
+    /// Returns `(surfaced_alerts, auto_resolved_count)`.
+    pub fn run_chief_patrol_with_cleanup(&self) -> Result<(Vec<ProactiveAlert>, usize)> {
         let cfg = self.store.get_chief_config()?;
         if !cfg.proactive_enabled {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
 
         let now_dt = Utc::now();
@@ -1442,10 +1688,16 @@ impl SuperAgentCoordinator {
                 .any(|d| d.mission_id == m.id && d.status.is_active());
             if !has_live_worker && !has_live_delegation {
                 if let Err(error) = self.store.refresh_mission(&m.id) {
-                    log::debug!("Super-Agent patrol skipped refresh for mission {}: {error:#}", m.id);
+                    log::debug!(
+                        "Super-Agent patrol skipped refresh for mission {}: {error:#}",
+                        m.id
+                    );
                 }
             }
         }
+
+        // 0b. Auto-close stale alerts & conflict threads whose underlying tasks have settled
+        let auto_resolved = self.reconcile_stale_alerts_and_conflicts()?;
 
         // 1. Cross-assistant overlapping file scope detection
         let mut path_owners: HashMap<_, Vec<&WorkerRunRecord>> = HashMap::new();
@@ -1491,10 +1743,7 @@ impl SuperAgentCoordinator {
                     group.iter().filter_map(|w| w.item_id.clone()).collect();
 
                 let thread = ActiveThreadEntry {
-                    id: format!(
-                        "thr_conflict_{}",
-                        flint_memory2::text::short_hash(&key, 12)
-                    ),
+                    id: write_conflict_thread_id(&key),
                     title: format!("Overlapping write scope on {path}"),
                     assistant_ids: lead_list.clone(),
                     item_ids: item_ids.clone(),
@@ -1556,15 +1805,7 @@ impl SuperAgentCoordinator {
             else {
                 continue;
             };
-            let norm = raw_path
-                .replace('\\', "/")
-                .trim_end_matches('/')
-                .to_string();
-            let key = if cfg!(windows) {
-                norm.to_ascii_lowercase()
-            } else {
-                norm
-            };
+            let key = normalize_dir_key(raw_path);
             if !key.is_empty() {
                 dir_delegations.entry(key).or_default().push((d, mission));
             }
@@ -1582,7 +1823,10 @@ impl SuperAgentCoordinator {
                 .map(|(_, m)| m.workflow_id.as_deref())
                 .collect();
             if distinct_workflows.len() == 1
-                && distinct_workflows.iter().next().is_some_and(|w| w.is_some())
+                && distinct_workflows
+                    .iter()
+                    .next()
+                    .is_some_and(|w| w.is_some())
             {
                 continue;
             }
@@ -1598,10 +1842,7 @@ impl SuperAgentCoordinator {
                 .filter_map(|(_, m)| m.item_id.clone())
                 .collect();
             let thread = ActiveThreadEntry {
-                id: format!(
-                    "thr_dir_conflict_{}",
-                    flint_memory2::text::short_hash(&dir_key, 12)
-                ),
+                id: dir_conflict_thread_id(&dir_key),
                 title: format!("Concurrent delegations in {display_dir}"),
                 assistant_ids: assistant_list.clone(),
                 item_ids: item_ids.clone(),
@@ -1675,7 +1916,10 @@ impl SuperAgentCoordinator {
             }
         }
         for d in &delegations {
-            if !matches!(d.status, DelegationStatus::Starting | DelegationStatus::Running) {
+            if !matches!(
+                d.status,
+                DelegationStatus::Starting | DelegationStatus::Running
+            ) {
                 continue;
             }
             if let Ok(updated) = DateTime::parse_from_rfc3339(&d.updated_at) {
@@ -1801,10 +2045,315 @@ impl SuperAgentCoordinator {
             }
         }
 
-        Ok(surfaced)
+        Ok((surfaced, auto_resolved))
+    }
+
+    /// Auto-closes stale active alerts (`stalled_worker`, `cross_assistant_conflict`)
+    /// and resolves `conflict` threads in `active_threads` once their underlying
+    /// delegation/worker settled or directory concurrency dropped back to `<= 1`.
+    pub fn reconcile_stale_alerts_and_conflicts(&self) -> Result<usize> {
+        let active_alerts = self.store.list_alerts(Some(ProactiveAlertStatus::Active))?;
+        let active_threads = self.store.list_active_threads(false)?;
+
+        let has_candidate_alerts = active_alerts.iter().any(|a| {
+            matches!(
+                a.kind,
+                ProactiveAlertKind::StalledWorker | ProactiveAlertKind::CrossAssistantConflict
+            )
+        });
+        let has_conflict_threads = active_threads
+            .iter()
+            .any(|t| t.status == ActiveThreadStatus::Conflict);
+        if !has_candidate_alerts && !has_conflict_threads {
+            return Ok(0);
+        }
+
+        let active_missions = self.store.list_missions(false)?;
+        let delegations = self.store.list_delegations()?;
+        let workers = self.store.list_workers(false)?;
+
+        let active_dir_conflicts = self.active_dir_conflict_keys(&active_missions, &delegations);
+        let active_dir_thread_ids: HashSet<String> = active_dir_conflicts
+            .iter()
+            .map(|dir_key| dir_conflict_thread_id(dir_key))
+            .collect();
+
+        let needs_write_conflicts = active_alerts.iter().any(|a| {
+            a.kind == ProactiveAlertKind::CrossAssistantConflict
+                && a.dedup_key.starts_with("conflict:")
+        }) || active_threads
+            .iter()
+            .any(|t| t.status == ActiveThreadStatus::Conflict && t.id.starts_with("thr_conflict_"));
+        let active_write_conflicts = if needs_write_conflicts {
+            self.active_write_conflict_keys(&active_missions, &workers)
+        } else {
+            HashSet::new()
+        };
+        let active_write_thread_ids: HashSet<String> = active_write_conflicts
+            .iter()
+            .map(|key| write_conflict_thread_id(key))
+            .collect();
+
+        // Use a past cooldown timestamp so a genuinely new conflict/stall later can surface again.
+        let expired_cooldown = (Utc::now() - Duration::seconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut closed = 0usize;
+
+        for alert in &active_alerts {
+            match alert.kind {
+                ProactiveAlertKind::StalledWorker => {
+                    let should_close = if let Some(delegation_id) = alert
+                        .dedup_key
+                        .strip_prefix("stalled_delegation:")
+                        .or_else(|| {
+                            alert
+                                .draft_action
+                                .as_ref()
+                                .and_then(|v| v.get("delegationId"))
+                                .and_then(Value::as_str)
+                        }) {
+                        !delegations.iter().any(|d| {
+                            d.delegation_id == delegation_id
+                                && matches!(
+                                    d.status,
+                                    DelegationStatus::Starting | DelegationStatus::Running
+                                )
+                        })
+                    } else if let Some(worker_id) =
+                        alert.dedup_key.strip_prefix("stalled:").or_else(|| {
+                            alert
+                                .draft_action
+                                .as_ref()
+                                .and_then(|v| v.get("workerId"))
+                                .and_then(Value::as_str)
+                        })
+                    {
+                        !workers
+                            .iter()
+                            .any(|w| w.id == worker_id && w.status == WorkerRunStatus::Running)
+                    } else if let Some(mission_id) =
+                        alert.dedup_key.strip_prefix("blocked_downstream:")
+                    {
+                        !active_missions
+                            .iter()
+                            .any(|m| m.id == mission_id && m.status == MissionStatus::Planned)
+                    } else {
+                        false
+                    };
+                    if should_close
+                        && self.store.set_alert_status(
+                            &alert.id,
+                            ProactiveAlertStatus::Dismissed,
+                            Some(&expired_cooldown),
+                        )?
+                    {
+                        closed += 1;
+                    }
+                }
+                ProactiveAlertKind::CrossAssistantConflict => {
+                    if let Some(dir_key) = extract_dir_conflict_key(alert) {
+                        if !active_dir_conflicts.contains(&dir_key) {
+                            if self.store.set_alert_status(
+                                &alert.id,
+                                ProactiveAlertStatus::Dismissed,
+                                Some(&expired_cooldown),
+                            )? {
+                                closed += 1;
+                            }
+                            let _ = self
+                                .store
+                                .resolve_active_thread(&dir_conflict_thread_id(&dir_key))?;
+                        }
+                    } else if let Some(write_key) = extract_write_conflict_key(alert) {
+                        if !active_write_conflicts.contains(&write_key) {
+                            if self.store.set_alert_status(
+                                &alert.id,
+                                ProactiveAlertStatus::Dismissed,
+                                Some(&expired_cooldown),
+                            )? {
+                                closed += 1;
+                            }
+                            let _ = self
+                                .store
+                                .resolve_active_thread(&write_conflict_thread_id(&write_key))?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for thread in &active_threads {
+            if thread.status != ActiveThreadStatus::Conflict {
+                continue;
+            }
+            if thread.id.starts_with("thr_dir_conflict_")
+                && !active_dir_thread_ids.contains(&thread.id)
+            {
+                if self.store.resolve_active_thread(&thread.id)? {
+                    closed += 1;
+                }
+            } else if thread.id.starts_with("thr_conflict_")
+                && !active_write_thread_ids.contains(&thread.id)
+            {
+                if self.store.resolve_active_thread(&thread.id)? {
+                    closed += 1;
+                }
+            }
+        }
+
+        Ok(closed)
+    }
+
+    fn active_dir_conflict_keys(
+        &self,
+        active_missions: &[MissionRecord],
+        delegations: &[DelegationRecord],
+    ) -> HashSet<String> {
+        let active_mission_map: HashMap<&str, &MissionRecord> =
+            active_missions.iter().map(|m| (m.id.as_str(), m)).collect();
+        let mut dir_delegations: HashMap<String, Vec<(&DelegationRecord, &MissionRecord)>> =
+            HashMap::new();
+        for d in delegations {
+            if !matches!(
+                d.status,
+                DelegationStatus::Starting | DelegationStatus::Running | DelegationStatus::Waiting
+            ) {
+                continue;
+            }
+            let Some(mission) = active_mission_map.get(d.mission_id.as_str()).copied() else {
+                continue;
+            };
+            let Some(raw_path) = mission
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            else {
+                continue;
+            };
+            let key = normalize_dir_key(raw_path);
+            if !key.is_empty() {
+                dir_delegations.entry(key).or_default().push((d, mission));
+            }
+        }
+
+        let mut conflicts = HashSet::new();
+        for (dir_key, group) in dir_delegations {
+            if group.len() <= 1 {
+                continue;
+            }
+            let distinct_assistants: HashSet<&str> = group
+                .iter()
+                .map(|(d, _)| d.target_assistant_id.as_str())
+                .collect();
+            if distinct_assistants.len() <= 1 {
+                continue;
+            }
+            let distinct_workflows: HashSet<Option<&str>> = group
+                .iter()
+                .map(|(_, m)| m.workflow_id.as_deref())
+                .collect();
+            if distinct_workflows.len() == 1
+                && distinct_workflows
+                    .iter()
+                    .next()
+                    .is_some_and(|w| w.is_some())
+            {
+                continue;
+            }
+            conflicts.insert(dir_key);
+        }
+        conflicts
+    }
+
+    fn active_write_conflict_keys(
+        &self,
+        active_missions: &[MissionRecord],
+        workers: &[WorkerRunRecord],
+    ) -> HashSet<String> {
+        let mut roots = HashMap::new();
+        for mission in active_missions {
+            if let Some(path) = &mission.workspace_path {
+                if let Ok(root) = repository_root(Path::new(path)) {
+                    roots.insert(mission.id.clone(), root);
+                }
+            }
+        }
+        let mut path_owners: HashMap<(&std::path::PathBuf, String), HashSet<&str>> = HashMap::new();
+        for w in workers {
+            if !w.uses_worktree || w.status.is_terminal() {
+                continue;
+            }
+            let Some(root) = roots.get(&w.mission_id) else {
+                continue;
+            };
+            for path in &w.mandate.allowed_paths {
+                let norm = path.trim().replace('\\', "/");
+                let norm = if cfg!(windows) {
+                    norm.to_ascii_lowercase()
+                } else {
+                    norm
+                };
+                if !norm.is_empty() {
+                    path_owners
+                        .entry((root, norm))
+                        .or_default()
+                        .insert(w.lead_assistant_id.as_str());
+                }
+            }
+        }
+        path_owners
+            .into_iter()
+            .filter_map(|((root, path), leads)| {
+                (leads.len() > 1).then(|| format!("{root:?}:{path}"))
+            })
+            .collect()
+    }
+
+    fn resolve_conflict_thread_for_alert_if_idle(&self, alert: &ProactiveAlert) -> Result<usize> {
+        if alert.kind != ProactiveAlertKind::CrossAssistantConflict {
+            return Ok(0);
+        }
+        let active_missions = self.store.list_missions(false)?;
+        if let Some(dir_key) = extract_dir_conflict_key(alert) {
+            let delegations = self.store.list_delegations()?;
+            let active_dir_conflicts =
+                self.active_dir_conflict_keys(&active_missions, &delegations);
+            if !active_dir_conflicts.contains(&dir_key)
+                && self
+                    .store
+                    .resolve_active_thread(&dir_conflict_thread_id(&dir_key))?
+            {
+                return Ok(1);
+            }
+        } else if let Some(write_key) = extract_write_conflict_key(alert) {
+            let workers = self.store.list_workers(false)?;
+            let active_write_conflicts =
+                self.active_write_conflict_keys(&active_missions, &workers);
+            if !active_write_conflicts.contains(&write_key)
+                && self
+                    .store
+                    .resolve_active_thread(&write_conflict_thread_id(&write_key))?
+            {
+                return Ok(1);
+            }
+        }
+        Ok(0)
     }
 
     pub fn dismiss_alert(&self, alert_id: &str, snooze_secs: Option<i64>) -> Result<bool> {
+        Ok(self.dismiss_alert_with_cleanup(alert_id, snooze_secs)?.0)
+    }
+
+    /// Dismisses or snoozes one alert and, when it is a conflict alert with no remaining
+    /// actual concurrency, resolves the corresponding `conflict` thread in `active_threads`.
+    pub fn dismiss_alert_with_cleanup(
+        &self,
+        alert_id: &str,
+        snooze_secs: Option<i64>,
+    ) -> Result<(bool, usize)> {
+        let existing = self.store.get_alert(alert_id)?;
         let cfg = self.store.get_chief_config()?;
         let cooldown = snooze_secs.unwrap_or(cfg.patrol_cooldown_secs).max(60);
         let until = (Utc::now() + Duration::seconds(cooldown))
@@ -1814,8 +2363,107 @@ impl SuperAgentCoordinator {
         } else {
             ProactiveAlertStatus::Dismissed
         };
-        self.store.set_alert_status(alert_id, status, Some(&until))
+        let updated = self
+            .store
+            .set_alert_status(alert_id, status, Some(&until))?;
+        let mut resolved_threads = 0usize;
+        if updated {
+            if let Some(alert) = existing {
+                resolved_threads = self.resolve_conflict_thread_for_alert_if_idle(&alert)?;
+            }
+        }
+        Ok((updated, resolved_threads))
     }
+
+    /// Batch-dismisses all currently active alerts (optionally filtered by `kind`) and
+    /// cleans up any idle conflict threads associated with dismissed conflict alerts.
+    pub fn dismiss_active_alerts(
+        &self,
+        kind: Option<ProactiveAlertKind>,
+        snooze_secs: Option<i64>,
+    ) -> Result<DismissAlertsResult> {
+        let active = self.store.list_alerts(Some(ProactiveAlertStatus::Active))?;
+        let mut dismissed_alert_ids = Vec::new();
+        let mut resolved_conflict_threads = 0usize;
+
+        for alert in active {
+            if let Some(expected_kind) = kind {
+                if alert.kind != expected_kind {
+                    continue;
+                }
+            }
+            let (updated, resolved) = self.dismiss_alert_with_cleanup(&alert.id, snooze_secs)?;
+            if updated {
+                dismissed_alert_ids.push(alert.id);
+            }
+            resolved_conflict_threads += resolved;
+        }
+
+        let remaining = self.store.list_alerts(Some(ProactiveAlertStatus::Active))?;
+        Ok(DismissAlertsResult {
+            dismissed_count: dismissed_alert_ids.len(),
+            dismissed_alert_ids,
+            resolved_conflict_threads,
+            active_alert_count: remaining.len(),
+            active_alerts: remaining,
+        })
+    }
+}
+
+fn normalize_dir_key(raw_path: &str) -> String {
+    let norm = raw_path
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if cfg!(windows) {
+        norm.to_ascii_lowercase()
+    } else {
+        norm
+    }
+}
+
+fn dir_conflict_thread_id(dir_key: &str) -> String {
+    format!(
+        "thr_dir_conflict_{}",
+        flint_memory2::text::short_hash(dir_key, 12)
+    )
+}
+
+fn write_conflict_thread_id(key: &str) -> String {
+    format!("thr_conflict_{}", flint_memory2::text::short_hash(key, 12))
+}
+
+fn extract_dir_conflict_key(alert: &ProactiveAlert) -> Option<String> {
+    if !alert.dedup_key.starts_with("dir_conflict:") {
+        return None;
+    }
+    if let Some(path) = alert
+        .draft_action
+        .as_ref()
+        .and_then(|v| v.get("path"))
+        .and_then(Value::as_str)
+    {
+        let key = normalize_dir_key(path);
+        if !key.is_empty() {
+            return Some(key);
+        }
+    }
+    alert
+        .dedup_key
+        .strip_prefix("dir_conflict:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .map(|(dir_key, _)| normalize_dir_key(dir_key))
+        .filter(|k| !k.is_empty())
+}
+
+fn extract_write_conflict_key(alert: &ProactiveAlert) -> Option<String> {
+    alert
+        .dedup_key
+        .strip_prefix("conflict:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .map(|(key, _)| key.to_string())
+        .filter(|k| !k.is_empty())
 }
 
 fn merge_request(
@@ -1907,6 +2555,116 @@ fn require_git_workspace(workspace_path: Option<&str>) -> Result<()> {
         bail!("写任务需要有效的 Git 工作区 / Write tasks require a valid Git worktree: {path}");
     }
     Ok(())
+}
+
+fn normalize_and_validate_draft_steps(
+    raw_steps: Vec<WorkflowDraftStep>,
+) -> Result<Vec<WorkflowDraftStep>> {
+    let mut seen_ids = HashSet::new();
+    let mut normalized = Vec::with_capacity(raw_steps.len());
+    for (idx, step) in raw_steps.into_iter().enumerate() {
+        let id = {
+            let trimmed = step.id.trim();
+            if trimmed.is_empty() {
+                format!("step_{}", idx + 1)
+            } else {
+                trimmed.to_string()
+            }
+        };
+        if !seen_ids.insert(id.clone()) {
+            bail!("Duplicate workflow draft step id: {id}");
+        }
+        let title = require_non_empty("step.title", &step.title)?;
+        let lead_assistant_id = require_non_empty("step.leadAssistantId", &step.lead_assistant_id)?;
+        let deps: Vec<String> = step
+            .depends_on_step_ids
+            .into_iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty() && d != &id)
+            .collect();
+        normalized.push(WorkflowDraftStep {
+            id,
+            title,
+            summary: step.summary.trim().to_string(),
+            lead_assistant_id,
+            depends_on_step_ids: deps,
+            done_means: step
+                .done_means
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            readonly: step.readonly,
+            workspace_path: step
+                .workspace_path
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            model_id: step
+                .model_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        });
+    }
+    for step in &normalized {
+        for dep in &step.depends_on_step_ids {
+            if !seen_ids.contains(dep) {
+                bail!(
+                    "Workflow draft step '{}' depends on unknown step '{}'",
+                    step.id,
+                    dep
+                );
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn topo_sort_draft_steps(steps: &[WorkflowDraftStep]) -> Result<Vec<WorkflowDraftStep>> {
+    let mut indegree: HashMap<&str, usize> = HashMap::new();
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut by_id: HashMap<&str, &WorkflowDraftStep> = HashMap::new();
+    for step in steps {
+        by_id.insert(step.id.as_str(), step);
+        indegree.insert(step.id.as_str(), 0);
+    }
+    for step in steps {
+        let mut unique_deps = HashSet::new();
+        for dep in &step.depends_on_step_ids {
+            if unique_deps.insert(dep.as_str()) {
+                *indegree.entry(step.id.as_str()).or_insert(0) += 1;
+                dependents
+                    .entry(dep.as_str())
+                    .or_default()
+                    .push(step.id.as_str());
+            }
+        }
+    }
+    let mut queue: Vec<&str> = steps
+        .iter()
+        .filter(|s| indegree.get(s.id.as_str()).copied().unwrap_or(0) == 0)
+        .map(|s| s.id.as_str())
+        .collect();
+    let mut ordered = Vec::with_capacity(steps.len());
+    let mut cursor = 0;
+    while cursor < queue.len() {
+        let id = queue[cursor];
+        cursor += 1;
+        if let Some(step) = by_id.get(id) {
+            ordered.push((*step).clone());
+        }
+        if let Some(children) = dependents.get(id) {
+            for child in children {
+                if let Some(deg) = indegree.get_mut(child) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push(child);
+                    }
+                }
+            }
+        }
+    }
+    if ordered.len() != steps.len() {
+        bail!("Workflow draft contains a dependency cycle");
+    }
+    Ok(ordered)
 }
 
 fn build_chief_context_prompt_from_store(store: &SuperAgentStore) -> Result<String> {

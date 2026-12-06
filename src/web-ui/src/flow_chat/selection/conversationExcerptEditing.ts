@@ -48,7 +48,8 @@ export function reviseQueuedExcerpt(message: QueuedMessage, excerpt: Conversatio
   return {
     content, displayMessage,
     composerDraft: message.composerDraft ? { ...message.composerDraft,
-      contexts: message.composerDraft.contexts.filter(item => revised !== null || !matches(item, previous))
+      contexts: (Array.isArray(message.composerDraft.contexts) ? message.composerDraft.contexts : [])
+        .filter(item => revised !== null || !matches(item, previous))
         .map(item => revised && matches(item, previous) ? revised : item),
     } : undefined,
     userMessageMetadata: presentation ? { ...message.userMessageMetadata, composerPresentation: {

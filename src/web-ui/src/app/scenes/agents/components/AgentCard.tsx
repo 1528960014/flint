@@ -1,12 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CardBody, CardFooter, CardHeader, Icon, OverflowText } from '@openbitfun/ui';
+import { Lock, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { SceneGraphCharacter } from '@/shared/character-engine';
 import type { AgentWithCapabilities } from '../agentsStore';
 import { getAgentDescription } from '../utils';
 import AgentCatalogCard, { AgentCatalogMetrics } from './AgentCatalogCard';
 import SubagentCharacterCard from './SubagentCharacterCard';
 import SubagentCharacterPicker from './SubagentCharacterPicker';
+import SubagentDioramaStage from './SubagentDioramaStage';
+import {
+  nextSubagentPedestal,
+  resolveSubagentDioramaProfile,
+  saveSubagentPedestal,
+  type SubagentDioramaKind,
+} from './subagentDioramaConfig';
 import {
   assignSubagentCharacter,
   resolveSubagentCharacter,
@@ -21,13 +28,59 @@ interface AgentCardProps {
   onOpenDetails: (agent: AgentWithCapabilities) => void;
 }
 
+function resolveModelChipLabel(
+  agent: AgentWithCapabilities,
+  t: (key: string) => string,
+): { label: string; isCustom: boolean } {
+  const rawModel = agent.subagentModelDisplayName ?? agent.model?.trim();
+  if (!rawModel || rawModel === 'inherit') {
+    return { label: t('agentCard.meta.followMain'), isCustom: false };
+  }
+  if (rawModel === 'primary') {
+    return { label: t('agentCard.modelSelector.primary'), isCustom: true };
+  }
+  if (rawModel === 'fast') {
+    return { label: t('agentCard.modelSelector.fast'), isCustom: true };
+  }
+  return { label: rawModel, isCustom: true };
+}
+
+function resolveSourceChipLabel(
+  agent: AgentWithCapabilities,
+  t: (key: string) => string,
+): string | null {
+  switch (agent.source ?? agent.subagentSource) {
+    case 'user':
+      return t('filters.user');
+    case 'project':
+      return t('filters.project');
+    case 'external':
+      return t('filters.external');
+    default:
+      return null;
+  }
+}
+
 const AgentCard: React.FC<AgentCardProps> = ({ agent, disabledReason, onOpenDetails }) => {
   const { t } = useTranslation('scenes/agents');
   const [character, setCharacter] = useState<SubagentCharacter>(() => resolveSubagentCharacter(agent.id));
   const [hovered, setHovered] = useState(false);
+  const [pedestalOverride, setPedestalOverride] = useState<SubagentDioramaKind | null>(null);
+
+  const isReviewSubagent = 'isReview' in agent ? Boolean(agent.isReview) : false;
+  const dioramaProfile = useMemo(() => {
+    const base = resolveSubagentDioramaProfile(agent.id, {
+      isReadonly: agent.isReadonly,
+      isReview: isReviewSubagent,
+    });
+    return pedestalOverride ? { ...base, kind: pedestalOverride } : base;
+  }, [agent.id, agent.isReadonly, isReviewSubagent, pedestalOverride]);
+
+  const [stageAccent, setStageAccent] = useState<string>(dioramaProfile.fallbackAccent);
 
   useEffect(() => {
     setCharacter(resolveSubagentCharacter(agent.id));
+    setPedestalOverride(null);
     return subscribeSubagentCharacterAssignments(() => {
       setCharacter(resolveSubagentCharacter(agent.id));
     });
@@ -37,12 +90,28 @@ const AgentCard: React.FC<AgentCardProps> = ({ agent, disabledReason, onOpenDeta
     const changeCharacter = (next: SubagentCharacter) => {
       setCharacter(assignSubagentCharacter(agent.id, next.packId, next.characterIndex));
     };
-    const permission = agent.isReadonly ? t('agentCard.meta.readOnly') : t('agentCard.meta.readWrite');
+    const cyclePedestal = (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      const next = nextSubagentPedestal(dioramaProfile.kind);
+      saveSubagentPedestal(agent.id, next);
+      setPedestalOverride(next);
+    };
+
+    const pedestalLabel = t(`agentCard.diorama.${dioramaProfile.kind}`);
+    const sourceBadge = resolveSourceChipLabel(agent, t);
+    const modelInfo = resolveModelChipLabel(agent, t);
+    const permissionLabel = agent.isReadonly
+      ? t('agentCard.meta.readOnly')
+      : t('agentCard.meta.readWrite');
+    const stageStyle = {
+      '--subagent-accent': stageAccent,
+    } as React.CSSProperties;
 
     return (
       <SubagentCharacterCard character={character}>
         <div
-          className="subagent-character-card__hover-shell"
+          className={`subagent-character-card__hover-shell${hovered ? ' is-hovered' : ''}`}
+          style={stageStyle}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
         >
@@ -52,60 +121,111 @@ const AgentCard: React.FC<AgentCardProps> = ({ agent, disabledReason, onOpenDeta
             className="subagent-character-card__content"
             data-character-pack={character.packId}
             data-character-index={character.characterIndex}
+            data-diorama-kind={dioramaProfile.kind}
             data-openbitfun-product-component="agent-card"
             data-openbitfun-product-part="root"
           >
-            <CardBody data-openbitfun-product-component="agent-card" data-openbitfun-product-part="body">
-              <div className="subagent-character-card__identity">
-                <span
-                  className="subagent-character-card__stage"
-                  data-openbitfun-product-component="agent-card"
-                  data-openbitfun-product-part="character"
-                >
-                  <SceneGraphCharacter
-                    packId={character.packId}
-                    characterIndex={character.characterIndex}
-                    state={hovered ? 'done' : 'idle'}
-                    animate={hovered}
-                    framing={hovered ? 'stage' : 'tight'}
-                    fps={20}
-                    size={64}
-                    aria-hidden
-                  />
-                  <span className="subagent-character-card__pedestal" aria-hidden="true" />
+            <div className="subagent-character-card__showcase">
+              <div className="subagent-character-card__stage-top">
+                <span className="subagent-character-card__stage-chip">
+                  <span className="subagent-character-card__stage-spark" aria-hidden="true">✦</span>
+                  <span>{pedestalLabel}</span>
                 </span>
-                <div className="subagent-character-card__identity-copy">
-                  <div className="subagent-character-card__title-bar">
-                    <OverflowText as="p" className="subagent-character-card__role" data-testid="agent-list-item-title">
-                      {agent.name}
-                    </OverflowText>
-                    <span className="subagent-character-card__permission" data-agent-permission={agent.isReadonly ? 'read-only' : 'read-write'}>
-                      {permission}
+                <div className="subagent-character-card__stage-badges">
+                  {agent.isReadonly ? (
+                    <span
+                      className="subagent-character-card__stage-chip subagent-character-card__stage-chip--readonly"
+                      data-agent-permission="read-only"
+                    >
+                      <Lock size={10} aria-hidden="true" />
+                      <span>{permissionLabel}</span>
                     </span>
-                  </div>
-                  <p className="subagent-character-card__description" data-testid="agent-list-item-description">
-                    {getAgentDescription(t, agent)}
-                  </p>
+                  ) : null}
+                  {sourceBadge ? (
+                    <span className="subagent-character-card__stage-chip">
+                      {sourceBadge}
+                    </span>
+                  ) : null}
                 </div>
               </div>
-            </CardBody>
-            <CardFooter align="between" className="agent-catalog-card__footer subagent-character-card__footer" data-openbitfun-product-component="agent-card" data-openbitfun-product-part="footer">
-              <AgentCatalogMetrics agent={agent} data-openbitfun-product-component="agent-card" data-openbitfun-product-part="meta" />
-              {disabledReason ? (
-                <span className="agent-catalog-card__status" data-openbitfun-state="disabled" title={disabledReason}>
-                  <Icon className="agent-catalog-card__status-icon" name="unselected" size="2xs" />
-                  <OverflowText>{disabledReason}</OverflowText>
-                </span>
-              ) : null}
-            </CardFooter>
+
+              <SubagentDioramaStage
+                character={character}
+                profile={dioramaProfile}
+                hovered={hovered}
+                onAccentChange={setStageAccent}
+              />
+            </div>
+
+            <div
+              className="subagent-character-card__plaque"
+              data-openbitfun-product-component="agent-card"
+              data-openbitfun-product-part="body"
+            >
+              <div className="subagent-character-card__title-bar">
+                <OverflowText
+                  as="p"
+                  className="subagent-character-card__role"
+                  data-testid="agent-list-item-title"
+                >
+                  {agent.name}
+                </OverflowText>
+              </div>
+              <p
+                className="subagent-character-card__description"
+                data-testid="agent-list-item-description"
+              >
+                {getAgentDescription(t, agent)}
+              </p>
+
+              <div
+                className="subagent-character-card__plaque-footer"
+                data-openbitfun-product-component="agent-card"
+                data-openbitfun-product-part="footer"
+              >
+                <div
+                  className="subagent-character-card__meta"
+                  data-openbitfun-product-component="agent-card"
+                  data-openbitfun-product-part="meta"
+                >
+                  <span
+                    className={`subagent-character-card__model-tag${modelInfo.isCustom ? ' is-custom' : ''}`}
+                    title={`${t('agentCard.meta.engine')}: ${modelInfo.label}`}
+                  >
+                    {modelInfo.label}
+                  </span>
+                  {disabledReason ? (
+                    <span className="agent-catalog-card__status" data-openbitfun-state="disabled" title={disabledReason}>
+                      <Icon className="agent-catalog-card__status-icon" name="unselected" size="2xs" />
+                      <OverflowText>{disabledReason}</OverflowText>
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
           </AgentCatalogCard>
-          <SubagentCharacterPicker
-            agentName={agent.name}
-            character={character}
-            onChange={changeCharacter}
-            variant="icon"
+
+          <div
             className="subagent-character-card__quick-actions"
-          />
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="subagent-character-card__pedestal-cycle"
+              aria-label={t('agentCard.diorama.switchPedestal')}
+              title={t('agentCard.diorama.switchPedestal')}
+              onClick={cyclePedestal}
+              data-testid="subagent-diorama-cycle-btn"
+            >
+              <RotateCw size={12} aria-hidden="true" />
+            </button>
+            <SubagentCharacterPicker
+              agentName={agent.name}
+              character={character}
+              onChange={changeCharacter}
+              variant="icon"
+            />
+          </div>
         </div>
       </SubagentCharacterCard>
     );

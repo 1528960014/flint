@@ -9,8 +9,8 @@ import { Button, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SettingsPage } from '../shared/SettingsPage';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import AppUpdateSettingsSection from './AppUpdateSettingsSection';
-import DesktopCardsSettingsSection from './DesktopCardsSettingsSection';
 import { LanguageSettingsSection } from './LanguageSettingsSection';
 const log = createLogger('GeneralSettingsPage');
 
@@ -414,6 +414,8 @@ function NotificationSettings() {
 }
 const GeneralSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings/application');
+  const { t: tSettings } = useTranslation('settings');
+  const updatesAnchor = useSettingsSectionAnchor('updates');
   const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
   return (
     <SettingsPage pageId="application.general" data-openbitfun-component="application-settings" data-openbitfun-part="root">
@@ -424,12 +426,31 @@ const GeneralSettingsPage: React.FC = () => {
           <PreventSleepSetting />
         </ConfigPageSection>
       )}
-      {isTauri && <DesktopCardsSettingsSection />}
       <ConfigPageSection title={t('applicationGroups.windowAndNotifications.title')}>
         <WindowBehaviorSetting />
         <NotificationSettings />
       </ConfigPageSection>
-      {isTauri && <AppUpdateSettingsSection />}
+      {isTauri && (
+        <div id={updatesAnchor}>
+          <AppUpdateSettingsSection />
+        </div>
+      )}
+      <ConfigPageSection title={tSettings('about.title')}>
+        <ConfigPageRow
+          label={tSettings('about.title')}
+          description={tSettings('about.openSource')}
+          align="center"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.dispatchEvent(new CustomEvent('nav:show-about'))}
+          >
+            {tSettings('about.title')}
+          </Button>
+        </ConfigPageRow>
+      </ConfigPageSection>
     </SettingsPage>
   );
 };

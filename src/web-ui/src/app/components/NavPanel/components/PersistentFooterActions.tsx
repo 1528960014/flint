@@ -17,8 +17,6 @@ import { useToolbarModeContext } from '@/flow_chat/components/toolbar-mode/Toolb
 import NotificationButton from '../../TitleBar/NotificationButton';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
-import { buildPublicFeedbackFormUrl } from '@/infrastructure/feedback/publicFeedbackForm';
-import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
@@ -201,27 +199,16 @@ const PersistentFooterActions: React.FC = () => {
     window.dispatchEvent(new Event('nav:show-about'));
   };
 
-  const handleOpenFeedback = useCallback(() => {
-    closeMenu();
-    const url = buildPublicFeedbackFormUrl(import.meta.env.VITE_OPENBITFUN_FEEDBACK_FORM_URL, {
-      version: getVersionInfo().version,
-      deviceInfo: typeof navigator === 'undefined' ? undefined : navigator.userAgent,
-    });
-    if (!url) {
-      notificationService.error(t('nav.settingsMenu.feedbackUnavailable'));
-      return;
-    }
-    void systemAPI.openExternal(url).catch(() => {
-      notificationService.error(t('nav.settingsMenu.feedbackOpenFailed'));
-    });
-  }, [closeMenu, t]);
-
   const handleFloatingMode = () => {
     closeMenu();
     enableToolbarMode();
   };
 
-  const versionLabel = `v${getVersionInfo().version}`;
+  const rawVersion = getVersionInfo().version.replace(/^v/i, '');
+  const versionMatch = /^(\d+\.\d+)(\..*)$/.exec(rawVersion);
+  const versionMajorMinor = versionMatch ? versionMatch[1] : rawVersion;
+  const versionPatch = versionMatch ? versionMatch[2] : '';
+  const hasPendingUpdate = Boolean(updateStatus?.staged || updateStatus?.updateAvailable);
   const updateBadgeLabel = updateStatus?.staged
     ? t('nav.settingsMenu.stagedUpdateBadge')
     : updateStatus?.updateAvailable
@@ -230,11 +217,7 @@ const PersistentFooterActions: React.FC = () => {
 
   return (
     <div className="openbitfun-nav-panel__footer" data-openbitfun-component="nav-panel" data-openbitfun-part="footer">
-      <div className="openbitfun-nav-panel__footer-left">
-        <span className="openbitfun-nav-panel__footer-brand">
-          {versionLabel}
-        </span>
-      </div>
+      <div className="openbitfun-nav-panel__footer-left" />
 
       <div className="openbitfun-nav-panel__footer-right">
         <ThemeQuickSwitcher />
@@ -296,14 +279,6 @@ const PersistentFooterActions: React.FC = () => {
                 <NotificationButton menuItem onActivate={closeMenu} />
                 <MenuSeparator />
                 <MenuItem
-                  leading={<Icon name="messages-square" size="sm" aria-hidden="true" />}
-                  onClick={handleOpenFeedback}
-                  data-testid="nav-settings-feedback-item"
-                >
-                  {t('nav.settingsMenu.feedback')}
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem
                   leading={<Icon name={settingsModule.icon} size="sm" aria-hidden="true" />}
                   onClick={handleOpenSettings}
                   data-testid="nav-settings-open-item"
@@ -336,6 +311,34 @@ const PersistentFooterActions: React.FC = () => {
                 >
                   {t('nav.settingsMenu.about')}
                 </MenuItem>
+                <MenuSeparator />
+                <button
+                  type="button"
+                  className="openbitfun-nav-panel__footer-menu-version"
+                  onClick={handleShowAbout}
+                  data-testid="nav-settings-version-item"
+                  aria-label={`${t('about.versionLabel')} ${rawVersion}`}
+                >
+                  <span className="openbitfun-nav-panel__footer-menu-version-label">
+                    {t('about.versionLabel')}
+                  </span>
+                  <span className="openbitfun-nav-panel__footer-menu-version-num">
+                    {hasPendingUpdate && (
+                      <span
+                        className="openbitfun-nav-panel__footer-menu-version-dot"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="openbitfun-nav-panel__footer-menu-version-major">
+                      {versionMajorMinor}
+                    </span>
+                    {versionPatch && (
+                      <span className="openbitfun-nav-panel__footer-menu-version-patch">
+                        {versionPatch}
+                      </span>
+                    )}
+                  </span>
+                </button>
               </Menu>
             </>,
             getAppearanceOverlayHost(),

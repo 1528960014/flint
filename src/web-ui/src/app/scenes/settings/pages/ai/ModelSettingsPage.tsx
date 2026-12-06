@@ -44,9 +44,7 @@ import {
   ConfigRetryState,
 } from '@/infrastructure/config/components/common';
 import DefaultModelConfig from '@/infrastructure/config/components/DefaultModelConfig';
-import { ImageGenerationAcquisitionRow, ImageGenerationDefaultSlot, ImageGenerationDialogs, ImageGenerationModelCard } from '@/infrastructure/config/components/image-generation/ImageGenerationSection';
-import { useImageGenerationSettings } from '@/infrastructure/config/components/image-generation/useImageGenerationSettings';
-import { matchesImageModel } from '@/infrastructure/config/components/image-generation/imageModels';
+import { useSettingsStore } from '../../settingsStore';
 import ModelTagsField from '@/infrastructure/config/components/ModelTagsField';
 import {
   configsNeedingAutoTest,
@@ -104,7 +102,6 @@ import type { DefaultModelsConfig, ModelCapability, SubscriptionProvider } from 
 import {
   AIModelConfig as AIModelConfigType,
   ModelCategory,
-  ProxyConfig,
   ReasoningCatalogProjection,
   ReasoningConfig,
 } from '@/infrastructure/config/types';
@@ -200,6 +197,7 @@ const ModelSettingsPage: React.FC = () => {
   const { t: tDefault } = useI18n('settings/default-model');
   const { t: tComponents } = useI18n('components');
   const { t: tMedia } = useI18n('settings/media');
+  const { t: tSettings } = useI18n('settings');
   const subscriptionName = useCallback((account: SubscriptionAccount): string => {
     const labels: Record<SubscriptionProvider, string> = {
       codex: t('subscriptionAuth.products.codex'),
@@ -250,16 +248,13 @@ const ModelSettingsPage: React.FC = () => {
   const connectionTestSupported = !peerDevice?.peerMode.active
     || peerDevice.currentPeerCapabilities?.hostKind !== 'cli';
   const modelSeed = useConfigSeed(['ai.models', 'ai.default_models']);
-  const proxySeed = useConfigSeed(['ai.proxy']);
   const timeoutSeed = useConfigSeed(['ai.stream_idle_timeout_secs', 'ai.stream_ttft_timeout_secs']);
-  const initialProxy = proxySeed.get<ProxyConfig | null>('ai.proxy', null) ?? { enabled: false, url: '', username: '', password: '' };
   const initialIdle = timeoutSeed.get<number | null>('ai.stream_idle_timeout_secs', null);
   const initialTtft = timeoutSeed.get<number | null>('ai.stream_ttft_timeout_secs', null);
   const [aiModels, setAiModels] = useState<AIModelConfigType[]>(modelSeed.get<AIModelConfigType[] | null>('ai.models', null) ?? []);
-  const imageSettings = useImageGenerationSettings();
   const [poolDefaults, setPoolDefaults] = useState<DefaultModelsConfig>(modelSeed.get<DefaultModelsConfig | null>('ai.default_models', null) ?? {});
   const [poolQuery, setPoolQuery] = useState('');
-  const [poolCapability, setPoolCapability] = useState<ModelCapability | 'image_generation' | ''>('');
+  const [poolCapability, setPoolCapability] = useState<ModelCapability | ''>('');
   const [poolProvider, setPoolProvider] = useState('');
   const [showTagSyncNotice, setShowTagSyncNotice] = useState(false);
   const [showSubscriptionManager, setShowSubscriptionManager] = useState(false);
@@ -273,7 +268,6 @@ const ModelSettingsPage: React.FC = () => {
   const [subscriptionUnavailable, setSubscriptionUnavailable] = useState<string | null>(null);
   const [isConfigLoading, setIsConfigLoading] = useState(!modelSeed.loaded);
   const [configLoadError, setConfigLoadError] = useState(false);
-  const [proxyLoadState, setProxyLoadState] = useState<'loading' | 'ready' | 'error'>(proxySeed.loaded ? 'ready' : 'loading');
   const [streamTimeoutLoadState, setStreamTimeoutLoadState] = useState<'loading' | 'ready' | 'error'>(timeoutSeed.loaded ? 'ready' : 'loading');
   const modelConfigReady = !isConfigLoading && !configLoadError;
   const [modelCatalog, setModelCatalog] = useState<Awaited<ReturnType<typeof aiApi.getModelCatalog>> | null>(null);
@@ -310,17 +304,12 @@ const ModelSettingsPage: React.FC = () => {
   }, [creationMode]);
 
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
-  const [proxyConfig, setProxyConfig] = useState<ProxyConfig>(initialProxy);
-  const [savedProxyConfig, setSavedProxyConfig] = useState<ProxyConfig>(initialProxy);
   const [streamIdleTimeoutInput, setStreamIdleTimeoutInput] = useState(initialIdle == null ? '' : String(initialIdle));
   const [streamTtftTimeoutInput, setStreamTtftTimeoutInput] = useState(initialTtft == null ? '' : String(initialTtft));
   const [savedStreamTimeouts, setSavedStreamTimeouts] = useState({ idle: initialIdle == null ? '' : String(initialIdle), ttft: initialTtft == null ? '' : String(initialTtft) });
   const [isStreamTimeoutSaving, setIsStreamTimeoutSaving] = useState(false);
-  const [isProxySaving, setIsProxySaving] = useState(false);
   const [streamTimeoutSaveError, setStreamTimeoutSaveError] = useState<string | null>(null);
-  const [proxySaveError, setProxySaveError] = useState<string | null>(null);
   const streamTimeoutSavingRef = React.useRef(false);
-  const proxySavingRef = React.useRef(false);
   const [remoteModelOptions, setRemoteModelOptions] = useState<RemoteModelOption[]>([]);
   const [isFetchingRemoteModels, setIsFetchingRemoteModels] = useState(false);
   const [remoteModelsError, setRemoteModelsError] = useState<string | null>(null);
@@ -506,7 +495,6 @@ const ModelSettingsPage: React.FC = () => {
   const isStreamIdleTimeoutInvalid = parsedStreamIdleTimeout === undefined;
   const isStreamTtftTimeoutInvalid = parsedStreamTtftTimeout === undefined;
   const isStreamTimeoutInvalid = isStreamIdleTimeoutInvalid || isStreamTtftTimeoutInvalid;
-  const isProxyDirty = stableJson(proxyConfig) !== stableJson(savedProxyConfig);
   const isStreamTimeoutDirty = streamIdleTimeoutInput !== savedStreamTimeouts.idle
     || streamTtftTimeoutInput !== savedStreamTimeouts.ttft;
 
@@ -586,23 +574,6 @@ const ModelSettingsPage: React.FC = () => {
     }
   }, []);
 
-  const loadProxyConfig = useCallback(async () => {
-    const scope = getActiveSurfaceScope();
-    setProxyLoadState('loading');
-    try {
-      const proxy = await configManager.getConfig<ProxyConfig>('ai.proxy');
-      if (!scope.isCurrent()) return;
-      const resolvedProxy = proxy || { enabled: false, url: '', username: '', password: '' };
-      setProxyConfig(resolvedProxy);
-      setSavedProxyConfig(resolvedProxy);
-      setProxyLoadState('ready');
-    } catch (error) {
-      if (!scope.isCurrent()) return;
-      log.error('Failed to load AI proxy config', error);
-      setProxyLoadState('error');
-    }
-  }, []);
-
   const loadStreamTimeouts = useCallback(async () => {
     const scope = getActiveSurfaceScope();
     setStreamTimeoutLoadState('loading');
@@ -631,11 +602,10 @@ const ModelSettingsPage: React.FC = () => {
     });
     // Independent sections become usable as soon as their own data is ready.
     if (!modelSeed.loaded) void loadConfig();
-    if (!proxySeed.loaded) void loadProxyConfig();
     if (!timeoutSeed.loaded) void loadStreamTimeouts();
     void loadModelCatalog();
     return unsubscribeCatalog;
-  }, [loadConfig, loadProxyConfig, loadStreamTimeouts, loadModelCatalog, modelDiscoverySurface, modelSeed, proxySeed, timeoutSeed]);
+  }, [loadConfig, loadStreamTimeouts, loadModelCatalog, modelDiscoverySurface, modelSeed, timeoutSeed]);
 
   const subscriptionAccountsReadRef = React.useRef(0);
   const refreshSubscriptionAccounts = useCallback(async (forceQuota = false) => {
@@ -2312,34 +2282,6 @@ const ModelSettingsPage: React.FC = () => {
     }
   };
 
-  const handleSaveProxy = async (): Promise<boolean> => {
-    if (proxyLoadState !== 'ready') return false;
-    if (!isProxyDirty) return true;
-    if (proxySavingRef.current) return false;
-    if (proxyConfig.enabled && !proxyConfig.url.trim()) {
-      setProxySaveError(t('messages.fillRequired'));
-      return false;
-    }
-    proxySavingRef.current = true;
-    setIsProxySaving(true);
-    setProxySaveError(null);
-    try {
-      await configManager.setConfig('ai.proxy', proxyConfig);
-      setSavedProxyConfig(proxyConfig);
-      setProxySaveError(null);
-      notification.success(t('proxy.saveSuccess'));
-      return true;
-    } catch (error) {
-      log.error('Failed to save proxy config', error);
-      setProxySaveError(t('messages.saveFailed'));
-      notification.error(t('messages.saveFailed'));
-      return false;
-    } finally {
-      proxySavingRef.current = false;
-      setIsProxySaving(false);
-    }
-  };
-
   const handleSaveStreamTimeouts = async (): Promise<boolean> => {
     if (streamTimeoutLoadState !== 'ready') return false;
     if (!isStreamTimeoutDirty) return true;
@@ -2433,10 +2375,6 @@ const ModelSettingsPage: React.FC = () => {
     setDraftConflictConfirmOpen(false);
   };
 
-  const discardProxyDraft = useCallback(() => {
-    setProxyConfig(savedProxyConfig);
-    setProxySaveError(null);
-  }, [savedProxyConfig]);
   const discardStreamTimeoutDraft = useCallback(() => {
     setStreamIdleTimeoutInput(savedStreamTimeouts.idle);
     setStreamTtftTimeoutInput(savedStreamTimeouts.ttft);
@@ -2451,15 +2389,6 @@ const ModelSettingsPage: React.FC = () => {
     saving: isStreamTimeoutSaving,
     save: handleSaveStreamTimeouts,
     discard: discardStreamTimeoutDraft,
-  });
-  useSettingsDraft({
-    id: 'model-network-proxy',
-    pageId: 'ai.models',
-    label: tDefault('sections.proxy'),
-    dirty: isProxyDirty,
-    saving: isProxySaving,
-    save: handleSaveProxy,
-    discard: discardProxyDraft,
   });
   useSettingsDraft({
     id: 'model-provider-editor',
@@ -2560,10 +2489,9 @@ const ModelSettingsPage: React.FC = () => {
         : undefined;
       providers.set(getPoolProviderKey(model), label || getProviderDisplayName(model));
     });
-    imageSettings.media.image_services.forEach(service => providers.set(`image:${service.dialect}`, tMedia(`dialect.${service.dialect === 'chatgpt_codex' ? 'chatgptCodex' : service.dialect === 'dashscope_native' ? 'dashscopeNative' : 'openaiImages'}.name`)));
     return [...providers].map(([value, label]) => ({ value, label }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [aiModels, importedSubscriptions, imageSettings.media.image_services, tMedia]);
+  }, [aiModels, importedSubscriptions]);
   const subscriptionModelCount = aiModels.filter(model => !!subscriptionProviderOf(model.auth)).length;
   const visiblePoolModels = useMemo(() => {
     const query = poolQuery.trim().toLowerCase();
@@ -2571,7 +2499,6 @@ const ModelSettingsPage: React.FC = () => {
       model.id === poolDefaults.primary ? 0 : model.id === poolDefaults.fast ? 1 : 2
     );
     return aiModels.filter(model => {
-      if (poolCapability === 'image_generation') return false;
       if (poolCapability && !getEffectiveModelCapabilities(model).includes(poolCapability)) return false;
       if (poolProvider && getPoolProviderKey(model) !== poolProvider) return false;
       const labels = poolRoles.filter(role => role.modelId && role.modelId === model.id).map(role => role.label);
@@ -2579,7 +2506,6 @@ const ModelSettingsPage: React.FC = () => {
         .join(' ').toLowerCase().includes(query);
     }).sort((a, b) => priority(a) - priority(b));
   }, [aiModels, poolQuery, poolCapability, poolProvider, poolRoles, poolDefaults]);
-  const visibleImageModels = imageSettings.media.image_services.filter(service => matchesImageModel(service, poolQuery, poolCapability, poolProvider));
 
   if (creationMode === 'selection') {
     return (
@@ -4696,9 +4622,6 @@ const ModelSettingsPage: React.FC = () => {
   const streamTimeoutPlaceholder = streamTimeoutLoadState === 'loading'
     ? t('messages.loading')
     : streamTimeoutLoadState === 'error' ? tDefault('messages.loadFailed') : undefined;
-  const proxyPlaceholder = proxyLoadState === 'loading'
-    ? t('messages.loading')
-    : proxyLoadState === 'error' ? tDefault('messages.loadFailed') : undefined;
   const showProviderBrandHeader = !!editingConfig && !editingConfig.id
     && !modelPanelDraft && !reasoningPanelDraft && !managingSubscriptionProvider;
   const editorProviderId = editingConfig
@@ -4715,6 +4638,7 @@ const ModelSettingsPage: React.FC = () => {
     <ConfigPageLayout className="openbitfun-model-settings" data-openbitfun-component="model-settings" data-openbitfun-part="root" data-openbitfun-view="settings">
       <ConfigPageHeader
         title={t('title')}
+        subtitle={tSettings('navigation.pages.models.description', { defaultValue: '' }) || undefined}
       />
 
       <ConfigPageContent className="openbitfun-model-settings__content">
@@ -4839,7 +4763,19 @@ const ModelSettingsPage: React.FC = () => {
           <MagpieSourceSection models={aiModels} ready={modelConfigReady} onModelsChange={setAiModels}
             onManual={() => requestEditorOpen('new-provider:magpie', () => handleSelectProvider('magpie'))}
             onRemoveModel={(config, trigger) => { void requestDelete(config, trigger); }} />
-          <ImageGenerationAcquisitionRow settings={imageSettings} />
+          <ConfigPageRow
+            align="center"
+            label={tMedia('title')}
+            description={t('mediaMovedHint', { defaultValue: '图像生成、语音输入（STT）与实时语音通话已拆分至独立页面管理' })}
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => useSettingsStore.getState().openPage('ai.media')}
+            >
+              {t('openMediaVoicePage', { defaultValue: '前往语音与媒体' })}
+            </Button>
+          </ConfigPageRow>
           <ConfigPageRow
             align="center"
             label={(
@@ -4871,7 +4807,6 @@ const ModelSettingsPage: React.FC = () => {
           <ConfigPageSection title={t('sections.pool')} bodySurface={false}>
             <div className="openbitfun-model-settings__pool-slots">
               <DefaultModelConfig compact models={aiModels} defaultModels={poolDefaults}
-                imageGenerationSlot={<ImageGenerationDefaultSlot settings={imageSettings} />}
                 loading={isConfigLoading} disabled={configLoadError} onDefaultModelsChange={setPoolDefaults} />
             </div>
             {hasSuspendedEditorDraft && (
@@ -4884,12 +4819,11 @@ const ModelSettingsPage: React.FC = () => {
                 onChange={event => setPoolQuery(event.target.value)} placeholder={t('pool.search')}
                 aria-label={t('pool.search')} />
               <Select size="sm" value={poolCapability} aria-label={t('pool.capabilityFilter')}
-                onValueChange={value => setPoolCapability(String(value) as ModelCapability | 'image_generation' | '')}
+                onValueChange={value => setPoolCapability(String(value) as ModelCapability | '')}
                 options={[
                   { value: '', label: t('pool.allCapabilities') },
                   { value: 'text_chat', label: t('capabilities.text_chat') },
                   { value: 'image_understanding', label: t('capabilities.image_understanding') },
-                  { value: 'image_generation', label: tMedia('title') },
                   { value: 'speech_recognition', label: t('capabilities.speech_recognition') },
                   { value: 'function_calling', label: t('capabilities.function_calling') },
                 ]} />
@@ -4900,19 +4834,12 @@ const ModelSettingsPage: React.FC = () => {
             </div>
             {!modelConfigReady ? (
               renderSectionLoadState(isConfigLoading ? 'loading' : 'error', loadConfig)
-            ) : aiModels.length + imageSettings.media.image_services.length > 0 ? (
+            ) : aiModels.length > 0 ? (
               <>
-                {visiblePoolModels.length + visibleImageModels.length > 0 ? (
+                {visiblePoolModels.length > 0 ? (
                   <div className="openbitfun-model-settings__pool-grid" data-openbitfun-component="model-settings"
                     data-openbitfun-part="collection" data-testid="settings-model-pool">
                     {visiblePoolModels.map(config => renderModelCollectionItem(config, 'card'))}
-                    {visibleImageModels.map(service => <ImageGenerationModelCard key={`image:${service.id}`} settings={imageSettings} service={service}
-                      actions={<ModelPoolCardActions modelLabel={service.name || service.model_name || 'ChatGPT'} enabled={service.enabled}
-                        disabled={imageSettings.saving || Boolean(imageSettings.testingId)}
-                        isTesting={imageSettings.testingId === service.id} connectionTestSupported={connectionTestSupported}
-                        testLabel={tMedia('wizard.test.billed')} onTest={() => void imageSettings.test(service)}
-                        onEdit={() => imageSettings.openEdit(service)} onDelete={() => void imageSettings.remove(service)}
-                        onEnabledChange={enabled => void imageSettings.toggle(service, enabled)} />} />)}
                   </div>
                 ) : (
                   <ConfigEmptyState icon={<Wifi aria-hidden="true" />} description={t('pool.noMatches')}
@@ -4979,63 +4906,23 @@ const ModelSettingsPage: React.FC = () => {
             <ConfigPageSection
               title={tDefault('sections.proxy')}
             >
-              <ConfigPageRow label={t('proxy.enable')} align="center">
-                {proxyLoadState === 'ready' ? <Switch
-                  checked={proxyConfig.enabled}
-                  onChange={(e) => setProxyConfig(prev => ({ ...prev, enabled: e.target.checked }))}
-                /> : <span className="openbitfun-model-settings__loading">{proxyPlaceholder}</span>}
-              </ConfigPageRow>
-              <ConfigPageRow label={t('proxy.url')} description={t('proxy.urlHint')} align="center">
-                <Input
-                  value={proxyConfig.url}
-                  onChange={(e) => setProxyConfig(prev => ({ ...prev, url: e.target.value }))}
-                  placeholder={proxyPlaceholder ?? t('proxy.urlPlaceholder')}
-                  disabled={proxyLoadState !== 'ready' || !proxyConfig.enabled}
+              <ConfigPageRow
+                label={tDefault('sections.proxy')}
+                description={t('proxyMovedHint', { defaultValue: '网络代理已独立到「应用与环境 → 网络与代理」统一配置' })}
+                align="center"
+              >
+                <Button
                   size="sm"
-                />
+                  variant="outline"
+                  onClick={() => useSettingsStore.getState().openPage('application.network')}
+                >
+                  {t('openNetworkProxyPage', { defaultValue: '前往网络与代理' })}
+                </Button>
               </ConfigPageRow>
-              <ConfigPageRow label={t('proxy.username')} align="center">
-                <Input
-                  value={proxyConfig.username || ''}
-                  onChange={(e) => setProxyConfig(prev => ({ ...prev, username: e.target.value }))}
-                  placeholder={proxyPlaceholder ?? t('proxy.usernamePlaceholder')}
-                  disabled={proxyLoadState !== 'ready' || !proxyConfig.enabled}
-                  size="sm"
-                />
-              </ConfigPageRow>
-              <ConfigPageRow label={t('proxy.password')} align="center">
-                <Input
-                  type="password"
-                  value={proxyConfig.password || ''}
-                  onChange={(e) => setProxyConfig(prev => ({ ...prev, password: e.target.value }))}
-                  placeholder={proxyPlaceholder ?? t('proxy.passwordPlaceholder')}
-                  disabled={proxyLoadState !== 'ready' || !proxyConfig.enabled}
-                  size="sm"
-                />
-              </ConfigPageRow>
-              {renderSectionLoadState(proxyLoadState, loadProxyConfig)}
-              {proxyLoadState === 'ready' && <ConfigActionBar
-                status={isProxySaving
-                  ? 'saving'
-                  : proxySaveError
-                    ? 'error'
-                    : isProxyDirty
-                      ? 'unsaved'
-                      : 'saved'}
-                statusMessage={proxySaveError}
-                saving={isProxySaving}
-                saveDisabled={!isProxyDirty || (proxyConfig.enabled && !proxyConfig.url.trim())}
-                discardDisabled={!isProxyDirty}
-                saveLabel={t('proxy.save')}
-                onSave={() => void handleSaveProxy()}
-                onDiscard={discardProxyDraft}
-              />}
             </ConfigPageSection>
           </div>
         </Disclosure>
       </ConfigPageContent>
-
-      <ImageGenerationDialogs settings={imageSettings} />
 
       <Dialog
         open={showChannelSync}

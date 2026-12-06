@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: (n: number) => String(n) } }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('@/shared/types', () => ({ WorkspaceKind: { Assistant: 'assistant' } }));
 vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({
@@ -223,7 +224,7 @@ it('renders Orca-grade grouped settings, persists engine/local toggles, and navi
     expect(container.querySelector('[data-testid="assistant-settings-page"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-engine"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-model"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="assistant-settings-row-reasoning"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="assistant-settings-row-reasoning"]')).toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-permission"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-workspace"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-enabled"]')).not.toBeNull();
@@ -279,7 +280,7 @@ it('renders Orca-grade grouped settings, persists engine/local toggles, and navi
     });
     expect(useMemoryWorkbenchNavigationStore.getState().consumeScope()).toBe('assistant');
     expect(openDestinationSpy).toHaveBeenCalledWith({
-      pageId: 'ai.session-memory',
+      pageId: 'ai.memory',
       sectionId: 'memory-workbench',
     });
     expect(openSceneSpy).toHaveBeenCalledWith('settings');

@@ -12,13 +12,15 @@ use serde_json::{json, Value};
 use crate::primitives::SuperAgentBackend;
 use crate::protocol::McpToolError;
 use flint_super_agent::{
-    DispatchMissionRequest, DistillCooldownRequest, ReinforceSquadRequest, SuperAgentCoordinator,
+    DispatchMissionRequest, DistillCooldownRequest, MissionStatus, ProactiveAlertKind,
+    ProactiveAlertStatus, ReinforceSquadRequest, SuperAgentCoordinator, UpsertWorkflowDraftRequest,
     WorkerHandoff, WorkerLaunchHook, CHIEF_ALERT_EVENT, SUPER_AGENT_UPDATED_EVENT,
 };
 
 type CoordinatorFactory = Arc<dyn Fn() -> Result<SuperAgentCoordinator, String> + Send + Sync>;
 pub type AssistantWorkspaceResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 pub type StateChangedHook = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
+pub type WorkerStopHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 enum SuperAgentCoordinatorSource {
     Static(SuperAgentCoordinator),
@@ -28,6 +30,7 @@ enum SuperAgentCoordinatorSource {
 pub struct SuperAgentMcpBackend {
     source: SuperAgentCoordinatorSource,
     on_workers_launched: Option<WorkerLaunchHook>,
+    on_workers_stopped: Option<WorkerStopHook>,
     resolve_assistant_workspace: Option<AssistantWorkspaceResolver>,
     on_state_changed: Option<StateChangedHook>,
 }
@@ -37,6 +40,7 @@ impl SuperAgentMcpBackend {
         Self {
             source: SuperAgentCoordinatorSource::Static(coordinator),
             on_workers_launched: None,
+            on_workers_stopped: None,
             resolve_assistant_workspace: None,
             on_state_changed: None,
         }
@@ -46,6 +50,7 @@ impl SuperAgentMcpBackend {
         Self {
             source: SuperAgentCoordinatorSource::Host(coordinator),
             on_workers_launched: None,
+            on_workers_stopped: None,
             resolve_assistant_workspace: None,
             on_state_changed: None,
         }
@@ -53,6 +58,11 @@ impl SuperAgentMcpBackend {
 
     pub fn with_worker_launch_hook(mut self, hook: WorkerLaunchHook) -> Self {
         self.on_workers_launched = Some(hook);
+        self
+    }
+
+    pub fn with_worker_stop_hook(mut self, hook: WorkerStopHook) -> Self {
+        self.on_workers_stopped = Some(hook);
         self
     }
 
@@ -72,6 +82,15 @@ impl SuperAgentMcpBackend {
     fn emit_state(&self, event: &'static str, payload: Value) {
         if let Some(hook) = &self.on_state_changed {
             hook(event, payload);
+        }
+    }
+
+    fn stop_workers(&self, worker_ids: Vec<String>) {
+        if worker_ids.is_empty() {
+            return;
+        }
+        if let Some(hook) = &self.on_workers_stopped {
+            hook(worker_ids);
         }
     }
 
@@ -96,6 +115,30 @@ struct ChiefSearchArgs {
     include_superseded: bool,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DismissAlertArgs {
+    #[serde(default)]
+    alert_id: Option<String>,
+    #[serde(default)]
+    dismiss_all: Option<bool>,
+    #[serde(default)]
+    kind: Option<ProactiveAlertKind>,
+    #[serde(default)]
+    snooze_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelMissionArgs {
+    #[serde(default)]
+    mission_id: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    clear_interrupted: Option<bool>,
 }
 
 fn run_async<F, T>(future: F) -> Result<T, McpToolError>
@@ -225,13 +268,261 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
 
     fn super_agent_patrol(&self) -> Result<Value, McpToolError> {
         let coord = self.coordinator()?;
-        let alerts = coord
-            .run_chief_patrol()
+        let (alerts, auto_resolved) = coord
+            .run_chief_patrol_with_cleanup()
             .map_err(|e| McpToolError::internal(e.to_string()))?;
-        let val = json!({ "surfacedAlerts": alerts });
+        let active_alerts = coord
+            .store()
+            .list_alerts(Some(ProactiveAlertStatus::Active))
+            .map_err(|e| McpToolError::internal(e.to_string()))?;
+        let val = json!({
+            "surfacedAlerts": alerts,
+            "autoResolvedCount": auto_resolved,
+            "activeAlertCount": active_alerts.len(),
+        });
         if !alerts.is_empty() {
             self.emit_state(CHIEF_ALERT_EVENT, val.clone());
         }
+        if auto_resolved > 0 || !alerts.is_empty() {
+            self.emit_state(SUPER_AGENT_UPDATED_EVENT, val.clone());
+        }
+        Ok(val)
+    }
+
+    fn super_agent_dismiss_alert(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let args: DismissAlertArgs = serde_json::from_value(arguments).map_err(|e| {
+            McpToolError::invalid_params(format!("Invalid dismiss alert arguments: {e}"))
+        })?;
+        let alert_id = args
+            .alert_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        if args.alert_id.is_some() && alert_id.is_none() {
+            return Err(McpToolError::invalid_params("alertId must not be empty"));
+        }
+        let dismiss_all = args.dismiss_all.unwrap_or(false);
+        if alert_id.is_some() && dismiss_all {
+            return Err(McpToolError::invalid_params(
+                "Provide either alertId or dismissAll=true, not both",
+            ));
+        }
+        if alert_id.is_some() && args.kind.is_some() {
+            return Err(McpToolError::invalid_params(
+                "kind filter can only be used with dismissAll=true",
+            ));
+        }
+        if alert_id.is_none() && !dismiss_all {
+            return Err(McpToolError::invalid_params(
+                "Either alertId or dismissAll=true is required",
+            ));
+        }
+        if let Some(secs) = args.snooze_secs {
+            if secs < 60 {
+                return Err(McpToolError::invalid_params(
+                    "snoozeSecs must be at least 60 seconds",
+                ));
+            }
+        }
+
+        let coord = self.coordinator()?;
+        let result = if let Some(id) = alert_id {
+            let existing = coord
+                .store()
+                .get_alert(&id)
+                .map_err(|e| McpToolError::internal(e.to_string()))?
+                .ok_or_else(|| McpToolError::not_found(format!("Alert not found: {id}")))?;
+            let (updated, resolved_conflict_threads) = coord
+                .dismiss_alert_with_cleanup(&existing.id, args.snooze_secs)
+                .map_err(|e| McpToolError::internal(e.to_string()))?;
+            let remaining = coord
+                .store()
+                .list_alerts(Some(ProactiveAlertStatus::Active))
+                .map_err(|e| McpToolError::internal(e.to_string()))?;
+            let dismissed_alert_ids = if updated {
+                vec![existing.id]
+            } else {
+                Vec::new()
+            };
+            flint_super_agent::DismissAlertsResult {
+                dismissed_count: dismissed_alert_ids.len(),
+                dismissed_alert_ids,
+                resolved_conflict_threads,
+                active_alert_count: remaining.len(),
+                active_alerts: remaining,
+            }
+        } else {
+            coord
+                .dismiss_active_alerts(args.kind, args.snooze_secs)
+                .map_err(|e| McpToolError::internal(e.to_string()))?
+        };
+
+        let val = to_json(&result)?;
+        if result.dismissed_count > 0 || result.resolved_conflict_threads > 0 {
+            self.emit_state(SUPER_AGENT_UPDATED_EVENT, val.clone());
+        }
+        Ok(val)
+    }
+
+    fn super_agent_cancel_mission(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let args: CancelMissionArgs = serde_json::from_value(arguments).map_err(|e| {
+            McpToolError::invalid_params(format!("Invalid cancel mission arguments: {e}"))
+        })?;
+        let mission_id = args
+            .mission_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        if args.mission_id.is_some() && mission_id.is_none() {
+            return Err(McpToolError::invalid_params("missionId must not be empty"));
+        }
+        let clear_interrupted = args.clear_interrupted.unwrap_or(false);
+        if mission_id.is_some() && clear_interrupted {
+            return Err(McpToolError::invalid_params(
+                "Provide either missionId or clearInterrupted=true, not both",
+            ));
+        }
+        if mission_id.is_none() && !clear_interrupted {
+            return Err(McpToolError::invalid_params(
+                "Either missionId or clearInterrupted=true is required",
+            ));
+        }
+        let reason = args
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let coord = self.coordinator()?;
+        let mut cancelled_mission_ids = Vec::new();
+        let mut cascaded_downstream_mission_ids = Vec::new();
+        let mut cancelled_worker_ids = Vec::new();
+        let mut skipped_missions: Vec<Value> = Vec::new();
+
+        if let Some(id) = mission_id {
+            let mission = coord
+                .store()
+                .get_mission(&id)
+                .map_err(|e| McpToolError::internal(e.to_string()))?
+                .ok_or_else(|| McpToolError::not_found(format!("Mission not found: {id}")))?;
+            if !matches!(
+                mission.status,
+                MissionStatus::Planned | MissionStatus::Running | MissionStatus::Interrupted
+            ) {
+                return Err(McpToolError::invalid_params(format!(
+                    "Mission {} is already {} and cannot be cancelled",
+                    mission.id,
+                    mission.status.as_str()
+                )));
+            }
+            let detail = coord
+                .cancel_mission_detailed(&mission.id, reason)
+                .map_err(|e| McpToolError::internal(e.to_string()))?;
+            cancelled_mission_ids = detail.cancelled_mission_ids;
+            cascaded_downstream_mission_ids = detail.cascaded_downstream_mission_ids;
+            cancelled_worker_ids = detail.cancelled_worker_ids;
+        } else {
+            let interrupted_ids: Vec<String> = coord
+                .store()
+                .list_missions(false)
+                .map_err(|e| McpToolError::internal(e.to_string()))?
+                .into_iter()
+                .filter(|m| m.status == MissionStatus::Interrupted)
+                .map(|m| m.id)
+                .collect();
+            let batch_reason = reason.or(Some("Cleared interrupted mission"));
+            for id in interrupted_ids {
+                // Re-check current status in case an earlier cancellation already cascaded it.
+                let Some(current) = coord
+                    .store()
+                    .get_mission(&id)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?
+                else {
+                    continue;
+                };
+                if current.status != MissionStatus::Interrupted {
+                    continue;
+                }
+                match coord.cancel_mission_detailed(&id, batch_reason) {
+                    Ok(detail) => {
+                        for mid in detail.cancelled_mission_ids {
+                            if !cancelled_mission_ids.contains(&mid) {
+                                cancelled_mission_ids.push(mid);
+                            }
+                        }
+                        for mid in detail.cascaded_downstream_mission_ids {
+                            if !cascaded_downstream_mission_ids.contains(&mid) {
+                                cascaded_downstream_mission_ids.push(mid);
+                            }
+                        }
+                        for wid in detail.cancelled_worker_ids {
+                            if !cancelled_worker_ids.contains(&wid) {
+                                cancelled_worker_ids.push(wid);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        skipped_missions.push(json!({
+                            "missionId": id,
+                            "error": error.to_string(),
+                        }));
+                    }
+                }
+            }
+        }
+
+        self.stop_workers(cancelled_worker_ids.clone());
+
+        let remaining_active = coord
+            .store()
+            .list_missions(false)
+            .map_err(|e| McpToolError::internal(e.to_string()))?;
+        let remaining_interrupted = remaining_active
+            .iter()
+            .filter(|m| m.status == MissionStatus::Interrupted)
+            .count();
+
+        let mut payload = json!({
+            "cancelledCount": cancelled_mission_ids.len(),
+            "cancelledMissionIds": cancelled_mission_ids,
+            "cascadedDownstreamMissionIds": cascaded_downstream_mission_ids,
+            "cancelledWorkerIds": cancelled_worker_ids,
+            "remainingActiveMissions": remaining_active.len(),
+            "remainingInterruptedMissions": remaining_interrupted,
+        });
+        if !skipped_missions.is_empty() {
+            payload["skippedMissions"] = Value::Array(skipped_missions);
+        }
+        if !cancelled_mission_ids.is_empty() {
+            self.emit_state(SUPER_AGENT_UPDATED_EVENT, payload.clone());
+        }
+        Ok(payload)
+    }
+
+    fn super_agent_propose_workflow(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let mut request: UpsertWorkflowDraftRequest =
+            serde_json::from_value(arguments).map_err(|e| {
+                McpToolError::invalid_params(format!("Invalid workflow draft arguments: {e}"))
+            })?;
+        request.source = Some("chief".to_string());
+        let coord = self.coordinator()?;
+        let draft = coord.upsert_workflow_draft(request).map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("required")
+                || msg.contains("cycle")
+                || msg.contains("unknown step")
+                || msg.contains("Duplicate")
+                || msg.contains("at least one step")
+            {
+                McpToolError::invalid_params(msg)
+            } else {
+                McpToolError::internal(msg)
+            }
+        })?;
+        let val = to_json(&draft)?;
+        self.emit_state(SUPER_AGENT_UPDATED_EVENT, val.clone());
         Ok(val)
     }
 }

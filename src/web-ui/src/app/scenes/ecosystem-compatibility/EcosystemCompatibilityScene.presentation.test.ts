@@ -18,14 +18,14 @@ describe('ecosystem compatibility scene presentation contract', () => {
   it('opens inside Settings and removes the standalone menu entry', () => {
     const footerActions = source('../../components/NavPanel/components/PersistentFooterActions.tsx');
     const navigation = source('./ecosystemCompatibilityStore.ts');
-    const page = source('../settings/pages/tools/ExternalImportSettingsPage.tsx');
+    const page = source('../settings/pages/data/BackupImportSettingsPage.tsx');
     const scene = source('./EcosystemCompatibilityScene.tsx');
     const content = source('./ExternalAgentContent.tsx');
 
     expect(footerActions).not.toContain('data-testid="ecosystem-compatibility-tab"');
-    expect(navigation).toContain("openPage('tools.external-import')");
+    expect(navigation).toContain("openDestination({ pageId: 'data.backup', sectionId: 'external-import' })");
     expect(navigation).toContain("openScene('settings')");
-    expect(page).toContain('<SettingsPage pageId="tools.external-import">');
+    expect(page).toContain('<SettingsPage pageId="data.backup">');
     expect(scene).not.toContain('ecosystem-compatibility__scroll');
     expect(scene).toContain('<ConfigPageSection');
     expect(content).toContain('<FieldGroup appearance="subtle" fieldSurface="ambient" dividers={false}');
@@ -71,7 +71,7 @@ describe('ecosystem compatibility scene presentation contract', () => {
     const agents = source('../agents/AgentsScene.tsx');
     const externalMcp = source('../../../infrastructure/config/components/ExternalMcpOverview.tsx');
 
-    expect(registry).toContain("id: 'tools.external-import'");
+    expect(registry).toContain("id: 'data.backup'");
     expect(settingsTypes).not.toContain("| 'tools.integrations'");
     expect(destination).toContain("'external-sources'");
     expect(destination).toContain("'tools.integrations'");

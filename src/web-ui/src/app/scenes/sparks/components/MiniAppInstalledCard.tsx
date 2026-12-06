@@ -1,4 +1,4 @@
-import { Icon, MenuPopover, StatusPill, type StatusPillTone } from '@openbitfun/ui';
+import { Icon, MenuPopover, type StatusPillTone } from '@openbitfun/ui';
 import { ExternalLink, Image as ImageIcon, Info, MonitorDown, MoreHorizontal, Pencil, Pin, RotateCcw } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
@@ -7,7 +7,6 @@ import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import {
-  formatSparkRelativeTime,
   resolveSparkIconKind,
   resolveSparkIconPalette,
 } from '../utils/sparkCardVisuals';
@@ -46,7 +45,6 @@ export default function MiniAppInstalledCard({
   itemKey,
   statuses,
   viewMode = 'grid',
-  lastOpenedAt,
   isPinnedCard,
   isRunning,
   onOpenDetails,
@@ -75,21 +73,20 @@ export default function MiniAppInstalledCard({
 
   const actionsDisabled = Boolean(busy || addingToSystem);
   const name = pickLocalizedString(app, currentLanguage, 'name');
-  const description = pickLocalizedString(app, currentLanguage, 'description');
   const hasCustomName = Boolean(app.display_name?.trim());
   const nonRunningStatuses = statuses.filter(
     (status) =>
       (status.tone === 'info' || status.tone === 'accent' || status.tone === 'warning')
       && !(isRunning && status.tone === 'info'),
   );
+  const statusHints = nonRunningStatuses.map((status) => status.label);
+  const primaryTitle = launchDisabledReason
+    || (statusHints.length > 0 ? `${name} · ${statusHints.join(' · ')}` : name);
   const palette = resolveSparkIconPalette(app);
   const iconKind = resolveSparkIconKind(app.icon);
   const iconRenderSize = iconKind === 'skeuo'
-    ? (viewMode === 'list' ? 36 : 44)
-    : (viewMode === 'list' ? 20 : 22);
-  const metaLabel = lastOpenedAt
-    ? formatSparkRelativeTime(lastOpenedAt, currentLanguage)
-    : `v${app.version ?? 1}`;
+    ? (viewMode === 'list' ? 32 : 50)
+    : (viewMode === 'list' ? 18 : 25);
 
   useEffect(() => {
     if (editingName) {
@@ -165,7 +162,7 @@ export default function MiniAppInstalledCard({
           type="button"
           className="miniapp-installed-card__primary"
           aria-label={t('card.start')}
-          title={launchDisabledReason}
+          title={primaryTitle}
           disabled={launchDisabled || actionsDisabled || editingName}
           onClick={(event) => onLaunch(event.currentTarget)}
         >
@@ -196,21 +193,6 @@ export default function MiniAppInstalledCard({
                   title={t('running')}
                 />
               ) : null}
-            </span>
-
-            {description ? (
-              <span className="miniapp-installed-card__description">
-                {description}
-              </span>
-            ) : null}
-
-            <span className="miniapp-installed-card__meta">
-              <span className="miniapp-installed-card__meta-text">{metaLabel}</span>
-              {nonRunningStatuses.map((status) => (
-                <StatusPill key={`${status.tone}:${status.label}`} tone={status.tone}>
-                  {status.label}
-                </StatusPill>
-              ))}
             </span>
           </span>
         </button>
@@ -257,7 +239,7 @@ export default function MiniAppInstalledCard({
               toggle();
             }}
           >
-            <Pin size={13} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
+            <Pin size={12} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
           </button>
 
           <button
@@ -271,7 +253,7 @@ export default function MiniAppInstalledCard({
               onOpenDetails();
             }}
           >
-            <Info size={13} aria-hidden="true" />
+            <Info size={12} aria-hidden="true" />
           </button>
 
           <button
@@ -289,7 +271,7 @@ export default function MiniAppInstalledCard({
               setMenuOpen((open) => !open);
             }}
           >
-            <MoreHorizontal size={14} aria-hidden="true" />
+            <MoreHorizontal size={13} aria-hidden="true" />
           </button>
         </div>
       </div>

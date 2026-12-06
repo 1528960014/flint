@@ -21,6 +21,7 @@ import {
   type DispatchMissionRequest,
   type MissionRecord,
   type UpdateAssistantProfileRequest,
+  type UpsertWorkflowDraftRequest,
 } from '@/core/super-agent';
 import {
   getActiveSurfaceId,
@@ -30,6 +31,9 @@ import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext'
 import { resolveAssistantName } from '@/shared/utils/assistantName';
 import { notificationService } from '@/shared/notification-system';
 import { useSceneStore } from '@/app/stores/sceneStore';
+import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
+import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeContext';
+import { useWorkbenchSnapStore } from '@/app/workbench/snap/workbenchSnapStore';
 import { useNurseryStore } from '@/app/scenes/profile/nurseryStore';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import DispatchMissionModal, {
@@ -41,6 +45,7 @@ import DispatchMissionModal, {
 import SuperAgentChiefPane from './SuperAgentChiefPane';
 import SuperAgentOpsPanel from './SuperAgentOpsPanel';
 import SuperAgentLivePane from './SuperAgentLivePane';
+import SuperAgentApprovalDock from './SuperAgentApprovalDock';
 import {
   collectSuperAgentArtifacts,
   createPinnedPreviewItem,
@@ -101,6 +106,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const searchChiefMemory = useSuperAgentStore((s) => s.searchChiefMemory);
   const clearSearch = useSuperAgentStore((s) => s.clearSearch);
   const updateProfile = useSuperAgentStore((s) => s.updateProfile);
+  const upsertWorkflowDraft = useSuperAgentStore((s) => s.upsertWorkflowDraft);
+  const discardWorkflowDraft = useSuperAgentStore((s) => s.discardWorkflowDraft);
+  const launchWorkflowDraft = useSuperAgentStore((s) => s.launchWorkflowDraft);
 
   useEffect(() => ensureSubscribed(), [ensureSubscribed]);
 
@@ -113,8 +121,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     loadHiddenMissionIds(surfaceId),
   );
   const [rightTab, setRightTab] = useState<RightOpsTab>('board');
+  const [boardViewMode, setBoardViewMode] = useState<'canvas' | 'list'>('canvas');
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [previewAssistantFilterId, setPreviewAssistantFilterId] = useState<string | null>(null);
   const [pinnedPreviews, setPinnedPreviews] = useState<PinnedPreviewItem[]>(() =>
     loadPinnedPreviews(surfaceId),
   );
@@ -386,6 +396,25 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     return counts;
   }, [artifacts]);
 
+  const artifactCountByAssistant = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of artifacts) {
+      if (!item.assistantId) continue;
+      const owner = allKnownAssistants.find((a) => matchesAssistantId(item.assistantId, a));
+      const key = owner?.id ?? item.assistantId;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [allKnownAssistants, artifacts]);
+
+  const pendingApprovals = useMemo(
+    () =>
+      (overview?.pendingApprovals ?? []).filter(
+        (a) => a.status === 'pending' || a.status === 'applying' || a.status === 'needs_review',
+      ),
+    [overview?.pendingApprovals],
+  );
+
   const activeLiveMissionId = useMemo(() => {
     if (!liveTarget) return null;
     if (liveTarget.type === 'mission') return liveTarget.missionId;
@@ -397,7 +426,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   const handleRightTabChange = useCallback((nextTab: RightOpsTab) => {
     setRightTab(nextTab);
-    if (nextTab !== 'preview') {
+    if (nextTab !== 'preview' && nextTab !== 'board') {
       setRightExpanded(false);
     }
   }, []);
@@ -411,10 +440,27 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       if (match) {
         setSelectedArtifactId(match.id);
       }
+      setPreviewAssistantFilterId(null);
       setLiveTarget(null);
       setRightTab('preview');
     },
     [artifacts],
+  );
+
+  const handleOpenPreviewForAssistant = useCallback(
+    (assistantId: string) => {
+      setPreviewAssistantFilterId(assistantId);
+      const matchedAssistant = allKnownAssistants.find((a) => a.id === assistantId);
+      const first = artifacts.find((a) =>
+        matchedAssistant ? matchesAssistantId(a.assistantId, matchedAssistant) : a.assistantId === assistantId,
+      );
+      if (first) {
+        setSelectedArtifactId(first.id);
+      }
+      setLiveTarget(null);
+      setRightTab('preview');
+    },
+    [allKnownAssistants, artifacts],
   );
 
   const handlePinPreviewTarget = useCallback(
@@ -426,6 +472,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         savePinnedPreviews(surfaceId, next);
         return next;
       });
+      setPreviewAssistantFilterId(null);
       setSelectedArtifactId(item.id);
       setLiveTarget(null);
       setRightTab('preview');
@@ -511,6 +558,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     });
   }, []);
 
+  const handleClearQuote = useCallback(() => {
+    setQuoteDraft(null);
+  }, []);
+
   const handleNewChiefChat = useCallback(() => {
     handleChiefSessionChange(null);
     setNewChatNonce((n) => n + 1);
@@ -534,7 +585,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       saveHiddenMissionIds(surfaceId, next);
       return next;
     });
-    notificationService.success(`已清理 ${missionIds.length} 条历史失败/取消记录`);
+    notificationService.success(`已清理 ${missionIds.length} 条历史失败/中断记录`);
   }, [surfaceId]);
 
   const handleRestoreHiddenMissions = useCallback(() => {
@@ -598,8 +649,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   }, [runPatrol, t]);
 
   const handleOpenChiefSettings = useCallback(() => {
-    useNurseryStore.getState().openChief();
-    useSceneStore.getState().openScene('assistant');
+    void import('@/app/scenes/settings/settingsStore').then(({ useSettingsStore }) => {
+      useSettingsStore.getState().openDestination({ pageId: 'ai.execution', sectionId: 'chief' });
+      useSceneStore.getState().openScene('settings');
+    });
   }, []);
 
   const handleOpenFullScreenAssistant = useCallback(async (workspaceId: string) => {
@@ -611,6 +664,55 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       useSceneStore.getState().openScene('assistant');
     }
   }, [setActiveWorkspace]);
+
+  const handleDispatchFollowUp = useCallback(async (request: DispatchMissionRequest) => {
+    try {
+      await dispatchMission(request);
+      notificationService.success(`已挂载下游接力：${request.title}`);
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, t('superAgent.dispatch.failedToast')));
+      }
+      throw error;
+    }
+  }, [dispatchMission, t]);
+
+  const handleUpsertWorkflowDraft = useCallback(async (request: UpsertWorkflowDraftRequest) => {
+    try {
+      return await upsertWorkflowDraft(request);
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, '保存规划草案失败'));
+      }
+      throw error;
+    }
+  }, [upsertWorkflowDraft]);
+
+  const handleDiscardWorkflowDraft = useCallback(async (draftId: string) => {
+    try {
+      const ok = await discardWorkflowDraft(draftId);
+      if (ok) notificationService.success('已丢弃该规划草案');
+      return ok;
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, '丢弃规划草案失败'));
+      }
+      throw error;
+    }
+  }, [discardWorkflowDraft]);
+
+  const handleLaunchWorkflowDraft = useCallback(async (draftId: string) => {
+    try {
+      const result = await launchWorkflowDraft(draftId);
+      notificationService.success(`已启动规划（共 ${result.missions.length} 步，自动接力推进）`);
+      return { workflowId: result.workflowId };
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, '启动规划失败'));
+      }
+      throw error;
+    }
+  }, [launchWorkflowDraft]);
 
   const handleDispatchSubmit = useCallback(async (request: DispatchMissionRequest) => {
     try {
@@ -797,33 +899,33 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     [updateProfile],
   );
 
+  const sceneChrome = useSceneChromeContext();
+  const snapActive = useWorkbenchSnapStore((s) => s.active);
+  const hostedInShellTopBar = Boolean(sceneChrome && !snapActive);
+
   const templates = overview?.templates.length ? overview.templates : BUILTIN_SUBAGENT_TEMPLATES;
   const poolHint = overview
     ? `${overview.poolStats.activeWriteWorkers}/${overview.poolStats.maxConcurrentWriteWorkers} 写槽位`
     : undefined;
 
-  return (
-    <div
-      className={`super-agent-scene ${isDraggingSplit ? 'super-agent-scene--dragging' : ''}`}
-      data-testid="super-agent-scene"
-    >
-      {/* ── Ultra-clean Topbar (44px) ───────────────────────────────────── */}
-      <header className="sa2-topbar">
-        <div className="sa2-topbar__left">
+  const topbarActions = (
+    <div className={hostedInShellTopBar ? 'sa2-shell-chrome' : 'sa2-topbar__actions'}>
+      {hostedInShellTopBar && (
+        <>
           <button
             type="button"
-            className="sa2-brand"
+            className="sa2-shell-chrome__identity"
             data-testid="sa-brand-home-btn"
             onClick={() => {
               setLiveTarget(null);
               setRightTab('board');
             }}
-            title="返回指挥面板"
+            title={`${chiefDisplayName} · 返回指挥面板`}
           >
             {chiefWorkspace ? (
               <span className="sa2-brand__avatar" aria-hidden="true">
                 <AssistantAvatar
-                  size={22}
+                  size={16}
                   presetId={chiefWorkspace.identity?.avatar}
                   emoji={chiefWorkspace.identity?.emoji}
                   stableKey={chiefWorkspace.assistantId || chiefWorkspace.id}
@@ -831,63 +933,108 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
                 />
               </span>
             ) : (
-              <span className="sa2-brand__icon">
-                <Radar size={13} />
-              </span>
+              <Radar size={12} aria-hidden="true" />
             )}
-            <span>{chiefDisplayName}</span>
+            <span className="sa2-shell-chrome__engine">{chiefEngineBadge}</span>
           </button>
+          <span className="sa2-shell-chrome__sep" aria-hidden="true" />
+        </>
+      )}
 
-          <span className="sa2-engine-chip">{chiefEngineBadge}</span>
-        </div>
+      <button
+        type="button"
+        className="sa2-top-btn"
+        data-testid="sa-new-chat-btn"
+        onClick={handleNewChiefChat}
+        title="开启新的 Super Agent 对话"
+      >
+        <Plus size={13} />
+        <span>新对话</span>
+      </button>
 
-        <div className="sa2-topbar__actions">
-          <button
-            type="button"
-            className="sa2-top-btn"
-            data-testid="sa-new-chat-btn"
-            onClick={handleNewChiefChat}
-            title="开启新的 Super Agent 对话"
-          >
-            <Plus size={13} />
-            <span>新对话</span>
-          </button>
+      <button
+        type="button"
+        className="sa2-top-btn"
+        data-testid="sa-patrol-btn"
+        disabled={busyAction === 'patrol'}
+        onClick={() => void handleRunPatrol()}
+        title="立即执行全局巡检"
+      >
+        <RefreshCw size={13} />
+        <span>巡检</span>
+      </button>
 
-          <button
-            type="button"
-            className="sa2-top-btn"
-            data-testid="sa-patrol-btn"
-            disabled={busyAction === 'patrol'}
-            onClick={() => void handleRunPatrol()}
-            title="立即执行全局巡检"
-          >
-            <RefreshCw size={13} />
-            <span>巡检</span>
-          </button>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        data-testid="sa-open-dispatch-btn"
+        onClick={() => setDispatchOpen(true)}
+      >
+        <Send size={12} />
+        <span>派发</span>
+      </Button>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            data-testid="sa-open-dispatch-btn"
-            onClick={() => setDispatchOpen(true)}
-          >
-            <Send size={12} />
-            <span>派发</span>
-          </Button>
+      <button
+        type="button"
+        className="sa2-top-btn sa2-top-btn--icon"
+        data-testid="sa-chief-settings-btn"
+        onClick={handleOpenChiefSettings}
+        title="Super Agent 配置"
+        aria-label="Super Agent 配置"
+      >
+        <SlidersHorizontal size={13} />
+      </button>
+    </div>
+  );
 
-          <button
-            type="button"
-            className="sa2-top-btn sa2-top-btn--icon"
-            data-testid="sa-chief-settings-btn"
-            onClick={handleOpenChiefSettings}
-            title="Super Agent 配置"
-            aria-label="Super Agent 配置"
-          >
-            <SlidersHorizontal size={13} />
-          </button>
-        </div>
-      </header>
+  return (
+    <div
+      className={`super-agent-scene ${hostedInShellTopBar ? 'super-agent-scene--shell-hosted' : ''} ${isDraggingSplit ? 'super-agent-scene--dragging' : ''}`}
+      data-testid="super-agent-scene"
+    >
+      {hostedInShellTopBar ? (
+        <SceneChromeContribution sceneId="super-agent">
+          {topbarActions}
+        </SceneChromeContribution>
+      ) : (
+        /* Fallback local topbar when rendered outside the main shell (Snap multi-pane / standalone tests) */
+        <header className="sa2-topbar">
+          <div className="sa2-topbar__left">
+            <button
+              type="button"
+              className="sa2-brand"
+              data-testid="sa-brand-home-btn"
+              onClick={() => {
+                setLiveTarget(null);
+                setRightTab('board');
+              }}
+              title="返回指挥面板"
+            >
+              {chiefWorkspace ? (
+                <span className="sa2-brand__avatar" aria-hidden="true">
+                  <AssistantAvatar
+                    size={22}
+                    presetId={chiefWorkspace.identity?.avatar}
+                    emoji={chiefWorkspace.identity?.emoji}
+                    stableKey={chiefWorkspace.assistantId || chiefWorkspace.id}
+                    name={chiefDisplayName}
+                  />
+                </span>
+              ) : (
+                <span className="sa2-brand__icon">
+                  <Radar size={13} />
+                </span>
+              )}
+              <span>{chiefDisplayName}</span>
+            </button>
+
+            <span className="sa2-engine-chip">{chiefEngineBadge}</span>
+          </div>
+
+          {topbarActions}
+        </header>
+      )}
 
       {storeError && (
         <div className="sa2-error-banner" role="alert">
@@ -905,18 +1052,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       <div className="sa2-workspace" ref={workspaceRef}>
         <section
           className="sa2-left-pane"
-          style={{ width: `${!liveTarget && rightTab === 'preview' && rightExpanded ? 30 : splitRatio}%` }}
+          style={{
+            width: `${!liveTarget && (rightTab === 'preview' || rightTab === 'board') && rightExpanded ? 30 : splitRatio}%`,
+          }}
         >
           <SuperAgentChiefPane
             chiefDisplayName={chiefDisplayName}
             chiefSessionId={chiefSessionId}
             newChatNonce={newChatNonce}
-            onSessionIdChange={(sid) => handleChiefSessionChange(sid)}
+            onSessionIdChange={handleChiefSessionChange}
             hostWorkspace={hostWorkspace}
             overview={overview}
             assistants={assistants}
             quoteDraft={quoteDraft}
-            onClearQuote={() => setQuoteDraft(null)}
+            onClearQuote={handleClearQuote}
             isActive={isActive}
             isDraggingSplit={isDraggingSplit}
           />
@@ -965,6 +1114,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
                 activeLiveMissionId && (artifactCountByMission.get(activeLiveMissionId) ?? 0) > 0,
               )}
               onOpenPreviewForMission={(missionId) => handleOpenPreviewForMission(missionId)}
+              hasAssistantArtifacts={Boolean(
+                activeLiveAssistantId && (artifactCountByAssistant.get(activeLiveAssistantId) ?? 0) > 0,
+              )}
+              onOpenPreviewForAssistant={handleOpenPreviewForAssistant}
               onQuoteToChief={handleQuoteToChief}
               onOpenFullScreenAssistant={(wsId) => void handleOpenFullScreenAssistant(wsId)}
               onSteerWorker={handleSteerWorker}
@@ -977,12 +1130,17 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               overview={overview}
               assistants={assistants}
               assistantLookup={allKnownAssistants}
+              projectRepos={projectRepos}
               hiddenMissionIds={hiddenMissionIds}
               rightTab={rightTab}
               onRightTabChange={handleRightTabChange}
+              boardViewMode={boardViewMode}
+              onBoardViewModeChange={setBoardViewMode}
               artifacts={artifacts}
               artifactCountByMission={artifactCountByMission}
               selectedArtifactId={selectedArtifactId}
+              previewAssistantFilterId={previewAssistantFilterId}
+              onPreviewAssistantFilterChange={setPreviewAssistantFilterId}
               isActive={isActive}
               isDraggingSplit={isDraggingSplit}
               rightExpanded={rightExpanded}
@@ -993,17 +1151,35 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               busyAction={busyAction}
               searching={searching}
               searchResult={searchResult}
+              steerDrafts={steerDrafts}
+              onSteerDraftChange={(workerId, value) =>
+                setSteerDrafts((prev) => ({ ...prev, [workerId]: value }))
+              }
+              onClearSteerDraft={(workerId, expected) =>
+                setSteerDrafts((prev) => {
+                  if (prev[workerId] !== expected) return prev;
+                  const next = { ...prev };
+                  delete next[workerId];
+                  return next;
+                })
+              }
               onOpenLiveTarget={(target) => {
                 setRightExpanded(false);
                 setLiveTarget(target);
               }}
               onOpenPreviewForMission={handleOpenPreviewForMission}
+              onOpenPreviewForAssistant={handleOpenPreviewForAssistant}
               onQuoteToChief={handleQuoteToChief}
               onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
               onApproveAll={(items) => void handleApproveAll(items)}
               onResumeWorker={(workerId, overrideEngine) => void handleResumeWorker(workerId, overrideEngine)}
+              onSteerWorker={handleSteerWorker}
               onCancelMission={(missionId) => void handleCancelMission(missionId)}
               onRetryMission={(mission) => void handleRetryMission(mission)}
+              onDispatchFollowUp={handleDispatchFollowUp}
+              onUpsertWorkflowDraft={handleUpsertWorkflowDraft}
+              onDiscardWorkflowDraft={handleDiscardWorkflowDraft}
+              onLaunchWorkflowDraft={handleLaunchWorkflowDraft}
               onHideMission={handleHideMission}
               onClearFailedMissions={handleClearFailedMissions}
               onRestoreHiddenMissions={handleRestoreHiddenMissions}
@@ -1012,6 +1188,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onSearchMemory={handleSearchMemory}
               onClearMemorySearch={clearSearch}
               onUpdateAssistantProfile={handleUpdateAssistantProfile}
+            />
+          )}
+
+          {(Boolean(liveTarget) || rightTab !== 'board') && pendingApprovals.length > 0 && (
+            <SuperAgentApprovalDock
+              pendingApprovals={pendingApprovals}
+              busyAction={busyAction}
+              onOpenPreviewForMission={handleOpenPreviewForMission}
+              onApproveSingle={(item, decision) => void handleSingleApproval(item, decision)}
+              onViewAllApprovals={() => {
+                setLiveTarget(null);
+                setRightExpanded(false);
+                setRightTab('board');
+              }}
             />
           )}
         </aside>

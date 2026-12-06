@@ -3,24 +3,25 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tempfile::TempDir;
 
-use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
-use flint_memory2::engine::InMemorySecretStore;
-use flint_memory2::types::CloudEmbeddingSettings;
 use crate::memory_bridge::ChiefMemoryBridge;
 use crate::orchestrator::{
     LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
 };
 use crate::store::SuperAgentStore;
 use crate::types::{
-    item_claim_key, validate_delegation_edge, ActiveThreadStatus, AgentTier, ApprovalDecision,
-    ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard, ChiefConfig,
-    ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus, DigestCategory,
-    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
+    item_claim_key, now_rfc3339, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
+    AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard,
+    ChiefConfig, ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus,
+    DigestCategory, DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
     MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
-    UpdateAssistantProfileRequest, VectorModelConfig, VectorModelConfigWrite, VectorProviderKind,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+    UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest, VectorModelConfig,
+    VectorModelConfigWrite, VectorProviderKind, WorkerHandoff, WorkerMandate, WorkerRunRecord,
+    WorkerRunStatus, WorkflowDraftStatus, WorkflowDraftStep,
 };
+use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
+use flint_memory2::engine::InMemorySecretStore;
+use flint_memory2::types::CloudEmbeddingSettings;
 
 fn init_git(dir: &std::path::Path) -> String {
     let output = openbitfun_services_core::process_manager::create_command("git")
@@ -1268,8 +1269,8 @@ async fn track2_distills_assistant_memory_entries_and_syncs_identity_idempotentl
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
     let assistant_ws = sb._dir.path().join("assistant-hakimi");
     let global_root = sb.memory.chief_root().parent().unwrap().to_path_buf();
-    let roots = flint_memory2::types::MemoryRoots::new(global_root)
-        .with_assistant(assistant_ws.clone());
+    let roots =
+        flint_memory2::types::MemoryRoots::new(global_root).with_assistant(assistant_ws.clone());
     let engine = flint_memory2::engine::MemoryEngine::open_with_secrets(
         roots,
         Arc::new(InMemorySecretStore::new()),
@@ -1327,12 +1328,12 @@ fn chief_delegation_does_not_require_git_workspace_or_force_readonly() {
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
     let launched = Arc::new(Mutex::new(None));
     let capture = Arc::clone(&launched);
-    let coord = sb
-        .coord
-        .clone()
-        .with_delegation_launch_hook(Arc::new(move |record, path, mandate| {
-            *capture.lock().unwrap() = Some((record, path, mandate));
-        }));
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, path, mandate| {
+                *capture.lock().unwrap() = Some((record, path, mandate));
+            }));
 
     // 1. Plain delegation without workspace_path or template_ids succeeds and is writable by default.
     let plain = coord
@@ -1545,22 +1546,41 @@ async fn upstream_failure_and_cancellation_cascades_queued_downstream_chain_and_
 
     // B and C must both be auto-cancelled rather than hanging in planned/queued.
     assert_eq!(
-        sb.store.get_mission(&step_b.mission.id).unwrap().unwrap().status,
+        sb.store
+            .get_mission(&step_b.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
         MissionStatus::Cancelled
     );
     assert_eq!(
-        sb.store.get_mission(&step_c.mission.id).unwrap().unwrap().status,
+        sb.store
+            .get_mission(&step_c.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
         MissionStatus::Cancelled
     );
     assert_eq!(
-        sb.store.get_delegation(&del_b.delegation_id).unwrap().unwrap().status,
+        sb.store
+            .get_delegation(&del_b.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
         DelegationStatus::Cancelled
     );
     assert_eq!(
-        sb.store.get_delegation(&del_c.delegation_id).unwrap().unwrap().status,
+        sb.store
+            .get_delegation(&del_c.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
         DelegationStatus::Cancelled
     );
-    assert_eq!(launched.lock().unwrap().as_slice(), &[step_a.mission.id.clone()]);
+    assert_eq!(
+        launched.lock().unwrap().as_slice(),
+        &[step_a.mission.id.clone()]
+    );
 
     let alerts = sb
         .store
@@ -1595,11 +1615,19 @@ async fn upstream_failure_and_cancellation_cascades_queued_downstream_chain_and_
 
     coord.cancel_mission(&step_x.mission.id).unwrap();
     assert_eq!(
-        sb.store.get_mission(&step_y.mission.id).unwrap().unwrap().status,
+        sb.store
+            .get_mission(&step_y.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
         MissionStatus::Cancelled
     );
     assert_eq!(
-        sb.store.get_delegation(&del_y.delegation_id).unwrap().unwrap().status,
+        sb.store
+            .get_delegation(&del_y.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
         DelegationStatus::Cancelled
     );
 }
@@ -1655,10 +1683,18 @@ fn patrol_detects_cross_assistant_delegation_dir_conflict_without_flagging_same_
 
     // Finish the race
     coord
-        .transition_delegation(&del_a.delegation_id, DelegationStatus::Completed, Some("done"))
+        .transition_delegation(
+            &del_a.delegation_id,
+            DelegationStatus::Completed,
+            Some("done"),
+        )
         .unwrap();
     coord
-        .transition_delegation(&del_b.delegation_id, DelegationStatus::Completed, Some("done"))
+        .transition_delegation(
+            &del_b.delegation_id,
+            DelegationStatus::Completed,
+            Some("done"),
+        )
         .unwrap();
 
     // 2. Two independent delegations on the same directory MUST trigger a conflict alert
@@ -1696,4 +1732,536 @@ fn patrol_detects_cross_assistant_delegation_dir_conflict_without_flagging_same_
             .any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict),
         "expected cross-assistant workspace overlap alert"
     );
+}
+
+#[tokio::test]
+async fn cancel_mission_cleanly_closes_interrupted_delegations_and_workers() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // 1. Interrupted Chief delegation with a queued downstream relay mission
+    let upstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Interrupted delegation".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let upstream_del = upstream.delegation.unwrap();
+    let downstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Queued downstream".into(),
+            depends_on_mission_ids: vec![upstream.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let downstream_del = downstream.delegation.unwrap();
+
+    // Simulate a host restart from a new execution epoch that marks the in-flight delegation interrupted
+    sb.store
+        .reconcile_startup("next-host-epoch-delegation")
+        .unwrap();
+    assert_eq!(
+        sb.store
+            .get_mission(&upstream.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Interrupted
+    );
+    assert_eq!(
+        sb.store
+            .get_delegation(&upstream_del.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        DelegationStatus::Interrupted
+    );
+
+    // Cancelling the interrupted mission must settle mission + delegation to Cancelled and cascade downstream
+    let cancelled_ids = coord.cancel_mission(&upstream.mission.id).unwrap();
+    assert!(cancelled_ids.contains(&upstream_del.delegation_id));
+    assert_eq!(
+        sb.store
+            .get_mission(&upstream.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    let settled_del = sb
+        .store
+        .get_delegation(&upstream_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled_del.status, DelegationStatus::Cancelled);
+    assert_eq!(
+        settled_del.last_report.as_deref(),
+        Some("Mission cancelled")
+    );
+    assert_eq!(
+        sb.store
+            .get_mission(&downstream.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store
+            .get_delegation(&downstream_del.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        DelegationStatus::Cancelled
+    );
+    // Must no longer linger in active (non-terminal) mission listing
+    assert!(sb
+        .store
+        .list_missions(false)
+        .unwrap()
+        .iter()
+        .all(|m| m.id != upstream.mission.id && m.id != downstream.mission.id));
+
+    // 2. Interrupted L0 worker mission
+    let worker_mission = coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "assistant-a".into(),
+            title: "Interrupted worker mission".into(),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = worker_mission.workers[0].id.clone();
+    assert_eq!(
+        sb.store
+            .claim_runnable_workers("old-host-epoch")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(sb.store.begin_worker(&worker_id, "old-host-epoch").unwrap());
+
+    let interrupted = coord.reconcile_on_startup().unwrap();
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(sb.store.global_pool_stats().unwrap().interrupted_workers, 1);
+    assert_eq!(
+        sb.store
+            .get_mission(&worker_mission.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Interrupted
+    );
+
+    let cancelled_workers = coord.cancel_mission(&worker_mission.mission.id).unwrap();
+    assert_eq!(cancelled_workers, vec![worker_id.clone()]);
+    assert_eq!(
+        sb.store
+            .get_mission(&worker_mission.mission.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        MissionStatus::Cancelled
+    );
+    assert_eq!(
+        sb.store.get_worker(&worker_id).unwrap().unwrap().status,
+        WorkerRunStatus::Stopped
+    );
+    let ov = coord.overview().await.unwrap();
+    assert_eq!(ov.pool_stats.interrupted_workers, 0);
+    assert!(sb
+        .store
+        .list_missions(false)
+        .unwrap()
+        .iter()
+        .all(|m| m.id != worker_mission.mission.id));
+}
+
+#[tokio::test]
+async fn delegation_completion_auto_closes_stalled_alert_and_directory_conflict_thread() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let shared_dir = sb.root.join("shared-dir-auto-close");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    let shared_dir_str = shared_dir.to_string_lossy().into_owned();
+
+    let m_a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Task A".into(),
+            workspace_path: Some(shared_dir_str.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let m_b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Task B".into(),
+            workspace_path: Some(shared_dir_str.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let del_a = m_a.delegation.unwrap();
+    let del_b = m_b.delegation.unwrap();
+
+    for (del, ws, sess) in [(&del_a, "ws-a", "sess-a"), (&del_b, "ws-b", "sess-b")] {
+        assert!(sb
+            .store
+            .bind_delegation(
+                &del.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: ws,
+                    project_workspace_id: None,
+                    session_id: sess,
+                    turn_id: "turn-1",
+                    engine: "Standard",
+                },
+            )
+            .unwrap());
+    }
+
+    assert!(coord
+        .transition_delegation(&del_a.delegation_id, DelegationStatus::Running, None)
+        .unwrap());
+    assert!(coord
+        .transition_delegation(&del_b.delegation_id, DelegationStatus::Running, None)
+        .unwrap());
+
+    // Age delegation A so patrol also surfaces a stalled_worker alert for del_a.
+    let db = rusqlite::Connection::open(sb.root.join("flint_super_agent.db")).unwrap();
+    db.execute(
+        "UPDATE delegations SET updated_at = '2000-01-01T00:00:00.000Z' WHERE delegation_id = ?1",
+        [&del_a.delegation_id],
+    )
+    .unwrap();
+
+    let surfaced = coord.run_chief_patrol().unwrap();
+    assert!(
+        surfaced
+            .iter()
+            .any(|a| a.kind == ProactiveAlertKind::StalledWorker
+                && a.dedup_key == format!("stalled_delegation:{}", del_a.delegation_id)),
+        "expected stalled_delegation alert"
+    );
+    assert!(
+        surfaced
+            .iter()
+            .any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict),
+        "expected cross_assistant_conflict alert"
+    );
+    assert!(
+        sb.store
+            .list_active_threads(false)
+            .unwrap()
+            .iter()
+            .any(|t| t.status == ActiveThreadStatus::Conflict),
+        "expected conflict thread in active_threads"
+    );
+
+    // Completing del_a settles the stalled delegation AND drops directory concurrency from 2 -> 1.
+    assert!(coord
+        .transition_delegation(
+            &del_a.delegation_id,
+            DelegationStatus::Completed,
+            Some("Task A finished"),
+        )
+        .unwrap());
+
+    let active_alerts = sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap();
+    assert!(
+        active_alerts.is_empty(),
+        "expected both stalled and dir conflict alerts to auto-close, still active: {active_alerts:?}"
+    );
+    let unresolved_threads = sb.store.list_active_threads(false).unwrap();
+    assert!(
+        unresolved_threads
+            .iter()
+            .all(|t| t.status != ActiveThreadStatus::Conflict),
+        "expected conflict thread to be resolved when directory concurrency <= 1: {unresolved_threads:?}"
+    );
+
+    // Starting a genuinely new concurrent delegation later must still be able to surface a fresh conflict alert.
+    let m_c = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Task C".into(),
+            workspace_path: Some(shared_dir_str),
+            ..Default::default()
+        })
+        .unwrap();
+    let del_c = m_c.delegation.unwrap();
+    assert!(sb
+        .store
+        .bind_delegation(
+            &del_c.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws-c",
+                project_workspace_id: None,
+                session_id: "sess-c",
+                turn_id: "turn-c",
+                engine: "Standard",
+            },
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(&del_c.delegation_id, DelegationStatus::Running, None)
+        .unwrap());
+    let re_surfaced = coord.run_chief_patrol().unwrap();
+    assert!(
+        re_surfaced
+            .iter()
+            .any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict),
+        "a fresh conflict after auto-resolution must not be suppressed by stale cooldown"
+    );
+
+    // Cancelling del_c's mission also auto-closes the fresh conflict alert & thread.
+    coord.cancel_mission(&m_c.mission.id).unwrap();
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+    assert!(sb
+        .store
+        .list_active_threads(false)
+        .unwrap()
+        .iter()
+        .all(|t| t.status != ActiveThreadStatus::Conflict));
+}
+
+#[test]
+fn patrol_auto_closes_preexisting_stale_alerts_and_dismiss_cleans_idle_conflict_thread() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let shared_dir = sb.root.join("legacy-stale-dir");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    let shared_dir_str = shared_dir.to_string_lossy().into_owned();
+    let norm_dir = shared_dir_str
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let dir_key = if cfg!(windows) {
+        norm_dir.to_ascii_lowercase()
+    } else {
+        norm_dir
+    };
+    let thread_id = format!(
+        "thr_dir_conflict_{}",
+        flint_memory2::text::short_hash(&dir_key, 12)
+    );
+
+    // Seed a legacy conflict alert & conflict thread with zero active delegations.
+    sb.store
+        .upsert_active_thread(&ActiveThreadEntry {
+            id: thread_id.clone(),
+            title: format!("Concurrent delegations in {shared_dir_str}"),
+            assistant_ids: vec!["a".into(), "b".into()],
+            item_ids: vec![],
+            status: ActiveThreadStatus::Conflict,
+            conflict_note: Some("Legacy conflict".into()),
+            updated_at: now_rfc3339(),
+        })
+        .unwrap();
+    let legacy_conflict = ProactiveAlert {
+        id: "alt_legacy_conflict".into(),
+        kind: ProactiveAlertKind::CrossAssistantConflict,
+        dedup_key: format!("dir_conflict:{dir_key}:a+b"),
+        severity: "warning".into(),
+        title: "Legacy conflict".into(),
+        summary: "No longer active".into(),
+        related_assistant_ids: vec!["a".into(), "b".into()],
+        related_item_ids: vec![],
+        requires_user_approval: false,
+        draft_action: Some(serde_json::json!({
+            "action": "align_scope",
+            "path": shared_dir_str,
+        })),
+        status: ProactiveAlertStatus::Active,
+        created_at: now_rfc3339(),
+        cooldown_until: "2099-01-01T00:00:00.000Z".into(),
+    };
+    sb.store.upsert_proactive_alert(&legacy_conflict).unwrap();
+
+    // Explicit dismiss on an idle conflict alert resolves its conflict thread too.
+    let (updated, resolved_threads) = coord
+        .dismiss_alert_with_cleanup("alt_legacy_conflict", None)
+        .unwrap();
+    assert!(updated);
+    assert_eq!(resolved_threads, 1);
+    assert!(sb
+        .store
+        .list_active_threads(false)
+        .unwrap()
+        .iter()
+        .all(|t| t.id != thread_id));
+
+    // Seed a legacy stalled_delegation alert pointing at a non-existent/settled delegation;
+    // run_chief_patrol_with_cleanup must auto-close it.
+    let legacy_stalled = ProactiveAlert {
+        id: "alt_legacy_stalled".into(),
+        kind: ProactiveAlertKind::StalledWorker,
+        dedup_key: "stalled_delegation:del_finished_yesterday".into(),
+        severity: "warning".into(),
+        title: "Old stalled delegation".into(),
+        summary: "Already done".into(),
+        related_assistant_ids: vec!["a".into()],
+        related_item_ids: vec![],
+        requires_user_approval: false,
+        draft_action: Some(serde_json::json!({
+            "action": "inspect_delegation",
+            "delegationId": "del_finished_yesterday",
+        })),
+        status: ProactiveAlertStatus::Active,
+        created_at: now_rfc3339(),
+        cooldown_until: "2099-01-01T00:00:00.000Z".into(),
+    };
+    sb.store.upsert_proactive_alert(&legacy_stalled).unwrap();
+
+    let (surfaced, auto_resolved) = coord.run_chief_patrol_with_cleanup().unwrap();
+    assert!(surfaced.is_empty());
+    assert_eq!(auto_resolved, 1);
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn workflow_draft_validates_cycles_persists_and_launches_topologically() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&launched);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _path, _mandate| {
+                capture.lock().unwrap().push(record.title);
+            }));
+
+    // Reject dependency cycles before persisting.
+    let cyclic = coord.upsert_workflow_draft(UpsertWorkflowDraftRequest {
+        title: "Cyclic plan".into(),
+        steps: vec![
+            WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1".into(),
+                lead_assistant_id: "assistant-a".into(),
+                depends_on_step_ids: vec!["s2".into()],
+                ..Default::default()
+            },
+            WorkflowDraftStep {
+                id: "s2".into(),
+                title: "Step 2".into(),
+                lead_assistant_id: "assistant-b".into(),
+                depends_on_step_ids: vec!["s1".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    assert!(cyclic.is_err());
+
+    // Persist a fork-join DAG where steps are provided out of topological order.
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Refactor & verify".into(),
+            summary: Some("Research first, then parallel impl, then review".into()),
+            source: Some("chief".into()),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "join".into(),
+                    title: "Final verification".into(),
+                    lead_assistant_id: "assistant-b".into(),
+                    depends_on_step_ids: vec!["branch_a".into(), "branch_b".into()],
+                    readonly: true,
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "branch_a".into(),
+                    title: "Backend change".into(),
+                    lead_assistant_id: "assistant-a".into(),
+                    depends_on_step_ids: vec!["root".into()],
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "branch_b".into(),
+                    title: "Frontend change".into(),
+                    lead_assistant_id: "assistant-b".into(),
+                    depends_on_step_ids: vec!["root".into()],
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "root".into(),
+                    title: "Initial audit".into(),
+                    lead_assistant_id: "assistant-a".into(),
+                    depends_on_step_ids: vec![],
+                    readonly: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let overview = coord.overview().await.unwrap();
+    assert_eq!(overview.workflow_drafts.len(), 1);
+    assert_eq!(overview.workflow_drafts[0].id, draft.id);
+    assert_eq!(overview.workflow_drafts[0].source, "chief");
+
+    // Launch topologically: only the root starts immediately; downstream steps stay planned.
+    let result = coord.launch_workflow_draft(&draft.id).unwrap();
+    assert_eq!(result.draft.status, WorkflowDraftStatus::Launched);
+    assert_eq!(result.missions.len(), 4);
+    assert!(result
+        .missions
+        .iter()
+        .all(|m| m.workflow_id.as_deref() == Some(result.workflow_id.as_str())));
+    assert_eq!(result.missions[0].title, "Initial audit");
+    assert_eq!(result.missions[0].status, MissionStatus::Running);
+    assert_eq!(result.missions[3].title, "Final verification");
+    assert_eq!(result.missions[3].status, MissionStatus::Planned);
+    assert_eq!(result.missions[3].depends_on_mission_ids.len(), 2);
+    assert_eq!(launched.lock().unwrap().as_slice(), &["Initial audit"]);
+
+    // Once launched, draft disappears from active draft list in overview.
+    let after = coord.overview().await.unwrap();
+    assert!(after.workflow_drafts.is_empty());
+
+    // Discard test on a fresh draft.
+    let temp_draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Discardable".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "only".into(),
+                title: "One step".into(),
+                lead_assistant_id: "assistant-a".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(coord.discard_workflow_draft(&temp_draft.id).unwrap());
+    assert!(!coord.discard_workflow_draft(&temp_draft.id).unwrap());
 }

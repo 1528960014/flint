@@ -7,10 +7,25 @@ import StorageSettingsPage from './StorageSettingsPage';
 
 const mocks = vi.hoisted(() => ({ inspect: vi.fn(), clean: vi.fn(), confirm: vi.fn(), desktop: true }));
 vi.mock('@/infrastructure/api/service-api/SnapshotStorageAPI', () => ({ snapshotStorageAPI: mocks }));
+vi.mock('@/infrastructure/api/service-api/AgentAPI', () => ({
+  agentAPI: { getMemoryPaths: vi.fn(async () => ({ memoriesRootDir: '/memories' })) },
+}));
+vi.mock('@/infrastructure/api/service-api/ConfigAPI', () => ({
+  configAPI: { getRuntimeLoggingInfo: vi.fn(async () => ({ sessionLogDir: '/logs' })) },
+}));
+vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({
+  workspaceAPI: { revealInExplorer: vi.fn(async () => {}) },
+}));
+vi.mock('@/shared/notification-system', () => ({
+  useNotification: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
+}));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: mocks.confirm }));
 vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: String, formatDate: () => 'date' } }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;

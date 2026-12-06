@@ -245,6 +245,30 @@ describe('useOrchestrationStore', () => {
     expect(ids).toEqual(['qmsg-1', 'qmsg-3']);
   });
 
+  it('normalizes partial or malformed composerDraft payloads when applying queue snapshots', () => {
+    useOrchestrationStore.getState().applyQueueSnapshot('session-a', [
+      queued({
+        id: 'qmsg-partial',
+        content: 'fallback text',
+        composerDraft: { value: 'summary only' } as unknown as ReturnType<typeof queued>['composerDraft'],
+      }),
+      queued({
+        id: 'qmsg-non-object',
+        content: 'plain text',
+        composerDraft: 'bad-draft' as unknown as ReturnType<typeof queued>['composerDraft'],
+      }),
+    ]);
+
+    const queue = useOrchestrationStore.getState().queueBySession['session-a'];
+    expect(queue).toHaveLength(2);
+    expect(queue[0].composerDraft).toEqual({
+      value: 'summary only',
+      contexts: [],
+      pendingLargePastes: {},
+    });
+    expect(queue[1].composerDraft).toBeUndefined();
+  });
+
   it('switches a pending queue message between steer and queue modes', async () => {
     await useOrchestrationStore.getState().enqueueOrSteer('session-a', 'hello');
     const messageId = useOrchestrationStore.getState().queueBySession['session-a'][0].id;

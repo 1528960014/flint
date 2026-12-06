@@ -12,6 +12,7 @@ use std::sync::{
     Mutex, OnceLock, RwLock,
 };
 use std::thread;
+use std::time::{Duration, Instant};
 use tauri::{plugin::TauriPlugin, Runtime};
 use tauri_plugin_log::{fern, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
@@ -23,6 +24,9 @@ const FLOW_CHAT_LOG_MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 const FLOW_CHAT_LOG_MAX_BATCH_ENTRIES: usize = 256;
 const FLOW_CHAT_LOG_MAX_BATCH_BYTES: usize = 1024 * 1024;
 const FLOW_CHAT_LOG_MAX_ENTRY_BYTES: usize = 32 * 1024;
+const WEBVIEW_LOG_MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
+const WEBVIEW_LOG_KEEP_BACKUPS: usize = 2;
+const WEBVIEW_LOG_PERIODIC_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 pub const EARLY_STARTUP_LOG_FILE_NAME: &str = "early-startup.log";
 pub const NATIVE_STARTUP_TRACE_FILE_NAME: &str = "native-startup-trace.jsonl";
 static SESSION_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -71,7 +75,13 @@ impl EarlyFileLogger {
             eprintln!("{}", line.trim_end());
             return;
         };
-        if let Err(error) = file.write_all(line.as_bytes()).and_then(|_| file.flush()) {
+        if let Err(error) = file.write_all(line.as_bytes()).and_then(|_| {
+            file.flush()?;
+            if record.level() <= log::Level::Error {
+                file.sync_data()?;
+            }
+            Ok(())
+        }) {
             eprintln!(
                 "Warning: Failed to write early startup log {}: {}",
                 self.path.display(),
@@ -95,7 +105,11 @@ impl EarlyFileLogger {
             Local::now().format("%Y-%m-%dT%H:%M:%S%.3f"),
             get_thread_id()
         );
-        if let Err(error) = file.write_all(line.as_bytes()).and_then(|_| file.flush()) {
+        if let Err(error) = file.write_all(line.as_bytes()).and_then(|_| {
+            file.flush()?;
+            file.sync_data()?;
+            Ok(())
+        }) {
             eprintln!(
                 "Warning: Failed to finalize early startup log {}: {}",
                 self.path.display(),
@@ -158,7 +172,12 @@ impl log::Log for SwitchingLogger {
         if let Ok(backend) = self.backend.read() {
             match &*backend {
                 LogBackend::Early(logger) => logger.write_record(record),
-                LogBackend::Runtime(logger) => logger.log(record),
+                LogBackend::Runtime(logger) => {
+                    logger.log(record);
+                    if record.level() <= log::Level::Error {
+                        logger.flush();
+                    }
+                }
             }
         }
     }
@@ -522,6 +541,222 @@ pub fn create_session_log_dir() -> PathBuf {
     session_dir
 }
 
+struct SyncingRotatingFileState {
+    file: Option<File>,
+    current_size: u64,
+    last_sync: Option<Instant>,
+    dirty_since_sync: bool,
+    sync_count: u64,
+}
+
+/// Rotating file logger that invokes `File::sync_data()` (`FlushFileBuffers` on
+/// Windows) immediately on ERROR records and periodically on lower-severity
+/// records.
+///
+/// `tauri_plugin_log`'s built-in `RotatingFile` only calls `File::flush()`,
+/// which is a no-op on Windows. Without `sync_data()`, NTFS can keep the
+/// directory entry size at 0 bytes for many minutes even after crash records
+/// have been written.
+struct SyncingRotatingFileLogger {
+    dir: PathBuf,
+    file_name: String,
+    path: PathBuf,
+    max_size: u64,
+    keep_backups: usize,
+    periodic_sync_interval: Duration,
+    state: Mutex<SyncingRotatingFileState>,
+}
+
+impl SyncingRotatingFileLogger {
+    fn new(
+        dir: PathBuf,
+        file_name: impl Into<String>,
+        max_size: u64,
+        keep_backups: usize,
+        periodic_sync_interval: Duration,
+    ) -> Self {
+        let file_name = file_name.into();
+        let path = dir.join(format!("{}.log", file_name));
+        let (file, current_size) = Self::open_append_file(&path);
+        Self {
+            dir,
+            file_name,
+            path,
+            max_size,
+            keep_backups,
+            periodic_sync_interval,
+            state: Mutex::new(SyncingRotatingFileState {
+                file,
+                current_size,
+                last_sync: None,
+                dirty_since_sync: false,
+                sync_count: 0,
+            }),
+        }
+    }
+
+    fn open_append_file(path: &Path) -> (Option<File>, u64) {
+        let opened = (|| -> std::io::Result<(File, u64)> {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let file = OpenOptions::new().create(true).append(true).open(path)?;
+            let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            Ok((file, size))
+        })();
+        match opened {
+            Ok((file, size)) => (Some(file), size),
+            Err(error) => {
+                eprintln!(
+                    "Warning: Failed to open rotating log {}: {}",
+                    path.display(),
+                    error
+                );
+                (None, 0)
+            }
+        }
+    }
+
+    fn remove_old_backups(&self, max_backups: usize) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        let active_name = format!("{}.log", self.file_name);
+        let prefix = format!("{}_", self.file_name);
+        let mut backups: Vec<(PathBuf, String)> = entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                if name == active_name {
+                    return None;
+                }
+                let stamp = name.strip_prefix(&prefix)?.strip_suffix(".log")?;
+                Some((path, stamp.to_string()))
+            })
+            .collect();
+        backups.sort_by(|a, b| a.1.cmp(&b.1));
+        if backups.len() > max_backups {
+            let excess = backups.len() - max_backups;
+            for (old_path, _) in backups.into_iter().take(excess) {
+                let _ = fs::remove_file(old_path);
+            }
+        }
+    }
+
+    fn rotate(&self, state: &mut SyncingRotatingFileState) {
+        if let Some(mut file) = state.file.take() {
+            let _ = file.flush();
+            let _ = file.sync_data();
+        }
+        if self.path.exists() {
+            if self.keep_backups == 0 {
+                let _ = fs::remove_file(&self.path);
+            } else {
+                self.remove_old_backups(self.keep_backups.saturating_sub(1));
+                let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+                let mut archive = self.dir.join(format!("{}_{}.log", self.file_name, stamp));
+                if archive.exists() {
+                    archive = self.dir.join(format!(
+                        "{}_{}_{}.log",
+                        self.file_name,
+                        stamp,
+                        Local::now().format("%3f")
+                    ));
+                }
+                let _ = fs::rename(&self.path, &archive);
+            }
+        }
+        let (file, current_size) = Self::open_append_file(&self.path);
+        state.file = file;
+        state.current_size = current_size;
+        state.last_sync = None;
+        state.dirty_since_sync = false;
+    }
+
+    fn write_formatted(&self, level: log::Level, line: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bytes = line.as_bytes();
+
+        if state.file.is_none() {
+            let (file, size) = Self::open_append_file(&self.path);
+            state.file = file;
+            state.current_size = size;
+        }
+
+        if state.current_size != 0 && state.current_size + bytes.len() as u64 > self.max_size {
+            self.rotate(&mut state);
+        }
+
+        let Some(file) = state.file.as_mut() else {
+            return;
+        };
+        if let Err(error) = file.write_all(bytes).and_then(|_| file.flush()) {
+            eprintln!(
+                "Warning: Failed to write rotating log {}: {}",
+                self.path.display(),
+                error
+            );
+            state.file = None;
+            return;
+        }
+        state.current_size += bytes.len() as u64;
+        state.dirty_since_sync = true;
+
+        let must_sync = level <= log::Level::Error
+            || state.last_sync.is_none()
+            || state
+                .last_sync
+                .is_some_and(|last| last.elapsed() >= self.periodic_sync_interval);
+        if must_sync {
+            if let Some(file) = state.file.as_mut() {
+                let _ = file.sync_data();
+            }
+            state.last_sync = Some(Instant::now());
+            state.dirty_since_sync = false;
+            state.sync_count += 1;
+        }
+    }
+
+    #[cfg(test)]
+    fn sync_count(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .sync_count
+    }
+}
+
+impl log::Log for SyncingRotatingFileLogger {
+    fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let line = format!("{}\n", record.args());
+        self.write_formatted(record.level(), &line);
+    }
+
+    fn flush(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.dirty_since_sync {
+            return;
+        }
+        if let Some(file) = state.file.as_mut() {
+            let _ = file.flush();
+            let _ = file.sync_data();
+            state.last_sync = Some(Instant::now());
+            state.dirty_since_sync = false;
+            state.sync_count += 1;
+        }
+    }
+}
+
 pub fn build_log_targets(config: &LogConfig) -> Vec<Target> {
     let mut targets = Vec::new();
     let session_dir = config.session_log_dir.clone();
@@ -603,21 +838,36 @@ pub fn build_log_targets(config: &LogConfig) -> Vec<Target> {
         );
 
         let webview_log_dir = session_dir;
+        let webview_logger = SyncingRotatingFileLogger::new(
+            webview_log_dir,
+            "webview",
+            WEBVIEW_LOG_MAX_FILE_SIZE,
+            WEBVIEW_LOG_KEEP_BACKUPS,
+            WEBVIEW_LOG_PERIODIC_SYNC_INTERVAL,
+        );
+        let webview_dispatch = fern::Dispatch::new()
+            .chain(Box::new(webview_logger) as Box<dyn log::Log>);
         targets.push(
-            Target::new(TargetKind::Folder {
-                path: webview_log_dir,
-                file_name: Some("webview".into()),
-            })
-            .filter(|metadata| metadata.target().starts_with("webview"))
-            .format(format_log_plain),
+            Target::new(TargetKind::Dispatch(webview_dispatch))
+                .filter(|metadata| metadata.target().starts_with("webview"))
+                .format(format_log_plain),
         );
     }
 
     targets
 }
 
+const ACP_LOG_LEVEL_OVERRIDES: &[(&str, log::LevelFilter)] = &[
+    // Upstream ACP JSON-RPC logs every session/update payload (including full
+    // edit_file diffs) at DEBUG level, which can rotate app.log every few
+    // minutes and evict useful backend diagnostics.
+    ("agent_client_protocol", log::LevelFilter::Info),
+    ("agent_client_protocol::jsonrpc", log::LevelFilter::Warn),
+    ("agent_client_protocol_schema", log::LevelFilter::Warn),
+];
+
 fn configured_log_builder(log_targets: Vec<Target>) -> tauri_plugin_log::Builder {
-    tauri_plugin_log::Builder::new()
+    let mut builder = tauri_plugin_log::Builder::new()
         .level(log::LevelFilter::Trace)
         .level_for("ignore", log::LevelFilter::Off)
         .level_for("ignore::walk", log::LevelFilter::Off)
@@ -651,7 +901,13 @@ fn configured_log_builder(log_targets: Vec<Target>) -> tauri_plugin_log::Builder
         .level_for("h2", log::LevelFilter::Info)
         .level_for("portable_pty", log::LevelFilter::Info)
         .level_for("russh", log::LevelFilter::Info)
-        .level_for("grep_searcher", log::LevelFilter::Warn)
+        .level_for("grep_searcher", log::LevelFilter::Warn);
+
+    for &(module, level) in ACP_LOG_LEVEL_OVERRIDES {
+        builder = builder.level_for(module, level);
+    }
+
+    builder
         .targets(log_targets)
         .rotation_strategy(RotationStrategy::KeepSome(2)) // 1 active + 2 backups
         .max_file_size(10 * 1024 * 1024)
@@ -828,5 +1084,127 @@ mod tests {
             fs::read(rotated_flow_chat_log_path(&path, 1)).expect("read backup"),
             b"12345678"
         );
+    }
+
+    #[test]
+    fn syncing_rotating_file_logger_syncs_immediately_on_error_and_throttles_debug() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let logger = SyncingRotatingFileLogger::new(
+            temp_dir.path().to_path_buf(),
+            "webview",
+            1024 * 1024,
+            2,
+            Duration::from_secs(60),
+        );
+
+        let first_debug = log::Record::builder()
+            .level(log::Level::Debug)
+            .target("webview")
+            .args(format_args!("[DEBUG] first startup log"))
+            .build();
+        log::Log::log(&logger, &first_debug);
+        // First write syncs immediately so webview.log never sits at 0 bytes.
+        assert_eq!(logger.sync_count(), 1);
+
+        let second_debug = log::Record::builder()
+            .level(log::Level::Debug)
+            .target("webview")
+            .args(format_args!("[DEBUG] second startup log"))
+            .build();
+        log::Log::log(&logger, &second_debug);
+        // Subsequent debug record inside the periodic window does not force another fsync.
+        assert_eq!(logger.sync_count(), 1);
+
+        let crash_error = log::Record::builder()
+            .level(log::Level::Error)
+            .target("webview")
+            .args(format_args!("[ERROR] [CRASH] TypeError: undefined.filter"))
+            .build();
+        log::Log::log(&logger, &crash_error);
+        // ERROR / CRASH records MUST sync to disk immediately regardless of throttle interval.
+        assert_eq!(logger.sync_count(), 2);
+
+        let path = temp_dir.path().join("webview.log");
+        let metadata = fs::metadata(&path).expect("stat webview.log");
+        assert!(metadata.len() > 0);
+        let content = fs::read_to_string(&path).expect("read webview.log");
+        assert!(content.contains("first startup log"));
+        assert!(content.contains("[CRASH] TypeError: undefined.filter"));
+    }
+
+    #[test]
+    fn syncing_rotating_file_logger_rotates_and_keeps_bounded_backups() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let logger = SyncingRotatingFileLogger::new(
+            temp_dir.path().to_path_buf(),
+            "webview",
+            24,
+            2,
+            Duration::from_secs(60),
+        );
+
+        for index in 0..5 {
+            log::Log::log(
+                &logger,
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .target("webview")
+                    .args(format_args!("line-{}-0123456789abcdef", index))
+                    .build(),
+            );
+        }
+
+        let log_files: Vec<_> = fs::read_dir(temp_dir.path())
+            .expect("read temp dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
+            .collect();
+        // 1 active file + at most 2 backups = at most 3 files.
+        assert!(log_files.len() <= 3, "unexpected log files: {:?}", log_files);
+        let active = fs::read_to_string(temp_dir.path().join("webview.log")).expect("read active");
+        assert!(active.contains("line-4-"));
+    }
+
+    #[test]
+    fn acp_log_level_overrides_suppress_jsonrpc_debug_noise_while_keeping_warnings() {
+        let mut dispatch = fern::Dispatch::new()
+            .level(log::LevelFilter::Debug)
+            .chain(std::io::stdout());
+        for &(module, level) in ACP_LOG_LEVEL_OVERRIDES {
+            dispatch = dispatch.level_for(module, level);
+        }
+        let (_max_level, logger) = dispatch.into_log();
+
+        let jsonrpc_handlers_debug = log::MetadataBuilder::new()
+            .level(log::Level::Debug)
+            .target("agent_client_protocol::jsonrpc::handlers")
+            .build();
+        let jsonrpc_info = log::MetadataBuilder::new()
+            .level(log::Level::Info)
+            .target("agent_client_protocol::jsonrpc")
+            .build();
+        let jsonrpc_warn = log::MetadataBuilder::new()
+            .level(log::Level::Warn)
+            .target("agent_client_protocol::jsonrpc::handlers")
+            .build();
+        let acp_debug = log::MetadataBuilder::new()
+            .level(log::Level::Debug)
+            .target("agent_client_protocol::client")
+            .build();
+        let acp_info = log::MetadataBuilder::new()
+            .level(log::Level::Info)
+            .target("agent_client_protocol::client")
+            .build();
+        let desktop_debug = log::MetadataBuilder::new()
+            .level(log::Level::Debug)
+            .target("openbitfun_desktop_lib")
+            .build();
+
+        assert!(!logger.enabled(&jsonrpc_handlers_debug));
+        assert!(!logger.enabled(&jsonrpc_info));
+        assert!(logger.enabled(&jsonrpc_warn));
+        assert!(!logger.enabled(&acp_debug));
+        assert!(logger.enabled(&acp_info));
+        assert!(logger.enabled(&desktop_debug));
     }
 }

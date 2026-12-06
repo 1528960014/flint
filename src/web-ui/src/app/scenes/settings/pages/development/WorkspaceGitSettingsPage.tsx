@@ -1,5 +1,6 @@
 import { SettingsPage } from '../shared/SettingsPage';
 import GitCommitSettingsSection from './GitCommitSettingsSection';
+import WorkspaceGeneralSection from './WorkspaceGeneralSection';
 import WorkspaceSearchSection from './WorkspaceSearchSection';
 import WorktreeSettingsSection from './WorktreeSettingsSection';
 
@@ -9,6 +10,7 @@ export default function WorkspaceGitSettingsPage() {
       <WorkspaceSearchSection />
       <GitCommitSettingsSection />
       <WorktreeSettingsSection />
+      <WorkspaceGeneralSection />
     </SettingsPage>
   );
 }

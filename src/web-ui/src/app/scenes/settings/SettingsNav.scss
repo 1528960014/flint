@@ -11,6 +11,14 @@
   // Resolve navigation ink inside the host's light, dark, or inverse chrome.
   --openbitfun-color-content-primary: var(--openbitfun-color-content-primary);
 
+  // Compact single-column rhythm so all 5 categories breathe cleanly in 1080p/900p viewports.
+  --openbitfun-layout-navigation-panel-content-gap: 6px;
+  --openbitfun-layout-navigation-panel-section-gap: 2px;
+  --openbitfun-layout-navigation-panel-heading-height: 22px;
+  --openbitfun-layout-navigation-panel-item-height: 28px;
+  --openbitfun-layout-navigation-panel-item-padding-inline: 10px;
+  --openbitfun-layout-navigation-panel-item-radius: var(--openbitfun-radius-sm);
+
   display: flex;
   flex-direction: column;
   gap: var(--openbitfun-layout-navigation-panel-content-gap);
@@ -24,7 +32,9 @@
   padding-inline-end: 0;
   box-sizing: border-box;
   overflow: hidden;
-  line-height: var(--openbitfun-type-meta-line-height);
+  line-height: var(--openbitfun-type-body-sm-line-height);
+  -webkit-font-smoothing: auto;
+  font-synthesis-weight: none;
 
   &__panel-header {
     display: flex;
@@ -44,11 +54,15 @@
 
   &__search {
     flex-shrink: 0;
+    padding-block-end: 2px;
   }
 
   /** Design-system `SearchField` — compact settings navigation capsule. */
   &__search-field {
     width: 100%;
+    transition:
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
   }
 
   &__search-results {
@@ -110,12 +124,101 @@
     border-radius: 2px;
   }
 
-  // ── Tab items ──────────────────────────────────────────
+  // ── Category hierarchy & hairline dividers ────────────────
+
+  [data-openbitfun-part='section'] + [data-openbitfun-part='section'] {
+    margin-block-start: 2px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
+  }
+
+  [data-openbitfun-part='section']:last-child {
+    padding-block-end: var(--openbitfun-space-2);
+  }
+
+  [data-openbitfun-part='heading'] {
+    padding-inline: 10px;
+  }
+
+  [data-openbitfun-part='heading-label'] {
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    font-weight: var(--openbitfun-type-body-xs-font-weight);
+    color: var(--openbitfun-color-content-muted);
+    letter-spacing: var(--openbitfun-type-body-xs-letter-spacing);
+    line-height: var(--openbitfun-type-body-xs-line-height);
+  }
+
+  // ── Tab items & interactive polish ────────────────────────
 
   &__items {
     display: flex;
     flex-direction: column;
     gap: calc(var(--openbitfun-space-1) / 2);
+  }
+
+  [data-openbitfun-component='action-item'] {
+    position: relative;
+    color: var(--openbitfun-color-content-secondary);
+    transform-origin: center;
+    transition:
+      background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    [data-openbitfun-part='leading'] {
+      color: var(--openbitfun-color-content-muted);
+      transition:
+        color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+        transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    &:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):hover {
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5.5%, transparent);
+      color: var(--openbitfun-color-content-primary);
+
+      [data-openbitfun-part='leading'] {
+        color: var(--openbitfun-color-content-primary);
+        transform: translateX(1px);
+      }
+    }
+
+    &:not([data-disabled='true']):has(> [data-openbitfun-part='trigger']:active) {
+      transform: scale(0.982);
+
+      [data-openbitfun-part='leading'] {
+        transform: scale(0.92);
+      }
+    }
+
+    &:has(> [data-openbitfun-part='trigger'][aria-current]) {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 11%, var(--openbitfun-color-surface-raised));
+      color: var(--openbitfun-color-content-primary);
+      box-shadow:
+        inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent),
+        0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent);
+
+      &::before {
+        content: '';
+        position: absolute;
+        inset-inline-start: 2px;
+        inset-block: 5px;
+        width: 3px;
+        border-radius: var(--openbitfun-radius-pill);
+        background: var(--openbitfun-color-accent-default);
+        transform-origin: center;
+        animation: openbitfun-settings-nav-indicator 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+        pointer-events: none;
+      }
+
+      [data-openbitfun-part='leading'] {
+        color: var(--openbitfun-color-accent-default);
+      }
+
+      &:not([data-disabled='true']):hover {
+        background: color-mix(in srgb, var(--openbitfun-color-accent-default) 15%, var(--openbitfun-color-surface-raised));
+      }
+    }
   }
 
   &__item-label {
@@ -124,6 +227,14 @@
     overflow: hidden;
     white-space: nowrap;
     text-align: left;
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-md-font-weight);
+    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
+
+  [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger'][aria-current]) &__item-label {
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
   }
 
   &__dirty-marker {
@@ -132,5 +243,72 @@
     flex: 0 0 auto;
     border-radius: 50%;
     background: var(--openbitfun-color-status-warning-emphasis);
+  }
+}
+
+:root[data-openbitfun-appearance-mode='dark'] .openbitfun-settings-nav,
+[data-color-scheme='dark'] .openbitfun-settings-nav {
+  [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger'][aria-current]) {
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, var(--openbitfun-color-surface-subtle));
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent),
+      inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+
+    &:not([data-disabled='true']):hover {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 21%, var(--openbitfun-color-surface-subtle));
+    }
+  }
+}
+
+@keyframes openbitfun-settings-nav-indicator {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-settings-nav {
+    &__search-field,
+    [data-openbitfun-component='action-item'],
+    [data-openbitfun-component='action-item'] [data-openbitfun-part='leading'] {
+      transition: none;
+    }
+
+    [data-openbitfun-component='action-item']:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):hover [data-openbitfun-part='leading'],
+    [data-openbitfun-component='action-item']:not([data-disabled='true']):has(> [data-openbitfun-part='trigger']:active),
+    [data-openbitfun-component='action-item']:not([data-disabled='true']):has(> [data-openbitfun-part='trigger']:active) [data-openbitfun-part='leading'] {
+      transform: none;
+    }
+
+    [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger'][aria-current])::before {
+      animation: none;
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .openbitfun-settings-nav {
+    [data-openbitfun-part='section'] + [data-openbitfun-part='section'] {
+      border-block-start-color: CanvasText;
+    }
+
+    [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger'][aria-current]) {
+      background: Highlight;
+      color: HighlightText;
+      box-shadow: none;
+
+      &::before {
+        background: HighlightText;
+      }
+
+      [data-openbitfun-part='leading'] {
+        color: HighlightText;
+      }
+    }
   }
 }

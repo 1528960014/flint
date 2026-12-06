@@ -1057,7 +1057,19 @@ try {
     }
 
     Write-Log "Swapping flint-desktop.exe and frontend\dist..."
-    Copy-Item -Path $stagedExe -Destination $currentExe -Force
+    $copiedExe = $false
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        try {
+            Copy-Item -Path $stagedExe -Destination $currentExe -Force
+            $copiedExe = $true
+            break
+        } catch {
+            if ($attempt -eq 6) { throw }
+            Write-Log "Retry swapping flint-desktop.exe ($attempt/6): $($_.Exception.Message)"
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $copiedExe) { throw "Failed to swap flint-desktop.exe" }
     New-Item -ItemType Directory -Force -Path $currentWeb | Out-Null
     & robocopy $stagedWeb $currentWeb /MIR /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Update robocopy failed ($LASTEXITCODE)" }
@@ -1085,7 +1097,16 @@ try {
     if ($guard.releaseTag) { $versionObj["releaseTag"] = $guard.releaseTag }
     if ($guard.sourceRevision) { $versionObj["gitHead"] = $guard.sourceRevision }
     if ($guard.binarySha256) { $versionObj["exeSha256"] = $guard.binarySha256 }
-    if ($guard.frontendRevision) { $versionObj["frontendRevision"] = $guard.frontendRevision }
+    $revManifestPath = Join-Path $currentWeb "frontend-revision.json"
+    if (Test-Path $revManifestPath) {
+        try {
+            $versionObj["frontendRevision"] = Get-Content $revManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            if ($guard.frontendRevision) { $versionObj["frontendRevision"] = $guard.frontendRevision }
+        }
+    } elseif ($guard.frontendRevision) {
+        $versionObj["frontendRevision"] = $guard.frontendRevision
+    }
     $versionObj["updatedAtUtc"] = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($versionPath, (($versionObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
@@ -1119,8 +1140,12 @@ pub async fn app_update_apply_and_restart(app: AppHandle) -> Result<(), String> 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        // Win32 forbids combining CREATE_NO_WINDOW with DETACHED_PROCESS; use
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP with null stdio instead so
+        // PowerShell actually boots and survives Flint exiting.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
         let script_path = install_dir.join(format!("_apply-inapp-update-{}.ps1", std::process::id()));
         fs::write(&script_path, build_windows_swap_script())
@@ -1129,7 +1154,7 @@ pub async fn app_update_apply_and_restart(app: AppHandle) -> Result<(), String> 
         let pid = std::process::id().to_string();
         let base_dir_str = install_dir.to_string_lossy().to_string();
 
-        std::process::Command::new("powershell.exe")
+        if let Err(e) = std::process::Command::new("powershell.exe")
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -1144,14 +1169,20 @@ pub async fn app_update_apply_and_restart(app: AppHandle) -> Result<(), String> 
                 &base_dir_str,
             ])
             .current_dir(&install_dir)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .spawn()
-            .map_err(|e| format!("Failed to launch update applier: {e}"))?;
+        {
+            let _ = fs::remove_file(&script_path);
+            return Err(format!("Failed to launch update applier: {e}"));
+        }
 
         // Give the helper process a moment to start cleanly, then exit Flint so files unlock.
         let app_for_exit = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
             app_for_exit.exit(0);
         });
         Ok(())

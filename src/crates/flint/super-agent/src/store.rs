@@ -19,10 +19,28 @@ use crate::types::{
     DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry, MissionArtifact,
     MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, TimelineEntryStatus, WorkerHandoff, WorkerMandate, WorkerRunRecord,
-    WorkerRunStatus, DEFAULT_CHIEF_ID,
+    WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus, WorkflowDraftStep, DEFAULT_CHIEF_ID,
 };
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
+
+const MIGRATE_V7: &str = "
+    CREATE TABLE IF NOT EXISTS workflow_drafts (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'user',
+        status TEXT NOT NULL DEFAULT 'draft',
+        workspace_path TEXT,
+        project_workspace_id TEXT,
+        steps_json TEXT NOT NULL DEFAULT '[]',
+        launched_workflow_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS workflow_drafts_status_idx ON workflow_drafts(status, updated_at);
+    PRAGMA user_version = 7;
+";
 
 const MIGRATE_V6: &str = "
     ALTER TABLE assistant_profiles ADD COLUMN model_id TEXT;
@@ -331,6 +349,9 @@ impl SuperAgentStore {
             }
             if current < 6 {
                 tx.execute_batch(MIGRATE_V6)?;
+            }
+            if current < 7 {
+                tx.execute_batch(MIGRATE_V7)?;
             }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
@@ -650,9 +671,13 @@ impl SuperAgentStore {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_rfc3339();
         let report_text = if reason.trim().is_empty() {
-            "Upstream mission did not complete; downstream relay cancelled automatically".to_string()
+            "Upstream mission did not complete; downstream relay cancelled automatically"
+                .to_string()
         } else {
-            format!("Upstream mission did not complete ({}); downstream relay cancelled automatically", reason.trim())
+            format!(
+                "Upstream mission did not complete ({}); downstream relay cancelled automatically",
+                reason.trim()
+            )
         };
 
         let mut frontier = vec![upstream_mission_id.to_string()];
@@ -1325,9 +1350,8 @@ impl SuperAgentStore {
         // Also sweep any stale non-terminal missions left behind by earlier runs
         // (e.g. a mission still marked `running` whose workers/delegations already terminated).
         let stale_missions: Vec<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT id FROM missions WHERE status IN ('running', 'needs_approval')",
-            )?;
+            let mut stmt = tx
+                .prepare("SELECT id FROM missions WHERE status IN ('running', 'needs_approval')")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -1346,6 +1370,15 @@ impl SuperAgentStore {
     }
 
     pub(super) fn cancel(&self, mission_id: &str, worker_id: Option<&str>) -> Result<Vec<String>> {
+        self.cancel_with_reason(mission_id, worker_id, None)
+    }
+
+    pub(super) fn cancel_with_reason(
+        &self,
+        mission_id: &str,
+        worker_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let busy: bool = tx.query_row(
@@ -1365,12 +1398,26 @@ impl SuperAgentStore {
             bail!("Mission not found: {mission_id}");
         }
         let now = now_rfc3339();
+        let report_note = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Mission cancelled");
         if worker_id.is_none() {
             tx.execute("UPDATE missions SET status = 'cancelled', updated_at = ?1 WHERE id = ?2 AND status NOT IN ('completed', 'failed', 'cancelled')", params![now, mission_id])?;
         }
-        tx.execute("UPDATE approval_queue SET status = 'superseded', decision_note = 'Cancelled', resolved_at = ?1
-            WHERE mission_id = ?2 AND (?3 IS NULL OR worker_id = ?3) AND status = 'pending'",
-            params![now, mission_id, worker_id])?;
+        tx.execute(
+            "UPDATE approval_queue SET status = 'superseded', decision_note = ?1, resolved_at = ?2
+            WHERE mission_id = ?3 AND (?4 IS NULL OR worker_id = ?4) AND status = 'pending'",
+            params![
+                reason
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Cancelled"),
+                now,
+                mission_id,
+                worker_id
+            ],
+        )?;
         let mut ids = {
             let mut stmt = tx.prepare("UPDATE worker_runs SET status = 'stopped', finished_at = ?1, updated_at = ?1
                 WHERE mission_id = ?2 AND (?3 IS NULL OR id = ?3) AND superseded_by IS NULL
@@ -1379,9 +1426,11 @@ impl SuperAgentStore {
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
         if worker_id.is_none() {
-            let mut stmt = tx.prepare("UPDATE delegations SET status = 'cancelled', updated_at = ?1, last_report = 'Mission cancelled'
-                WHERE mission_id = ?2 AND status IN ('queued', 'starting', 'running', 'waiting', 'interrupted') RETURNING delegation_id")?;
-            let rows = stmt.query_map(params![now, mission_id], |row| row.get::<_, String>(0))?;
+            let mut stmt = tx.prepare("UPDATE delegations SET status = 'cancelled', updated_at = ?1, last_report = ?2
+                WHERE mission_id = ?3 AND status IN ('queued', 'starting', 'running', 'waiting', 'interrupted') RETURNING delegation_id")?;
+            let rows = stmt.query_map(params![now, report_note, mission_id], |row| {
+                row.get::<_, String>(0)
+            })?;
             ids.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         }
         Self::refresh_mission_on(&tx, mission_id)?;
@@ -1537,6 +1586,20 @@ impl SuperAgentStore {
         let mut surfaced = alert.clone();
         surfaced.id = id;
         Ok(Some(surfaced))
+    }
+
+    pub fn get_alert(&self, alert_id: &str) -> Result<Option<ProactiveAlert>> {
+        let db = self.connect()?;
+        db.query_row(
+            "SELECT id, kind, dedup_key, severity, title, summary,
+                    related_assistant_ids_json, related_item_ids_json,
+                    requires_user_approval, draft_action_json, status, created_at, cooldown_until
+             FROM proactive_alerts WHERE id = ?1",
+            params![alert_id],
+            read_alert,
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     pub fn list_alerts(&self, status: Option<ProactiveAlertStatus>) -> Result<Vec<ProactiveAlert>> {
@@ -1959,6 +2022,17 @@ impl SuperAgentStore {
         Ok(())
     }
 
+    pub fn resolve_active_thread(&self, thread_id: &str) -> Result<bool> {
+        let db = self.connect()?;
+        let affected = db.execute(
+            "UPDATE active_threads
+             SET status = 'resolved', conflict_note = NULL, updated_at = ?1
+             WHERE id = ?2 AND status != 'resolved'",
+            params![now_rfc3339(), thread_id],
+        )?;
+        Ok(affected > 0)
+    }
+
     pub fn list_active_threads(&self, include_resolved: bool) -> Result<Vec<ActiveThreadEntry>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
@@ -2034,6 +2108,142 @@ impl SuperAgentStore {
         tx.commit()?;
         Ok((written, superseded))
     }
+
+    // -----------------------------------------------------------------------
+    // Workflow Drafts (Mission Canvas Planning Blueprints)
+    // -----------------------------------------------------------------------
+
+    pub fn upsert_workflow_draft(&self, draft: &WorkflowDraftRecord) -> Result<()> {
+        let db = self.connect()?;
+        let steps_json = serde_json::to_string(&draft.steps)?;
+        db.execute(
+            "INSERT INTO workflow_drafts (
+                id, title, summary, source, status, workspace_path, project_workspace_id,
+                steps_json, launched_workflow_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                summary = excluded.summary,
+                source = excluded.source,
+                status = excluded.status,
+                workspace_path = excluded.workspace_path,
+                project_workspace_id = excluded.project_workspace_id,
+                steps_json = excluded.steps_json,
+                launched_workflow_id = excluded.launched_workflow_id,
+                updated_at = excluded.updated_at",
+            params![
+                draft.id,
+                draft.title,
+                draft.summary,
+                draft.source,
+                draft.status.as_str(),
+                draft.workspace_path,
+                draft.project_workspace_id,
+                steps_json,
+                draft.launched_workflow_id,
+                draft.created_at,
+                draft.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_workflow_draft(&self, draft_id: &str) -> Result<Option<WorkflowDraftRecord>> {
+        let db = self.connect()?;
+        db.query_row(
+            "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
+                    steps_json, launched_workflow_id, created_at, updated_at
+             FROM workflow_drafts WHERE id = ?1",
+            params![draft_id],
+            read_workflow_draft,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_workflow_drafts(
+        &self,
+        status: Option<WorkflowDraftStatus>,
+    ) -> Result<Vec<WorkflowDraftRecord>> {
+        let db = self.connect()?;
+        let mut out = Vec::new();
+        if let Some(filter) = status {
+            let mut stmt = db.prepare(
+                "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
+                        steps_json, launched_workflow_id, created_at, updated_at
+                 FROM workflow_drafts WHERE status = ?1 ORDER BY updated_at DESC LIMIT 64",
+            )?;
+            let rows = stmt.query_map(params![filter.as_str()], read_workflow_draft)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = db.prepare(
+                "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
+                        steps_json, launched_workflow_id, created_at, updated_at
+                 FROM workflow_drafts ORDER BY updated_at DESC LIMIT 64",
+            )?;
+            let rows = stmt.query_map([], read_workflow_draft)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn mark_workflow_draft_launched(
+        &self,
+        draft_id: &str,
+        launched_workflow_id: &str,
+    ) -> Result<Option<WorkflowDraftRecord>> {
+        let db = self.connect()?;
+        let now = now_rfc3339();
+        let changed = db.execute(
+            "UPDATE workflow_drafts
+             SET status = 'launched', launched_workflow_id = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![launched_workflow_id, now, draft_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        db.query_row(
+            "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
+                    steps_json, launched_workflow_id, created_at, updated_at
+             FROM workflow_drafts WHERE id = ?1",
+            params![draft_id],
+            read_workflow_draft,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn discard_workflow_draft(&self, draft_id: &str) -> Result<bool> {
+        let db = self.connect()?;
+        let changed = db.execute(
+            "UPDATE workflow_drafts SET status = 'discarded', updated_at = ?1 WHERE id = ?2 AND status = 'draft'",
+            params![now_rfc3339(), draft_id],
+        )?;
+        Ok(changed > 0)
+    }
+}
+
+fn read_workflow_draft(row: &Row<'_>) -> rusqlite::Result<WorkflowDraftRecord> {
+    let steps_raw: String = row.get(7)?;
+    let steps: Vec<WorkflowDraftStep> = serde_json::from_str(&steps_raw).unwrap_or_default();
+    Ok(WorkflowDraftRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        summary: row.get(2)?,
+        source: row.get(3)?,
+        status: WorkflowDraftStatus::parse(&row.get::<_, String>(4)?),
+        workspace_path: row.get(5)?,
+        project_workspace_id: row.get(6)?,
+        steps,
+        launched_workflow_id: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
 }
 
 // ---------------------------------------------------------------------------

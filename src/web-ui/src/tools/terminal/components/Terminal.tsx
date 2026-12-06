@@ -25,6 +25,7 @@ import {
   readActiveTypographyTokenPx,
 } from '@/infrastructure/design-system/typographyRuntime';
 import { fontPreferenceService } from '@/infrastructure/font-preference';
+import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { attachTerminalDiagnostics } from '../services/terminalDiagnostics';
 import '@xterm/xterm/css/xterm.css';
 import './Terminal.scss';
@@ -254,18 +255,74 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
   const keyPressHandledRef = useRef(false);
   const [isReady, setIsReady] = useState(false);
   const [fontSize, setFontSize] = useState(readTerminalFontSize);
+  const [userTerminalConfig, setUserTerminalConfig] = useState<{
+    fontSize?: number;
+    fontFamily?: string;
+    cursorStyle?: 'block' | 'underline' | 'bar';
+    cursorBlink?: boolean;
+    scrollback?: number;
+  }>({});
+
   useEffect(() => {
     const syncFontSize = () => setFontSize(readTerminalFontSize());
     return fontPreferenceService.on('font:after-change', syncFontSize);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const applyConfig = (raw: Record<string, unknown> | null | undefined) => {
+      if (!active || !raw || typeof raw !== 'object') return;
+      const next: typeof userTerminalConfig = {};
+      if (typeof raw.font_size === 'number' && raw.font_size >= 8 && raw.font_size <= 72) {
+        next.fontSize = raw.font_size;
+      }
+      if (typeof raw.font_family === 'string' && raw.font_family.trim()) {
+        next.fontFamily = raw.font_family.trim();
+      }
+      if (raw.cursor_style === 'block' || raw.cursor_style === 'underline' || raw.cursor_style === 'bar') {
+        next.cursorStyle = raw.cursor_style;
+      }
+      if (typeof raw.cursor_blink === 'boolean') {
+        next.cursorBlink = raw.cursor_blink;
+      }
+      if (typeof raw.scrollback === 'number' && raw.scrollback >= 100) {
+        next.scrollback = raw.scrollback;
+      }
+      setUserTerminalConfig(next);
+    };
+
+    const load = () => {
+      void configManager.getOptionalConfig<Record<string, unknown>>('terminal')
+        .then(applyConfig)
+        .catch(() => undefined);
+    };
+
+    load();
+    const unsubscribe = configManager.onConfigChange((path) => {
+      if (!path || path === 'terminal' || path.startsWith('terminal.')) {
+        load();
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
   // Merge options. Appearance is resolved at render time so that the
   // initial XTerm instance is created with the correct background color and avoids
   // the black-background flash that occurs when a light theme is active.
   const mergedOptions = {
     ...DEFAULT_OPTIONS,
-    fontSize,
+    fontSize: userTerminalConfig.fontSize ?? fontSize,
+    ...(userTerminalConfig.cursorStyle ? { cursorStyle: userTerminalConfig.cursorStyle } : {}),
+    ...(userTerminalConfig.cursorBlink !== undefined ? { cursorBlink: userTerminalConfig.cursorBlink } : {}),
+    ...(userTerminalConfig.scrollback !== undefined ? { scrollback: userTerminalConfig.scrollback } : {}),
     ...options,
-    fontFamily: options?.fontFamily?.trim() || readActiveTypographyTokenValue('font.family.mono'),
+    fontFamily:
+      options?.fontFamily?.trim()
+      || userTerminalConfig.fontFamily
+      || readActiveTypographyTokenValue('font.family.mono'),
     theme: getInitialXtermColors(),
   };
   const mergedOptionsRef = useRef(mergedOptions);

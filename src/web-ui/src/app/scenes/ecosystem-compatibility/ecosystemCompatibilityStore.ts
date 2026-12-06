@@ -40,6 +40,6 @@ export function openEcosystemCompatibility(
   if (destination) {
     useEcosystemCompatibilityStore.getState().openDestination(destination);
   }
-  useSettingsStore.getState().openPage('tools.external-import');
+  useSettingsStore.getState().openDestination({ pageId: 'data.backup', sectionId: 'external-import' });
   useSceneStore.getState().openScene('settings');
 }

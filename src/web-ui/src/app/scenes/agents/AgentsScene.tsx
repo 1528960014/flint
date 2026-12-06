@@ -274,7 +274,7 @@ const AgentsHomeView: React.FC = () => {
   const renderSkeletons = (prefix: string) => (
     <GallerySkeleton
       count={6}
-      cardHeight={132}
+      cardHeight={284}
       minCardWidth={300}
       className={`${prefix}-skeleton`}
     />

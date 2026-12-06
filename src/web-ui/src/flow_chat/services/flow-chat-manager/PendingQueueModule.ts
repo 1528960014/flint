@@ -241,9 +241,16 @@ class PendingQueueManager {
       imageDisplayData: input.imageDisplayData,
       composerDraft: input.composerDraft
         ? {
-            value: input.composerDraft.value,
-            contexts: [...input.composerDraft.contexts],
-            pendingLargePastes: { ...input.composerDraft.pendingLargePastes },
+            value: typeof input.composerDraft.value === 'string'
+              ? input.composerDraft.value
+              : (input.displayMessage ?? input.content),
+            contexts: Array.isArray(input.composerDraft.contexts)
+              ? [...input.composerDraft.contexts]
+              : [],
+            pendingLargePastes: input.composerDraft.pendingLargePastes
+              && typeof input.composerDraft.pendingLargePastes === 'object'
+              ? { ...input.composerDraft.pendingLargePastes }
+              : {},
           }
         : undefined,
       userMessageMetadata: input.userMessageMetadata,

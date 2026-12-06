@@ -1,10 +1,16 @@
 {
   "pages": {
     "external-sources": {
-      "pageId": "tools.external-import"
+      "pageId": "data.backup",
+      "sectionId": "external-import"
     },
     "tools.integrations": {
-      "pageId": "tools.external-import"
+      "pageId": "data.backup",
+      "sectionId": "external-import"
+    },
+    "tools.external-import": {
+      "pageId": "data.backup",
+      "sectionId": "external-import"
     },
     "basics": {
       "pageId": "application.general"
@@ -51,7 +57,16 @@
       "sectionId": "shortcuts"
     },
     "voice-input": {
-      "pageId": "application.input"
+      "pageId": "ai.media"
+    },
+    "proxy": {
+      "pageId": "application.network"
+    },
+    "network": {
+      "pageId": "application.network"
+    },
+    "remote": {
+      "pageId": "application.remote"
     },
     "application.development": {
       "pageId": "development.terminal"
@@ -71,20 +86,20 @@
     "models": {
       "pageId": "ai.models"
     },
-    "ai.memory": {
-      "pageId": "ai.session-memory",
-      "sectionId": "memory"
+    "ai.session-memory": {
+      "pageId": "ai.session",
+      "sectionId": "session"
     },
     "memories": {
-      "pageId": "ai.session-memory",
+      "pageId": "ai.memory",
       "sectionId": "memory"
     },
     "workspace.session": {
-      "pageId": "ai.session-memory",
+      "pageId": "ai.session",
       "sectionId": "session"
     },
     "session-config": {
-      "pageId": "ai.session-memory",
+      "pageId": "ai.session",
       "sectionId": "session"
     },
     "session-permissions": {
@@ -92,6 +107,14 @@
     },
     "tools.execution": {
       "pageId": "ai.execution"
+    },
+    "chief": {
+      "pageId": "ai.execution",
+      "sectionId": "chief"
+    },
+    "super-agent": {
+      "pageId": "ai.execution",
+      "sectionId": "chief"
     },
     "tools.device-control": {
       "pageId": "tools.desktop-control"
@@ -180,7 +203,7 @@
           "sectionId": "text-selection"
         },
         "btw-close-confirmation": {
-          "pageId": "ai.session-memory",
+          "pageId": "ai.session",
           "sectionId": "btw"
         }
       }
@@ -231,16 +254,40 @@
     }
   },
   "sections": {
+    "application.general": {
+      "desktop-cards": {
+        "pageId": "application.appearance",
+        "sectionId": "desktop-cards"
+      }
+    },
     "application.input": {
       "btw-close-confirmation": {
-        "pageId": "ai.session-memory",
+        "pageId": "ai.session",
         "sectionId": "btw"
       }
     },
     "application.voice": {
       "btw-close-confirmation": {
-        "pageId": "ai.session-memory",
+        "pageId": "ai.session",
         "sectionId": "btw"
+      }
+    },
+    "ai.session-memory": {
+      "session": {
+        "pageId": "ai.session",
+        "sectionId": "session"
+      },
+      "btw": {
+        "pageId": "ai.session",
+        "sectionId": "btw"
+      },
+      "memory": {
+        "pageId": "ai.memory",
+        "sectionId": "memory"
+      },
+      "memory-workbench": {
+        "pageId": "ai.memory",
+        "sectionId": "memory-workbench"
       }
     }
   }

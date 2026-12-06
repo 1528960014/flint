@@ -2053,12 +2053,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   // A conversation may move between retained hosts. Mirror external draft edits
   // (including annotation dialogs) without re-writing the same draft in a loop.
+  // Skip while this host is inactive (its layout effect restores the latest
+  // draft upon reactivation) so hidden retained composers never churn or
+  // interfere with the active composer on every keystroke.
   useEffect(() => sessionComposerStore.subscribe(state => {
-    if (!deviceSurfaceScope.isCurrent()) return;
+    if (!composerActiveRef.current || !deviceSurfaceScope.isCurrent()) return;
     const sessionId = effectiveTargetSessionIdRef.current;
     if (!sessionId) return;
     const draft = state.getDraft(sessionId, deviceSurfaceScope.surfaceId);
-    if (draft.value !== inputValueRef.current) {
+    if (!isImeComposingRef.current && draft.value !== inputValueRef.current) {
       inputValueRef.current = draft.value;
       dispatchLocalInput({ type: 'SET_VALUE', payload: draft.value });
     }
@@ -6985,7 +6988,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                             event.stopPropagation();
                             if (!canUseSkillsForTarget) return;
                             handlePlanToggle();
-                            dispatchMode({ type: 'SET_DROPDOWN', open: false });
+                            dispatchMode({ type: 'CLOSE_DROPDOWN' });
                           }}
                         >
                           {t('chatInput.planToggle.idle')}

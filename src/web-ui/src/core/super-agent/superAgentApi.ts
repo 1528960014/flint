@@ -28,6 +28,7 @@ import {
   type DistillCooldownRequest,
   type DistillCooldownResult,
   type GlobalPoolStats,
+  type LaunchWorkflowDraftResult,
   type MissionRecord,
   type ProactiveAlert,
   type ReinforceSquadRequest,
@@ -35,10 +36,12 @@ import {
   type ResumeWorkerRequest,
   type SuperAgentOverview,
   type UpdateAssistantProfileRequest,
+  type UpsertWorkflowDraftRequest,
   type VectorModelConfig,
   type VectorModelConfigWrite,
   type WorkerHandoff,
   type WorkerRunRecord,
+  type WorkflowDraftRecord,
 } from './types';
 
 const log = createLogger('superAgentApi');
@@ -101,6 +104,7 @@ function defaultPreviewOverview(): SuperAgentOverview {
     },
     profiles: [],
     missions: [],
+    workflowDrafts: [],
     workers: [],
     pendingApprovals: [],
     activeAlerts: [],
@@ -555,6 +559,102 @@ export const superAgentApi = {
         : [...state.profiles, next];
       writeLocalOverview({ ...state, profiles });
       return next;
+    });
+  },
+
+  upsertWorkflowDraft(request: UpsertWorkflowDraftRequest): Promise<WorkflowDraftRecord> {
+    return withFallback('flint_super_agent_upsert_workflow_draft', { request }, () => {
+      const state = readLocalOverview();
+      const now = nowIso();
+      const drafts = state.workflowDrafts ?? [];
+      const existing = request.id ? drafts.find((d) => d.id === request.id) : undefined;
+      const next: WorkflowDraftRecord = {
+        id: existing?.id ?? request.id ?? newId('draft'),
+        title: request.title.trim(),
+        summary: (request.summary ?? '').trim(),
+        source: request.source ?? existing?.source ?? 'user',
+        status: 'draft',
+        workspacePath: request.workspacePath ?? null,
+        projectWorkspaceId: request.projectWorkspaceId ?? null,
+        steps: request.steps.map((s, idx) => ({
+          ...s,
+          id: s.id?.trim() || `step_${idx + 1}`,
+          title: s.title.trim(),
+          summary: (s.summary ?? '').trim(),
+          dependsOnStepIds: s.dependsOnStepIds ?? [],
+        })),
+        launchedWorkflowId: null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      const updatedDrafts = existing
+        ? drafts.map((d) => (d.id === next.id ? next : d))
+        : [next, ...drafts];
+      writeLocalOverview({ ...state, workflowDrafts: updatedDrafts });
+      return next;
+    });
+  },
+
+  discardWorkflowDraft(draftId: string): Promise<{ discarded: boolean }> {
+    return withFallback('flint_super_agent_discard_workflow_draft', { request: { draftId } }, () => {
+      const state = readLocalOverview();
+      const drafts = state.workflowDrafts ?? [];
+      const nextDrafts = drafts.filter((d) => d.id !== draftId);
+      const discarded = nextDrafts.length !== drafts.length;
+      if (discarded) {
+        writeLocalOverview({ ...state, workflowDrafts: nextDrafts });
+      }
+      return { discarded };
+    });
+  },
+
+  launchWorkflowDraft(draftId: string): Promise<LaunchWorkflowDraftResult> {
+    return withFallback('flint_super_agent_launch_workflow_draft', { request: { draftId } }, () => {
+      const state = readLocalOverview();
+      const drafts = state.workflowDrafts ?? [];
+      const draft = drafts.find((d) => d.id === draftId);
+      if (!draft) throw new Error(`Workflow draft not found: ${draftId}`);
+      const now = nowIso();
+      const workflowId = newId('wf_plan');
+      const stepToMission = new Map<string, string>();
+      const missions: MissionRecord[] = [];
+      for (const step of draft.steps) {
+        const missionId = newId('msn');
+        const deps = (step.dependsOnStepIds ?? [])
+          .map((depId) => stepToMission.get(depId))
+          .filter((id): id is string => Boolean(id));
+        const mission: MissionRecord = {
+          id: missionId,
+          leadAssistantId: step.leadAssistantId,
+          delegatedByChief: true,
+          workflowId,
+          dependsOnMissionIds: deps,
+          artifacts: [],
+          workspacePath: step.workspacePath ?? draft.workspacePath ?? null,
+          title: step.title,
+          summary: step.summary || draft.summary || '',
+          kind: 'solo',
+          status: deps.length > 0 ? 'planned' : 'running',
+          retryCount: 0,
+          maxRetries: state.chiefConfig.maxRetryRounds,
+          createdAt: now,
+          updatedAt: now,
+        };
+        stepToMission.set(step.id, missionId);
+        missions.push(mission);
+      }
+      const launchedDraft: WorkflowDraftRecord = {
+        ...draft,
+        status: 'launched',
+        launchedWorkflowId: workflowId,
+        updatedAt: now,
+      };
+      writeLocalOverview({
+        ...state,
+        missions: [...missions, ...state.missions],
+        workflowDrafts: drafts.filter((d) => d.id !== draftId),
+      });
+      return { draft: launchedDraft, workflowId, missions };
     });
   },
 

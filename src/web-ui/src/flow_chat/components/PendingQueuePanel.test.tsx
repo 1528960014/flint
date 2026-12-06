@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PendingQueuePanel } from './PendingQueuePanel';
+import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 
 const mocks = vi.hoisted(() => ({
   drainPendingQueueForSession: vi.fn(),
@@ -112,6 +113,7 @@ describe('PendingQueuePanel', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    useOrchestrationStore.setState({ queueBySession: {} });
     vi.clearAllMocks();
   });
 
@@ -302,5 +304,85 @@ describe('PendingQueuePanel', () => {
     await act(async () => { preview.click(); });
     expect(onRestoreToComposer).not.toHaveBeenCalled();
     expect(mocks.queueRemove).not.toHaveBeenCalled();
+  });
+
+  it('renders host ACP queued items safely when composerDraft omits contexts (workspace-switch crash regression)', async () => {
+    mocks.items = [];
+    const loadQueueSpy = vi
+      .spyOn(useOrchestrationStore.getState(), 'loadQueue')
+      .mockResolvedValue(undefined);
+    const cancelSpy = vi
+      .spyOn(useOrchestrationStore.getState(), 'cancelQueueMessage')
+      .mockResolvedValue(true);
+    const onRestoreToComposer = vi.fn(() => true);
+
+    // Reproduce the exact malformed payload that previously threw
+    // TypeError: Cannot read properties of undefined (reading 'filter')
+    useOrchestrationStore.setState({
+      queueBySession: {
+        'session-1': [
+          {
+            id: 'host-partial-1',
+            sessionId: 'session-1',
+            content: 'full prompt body',
+            mode: 'queue',
+            createdAt: '2026-12-06T08:53:24.000Z',
+            status: 'pending',
+            composerDraft: { value: 'partial draft summary' } as unknown as {
+              value: string;
+              contexts: [];
+              pendingLargePastes: Record<string, string>;
+            },
+          },
+          {
+            id: 'host-wakeup-hidden',
+            sessionId: 'session-1',
+            content: 'internal delivery wakeup',
+            mode: 'queue',
+            createdAt: '2026-12-06T08:53:24.000Z',
+            status: 'pending',
+            origin: 'flint-super-agent-delivery',
+            composerDraft: { value: 'hidden wakeup' } as unknown as {
+              value: string;
+              contexts: [];
+              pendingLargePastes: Record<string, string>;
+            },
+          },
+        ],
+      },
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <PendingQueuePanel
+            sessionId="session-1"
+            flintAcpQueue
+            onRestoreToComposer={onRestoreToComposer}
+          />,
+        );
+      });
+
+      const rows = container.querySelectorAll('li');
+      expect(rows).toHaveLength(1);
+      expect(rows[0].textContent).toContain('partial draft summary');
+      expect(rows[0].textContent).not.toContain('hidden wakeup');
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-openbitfun-product-part="preview"]')!.click();
+      });
+
+      expect(onRestoreToComposer).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'host-partial-1',
+        composerDraft: {
+          value: 'partial draft summary',
+          contexts: [],
+          pendingLargePastes: {},
+        },
+      }));
+    } finally {
+      loadQueueSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

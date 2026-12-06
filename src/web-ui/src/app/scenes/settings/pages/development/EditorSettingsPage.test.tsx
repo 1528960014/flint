@@ -48,7 +48,7 @@ describe('editor indentation settings', () => {
     persisted = { detect_indentation: true };
     await mount();
     expect(Array.from(container.querySelectorAll('[data-openbitfun-part="unit"]'), el => el.textContent))
-      .toEqual(['px', 'em', 'ch']);
+      .toEqual(['px', 'ch', 'em']);
     expect(input('behavior.tabSize').value).toBe('4');
     expect(mocks.update).not.toHaveBeenCalled();
   });

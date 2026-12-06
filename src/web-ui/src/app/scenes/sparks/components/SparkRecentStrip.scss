@@ -41,7 +41,7 @@
 
   &__grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
     gap: 10px;
   }
 
@@ -71,7 +71,7 @@
     gap: 10px;
     width: 100%;
     min-width: 0;
-    padding: 10px 36px 10px 11px;
+    padding: 9px 12px 9px 10px;
     border: 0;
     border-radius: 12px;
     background: transparent;
@@ -84,6 +84,10 @@
       outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
       outline-offset: 2px;
     }
+  }
+
+  &__item.is-running &__card {
+    padding-inline-end: 36px;
   }
 
   &__tile {
@@ -121,31 +125,19 @@
 
   &__info {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
     flex: 1;
   }
 
   &__name {
     font-size: 13px;
-    font-weight: 590;
+    font-weight: 580;
     color: var(--openbitfun-color-content-primary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  &__sub {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    color: var(--openbitfun-color-content-muted);
-  }
-
-  &__item.is-running &__sub {
-    color: #059669;
   }
 
   &__dot {
@@ -153,6 +145,8 @@
     height: 6px;
     border-radius: 50%;
     background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+    flex-shrink: 0;
   }
 
   &__stop {
@@ -180,7 +174,7 @@
 }
 
 :root[data-openbitfun-appearance-mode='dark'] .spark-recent {
-  &__item.is-running .spark-recent__sub {
-    color: #34d399;
+  .spark-recent__item:hover {
+    box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.5);
   }
 }

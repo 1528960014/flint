@@ -131,9 +131,44 @@ function mergeEvents(existing: FlintItemEvent[], incoming: FlintItemEvent[]): Fl
   return sortEvents([...events.values()]);
 }
 
+function normalizeQueuedPromptMessage(message: QueuedPromptMessage): QueuedPromptMessage {
+  const rawDraft = message.composerDraft as unknown;
+  if (rawDraft === undefined) return message;
+  if (!rawDraft || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) {
+    return { ...message, composerDraft: undefined };
+  }
+  const draft = rawDraft as Record<string, unknown>;
+  const value = typeof draft.value === 'string' ? draft.value : message.content;
+  const contexts = Array.isArray(draft.contexts) ? draft.contexts : [];
+  const pendingLargePastes = draft.pendingLargePastes
+    && typeof draft.pendingLargePastes === 'object'
+    && !Array.isArray(draft.pendingLargePastes)
+    ? draft.pendingLargePastes as Record<string, string>
+    : {};
+  if (
+    draft.value === value
+    && Array.isArray(draft.contexts)
+    && draft.pendingLargePastes === pendingLargePastes
+  ) {
+    return message;
+  }
+  return {
+    ...message,
+    composerDraft: {
+      value,
+      contexts,
+      pendingLargePastes,
+    },
+  };
+}
+
 /** Keep the host's order: steer inserts at the front, queue appends at the back. */
 function activeQueue(messages: QueuedPromptMessage[]): QueuedPromptMessage[] {
-  return messages.filter(({ status }) => status === 'pending' || status === 'injected');
+  if (!Array.isArray(messages)) return [];
+  return messages
+    .filter((message): message is QueuedPromptMessage =>
+      Boolean(message) && (message.status === 'pending' || message.status === 'injected'))
+    .map(normalizeQueuedPromptMessage);
 }
 
 function upsertById<T extends { id: string }>(rows: T[], row: T): T[] {

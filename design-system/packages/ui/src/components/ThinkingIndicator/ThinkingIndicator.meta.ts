@@ -2,7 +2,7 @@ import type { ComponentMeta } from "../../registry.types";
 
 export const thinkingIndicatorMeta = {
   category: "feedback",
-  description: "The thinking mark forms node by node, holds its complete shape, then dissolves in reverse order.",
+  description: "Displays animated rhythm bars while reasoning is active and settles into a muted lightbulb once reasoning finishes.",
   maturity: "stable",
   name: "ThinkingIndicator",
   props: [

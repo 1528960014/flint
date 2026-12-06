@@ -7,15 +7,18 @@
 
   &__tools {
     display: flex;
-    gap: 2px;
-    padding: 6px;
-    border-bottom: 1px solid var(--openbitfun-color-action-neutral-surface);
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 65%, var(--openbitfun-color-surface-canvas));
 
     button {
       display: grid;
       place-items: center;
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       border: 0;
       border-radius: 4px;
       background: transparent;
@@ -29,17 +32,47 @@
     }
   }
 
+  &__tools-leading {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &__tools-zoom {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  &__zoom-label {
+    min-width: 34px;
+    text-align: center;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--openbitfun-color-content-muted);
+    user-select: none;
+  }
+
   &__surface {
     flex: 1 1 auto;
     overflow: hidden;
-    touch-action: none;
     user-select: none;
-    cursor: grab;
-    &:active { cursor: grabbing; }
+    cursor: default;
+
+    &.is-pannable {
+      touch-action: none;
+      cursor: grab;
+
+      &:active {
+        cursor: grabbing;
+      }
+    }
   }
 
   &__drawing {
-    padding: clamp(12px, 3%, 24px);
+    padding: clamp(12px, 3%, 22px);
     transform-origin: top left;
 
     > svg {
@@ -47,7 +80,7 @@
       width: 100% !important; // Mermaid adds intrinsic max-width inline.
       max-width: none !important;
       height: auto !important;
-      max-height: max(320px, 62vh);
+      max-height: min(560px, 66vh);
       margin: auto;
       pointer-events: none;
     }
@@ -67,6 +100,6 @@
     box-shadow: var(--openbitfun-shadow-overlay);
 
     &::backdrop { background: var(--openbitfun-color-overlay-scrim); }
-    .mermaid-viewport__drawing > svg { max-height: 80vh; }
+    .mermaid-viewport__drawing > svg { max-height: 82vh; }
   }
 }

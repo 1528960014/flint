@@ -2,7 +2,7 @@
  * SparkIsland — declarative top floating capsule surface (`surface: island`).
  * Renders zero iframes: subscribes purely to lightweight projection state from sparkSurfaceStore.
  */
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -15,6 +15,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { isTauriRuntime } from '@/infrastructure/runtime';
 import {
   deliverSparkSurfaceAction,
   useSparkSurfaceStore,
@@ -50,7 +52,14 @@ export const SparkIsland: React.FC = () => {
   const island = useSparkSurfaceStore((state) => state.island);
   const pip = useSparkSurfaceStore((state) => state.pip);
   const setIslandCollapsed = useSparkSurfaceStore((state) => state.setIslandCollapsed);
-  const clearIsland = useSparkSurfaceStore((state) => state.clearIsland);
+  const dismissIsland = useSparkSurfaceStore((state) => state.dismissIsland);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    return api.listen('spark-pip-closed', () => {
+      useSparkSurfaceStore.getState().setPipState(null);
+    });
+  }, []);
 
   const pipCornerButtons: Array<{ corner: SparkPipCorner; glyph: string; label: string }> = [
     { corner: 'tl', glyph: '↖', label: '磁吸左上角' },
@@ -116,7 +125,7 @@ export const SparkIsland: React.FC = () => {
 
   const handleClose = () => {
     deliverSparkSurfaceAction(island.appId, { action: 'island.close' });
-    clearIsland(island.appId);
+    dismissIsland(island.appId);
   };
 
   if (island.collapsed) {

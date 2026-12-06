@@ -1,4 +1,5 @@
-import { captureConfirmationAnchor,
+import {
+  captureConfirmationAnchor,
   Button,
   ConfirmDialog,
   Empty,
@@ -7,7 +8,6 @@ import { captureConfirmationAnchor,
   LoadingState,
   OverflowText,
   ScrollArea,
-  SearchField,
   Select,
   StatusPill,
   Switch,
@@ -22,15 +22,22 @@ import { captureConfirmationAnchor,
 } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   FolderOpen,
   Languages,
+  LayoutGrid,
+  List,
   MessageSquarePlus,
   Pencil,
   RotateCcw,
+  Search,
   ShieldAlert,
   Sparkles,
+  Store,
   X,
 } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
@@ -53,13 +60,13 @@ import { createLogger } from '@/shared/utils/logger';
 import { useInstalledSkills, type SkillSceneCategoryFilter } from './hooks/useInstalledSkills';
 import { useSkillLocalization } from './hooks/useSkillLocalization';
 import { trySkillInChat } from './trySkillInChat';
-import { useSkillsPagination } from './hooks/useSkillsPagination';
 import { useSkillsPageLayout } from './hooks/useSkillsPageLayout';
 import {
   isChineseLocale,
   SKILL_CATEGORIES,
   SKILL_CATEGORY_ORDER,
   useSkillPresentationStore,
+  type SkillCategoryId,
 } from '@/features/skill-presentation';
 import { SkillScanDiagnostics } from './components/SkillScanDiagnostics';
 import { SkillsPagination } from './components/SkillsPagination';
@@ -78,6 +85,9 @@ import { useGallerySceneAutoRefresh } from '@/app/hooks/useGallerySceneAutoRefre
 
 const log = createLogger('SkillsScene');
 
+const SHELF_PREVIEW_LIMIT = 8;
+const RECENT_SPOTLIGHT_LIMIT = 4;
+
 interface CategoryInfo {
   id: SkillsView;
   labelKey: string;
@@ -85,26 +95,11 @@ interface CategoryInfo {
 }
 
 const CATEGORIES: CategoryInfo[] = [
-  {
-    id: 'all',
-    labelKey: 'filters.all',
-  },
-  {
-    id: 'builtin',
-    labelKey: 'filters.builtin',
-  },
-  {
-    id: 'user',
-    labelKey: 'filters.user',
-  },
-  {
-    id: 'project',
-    labelKey: 'filters.project',
-  },
-  {
-    id: 'groups',
-    labelKey: 'filters.groups',
-  },
+  { id: 'all', labelKey: 'filters.all' },
+  { id: 'builtin', labelKey: 'filters.builtin' },
+  { id: 'user', labelKey: 'filters.user' },
+  { id: 'project', labelKey: 'filters.project' },
+  { id: 'groups', labelKey: 'filters.groups' },
 ];
 
 const SkillsScene: React.FC = () => {
@@ -119,9 +114,9 @@ const SkillsScene: React.FC = () => {
   const desktopConfigAvailable = isTauriRuntime() && !remoteConnectionActive;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const installedListRef = useRef<HTMLDivElement>(null);
   const marketListRef = useRef<HTMLDivElement>(null);
-  const [marketPageSize, setMarketPageSize] = useState(10);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [marketPageSize, setMarketPageSize] = useState(12);
   const focusPage = useRef(false);
   const {
     activeTab,
@@ -131,10 +126,12 @@ const SkillsScene: React.FC = () => {
     searchDraft,
     marketQuery,
     installedView,
+    displayMode,
     isAddFormOpen,
     setSearchDraft,
     submitMarketQuery,
     setInstalledView,
+    setDisplayMode,
     setAddFormOpen,
     toggleAddForm,
   } = useSkillsSceneStore();
@@ -146,6 +143,8 @@ const SkillsScene: React.FC = () => {
   const [installedSearch, setInstalledSearch] = useState('');
   const [groupSearch, setGroupSearch] = useState('');
   const [sceneCategory, setSceneCategory] = useState<SkillSceneCategoryFilter>('all');
+  const [expandedShelves, setExpandedShelves] = useState<Partial<Record<SkillCategoryId, boolean>>>({});
+  const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const [editingPresentation, setEditingPresentation] = useState(false);
   const [editTitleDraft, setEditTitleDraft] = useState('');
   const [editSummaryDraft, setEditSummaryDraft] = useState('');
@@ -161,7 +160,6 @@ const SkillsScene: React.FC = () => {
 
   useEffect(() => {
     if (!nativeNavigationRequest) return;
-    // Unsupported hosts use the installed panel's explicit availability message.
     setActiveTab(desktopConfigAvailable ? nativeNavigationTarget : 'installed');
     setInstalledSearch('');
     setSelectedDetail(null);
@@ -250,6 +248,16 @@ const SkillsScene: React.FC = () => {
       await installed.loadSkills(true);
     },
   });
+
+  const installedSkillSourceBadge = useCallback((skill: SkillInfo) => {
+    if (skill.isBuiltin) return t('list.item.builtin');
+    const source = getSkillSourceLabel(skill, '');
+    if (source && source.toLowerCase() !== 'openbitfun' && source.toLowerCase() !== 'flint') {
+      return source;
+    }
+    return skill.level === 'project' ? t('list.item.project') : t('list.item.user');
+  }, [t]);
+
   const installedSkillAriaLabel = useCallback((skill: SkillInfo) => {
     const source = getSkillSourceLabel(skill, t('list.item.unknownSource'));
     const scope = market.isRemoteWorkspace
@@ -260,7 +268,7 @@ const SkillsScene: React.FC = () => {
         ? t('list.item.user')
         : t('list.item.project');
     return [
-      skill.name,
+      installed.presentationByKey.get(skill.key)?.title ?? skill.name,
       source,
       scope,
       installed.canToggleSkill(skill)
@@ -319,14 +327,6 @@ const SkillsScene: React.FC = () => {
   const installedFiltered = installed.filteredSkills;
   const installedLoadFailed = Boolean(installed.error)
     || (installed.skills.length === 0 && installed.diagnostics.length > 0);
-  const installedPageLayout = useSkillsPageLayout({
-    viewportRef: scrollRef,
-    contentRef,
-    gridRef: installedListRef,
-    total: installedFiltered.length,
-    enabled: desktopConfigAvailable && activeTab === 'installed' && installedView !== 'groups'
-      && !installed.loading && !installedLoadFailed,
-  });
 
   const marketPageLayout = useSkillsPageLayout({
     viewportRef: scrollRef,
@@ -340,22 +340,14 @@ const SkillsScene: React.FC = () => {
     setMarketPageSize(marketPageLayout.pageSize);
   }, [marketPageLayout.pageSize]);
 
-  const installedPageKey = JSON.stringify([
-    installed.catalogContextKey, installedView, sceneCategory, installedSearch.trim().toLowerCase(),
-    nativeNavigationRequest,
-  ]);
-  const installedPagination = useSkillsPagination(
-    installedFiltered, installedPageKey, installed.catalogReady, installedPageLayout.pageSize,
-  );
   const visibleMarketPage = activeTab === 'discover' ? market.currentPage : 0;
-  const visibleInstalledPage = activeTab === 'installed' ? installedPagination.page : 0;
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    if (focusPage.current) {
-      (activeTab === 'installed' ? installedListRef : marketListRef).current?.focus({ preventScroll: true });
+    if (focusPage.current && activeTab === 'discover') {
+      marketListRef.current?.focus({ preventScroll: true });
       focusPage.current = false;
     }
-  }, [activeTab, installedView, nativeNavigationRequest, visibleMarketPage, visibleInstalledPage]);
+  }, [activeTab, installedView, nativeNavigationRequest, visibleMarketPage]);
 
   const sourceCategories: CategoryInfo[] = installed.sourceGroups.map((group) => ({
     id: group.id,
@@ -400,6 +392,65 @@ const SkillsScene: React.FC = () => {
     () => SKILL_CATEGORY_ORDER.filter((catId) => (installed.sceneCategoryCounts[catId] ?? 0) > 0),
     [installed.sceneCategoryCounts],
   );
+
+  const hasDiagnostics = installed.diagnostics.length > 0 || !installed.diagnosticsAvailable;
+  const isDiagnosticsNoticeOnly = installed.diagnosticsAvailable
+    && installed.diagnostics.length > 0
+    && installed.diagnostics.every((item) => Boolean(item.compatibilityNotice));
+
+  useEffect(() => {
+    if (!hasDiagnostics) {
+      setDiagnosticsExpanded(false);
+    } else if (!isDiagnosticsNoticeOnly) {
+      setDiagnosticsExpanded(true);
+    }
+  }, [hasDiagnostics, isDiagnosticsNoticeOnly]);
+
+  const isGroupedShelfMode = sceneCategory === 'all' && installedSearch.trim().length === 0;
+
+  const recentSpotlightSkills = useMemo(() => {
+    if (!isGroupedShelfMode) return [];
+    return installedFiltered
+      .filter((skill) => {
+        const usage = installed.presentationByKey.get(skill.key)?.usage;
+        return Boolean(usage && usage.count > 0 && !installed.globallyDisabledSkillKeys.has(skill.key));
+      })
+      .sort((left, right) => {
+        const leftUsage = installed.presentationByKey.get(left.key)?.usage;
+        const rightUsage = installed.presentationByKey.get(right.key)?.usage;
+        return (rightUsage?.count ?? 0) - (leftUsage?.count ?? 0)
+          || (rightUsage?.lastUsedAt ?? 0) - (leftUsage?.lastUsedAt ?? 0);
+      })
+      .slice(0, RECENT_SPOTLIGHT_LIMIT);
+  }, [installed.globallyDisabledSkillKeys, installed.presentationByKey, installedFiltered, isGroupedShelfMode]);
+
+  const groupedShelves = useMemo(() => {
+    if (!isGroupedShelfMode) return [];
+    const byCategory = new Map<SkillCategoryId, SkillInfo[]>();
+    for (const skill of installedFiltered) {
+      const cat = installed.presentationByKey.get(skill.key)?.category ?? 'general';
+      const bucket = byCategory.get(cat);
+      if (bucket) {
+        bucket.push(skill);
+      } else {
+        byCategory.set(cat, [skill]);
+      }
+    }
+    return SKILL_CATEGORY_ORDER
+      .map((categoryId) => ({
+        categoryId,
+        definition: SKILL_CATEGORIES[categoryId],
+        skills: byCategory.get(categoryId) ?? [],
+      }))
+      .filter((shelf) => shelf.skills.length > 0);
+  }, [installed.presentationByKey, installedFiltered, isGroupedShelfMode]);
+
+  const handleToggleShelf = useCallback((categoryId: SkillCategoryId) => {
+    setExpandedShelves((prev) => ({
+      ...prev,
+      [categoryId]: !prev[categoryId],
+    }));
+  }, []);
 
   const handleBatchLocalize = useCallback(async (force = false) => {
     const result = await skillLocalization.localizeSkills(installed.skills, currentLanguage, { force });
@@ -473,47 +524,324 @@ const SkillsScene: React.FC = () => {
     notification.success(t('detail.customReset'));
   }, [clearUserSkillOverride, notification, selectedInstalledPresentation, t]);
 
+  useEffect(() => {
+    if (!desktopConfigAvailable || Boolean(selectedDetail) || isAddFormOpen || marketSettingsOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target
+        && (
+          target.tagName === 'INPUT'
+          || target.tagName === 'TEXTAREA'
+          || target.tagName === 'SELECT'
+          || target.isContentEditable
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [desktopConfigAvailable, isAddFormOpen, marketSettingsOpen, selectedDetail]);
+
+  const renderInstalledCard = useCallback((skill: SkillInfo) => {
+    const presentation = installed.presentationByKey.get(skill.key);
+    const isDisabled = installed.globallyDisabledSkillKeys.has(skill.key);
+    const canToggle = installed.canToggleSkill(skill);
+    const usageCount = presentation?.usage?.count ?? 0;
+
+    return (
+      <SkillCard
+        key={skill.key}
+        name={presentation?.title ?? skill.name}
+        subtitleSlug={presentation?.subtitleSlug}
+        description={presentation?.summary || skill.description}
+        category={presentation?.category}
+        sourceLabel={installedSkillSourceBadge(skill)}
+        usageBadge={usageCount > 0 ? t('list.item.usedCount', { count: usageCount }) : undefined}
+        ariaLabel={installedSkillAriaLabel(skill)}
+        layout={displayMode}
+        onOpenDetails={() => setSelectedDetail({ type: 'installed', skillKey: skill.key })}
+        onTrySkill={() => void handleTrySkillInChat(skill.name, presentation?.examplePrompts[0])}
+        trying={tryingSkill}
+        toggle={canToggle ? {
+          enabled: !isDisabled,
+          disabled: installed.savingGlobalSkillKey !== null,
+          busy: installed.savingGlobalSkillKey === skill.key,
+          label: t('list.item.globalToggleLabel', { name: skill.name }),
+          onToggle: (nextEnabled) => {
+            void installed.handleGlobalSkillToggle(skill, nextEnabled);
+          },
+        } : undefined}
+        level={skill.level}
+        shadowed={skill.isShadowed}
+        builtin={skill.isBuiltin}
+        globallyDisabled={isDisabled}
+        data-testid="skill-list-item"
+        data-skill-key={skill.key}
+        data-skill-id={skill.key}
+        data-skill-name={skill.name}
+        data-skill-level={skill.level}
+        data-skill-builtin={skill.isBuiltin ? 'true' : 'false'}
+      />
+    );
+  }, [
+    displayMode,
+    handleTrySkillInChat,
+    installed,
+    installedSkillAriaLabel,
+    installedSkillSourceBadge,
+    t,
+    tryingSkill,
+  ]);
+
+  const activeCategoryHeading = useMemo(() => {
+    if (installedSearch.trim()) {
+      return t('shelf.searchResults');
+    }
+    if (sceneCategory === 'recent') {
+      return t('categories.scene.recent');
+    }
+    if (sceneCategory !== 'all') {
+      return t(SKILL_CATEGORIES[sceneCategory].labelKey);
+    }
+    return t('nav.title');
+  }, [installedSearch, sceneCategory, t]);
+
   return (
-    <div className="openbitfun-skills-scene" data-testid="agent-skill-panel" data-openbitfun-scene="skills" data-openbitfun-part="root" data-openbitfun-tab={activeTab}>
-      <div className="skills-scene__actions" data-openbitfun-scene="skills" data-openbitfun-part="pageActions">
-        <Button
-          className="skills-scene__market-button"
-          data-openbitfun-reading-surface="self"
-          variant="text"
-          size="sm"
-          leadingIcon={<Icon name={activeTab === 'installed' ? 'search' : 'arrow-left'} size="sm" />}
-          disabled={!desktopConfigAvailable}
-          onClick={() => setActiveTab(activeTab === 'installed' ? 'discover' : 'installed')}
-          data-testid="skills-market-button"
-        >
-          {t(activeTab === 'installed' ? 'nav.anchors.market' : 'nav.anchors.installed')}
-        </Button>
-      </div>
+    <div
+      className="openbitfun-skills-scene"
+      data-testid="agent-skill-panel"
+      data-openbitfun-scene="skills"
+      data-openbitfun-part="root"
+      data-openbitfun-tab={activeTab}
+    >
       <ScrollArea className="skills-scene__scroll" ref={scrollRef}>
         <div className="skills-scene__content" ref={contentRef}>
-          <h1 className="skills-scene__title" data-openbitfun-scene="skills" data-openbitfun-part="header">
-            {t(activeTab === 'installed' ? 'nav.title' : 'market.title')}
-          </h1>
-          {desktopConfigAvailable && (
-            <div className="skills-controls" data-openbitfun-reading-surface="before" data-openbitfun-scene="skills" data-openbitfun-part="controls">
-              <SearchField
-                className="skills-controls__search"
-                value={searchValue}
-                onValueChange={handleSearchChange}
-                onSearch={activeTab === 'discover' ? submitMarketQuery : undefined}
-                leadingIcon={<Icon name="search" size="sm" aria-hidden />}
-                placeholder={searchPlaceholder}
-                aria-label={searchPlaceholder}
-                size="sm"
-                clearLabel={searchValue ? tComponents('search.clear') : undefined}
-                onClear={searchValue ? () => {
-                  handleSearchChange('');
-                  if (activeTab === 'discover') submitMarketQuery();
-                } : undefined}
-              />
+          <header className="skills-hero" data-openbitfun-scene="skills" data-openbitfun-part="header">
+            <div className="skills-hero__brand">
+              <div className="skills-hero__wordmark">
+                <span className="skills-hero__hairline skills-hero__hairline--left" aria-hidden="true" />
+                <h1 className="skills-scene__title">
+                  {t(activeTab === 'installed' ? 'nav.title' : 'market.title')}
+                </h1>
+                <span className="skills-hero__hairline skills-hero__hairline--right" aria-hidden="true" />
+              </div>
+
               {activeTab === 'installed' && (
+                installed.catalogReady
+                || (desktopConfigAvailable && hasDiagnostics)
+                || (desktopConfigAvailable && installedView !== 'groups' && isZhLocale && (installed.unlocalizedCount > 0 || skillLocalization.translating))
+              ) && (
+                <div className="skills-hero__meta-row">
+                  {installed.catalogReady && (
+                    <span className="skills-hero__count">
+                      {t('shelf.countShort', {
+                        count: formatNumber(
+                          installedView === 'groups'
+                            ? installed.counts.all
+                            : (installed.counts[installedView] ?? installed.skills.length),
+                        ),
+                      })}
+                    </span>
+                  )}
+
+                  {desktopConfigAvailable && hasDiagnostics && (
+                    <button
+                      type="button"
+                      className={`skills-hero__meta-action skills-hero__diag-trigger${isDiagnosticsNoticeOnly ? '' : ' is-warning'}${diagnosticsExpanded ? ' is-open' : ''}`}
+                      aria-expanded={diagnosticsExpanded}
+                      onClick={() => setDiagnosticsExpanded((prev) => !prev)}
+                    >
+                      <span className="skills-hero__meta-dot" aria-hidden="true" />
+                      <span>
+                        {installed.diagnostics.length > 0
+                          ? t('shelf.noticeChip', { count: formatNumber(installed.diagnostics.length) })
+                          : t('list.diagnosticsUnavailable')}
+                      </span>
+                    </button>
+                  )}
+
+                  {desktopConfigAvailable
+                    && installedView !== 'groups'
+                    && isZhLocale
+                    && (installed.unlocalizedCount > 0 || skillLocalization.translating) && (
+                      skillLocalization.translating ? (
+                        <button
+                          type="button"
+                          className="skills-hero__meta-action is-active"
+                          onClick={skillLocalization.cancelLocalization}
+                          data-testid="skills-localize-cancel-btn"
+                        >
+                          <Icon glyph={X} size="2xs" />
+                          <span>
+                            {t('localize.progress', {
+                              completed: skillLocalization.progress?.completed ?? 0,
+                              total: skillLocalization.progress?.total ?? 0,
+                            })}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="skills-hero__meta-action"
+                          onClick={() => void handleBatchLocalize(false)}
+                          data-testid="skills-localize-btn"
+                        >
+                          <Icon glyph={Languages} size="2xs" />
+                          <span>{t('localize.compactAction', { count: installed.unlocalizedCount })}</span>
+                        </button>
+                      )
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="skills-hero__actions"
+              data-openbitfun-reading-surface="before"
+              data-openbitfun-scene="skills"
+              data-openbitfun-part="pageActions"
+            >
+              {desktopConfigAvailable && (
+                <div className="skills-hero__search-box" data-openbitfun-scene="skills" data-openbitfun-part="controls">
+                  <Search size={14} strokeWidth={1.9} className="skills-hero__search-icon" aria-hidden="true" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    className="skills-hero__search-input"
+                    value={searchValue}
+                    onChange={(event) => handleSearchChange(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && activeTab === 'discover') {
+                        submitMarketQuery();
+                      }
+                    }}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                  />
+                  {searchValue ? (
+                    <button
+                      type="button"
+                      className="skills-hero__search-clear"
+                      aria-label={tComponents('search.clear')}
+                      onClick={() => {
+                        handleSearchChange('');
+                        if (activeTab === 'discover') submitMarketQuery();
+                        searchInputRef.current?.focus();
+                      }}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <span className="skills-hero__kbd-hint" aria-hidden="true">/</span>
+                  )}
+                </div>
+              )}
+
+              <Button
+                className="skills-scene__market-button"
+                data-openbitfun-reading-surface="self"
+                variant="outline"
+                size="sm"
+                leadingIcon={activeTab === 'installed' ? <Icon glyph={Store} size="sm" /> : <Icon name="arrow-left" size="sm" />}
+                disabled={!desktopConfigAvailable}
+                onClick={() => setActiveTab(activeTab === 'installed' ? 'discover' : 'installed')}
+                data-testid="skills-market-button"
+              >
+                {t(activeTab === 'installed' ? 'nav.anchors.market' : 'nav.anchors.installed')}
+              </Button>
+
+              {desktopConfigAvailable && (
+                activeTab === 'installed' ? (
+                  <Button
+                    className="skills-controls__add"
+                    variant="primary"
+                    size="sm"
+                    leadingIcon={<Icon name="plus" size="sm" />}
+                    onClick={toggleAddForm}
+                    data-testid="skills-add-skill-btn"
+                  >
+                    {t('toolbar.addTooltip')}
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => setMarketSettingsOpen(true)}>
+                    {tSettings('market.settings.title')}
+                  </Button>
+                )
+              )}
+            </div>
+          </header>
+
+          {desktopConfigAvailable && activeTab === 'installed' && (
+            <section
+              className="skills-toolbar"
+              aria-label={t('categories.sceneLabel')}
+              data-openbitfun-reading-surface="before"
+              data-openbitfun-scene="skills"
+              data-openbitfun-part="sceneStrip"
+            >
+              <div className="skills-toolbar__categories">
+                {installedView === 'groups' ? (
+                  <span className="skills-toolbar__groups-label">{t('groups.title')}</span>
+                ) : !installed.loading && !installedLoadFailed && installed.skills.length > 0 ? (
+                  <div className="skills-toolbar__pills" role="tablist" aria-label={t('categories.sceneLabel')}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sceneCategory === 'all'}
+                      className={`skills-toolbar__pill${sceneCategory === 'all' ? ' is-active' : ''}`}
+                      onClick={() => setSceneCategory('all')}
+                    >
+                      <span>{t('filters.all')}</span>
+                      <span className="skills-toolbar__pill-count">
+                        {formatNumber(installed.counts[installedView] ?? installed.skills.length)}
+                      </span>
+                    </button>
+                    {installed.recentCount > 0 && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={sceneCategory === 'recent'}
+                        className={`skills-toolbar__pill${sceneCategory === 'recent' ? ' is-active' : ''}`}
+                        onClick={() => setSceneCategory('recent')}
+                      >
+                        <span>{t('categories.scene.recent')}</span>
+                        <span className="skills-toolbar__pill-count">{formatNumber(installed.recentCount)}</span>
+                      </button>
+                    )}
+                    {activeSceneCategories.map((catId) => {
+                      const def = SKILL_CATEGORIES[catId];
+                      const count = installed.sceneCategoryCounts[catId] ?? 0;
+                      const label = t(def.labelKey);
+                      return (
+                        <button
+                          key={catId}
+                          type="button"
+                          role="tab"
+                          aria-selected={sceneCategory === catId}
+                          className={`skills-toolbar__pill${sceneCategory === catId ? ' is-active' : ''}`}
+                          onClick={() => setSceneCategory(catId)}
+                        >
+                          <span>{label}</span>
+                          <span className="skills-toolbar__pill-count">{formatNumber(count)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="skills-toolbar__tools">
                 <Select
-                  className="skills-controls__category"
+                  className="skills-toolbar__source"
                   size="sm"
                   value={installedView}
                   aria-label={t('nav.categories.installed')}
@@ -522,10 +850,14 @@ const SkillsScene: React.FC = () => {
                     const countAvailable = category.id === 'groups'
                       ? skillGroups.ready && installed.catalogReady
                       : installed.catalogReady;
-                    const label = t(category.labelKey, { source: category.sourceLabel });
+                    const label = category.id === 'all'
+                      ? t('filters.allSources')
+                      : t(category.labelKey, { source: category.sourceLabel });
                     return {
                       value: category.id,
-                      label: countAvailable ? `${label} · ${formatNumber(count)}` : label,
+                      label: category.id === 'all' || !countAvailable
+                        ? label
+                        : `${label} · ${formatNumber(count)}`,
                       group: section.title,
                     };
                   }))}
@@ -534,123 +866,58 @@ const SkillsScene: React.FC = () => {
                     if (category) setInstalledView(category.id);
                   }}
                 />
-              )}
-              {activeTab === 'installed' ? (
-                <Button
-                  className="skills-controls__add"
-                  variant="primary"
-                  size="sm"
-                  leadingIcon={<Icon name="plus" size="sm" />}
-                  onClick={toggleAddForm}
-                  data-testid="skills-add-skill-btn"
-                >
-                  {t('toolbar.addTooltip')}
-                </Button>
-              ) : (
-                <Button size="sm" variant="outline" onClick={() => setMarketSettingsOpen(true)}>
-                  {tSettings('market.settings.title')}
-                </Button>
-              )}
-            </div>
-          )}
 
-          {desktopConfigAvailable
-            && activeTab === 'installed'
-            && installedView !== 'groups'
-            && !installed.loading
-            && !installedLoadFailed
-            && installed.skills.length > 0 && (
-              <div
-                className="skills-scene-strip"
-                data-openbitfun-scene="skills"
-                data-openbitfun-part="sceneStrip"
-              >
-                <div className="skills-scene-strip__chips" role="tablist" aria-label={t('categories.sceneLabel')}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sceneCategory === 'all'}
-                    className={`skills-scene-chip${sceneCategory === 'all' ? ' is-active' : ''}`}
-                    onClick={() => setSceneCategory('all')}
+                {installedView !== 'groups' && (
+                  <div
+                    className="skills-toolbar__view-switch"
+                    role="group"
+                    aria-label={`${t('toolbar.viewGrid')} / ${t('toolbar.viewList')}`}
                   >
-                    <span>{t('filters.all')}</span>
-                    <span className="skills-scene-chip__count">{formatNumber(installed.counts[installedView] ?? installed.skills.length)}</span>
-                  </button>
-                  {installed.recentCount > 0 && (
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={sceneCategory === 'recent'}
-                      className={`skills-scene-chip${sceneCategory === 'recent' ? ' is-active' : ''}`}
-                      onClick={() => setSceneCategory('recent')}
+                      className={`skills-toolbar__view-btn${displayMode === 'grid' ? ' is-active' : ''}`}
+                      aria-label={t('toolbar.viewGrid')}
+                      aria-pressed={displayMode === 'grid'}
+                      title={t('toolbar.viewGrid')}
+                      onClick={() => setDisplayMode('grid')}
                     >
-                      <Icon glyph={Clock} size="2xs" />
-                      <span>{t('categories.scene.recent')}</span>
-                      <span className="skills-scene-chip__count">{formatNumber(installed.recentCount)}</span>
+                      <LayoutGrid size={14} aria-hidden="true" />
                     </button>
-                  )}
-                  {activeSceneCategories.map((catId) => {
-                    const def = SKILL_CATEGORIES[catId];
-                    const count = installed.sceneCategoryCounts[catId] ?? 0;
-                    const label = t(def.labelKey);
-                    return (
-                      <button
-                        key={catId}
-                        type="button"
-                        role="tab"
-                        aria-selected={sceneCategory === catId}
-                        className={`skills-scene-chip${sceneCategory === catId ? ' is-active' : ''}`}
-                        onClick={() => setSceneCategory(catId)}
-                      >
-                        <Icon glyph={def.icon} size="2xs" />
-                        <span>{label}</span>
-                        <span className="skills-scene-chip__count">{formatNumber(count)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {isZhLocale && (installed.unlocalizedCount > 0 || skillLocalization.translating) && (
-                  <div className="skills-scene-strip__localize">
-                    {skillLocalization.translating ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        leadingIcon={<Icon glyph={X} size="2xs" />}
-                        onClick={skillLocalization.cancelLocalization}
-                        data-testid="skills-localize-cancel-btn"
-                      >
-                        {t('localize.progress', {
-                          completed: skillLocalization.progress?.completed ?? 0,
-                          total: skillLocalization.progress?.total ?? 0,
-                        })}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        leadingIcon={<Icon glyph={Languages} size="2xs" />}
-                        onClick={() => void handleBatchLocalize(false)}
-                        data-testid="skills-localize-btn"
-                      >
-                        {t('localize.action', { count: installed.unlocalizedCount })}
-                      </Button>
-                    )}
+                    <button
+                      type="button"
+                      className={`skills-toolbar__view-btn${displayMode === 'list' ? ' is-active' : ''}`}
+                      aria-label={t('toolbar.viewList')}
+                      aria-pressed={displayMode === 'list'}
+                      title={t('toolbar.viewList')}
+                      onClick={() => setDisplayMode('list')}
+                    >
+                      <List size={14} aria-hidden="true" />
+                    </button>
                   </div>
                 )}
               </div>
-            )}
+            </section>
+          )}
 
-          <main className="skills-page" id="skills-page" data-openbitfun-scene="skills" data-openbitfun-part="content" data-openbitfun-tab={activeTab} data-openbitfun-category={activeTab === 'installed' ? installedView : undefined}>
+          <main
+            className="skills-page"
+            id="skills-page"
+            data-openbitfun-scene="skills"
+            data-openbitfun-part="content"
+            data-openbitfun-tab={activeTab}
+            data-openbitfun-category={activeTab === 'installed' ? installedView : undefined}
+          >
             {activeTab === 'installed' && (
               <div className="skills-installed" id="skills-panel-installed" role="region" aria-label={t('installed.titleAll')} data-openbitfun-scene="skills" data-openbitfun-part="installed">
                 <div className="skills-main" data-openbitfun-scene="skills" data-openbitfun-part="main">
-                  {desktopConfigAvailable && (
+                  {desktopConfigAvailable && hasDiagnostics && diagnosticsExpanded && (
                     <SkillScanDiagnostics
                       key={installed.catalogContextKey}
                       diagnostics={installed.diagnostics}
                       diagnosticsAvailable={installed.diagnosticsAvailable}
                       loading={installed.loading}
                       canRevealPath={canRevealSkillPath}
+                      defaultOpen={isDiagnosticsNoticeOnly}
                       onRetry={() => { void installed.loadSkills(true); }}
                       onCopyPath={handleCopySkillPath}
                       onRevealPath={handleRevealSkillPath}
@@ -673,116 +940,180 @@ const SkillsScene: React.FC = () => {
                       onRefresh={() => { void installed.loadSkills(true); void skillGroups.reload(); }}
                     />
                   ) : (
-                    <>
-                      <div className="skills-main__list-shell">
-                        {installed.loading && (
-                          <div className="skills-main__table" role="group" aria-busy="true" aria-label={t('list.loading')} data-openbitfun-scene="skills" data-openbitfun-part="installedTable">
-                            <div className="skills-main__loading" role="list">
-                              {Array.from({ length: installedPageLayout.pageSize }).map((_, i) => (
-                                <div
-                                  key={`ins-sk-${i}`}
-                                  className="skills-card-skeleton"
-                                  style={{ '--surface-stagger-index': i } as React.CSSProperties}
-                                  aria-hidden="true"
-                                  data-openbitfun-scene="skills"
-                                  data-openbitfun-part="skeleton"
-                                >
-                                  <div className="skills-card__top">
-                                    <span className="skills-card-skeleton__icon" />
-                                    <div className="skills-card__info">
-                                      <span className="skills-card-skeleton__line skills-card-skeleton__line--title" />
-                                      <span className="skills-card-skeleton__line" />
-                                    </div>
-                                  </div>
-                                  <div className="skills-card__actions"><span className="skills-card-skeleton__line skills-card-skeleton__line--short" /></div>
-                                </div>
-                              ))}
-                            </div>
+                    <div className="skills-main__list-shell">
+                      {installed.loading && (
+                        <div className="skills-main__table" role="group" aria-busy="true" aria-label={t('list.loading')} data-openbitfun-scene="skills" data-openbitfun-part="installedTable">
+                          <div className="skills-main__loading" role="list">
+                            {Array.from({ length: 8 }).map((_, i) => (
+                              <div
+                                key={`ins-sk-${i}`}
+                                className="skills-card-skeleton"
+                                style={{ '--surface-stagger-index': i } as React.CSSProperties}
+                                aria-hidden="true"
+                                data-openbitfun-scene="skills"
+                                data-openbitfun-part="skeleton"
+                              >
+                                <span className="skills-card-skeleton__line skills-card-skeleton__line--title" />
+                                <span className="skills-card-skeleton__line" />
+                                <span className="skills-card-skeleton__line skills-card-skeleton__line--short" />
+                              </div>
+                            ))}
                           </div>
-                        )}
+                        </div>
+                      )}
 
-                        {!installed.loading && installedLoadFailed && (
-                          <div className="skills-main__empty skills-main__empty--error" data-openbitfun-reading-surface="before" data-openbitfun-scene="skills" data-openbitfun-part="error">
-                            <Icon name="book-open" size="lg" />
-                            <span>{t('list.loadFailed')}</span>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => void installed.loadSkills(true)}
-                            >
-                              {t('list.retry')}
-                            </Button>
-                          </div>
-                        )}
-
-                        {!installed.loading && !installedLoadFailed && installedFiltered.length === 0 && (
-                          <div className="skills-main__empty" data-openbitfun-reading-surface="before" data-testid="skill-list-empty" data-openbitfun-scene="skills" data-openbitfun-part="empty">
-                            <Icon name="book-open" size="lg" />
-                            <span>
-                              {installed.skills.length === 0
-                                ? t('list.empty.noSkills')
-                                : t('list.empty.noMatch')}
-                            </span>
-                          </div>
-                        )}
-
-                        {!installed.loading && !installedLoadFailed && installedFiltered.length > 0 && (
-                          <div
-                            className="skills-main__table"
-                            role="group"
-                            aria-label={t('nav.title')}
-                            data-openbitfun-scene="skills"
-                            data-openbitfun-part="installedTable"
+                      {!installed.loading && installedLoadFailed && (
+                        <div className="skills-main__empty skills-main__empty--error" data-openbitfun-reading-surface="before" data-openbitfun-scene="skills" data-openbitfun-part="error">
+                          <Icon name="book-open" size="lg" />
+                          <span>{t('list.loadFailed')}</span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void installed.loadSkills(true)}
                           >
-                            <SkillsGrid
-                              rows={installedPageLayout.rows}
-                              paginated={installedPagination.totalPages > 1}
-                              id="skills-installed-list"
-                              ref={installedListRef}
-                              aria-label={t('pagination.page', { page: formatNumber(installedPagination.page) })}
-                            >
-                              {installedPagination.skills.map((skill) => (
-                                <SkillCard
-                                  key={skill.key}
-                                  name={installed.presentationByKey.get(skill.key)?.title ?? skill.name}
-                                  subtitleSlug={installed.presentationByKey.get(skill.key)?.subtitleSlug}
-                                  description={installed.presentationByKey.get(skill.key)?.summary || skill.description}
-                                  category={installed.presentationByKey.get(skill.key)?.category}
-                                  usageBadge={
-                                    (installed.presentationByKey.get(skill.key)?.usage?.count ?? 0) > 0
-                                      ? t('list.item.usedCount', { count: installed.presentationByKey.get(skill.key)?.usage?.count ?? 0 })
-                                      : undefined
-                                  }
-                                  ariaLabel={installedSkillAriaLabel(skill)}
-                                  onOpenDetails={() => setSelectedDetail({ type: 'installed', skillKey: skill.key })}
-                                  level={skill.level}
-                                  shadowed={skill.isShadowed}
-                                  builtin={skill.isBuiltin}
-                                  globallyDisabled={installed.globallyDisabledSkillKeys.has(skill.key)}
-                                  data-testid="skill-list-item"
-                                  data-skill-key={skill.key}
-                                  data-skill-id={skill.key}
-                                  data-skill-name={skill.name}
-                                  data-skill-level={skill.level}
-                                  data-skill-builtin={skill.isBuiltin ? 'true' : 'false'}
-                                />
-                              ))}
-                            </SkillsGrid>
-                            <SkillsPagination
-                              pagination={installedPagination}
-                              listId="skills-installed-list"
-                              total={installedFiltered.length}
-                              onPageChange={(page) => {
-                                if (page === installedPagination.page) return;
-                                focusPage.current = true;
-                                installedPagination.goToPage(page);
-                              }}
-                            />
-                          </div>
-                        )}
-                      </div>
+                            {t('list.retry')}
+                          </Button>
+                        </div>
+                      )}
 
-                    </>
+                      {!installed.loading && !installedLoadFailed && installedFiltered.length === 0 && (
+                        <div className="skills-main__empty" data-openbitfun-reading-surface="before" data-testid="skill-list-empty" data-openbitfun-scene="skills" data-openbitfun-part="empty">
+                          <Icon name="book-open" size="lg" />
+                          <span>
+                            {installed.skills.length === 0
+                              ? t('list.empty.noSkills')
+                              : t('list.empty.noMatch')}
+                          </span>
+                        </div>
+                      )}
+
+                      {!installed.loading && !installedLoadFailed && installedFiltered.length > 0 && (
+                        <div
+                          className="skills-main__table"
+                          role="group"
+                          aria-label={t('nav.title')}
+                          data-openbitfun-scene="skills"
+                          data-openbitfun-part="installedTable"
+                        >
+                          {isGroupedShelfMode ? (
+                            <div className="skills-shelves" id="skills-installed-list" data-testid="skill-list">
+                              {recentSpotlightSkills.length > 0 && (
+                                <section className="skills-shelf skills-shelf--recent" aria-label={t('shelf.recentTitle')}>
+                                  <div className="skills-shelf__head">
+                                    <h2 className="skills-shelf__title">{t('shelf.recentTitle')}</h2>
+                                    <span className="skills-shelf__count">
+                                      {t('shelf.countShort', { count: formatNumber(recentSpotlightSkills.length) })}
+                                    </span>
+                                  </div>
+                                  <div className="skills-recent-strip" role="list">
+                                    {recentSpotlightSkills.map((skill) => {
+                                      const presentation = installed.presentationByKey.get(skill.key);
+                                      const category = presentation?.category ?? 'general';
+                                      const count = presentation?.usage?.count ?? 0;
+                                      return (
+                                        <div
+                                          key={`recent-${skill.key}`}
+                                          className="skills-recent-tile"
+                                          role="listitem"
+                                          data-openbitfun-reading-surface="self"
+                                          data-skill-category={category}
+                                        >
+                                          <button
+                                            type="button"
+                                            className="skills-recent-tile__open"
+                                            aria-label={installedSkillAriaLabel(skill)}
+                                            onClick={() => setSelectedDetail({ type: 'installed', skillKey: skill.key })}
+                                          />
+                                          <span className="skills-recent-tile__copy">
+                                            <span className="skills-recent-tile__name">{presentation?.title ?? skill.name}</span>
+                                            <span className="skills-recent-tile__meta">{t('list.item.usedCount', { count })}</span>
+                                          </span>
+                                          <button
+                                            type="button"
+                                            className="skills-recent-tile__try"
+                                            disabled={tryingSkill}
+                                            title={t('shelf.quickTry')}
+                                            aria-label={t('shelf.quickTry')}
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              void handleTrySkillInChat(skill.name, presentation?.examplePrompts[0]);
+                                            }}
+                                          >
+                                            <Icon glyph={ArrowUpRight} size="2xs" />
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </section>
+                              )}
+
+                              {groupedShelves.map(({ categoryId, definition, skills: shelfSkills }) => {
+                                const isExpanded = Boolean(expandedShelves[categoryId]);
+                                const hasOverflow = shelfSkills.length > SHELF_PREVIEW_LIMIT;
+                                const visibleSkills = isExpanded
+                                  ? shelfSkills
+                                  : shelfSkills.slice(0, SHELF_PREVIEW_LIMIT);
+
+                                return (
+                                  <section
+                                    key={categoryId}
+                                    className="skills-shelf"
+                                    data-skill-category={categoryId}
+                                  >
+                                    <div className="skills-shelf__head">
+                                      <h2 className="skills-shelf__title">{t(definition.labelKey)}</h2>
+                                      <div className="skills-shelf__aside">
+                                        <span className="skills-shelf__count">
+                                          {t('shelf.countShort', { count: formatNumber(shelfSkills.length) })}
+                                        </span>
+                                        {hasOverflow && (
+                                          <button
+                                            type="button"
+                                            className="skills-shelf__toggle"
+                                            onClick={() => handleToggleShelf(categoryId)}
+                                          >
+                                            <span>
+                                              {isExpanded
+                                                ? t('shelf.collapse')
+                                                : t('shelf.expandAll')}
+                                            </span>
+                                            <Icon glyph={isExpanded ? ChevronUp : ChevronDown} size="2xs" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div
+                                      className={`skills-main__grid${displayMode === 'list' ? ' skills-main__grid--list' : ''}`}
+                                      role="list"
+                                    >
+                                      {visibleSkills.map(renderInstalledCard)}
+                                    </div>
+                                  </section>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <section className="skills-shelf skills-shelf--focused">
+                              <div className="skills-shelf__head">
+                                <h2 className="skills-shelf__title">{activeCategoryHeading}</h2>
+                                <span className="skills-shelf__count">
+                                  {t('shelf.countShort', { count: formatNumber(installedFiltered.length) })}
+                                </span>
+                              </div>
+                              <div
+                                className={`skills-main__grid${displayMode === 'list' ? ' skills-main__grid--list' : ''}`}
+                                id="skills-installed-list"
+                                role="list"
+                                data-testid="skill-list"
+                              >
+                                {installedFiltered.map(renderInstalledCard)}
+                              </div>
+                            </section>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -809,7 +1140,8 @@ const SkillsScene: React.FC = () => {
 
                   {!market.marketLoading && market.marketError && (
                     <Empty
-                      className="skills-discover__state" data-openbitfun-reading-surface="before"
+                      className="skills-discover__state"
+                      data-openbitfun-reading-surface="before"
                       role="alert"
                       icon={<Icon name="book-open" />}
                       description={market.marketError}
@@ -821,7 +1153,8 @@ const SkillsScene: React.FC = () => {
 
                   {!market.marketLoading && !market.marketError && !market.loadingMore && market.marketSkills.length === 0 && (
                     <Empty
-                      className="skills-discover__state" data-openbitfun-reading-surface="before"
+                      className="skills-discover__state"
+                      data-openbitfun-reading-surface="before"
                       icon={<Icon name="book-open" />}
                       description={marketQuery ? t('market.empty.noMatch') : t('market.empty.noSkills')}
                       data-testid="skill-list-empty"
@@ -851,6 +1184,7 @@ const SkillsScene: React.FC = () => {
                             data-skill-name={skill.name}
                             data-skill-installed={isInstalled ? 'true' : 'false'}
                             name={skill.name}
+                            sourceLabel={skill.marketName || skill.source}
                             description={skill.description}
                             ariaLabel={[skill.name, skill.marketName, skill.source, isInstalled && t('market.item.installed')].filter(Boolean).join(', ')}
                             iconKind="market"
@@ -948,7 +1282,9 @@ const SkillsScene: React.FC = () => {
                       </StatusPill>
                     ) : null}
                     <StatusPill tone="neutral">
-                      {selectedInstalledSkill.isBuiltin ? t('list.item.builtin') : t('list.item.userInstalled')}
+                      {selectedInstalledSkill.isBuiltin
+                        ? t('list.item.builtin')
+                        : installedSkillSourceBadge(selectedInstalledSkill)}
                     </StatusPill>
                     <StatusPill tone="neutral">
                       {market.isRemoteWorkspace

@@ -5,7 +5,7 @@
  * it; completed reasoning opens the details panel. History starts collapsed.
  */
 
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFlowChatReaderValue } from '../timeline/readerState';
 import { ThinkingBlock } from '@openbitfun/ui/flow-chat';
 import { useTranslation } from 'react-i18next';
@@ -68,6 +68,35 @@ function resolveNextRoundContinuation(root: HTMLDivElement) {
     observeSubtree: sameTurnRound ? peer : null,
   };
 }
+
+/** Self-contained elapsed timer chip so ticking never re-renders the Markdown tree or scroll followers. */
+const ThinkingElapsedChip: React.FC<{ active: boolean; identity: string }> = React.memo(({ active, identity }) => {
+  const [elapsedSeconds, setElapsedSeconds] = useState<number | null>(() => (active ? 0.1 : null));
+  const streamStartRef = useRef<{ identity: string; startedAt: number } | null>(
+    active ? { identity, startedAt: Date.now() } : null,
+  );
+
+  useEffect(() => {
+    if (!active) {
+      if (streamStartRef.current?.identity === identity) {
+        setElapsedSeconds(Math.max(0.1, (Date.now() - streamStartRef.current.startedAt) / 1000));
+      }
+      return;
+    }
+    if (streamStartRef.current?.identity !== identity) {
+      streamStartRef.current = { identity, startedAt: Date.now() };
+      setElapsedSeconds(0.1);
+    }
+    const timer = window.setInterval(() => {
+      if (streamStartRef.current?.identity !== identity) return;
+      setElapsedSeconds(Math.max(0.1, (Date.now() - streamStartRef.current.startedAt) / 1000));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [active, identity]);
+
+  if (elapsedSeconds === null) return null;
+  return <span className="thinking-meta-chip">{elapsedSeconds.toFixed(1)}s</span>;
+});
 
 export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
   thinkingItem,
@@ -202,6 +231,15 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
     return t('toolCards.think.thinkingCharacters', { count: Array.from(content).length });
   }, [content, t]);
 
+  const headerMeta = useMemo(() => (
+    <>
+      <ThinkingElapsedChip active={isActive} identity={streamIdentity} />
+      {isContentExpanded && content.length > 0 && (
+        <span className="thinking-meta-chip">{contentLengthText}</span>
+      )}
+    </>
+  ), [content.length, contentLengthText, isActive, isContentExpanded, streamIdentity]);
+
   const summaryPreview = useMemo(
     // Ordinary reasoning never displays this preview. Avoid splitting and
     // stripping its potentially large body on every streaming update.
@@ -243,6 +281,7 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
       reasoningKind={thinkingItem.reasoningKind}
       context={displayContext}
       label={headerLabel}
+      meta={headerMeta}
       capsuleLabel={contentLengthText}
       onOpenDetails={() => {
         const root = cardRootRef.current;

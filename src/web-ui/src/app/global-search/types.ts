@@ -89,6 +89,8 @@ export interface GlobalSearchRequest {
   query: string;
   scope: GlobalSearchScope;
   workspaces: WorkspaceInfo[];
+  /** Additional assistant workspaces (including unopened ones) for assistant & session recall. */
+  assistantWorkspaces?: WorkspaceInfo[];
   currentWorkspace: WorkspaceInfo | null;
   limitPerGroup: number;
   locale?: string;
@@ -116,13 +118,13 @@ export interface GlobalSearchSnapshot {
 
 export const GLOBAL_SEARCH_GROUP_ORDER: readonly GlobalSearchGroupId[] = [
   'actions',
+  'sessions',
   'settings',
   'sparks',
   'memory',
   'items',
   'capabilities',
   'messages',
-  'sessions',
   'files',
   'workspaces',
   'assistants',

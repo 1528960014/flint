@@ -17,7 +17,12 @@ import {
   type FlowChatFocusItemRequest,
 } from '../../events/flowchatNavigation';
 import type { VirtualMessageListRef } from './VirtualMessageList';
-import { findFlowChatFocusElement, resolveFlowChatFocusTarget, type ResolvedFocusTarget } from './flowChatFocusTarget';
+import {
+  findFlowChatFocusElement,
+  findFlowChatFocusTurnElement,
+  resolveFlowChatFocusTarget,
+  type ResolvedFocusTarget,
+} from './flowChatFocusTarget';
 import { highlightFlowChatFocusTarget } from './useFlowChatSearchPresentation';
 
 const log = createLogger('useFlowChatNavigation');
@@ -152,7 +157,7 @@ export function useFlowChatNavigation({
       }
 
       const delegatedTurnNavigationAttempted = Boolean(
-        (request.turnId || request.turnIndex)
+        (request.turnId || request.turnIndex !== undefined)
         && onNavigateToFocusTurnRef.current,
       );
       let delegatedTurnNavigation = false;
@@ -190,7 +195,34 @@ export function useFlowChatNavigation({
         });
       }
 
-      if (!itemId) return;
+      if (!itemId) {
+        if (request.source === 'global-search' && (resolvedTarget.resolvedTurnId || request.turnId)) {
+          let highlightAttempts = 0;
+          const maxHighlightAttempts = 60;
+          const tryHighlightTurn = () => {
+            if (!isCurrent()) return;
+            highlightAttempts += 1;
+            const currentResolved = resolveFlowChatFocusTarget(
+              request,
+              virtualItemsRef.current,
+              flowChatStore.getState().sessions.get(sessionId),
+            );
+            const turnId = currentResolved.resolvedTurnId ?? resolvedTarget.resolvedTurnId ?? request.turnId;
+            const turnElement = turnId && containerRef.current
+              ? findFlowChatFocusTurnElement(containerRef.current, turnId)
+              : null;
+            if (turnElement) {
+              clearFocusHighlight = highlightFlowChatFocusTarget(turnElement);
+              return;
+            }
+            if (highlightAttempts < maxHighlightAttempts) {
+              requestAnimationFrame(tryHighlightTurn);
+            }
+          };
+          tryHighlightTurn();
+        }
+        return;
+      }
 
       const maxAttempts = 120;
       let attempts = 0;

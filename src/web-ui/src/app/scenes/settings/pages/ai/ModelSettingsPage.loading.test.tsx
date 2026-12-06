@@ -1166,7 +1166,6 @@ describe('ModelSettingsPage loading and provider actions', () => {
     const defaultLabel = (key: string) => String(i18nService.getI18nInstance().t(key, { ns: 'settings/default-model' }));
     expect(selectors().map(element => element.getAttribute('aria-label'))).toEqual([
       'core.primary.label', 'core.fast.label', 'core.economy.label', 'optional.capabilities.image_understanding.label',
-      'optional.capabilities.image_generation.label',
     ].map(defaultLabel));
     expect(selectors().every(element => element.disabled)).toBe(true);
     expect(button('actions.addModel').disabled).toBe(true);
@@ -1181,17 +1180,6 @@ describe('ModelSettingsPage loading and provider actions', () => {
     expect(selectors()[0].disabled).toBe(false);
     expect(selectors()[0].textContent).toContain(model.model_name);
     expect(button('actions.addModel').disabled).toBe(false);
-    const imageSelector = container.querySelector<HTMLButtonElement>('[data-testid="image-service-default-select"] button[role="combobox"]')!;
-    expect(imageSelector.disabled).toBe(true);
-    const image = {
-      id: 'loading-image-service', name: 'Image service', dialect: 'openai_images',
-      base_url: 'https://images.example/v1', model_name: 'image-model', api_key: 'fixture-key',
-      enabled: true, params: { n: 1 },
-    };
-    await act(async () => { reads.get('media')!.resolve({ image_services: [image], default_image_service: image.id }); });
-    expect(imageSelector.disabled).toBe(false);
-    expect(imageSelector.textContent).toContain(image.name);
-    expect(selectors()[0].textContent).toContain(model.model_name);
   });
 
   it('projects an economy-only default onto its model card and finds it by the role label', async () => {
@@ -1259,9 +1247,6 @@ describe('ModelSettingsPage loading and provider actions', () => {
     expect(container.textContent).not.toContain(copy('pool.empty'));
     expect(selectors().every(element => element.disabled)).toBe(true);
     await act(async () => button('sections.more').click());
-    const proxy = [...container.querySelectorAll<HTMLInputElement>('input')]
-      .find(element => element.value === 'http://localhost:7890');
-    expect(proxy?.disabled).toBe(false);
     expect([...container.querySelectorAll<HTMLInputElement>('input')].some(
       element => element.value === '120' && !element.disabled,
     )).toBe(true);

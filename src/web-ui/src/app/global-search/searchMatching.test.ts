@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseGlobalSearchQuery, scoreTextMatch } from './searchMatching';
+import {
+  parseGlobalSearchQuery,
+  scoreTextMatch,
+  splitSearchHighlightSegments,
+} from './searchMatching';
 
 describe('global search query grammar', () => {
   it('uses a leading chevron as an explicit command scope', () => {
@@ -63,5 +67,32 @@ describe('scoreTextMatch', () => {
       'terminal shell appearance',
       ['Terminal settings', 'shell configuration'],
     )).toBeGreaterThan(0);
+  });
+
+  it('handles multi-term queries containing single-character alphanumeric tokens', () => {
+    expect(scoreTextMatch('v2 1', ['Release v2 phase 1'])).toBeGreaterThan(0);
+  });
+});
+
+describe('splitSearchHighlightSegments', () => {
+  it('highlights contiguous phrase matches and multi-term non-contiguous substrings', () => {
+    expect(splitSearchHighlightSegments('优化 Ctrl+K 搜索一切', 'ctrl+k 搜索')).toEqual([
+      { text: '优化 ', matched: false },
+      { text: 'Ctrl+K 搜索', matched: true },
+      { text: '一切', matched: false },
+    ]);
+    expect(splitSearchHighlightSegments('优化 Ctrl+K 搜索一切', '优化 搜索')).toEqual([
+      { text: '优化', matched: true },
+      { text: ' Ctrl+K ', matched: false },
+      { text: '搜索', matched: true },
+      { text: '一切', matched: false },
+    ]);
+  });
+
+  it('strips leading scope prefixes before highlighting', () => {
+    expect(splitSearchHighlightSegments('哈基米助理', '@哈基米')).toEqual([
+      { text: '哈基米', matched: true },
+      { text: '助理', matched: false },
+    ]);
   });
 });

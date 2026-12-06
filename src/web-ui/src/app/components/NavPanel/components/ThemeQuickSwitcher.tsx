@@ -1,14 +1,11 @@
 import React, { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createOverlayPortal, Icon, IconButton, Tooltip } from '@openbitfun/ui';
-import { Check, Monitor, Palette, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { Check, ChevronRight, Moon, Palette, SlidersHorizontal, Sparkles, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import {
-  DEFAULT_DARK_APPEARANCE_ID,
-  DEFAULT_LIGHT_APPEARANCE_ID,
   PRISM_ACCENT_TONES,
   PRISM_ACCENT_TONE_SWATCHES,
-  SYSTEM_APPEARANCE_ID,
   getBuiltinAppearanceSwatch,
   isPrismAppearanceId,
   useAppearance,
@@ -32,6 +29,24 @@ function swatchStyle(id: string): CSSProperties | undefined {
     '--swatch-border': swatch.border,
   } as CSSProperties;
 }
+
+const PrismMark: React.FC = () => (
+  <svg
+    className="openbitfun-theme-quick-switcher__prism-mark"
+    width="13"
+    height="13"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M12 3 2.5 19.5h19L12 3Z" />
+    <path d="M12 3v16.5" opacity="0.5" />
+  </svg>
+);
 
 export const ThemeQuickSwitcher: React.FC = () => {
   const { t } = useTranslation('settings/appearance');
@@ -79,26 +94,23 @@ export const ThemeQuickSwitcher: React.FC = () => {
     [appearances],
   );
 
-  const classicThemes = useMemo(
-    () => appearances.filter(
-      item => item.source === 'builtin'
-        && (item.id === DEFAULT_LIGHT_APPEARANCE_ID || item.id === DEFAULT_DARK_APPEARANCE_ID),
-    ),
-    [appearances],
-  );
-
   const labelFor = useCallback((appearance: AppearanceCatalogEntry): string => {
-    if (appearance.id === DEFAULT_DARK_APPEARANCE_ID || appearance.id === DEFAULT_LIGHT_APPEARANCE_ID) {
-      return appearance.name;
-    }
     const presetId = appearance.id.replace(/^builtin\./, '');
     return tApplication(`appearance.presets.${presetId}.name`, { defaultValue: appearance.name });
   }, [tApplication]);
+
+  const activePrismTheme = useMemo(
+    () => prismThemes.find(item => item.id === selectedAppearanceId),
+    [prismThemes, selectedAppearanceId],
+  );
 
   const busy = !initialized || status === 'applying';
 
   const handleOpenSettings = useCallback(() => {
     close();
+    void import('@/app/scenes/settings/settingsStore').then(({ useSettingsStore }) => {
+      useSettingsStore.getState().openPage('application.appearance');
+    });
     void activateProductAction('settings.open');
   }, [close]);
 
@@ -148,12 +160,29 @@ export const ThemeQuickSwitcher: React.FC = () => {
               visibility: layout ? 'visible' : 'hidden',
             }}
           >
-            <div className="openbitfun-theme-quick-switcher__section-label">
-              {t('theme.prismGroupTitle')}
+            <div className="openbitfun-theme-quick-switcher__header">
+              <span className="openbitfun-theme-quick-switcher__title">
+                <PrismMark />
+                <span>{t('theme.prismGroupTitle')}</span>
+              </span>
+              {activePrismTheme && (
+                <span
+                  className="openbitfun-theme-quick-switcher__active-pill"
+                  data-testid="quick-switch-active-theme-pill"
+                >
+                  {labelFor(activePrismTheme)}
+                </span>
+              )}
             </div>
-            <div className="openbitfun-theme-quick-switcher__grid">
+
+            <div
+              className="openbitfun-theme-quick-switcher__grid"
+              role="group"
+              aria-label={t('theme.prismGroupTitle')}
+            >
               {prismThemes.map(item => {
                 const isSelected = selectedAppearanceId === item.id;
+                const isDark = item.mode === 'dark';
                 return (
                   <button
                     key={item.id}
@@ -167,141 +196,111 @@ export const ThemeQuickSwitcher: React.FC = () => {
                     onClick={() => void select(item.id)}
                   >
                     <span className="openbitfun-theme-quick-switcher__preview" aria-hidden="true">
-                      <span className="openbitfun-theme-quick-switcher__preview-sidebar" />
+                      <span className="openbitfun-theme-quick-switcher__preview-sidebar">
+                        <span className="openbitfun-theme-quick-switcher__preview-nav is-active" />
+                        <span className="openbitfun-theme-quick-switcher__preview-nav" />
+                        <span className="openbitfun-theme-quick-switcher__preview-nav is-short" />
+                      </span>
                       <span className="openbitfun-theme-quick-switcher__preview-main">
-                        <span className="openbitfun-theme-quick-switcher__preview-accent" />
+                        <span className="openbitfun-theme-quick-switcher__preview-lines">
+                          <span className="openbitfun-theme-quick-switcher__preview-line is-wide" />
+                          <span className="openbitfun-theme-quick-switcher__preview-line is-narrow" />
+                        </span>
+                        <span className="openbitfun-theme-quick-switcher__preview-composer">
+                          <span className="openbitfun-theme-quick-switcher__preview-send" />
+                        </span>
                       </span>
                     </span>
                     <span className="openbitfun-theme-quick-switcher__card-row">
                       <span className="openbitfun-theme-quick-switcher__card-name">{labelFor(item)}</span>
-                      {isSelected && (
-                        <span className="openbitfun-theme-quick-switcher__check">
+                      <span className="openbitfun-theme-quick-switcher__mode-badge" aria-hidden="true">
+                        {isSelected ? (
                           <Icon glyph={Check} size="xs" aria-hidden="true" />
-                        </span>
-                      )}
+                        ) : (
+                          <Icon glyph={isDark ? Moon : Sun} size="xs" aria-hidden="true" />
+                        )}
+                      </span>
                     </span>
                   </button>
                 );
               })}
             </div>
 
-            {prismActive && (
-              <div
-                className="openbitfun-theme-quick-switcher__optics"
-                data-testid="quick-switch-prism-optics"
-              >
-                <div className="openbitfun-theme-quick-switcher__optics-row">
-                  <span className="openbitfun-theme-quick-switcher__optics-label">
-                    <Icon glyph={Sparkles} size="xs" aria-hidden="true" />
-                    <span>{t('theme.ambientAura')}</span>
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={ambientAura}
-                    aria-label={t('theme.ambientAura')}
-                    className={`openbitfun-theme-quick-switcher__switch${ambientAura ? ' is-checked' : ''}`}
-                    data-testid="quick-switch-prism-aura-toggle"
-                    onClick={() => setAmbientAura(!ambientAura)}
-                  >
-                    <span className="openbitfun-theme-quick-switcher__switch-thumb" aria-hidden="true" />
-                  </button>
-                </div>
+            <div
+              className={`openbitfun-theme-quick-switcher__optics${prismActive ? '' : ' is-inactive'}`}
+              data-testid="quick-switch-prism-optics"
+              data-prism-active={prismActive ? 'true' : 'false'}
+            >
+              <div className="openbitfun-theme-quick-switcher__optics-row">
+                <span className="openbitfun-theme-quick-switcher__optics-label">
+                  <Icon
+                    glyph={Sparkles}
+                    size="xs"
+                    className="openbitfun-theme-quick-switcher__optics-icon"
+                    aria-hidden="true"
+                  />
+                  <span>{t('theme.ambientAura')}</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={ambientAura}
+                  aria-label={t('theme.ambientAura')}
+                  className={`openbitfun-theme-quick-switcher__switch${ambientAura ? ' is-checked' : ''}`}
+                  data-testid="quick-switch-prism-aura-toggle"
+                  onClick={() => setAmbientAura(!ambientAura)}
+                >
+                  <span className="openbitfun-theme-quick-switcher__switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
 
-                <div className="openbitfun-theme-quick-switcher__optics-row">
-                  <span className="openbitfun-theme-quick-switcher__optics-label">
-                    {t('theme.accentTone')}
-                  </span>
-                  <div
-                    className="openbitfun-theme-quick-switcher__tone-dots"
-                    role="group"
-                    aria-label={t('theme.accentTone')}
-                  >
-                    {PRISM_ACCENT_TONES.map(tone => {
-                      const isSelected = accentTone === tone;
-                      const toneLabel = t(`theme.accentTones.${tone}`);
-                      return (
-                        <button
-                          key={tone}
-                          type="button"
-                          className={`openbitfun-theme-quick-switcher__tone-dot-btn${isSelected ? ' is-selected' : ''}`}
-                          style={{ '--tone-swatch': PRISM_ACCENT_TONE_SWATCHES[tone] } as CSSProperties}
-                          title={toneLabel}
-                          aria-label={toneLabel}
-                          aria-pressed={isSelected}
-                          data-testid="quick-switch-prism-accent-option"
-                          data-accent-tone={tone}
-                          onClick={() => setAccentTone(tone)}
-                        />
-                      );
-                    })}
-                  </div>
+              <div className="openbitfun-theme-quick-switcher__optics-divider" />
+
+              <div className="openbitfun-theme-quick-switcher__optics-row">
+                <span className="openbitfun-theme-quick-switcher__optics-label">
+                  <span>{t('theme.accentTone')}</span>
+                </span>
+                <div
+                  className="openbitfun-theme-quick-switcher__tone-dots"
+                  role="group"
+                  aria-label={t('theme.accentTone')}
+                >
+                  {PRISM_ACCENT_TONES.map(tone => {
+                    const isSelected = accentTone === tone;
+                    const toneLabel = t(`theme.accentTones.${tone}`);
+                    return (
+                      <button
+                        key={tone}
+                        type="button"
+                        className={`openbitfun-theme-quick-switcher__tone-dot-btn${isSelected ? ' is-selected' : ''}`}
+                        style={{ '--tone-swatch': PRISM_ACCENT_TONE_SWATCHES[tone] } as CSSProperties}
+                        title={toneLabel}
+                        aria-label={toneLabel}
+                        aria-pressed={isSelected}
+                        data-testid="quick-switch-prism-accent-option"
+                        data-accent-tone={tone}
+                        onClick={() => setAccentTone(tone)}
+                      />
+                    );
+                  })}
                 </div>
               </div>
-            )}
-
-            <div className="openbitfun-theme-quick-switcher__divider" />
-
-            <div className="openbitfun-theme-quick-switcher__list">
-              <button
-                type="button"
-                className={`openbitfun-theme-quick-switcher__row-btn${selectedAppearanceId === SYSTEM_APPEARANCE_ID ? ' is-selected' : ''}`}
-                aria-pressed={selectedAppearanceId === SYSTEM_APPEARANCE_ID}
-                disabled={busy}
-                data-testid="quick-switch-theme-item"
-                data-appearance-id={SYSTEM_APPEARANCE_ID}
-                onClick={() => void select(SYSTEM_APPEARANCE_ID)}
-              >
-                <span className="openbitfun-theme-quick-switcher__row-left">
-                  <Icon glyph={Monitor} size="xs" aria-hidden="true" />
-                  <span>{tApplication('appearance.systemAppearance')}</span>
-                </span>
-                {selectedAppearanceId === SYSTEM_APPEARANCE_ID && (
-                  <span className="openbitfun-theme-quick-switcher__check">
-                    <Icon glyph={Check} size="xs" aria-hidden="true" />
-                  </span>
-                )}
-              </button>
-
-              {classicThemes.map(item => {
-                const isSelected = selectedAppearanceId === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`openbitfun-theme-quick-switcher__row-btn${isSelected ? ' is-selected' : ''}`}
-                    style={swatchStyle(item.id)}
-                    aria-pressed={isSelected}
-                    disabled={busy}
-                    data-testid="quick-switch-theme-item"
-                    data-appearance-id={item.id}
-                    onClick={() => void select(item.id)}
-                  >
-                    <span className="openbitfun-theme-quick-switcher__row-left">
-                      <span className="openbitfun-theme-quick-switcher__row-dot" aria-hidden="true" />
-                      <span>{labelFor(item)}</span>
-                    </span>
-                    {isSelected && (
-                      <span className="openbitfun-theme-quick-switcher__check">
-                        <Icon glyph={Check} size="xs" aria-hidden="true" />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
             </div>
 
             <div className="openbitfun-theme-quick-switcher__divider" />
 
             <button
               type="button"
-              className="openbitfun-theme-quick-switcher__row-btn"
+              className="openbitfun-theme-quick-switcher__footer-btn"
               onClick={handleOpenSettings}
               data-testid="quick-switch-open-settings"
             >
-              <span className="openbitfun-theme-quick-switcher__row-left">
+              <span className="openbitfun-theme-quick-switcher__footer-left">
                 <Icon glyph={SlidersHorizontal} size="xs" aria-hidden="true" />
                 <span>{t('theme.quickSwitchMore')}</span>
+              </span>
+              <span className="openbitfun-theme-quick-switcher__footer-chevron" aria-hidden="true">
+                <Icon glyph={ChevronRight} size="xs" aria-hidden="true" />
               </span>
             </button>
           </div>

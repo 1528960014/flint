@@ -68,6 +68,7 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
       className="openbitfun-settings-scene"
       data-testid="settings-scene"
       data-settings-page={activePageId}
+      data-settings-active={isActive ? 'true' : 'false'}
       data-openbitfun-scene="settings"
       data-openbitfun-part="root"
       data-openbitfun-page={activePageId}

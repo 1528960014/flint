@@ -82,6 +82,7 @@ export default function WorkbenchLayout({ workspacePath, navigationResizing = fa
 
   const selections = useSceneStore(state => state.paneSelections);
   const openTabs = useSceneStore(state => state.openTabs);
+  const pendingTabId = useSceneStore(state => state.pendingTabId);
   const lastWorkbenchTabId = useSceneStore(state => state.lastWorkbenchTabId);
   const returnToWorkbench = useSceneStore(state => state.returnToWorkbench);
   const resources = useContentResourceStore(state => state.resources);
@@ -600,12 +601,29 @@ export default function WorkbenchLayout({ workspacePath, navigationResizing = fa
         })()
       : undefined;
 
+    const isReturning = Boolean(
+      pendingTabId && (
+        pendingTabId === returnTargetTab?.id
+        || (snapState.suspendedForGlobalPage && Object.values(snapState.members).includes(pendingTabId))
+      ),
+    );
+    const returnTargetSessionId = returnTargetTab?.session?.sessionId;
+    const handlePrewarmReturn = returnTargetSessionId
+      ? () => {
+          void import('@/flow_chat/services/FlowChatManager')
+            .then(({ flowChatManager }) => flowChatManager.prewarmHistoricalSession?.(returnTargetSessionId))
+            .catch(() => undefined);
+        }
+      : undefined;
+
     return (
       <GlobalPageHeader
         sceneId={leadingTabId}
         hasReturnTarget={hasReturnTarget}
         returnHintTitle={returnHintTitle}
         suspendedPaneCount={suspendedCount}
+        isReturning={isReturning}
+        onPrewarmReturn={handlePrewarmReturn}
         onReturn={returnToWorkbench}
       />
     );

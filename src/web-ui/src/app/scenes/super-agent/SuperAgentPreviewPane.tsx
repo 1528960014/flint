@@ -11,6 +11,7 @@ import {
   PinOff,
   Quote,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import FlexiblePanel from '@/app/components/panels/base/FlexiblePanel';
@@ -21,13 +22,19 @@ import {
   type SuperAgentArtifact,
   type SuperAgentArtifactKind,
 } from './superAgentArtifacts';
-import type { AssistantViewItem, LiveTarget } from './superAgentViewModel';
+import {
+  matchesAssistantId,
+  type AssistantViewItem,
+  type LiveTarget,
+} from './superAgentViewModel';
 
 export interface SuperAgentPreviewPaneProps {
   artifacts: SuperAgentArtifact[];
   overview: SuperAgentOverview | null;
   assistants: AssistantViewItem[];
   selectedArtifactId: string | null;
+  assistantFilterId?: string | null;
+  onAssistantFilterChange?: (assistantId: string | null) => void;
   isActive: boolean;
   isDraggingSplit: boolean;
   busyAction: string | null;
@@ -86,6 +93,8 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
   overview,
   assistants,
   selectedArtifactId,
+  assistantFilterId,
+  onAssistantFilterChange,
   isActive,
   isDraggingSplit,
   busyAction,
@@ -97,21 +106,75 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
   onApproveSingle,
 }) => {
   const [kindFilter, setKindFilter] = useState<PreviewKindFilter>('all');
+  const [internalAssistantFilterId, setInternalAssistantFilterId] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const isControlledAssistantFilter = onAssistantFilterChange !== undefined;
+  const activeAssistantFilterId = isControlledAssistantFilter
+    ? (assistantFilterId ?? null)
+    : internalAssistantFilterId;
+
+  const setAssistantFilter = (nextId: string | null) => {
+    if (isControlledAssistantFilter) {
+      onAssistantFilterChange(nextId);
+    } else {
+      setInternalAssistantFilterId(nextId);
+    }
+  };
+
+  const assistantFilterOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; assistant?: AssistantViewItem }>();
+    for (const item of artifacts) {
+      if (!item.assistantId) continue;
+      const matched = assistants.find((a) => matchesAssistantId(item.assistantId, a));
+      const key = matched?.id ?? item.assistantId;
+      if (!map.has(key)) {
+        map.set(key, {
+          id: key,
+          label: matched?.displayLabel ?? item.assistantName ?? item.assistantId,
+          assistant: matched,
+        });
+      }
+    }
+    if (activeAssistantFilterId && !map.has(activeAssistantFilterId)) {
+      const matched = assistants.find((a) => a.id === activeAssistantFilterId);
+      map.set(activeAssistantFilterId, {
+        id: activeAssistantFilterId,
+        label: matched?.displayLabel ?? activeAssistantFilterId,
+        assistant: matched,
+      });
+    }
+    return Array.from(map.values());
+  }, [activeAssistantFilterId, artifacts, assistants]);
+
+  const showAssistantFilter = assistantFilterOptions.length >= 2 || Boolean(activeAssistantFilterId);
+
   const filteredArtifacts = useMemo(() => {
-    return artifacts.filter((item) => kindMatchesFilter(item.kind, kindFilter));
-  }, [artifacts, kindFilter]);
+    const targetAssistant = activeAssistantFilterId
+      ? assistants.find((a) => a.id === activeAssistantFilterId)
+      : undefined;
+    return artifacts.filter((item) => {
+      if (!kindMatchesFilter(item.kind, kindFilter)) return false;
+      if (!activeAssistantFilterId) return true;
+      if (targetAssistant) {
+        return matchesAssistantId(item.assistantId, targetAssistant);
+      }
+      return item.assistantId === activeAssistantFilterId;
+    });
+  }, [activeAssistantFilterId, artifacts, assistants, kindFilter]);
 
   const activeArtifact = useMemo(() => {
     if (selectedArtifactId) {
-      const exact = filteredArtifacts.find((a) => a.id === selectedArtifactId)
-        ?? artifacts.find((a) => a.id === selectedArtifactId);
-      if (exact) return exact;
+      const exactInFiltered = filteredArtifacts.find((a) => a.id === selectedArtifactId);
+      if (exactInFiltered) return exactInFiltered;
+      if (!activeAssistantFilterId && kindFilter === 'all') {
+        const exact = artifacts.find((a) => a.id === selectedArtifactId);
+        if (exact) return exact;
+      }
     }
     return filteredArtifacts[0] ?? null;
-  }, [artifacts, filteredArtifacts, selectedArtifactId]);
+  }, [activeAssistantFilterId, artifacts, filteredArtifacts, kindFilter, selectedArtifactId]);
 
   const linkedApproval = useMemo(() => {
     if (!activeArtifact?.approvalId) return undefined;
@@ -132,6 +195,9 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
     e.preventDefault();
     const trimmed = pinDraft.trim();
     if (!trimmed) return;
+    if (activeAssistantFilterId) {
+      setAssistantFilter(null);
+    }
     onPinTarget(trimmed);
     setPinDraft('');
   };
@@ -181,10 +247,54 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
           ))}
         </div>
 
+        {showAssistantFilter && (
+          <div className="sa2-preview-assistants" data-testid="sa-preview-assistant-filters">
+            {assistantFilterOptions.map((opt) => {
+              const isSelected = activeAssistantFilterId === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`sa2-preview-assistant-chip ${isSelected ? 'is-active' : ''}`}
+                  data-testid={`sa-preview-assistant-${opt.id}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setAssistantFilter(isSelected ? null : opt.id)}
+                  title={isSelected ? `取消按 ${opt.label} 筛选` : `仅看 ${opt.label} 的产物`}
+                >
+                  {opt.assistant && (
+                    <AssistantAvatar
+                      size={13}
+                      presetId={opt.assistant.avatarPresetId}
+                      emoji={opt.assistant.avatarEmoji}
+                      stableKey={opt.assistant.id}
+                      name={opt.assistant.name}
+                    />
+                  )}
+                  <span className="sa2-preview-assistant-chip__name">{opt.label}</span>
+                </button>
+              );
+            })}
+            {activeAssistantFilterId && (
+              <button
+                type="button"
+                className="sa2-icon-btn sa2-preview-assistant-clear"
+                data-testid="sa-preview-assistant-clear"
+                onClick={() => setAssistantFilter(null)}
+                title="清除助理筛选"
+                aria-label="清除助理筛选"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="sa2-preview-list" role="listbox" aria-label="产物列表">
           {filteredArtifacts.length === 0 ? (
             <div className="sa2-empty-mini">
-              暂无可预览产物。各助理产出的网页、Diff、文件与简报会自动汇聚在这里。
+              {activeAssistantFilterId
+                ? '该助理在当前类型下暂无产物。'
+                : '暂无可预览产物。各助理产出的网页、Diff、文件与简报会自动汇聚在这里。'}
             </div>
           ) : (
             filteredArtifacts.map((item) => {

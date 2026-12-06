@@ -155,6 +155,7 @@
       "typeMoreForContent": "Type at least two characters to search files and content",
       "sessionSearchHintDefault": "Type a keyword to search all sessions",
       "sessionWorkspaceHint": "in {{workspace}}",
+      "untitledSession": "Untitled session",
       "resultCount": "{{count}} items",
       "back": "Back",
       "backToOverview": "Back to search overview",
@@ -174,6 +175,7 @@
         "frequentActions": "Common commands",
         "messages": "Messages",
         "sessions": "Sessions",
+        "recentSessions": "Recent sessions",
         "files": "Files",
         "workspaces": "Projects",
         "assistants": "Assistants",
@@ -197,6 +199,7 @@
         "openTodos": "Open automations",
         "openItemsInbox": "Open items inbox",
         "openSettings": "Open settings",
+        "openMemoryWorkbench": "Open memory workbench",
         "openKeyboardShortcuts": "Open keyboard shortcuts",
         "openIntegrations": "Open External Import",
         "toggleInspector": "Toggle right inspector",
@@ -215,6 +218,7 @@
         "openTodos": "Review scheduled and event-driven automations",
         "openItemsInbox": "Review agent items that need you, across every project",
         "openSettings": "Configure Flint",
+        "openMemoryWorkbench": "Browse, search, and manage persistent memories",
         "openKeyboardShortcuts": "Review and customize keyboard shortcuts",
         "openIntegrations": "Import content from other AI apps, integrate and manage available capabilities",
         "toggleInspector": "Show or hide the right-hand inspector pane",
@@ -222,11 +226,14 @@
       },
       "badges": {
         "userMessage": "You",
-        "assistantMessage": "$t(shared:agents.Claw)"
+        "assistantMessage": "$t(shared:agents.Claw)",
+        "currentSession": "Current",
+        "sparkCommand": "Command"
       },
       "footer": {
         "navigate": "Navigate",
         "open": "Open",
+        "switchScope": "Switch category",
         "back": "Back",
         "close": "Close"
       },
@@ -234,6 +241,7 @@
         "activationFailed": "Could not open that result",
         "remoteFileSearchUnavailable": "File search is unavailable for remote project {{workspace}}",
         "sessionUnavailable": "This session is no longer available",
+        "noActiveSession": "No active conversation to compact",
         "compactFailed": "Failed to compact the conversation"
       },
       "diagnosticTarget": "Search device: {{host}}",
@@ -1045,9 +1053,6 @@
     "notifications": "Notifications",
     "settingsMenu": {
       "floatingWindow": "Floating Window",
-      "feedback": "Feedback",
-      "feedbackUnavailable": "User feedback is not configured.",
-      "feedbackOpenFailed": "Could not open user feedback.",
       "openSettings": "$t(shared:features.settings)",
       "checkForUpdates": "Check for Updates",
       "checkingUpdates": "Checking for updates...",

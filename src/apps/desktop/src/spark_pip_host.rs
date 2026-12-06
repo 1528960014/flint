@@ -4,7 +4,10 @@
 //! Windows WebView2 never pays idle compositor overhead when PiP is inactive.
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 use crate::spark_protocol::SparkProtocol;
 
@@ -174,6 +177,13 @@ pub fn spark_pip_open(
     {
         let _ = spark_protocol;
     }
+
+    let app_for_close = app.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = app_for_close.emit("spark-pip-closed", ());
+        }
+    });
 
     let _ = snap_window_to_corner(&win, corner);
     let _ = win.show();

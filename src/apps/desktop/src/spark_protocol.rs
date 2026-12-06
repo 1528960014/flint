@@ -137,6 +137,7 @@ impl SparkProtocol {
             let csp = format!(
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; \
                  img-src 'self' data: blob: https: http:; \
+                 media-src 'self' data: blob: https: http:; \
                  font-src 'self' data:; \
                  style-src 'self' 'unsafe-inline' data:; \
                  script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; \
@@ -530,7 +531,9 @@ mod tests {
         assert!(html
             .headers
             .iter()
-            .any(|(k, v)| k == "Content-Security-Policy" && v.contains("frame-ancestors")));
+            .any(|(k, v)| k == "Content-Security-Policy"
+                && v.contains("frame-ancestors")
+                && v.contains("media-src")));
 
         let win_http_html = protocol.respond("GET", "http://spark.my-spark-1.localhost/?v=2", "");
         assert_eq!(win_http_html.status, 200);

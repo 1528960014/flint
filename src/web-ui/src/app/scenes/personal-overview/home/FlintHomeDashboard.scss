@@ -1,0 +1,1365 @@
+/* ==========================================================================
+   Flint Unified Home — Full-Bleed Telemetry Constellation & Figurine Stage
+   Uses canonical --openbitfun-* semantic tokens so Light/Dark & all 4 Prism
+   appearances stay 100% color-audit compliant with zero literal hex colors.
+   ========================================================================== */
+
+.flint-home {
+  --flint-home-bg: var(--openbitfun-color-surface-canvas);
+  --flint-home-surface: var(--openbitfun-color-surface-raised);
+  --flint-home-surface-2: var(--openbitfun-color-surface-tertiary);
+  --flint-home-surface-3: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, var(--openbitfun-color-surface-tertiary));
+  --flint-home-surface-elev: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
+
+  --flint-home-border: var(--openbitfun-color-border-subtle);
+  --flint-home-border-strong: var(--openbitfun-color-border-default);
+  --flint-home-border-glow: color-mix(in srgb, var(--flint-home-brand) 42%, transparent);
+
+  --flint-home-ink: var(--openbitfun-color-content-primary);
+  --flint-home-ink-2: var(--openbitfun-color-content-secondary);
+  --flint-home-ink-3: var(--openbitfun-color-content-muted);
+
+  --flint-home-brand: var(--openbitfun-color-identity-project-blue);
+  --flint-home-brand-soft: color-mix(in srgb, var(--flint-home-brand) 14%, transparent);
+  --flint-home-ok: var(--openbitfun-color-identity-project-green);
+  --flint-home-accent-hw: var(--openbitfun-color-identity-project-orange);
+
+  /* 5 Stable Compute Channel Spectrum Colors */
+  --flint-home-c1: var(--openbitfun-color-identity-project-blue);
+  --flint-home-c2: var(--openbitfun-color-identity-project-purple);
+  --flint-home-c3: var(--openbitfun-color-identity-project-cyan);
+  --flint-home-c4: var(--openbitfun-color-identity-project-yellow);
+  --flint-home-c5: var(--openbitfun-color-content-muted);
+
+  /* 5-Level Heatmap Constellation Scale */
+  --flint-home-h0: color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, var(--openbitfun-color-surface-tertiary));
+  --flint-home-h1: color-mix(in srgb, var(--flint-home-c2) 28%, var(--flint-home-surface-2));
+  --flint-home-h2: color-mix(in srgb, var(--flint-home-c2) 52%, var(--flint-home-surface-2));
+  --flint-home-h3: color-mix(in srgb, var(--flint-home-c2) 78%, var(--flint-home-brand));
+  --flint-home-h4: color-mix(in srgb, var(--flint-home-c2) 92%, var(--openbitfun-color-content-primary) 8%);
+
+  /* Flip Card Backplate */
+  --flint-home-back-bg: var(--openbitfun-color-action-primary-background);
+  --flint-home-back-surface: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 10%, transparent);
+  --flint-home-back-border: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 16%, transparent);
+  --flint-home-back-ink: var(--openbitfun-color-content-on-dark);
+  --flint-home-back-ink-2: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 72%, transparent);
+
+  /* Pedestal Diorama Surfaces */
+  --flint-home-diorama-top: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, var(--openbitfun-color-content-primary) 12%);
+  --flint-home-diorama-top-hi: color-mix(in srgb, var(--openbitfun-color-surface-raised) 78%, var(--openbitfun-color-content-primary) 22%);
+  --flint-home-diorama-side: color-mix(in srgb, var(--openbitfun-color-surface-scene) 74%, var(--openbitfun-color-surface-tertiary) 26%);
+  --flint-home-diorama-side-hi: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-content-primary) 8%);
+  --flint-home-diorama-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
+  --flint-home-diorama-shadow: color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
+
+  --flint-home-shadow-sm: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
+    0 10px 24px -16px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent);
+  --flint-home-shadow-md: 0 18px 40px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent),
+    0 0 0 1px var(--flint-home-border);
+  --flint-home-radius-panel: 20px;
+
+  position: relative;
+  container: flint-home / inline-size;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--flint-home-ink);
+  background:
+    radial-gradient(ellipse 68% 44% at 18% -6%, color-mix(in srgb, var(--flint-home-brand) 10%, transparent), transparent 70%),
+    radial-gradient(ellipse 56% 40% at 86% 0%, color-mix(in srgb, var(--flint-home-c2) 8%, transparent), transparent 68%),
+    var(--flint-home-bg);
+
+  &[data-home-mode='dark'] {
+    --flint-home-h0: color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, var(--openbitfun-color-surface-canvas));
+    --flint-home-h4: color-mix(in srgb, var(--flint-home-c2) 72%, var(--openbitfun-color-content-on-dark) 28%);
+    --flint-home-back-bg: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 82%, var(--openbitfun-color-surface-raised));
+    --flint-home-diorama-shadow: color-mix(in srgb, var(--openbitfun-color-content-on-light) 68%, transparent);
+    --flint-home-shadow-sm: 0 2px 4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+      0 14px 30px -18px color-mix(in srgb, var(--openbitfun-color-content-on-light) 72%, transparent);
+    --flint-home-shadow-md: 0 20px 48px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 78%, transparent),
+      0 0 0 1px var(--flint-home-border-strong);
+  }
+
+  &__num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1, "cv05" 1;
+  }
+
+  &__mono {
+    font-family: var(--openbitfun-font-family-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__nowrap {
+    white-space: nowrap;
+  }
+
+  /* Main Full-Bleed Stage */
+  &__stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    padding: 20px 24px 22px;
+    overflow: hidden;
+  }
+
+  &__grid {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
+    gap: 18px;
+    min-height: 0;
+  }
+
+  &__left-column {
+    display: grid;
+    grid-template-rows: minmax(0, 1.92fr) clamp(184px, 24.5vh, 238px);
+    gap: 18px;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  &__panel {
+    background: var(--flint-home-surface);
+    border: 1px solid var(--flint-home-border);
+    border-radius: var(--flint-home-radius-panel);
+    box-shadow: var(--flint-home-shadow-sm);
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* ================= Left Top: Heatmap Constellation Hero ================= */
+  &__heatmap-panel {
+    padding: 22px 24px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: clamp(12px, 1.8vh, 20px);
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(
+        ellipse 74% 46% at 26% 0%,
+        color-mix(in srgb, var(--flint-home-c2) 16%, transparent),
+        color-mix(in srgb, var(--flint-home-brand) 5%, transparent) 52%,
+        transparent 76%
+      );
+    }
+  }
+
+  &__heat-hero-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  &__heat-hero-left {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  &__heat-headline {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  &__heat-giant {
+    font-size: clamp(40px, 3.8vw, 56px);
+    font-weight: 800;
+    letter-spacing: -0.045em;
+    line-height: 0.94;
+    color: var(--flint-home-ink);
+
+    span {
+      font-size: clamp(17px, 1.4vw, 21px);
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--flint-home-ink-2);
+      margin-left: 7px;
+    }
+  }
+
+  &__heat-total-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--flint-home-surface-2);
+    border: 1px solid var(--flint-home-border);
+    font-size: 12px;
+    color: var(--flint-home-ink-3);
+    transform: translateY(-2px);
+
+    strong {
+      color: var(--flint-home-ink);
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+  }
+
+  &__focus-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--flint-home-brand-soft);
+    border: 1px solid var(--flint-home-border-glow);
+    color: var(--flint-home-brand);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 120ms ease;
+
+    &:hover {
+      transform: translateY(-1px);
+    }
+  }
+
+  &__heat-subline {
+    font-size: 12.5px;
+    color: var(--flint-home-ink-2);
+    margin-top: 9px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  &__inline-retry {
+    margin-left: 8px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--flint-home-border-strong);
+    background: var(--flint-home-surface-2);
+    color: var(--flint-home-ink);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  &__heat-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  &__range-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--flint-home-surface-2);
+    border: 1px solid var(--flint-home-border);
+  }
+
+  &__range-btn {
+    border: 0;
+    background: transparent;
+    color: var(--flint-home-ink-3);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+
+    &:hover {
+      color: var(--flint-home-ink);
+    }
+
+    &.is-active {
+      background: var(--flint-home-surface);
+      color: var(--flint-home-ink);
+      font-weight: 650;
+      box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+    }
+  }
+
+  &__export-btn {
+    height: 30px;
+    border: 1px solid var(--flint-home-border);
+    background: var(--flint-home-surface-2);
+    color: var(--flint-home-ink-2);
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+
+    &:hover {
+      border-color: var(--flint-home-brand);
+      color: var(--flint-home-brand);
+      background: var(--flint-home-brand-soft);
+    }
+  }
+
+  &__theme-btn {
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--flint-home-border);
+    border-radius: 999px;
+    background: var(--flint-home-surface-2);
+    color: var(--flint-home-ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+
+    &:hover {
+      color: var(--flint-home-ink);
+      border-color: var(--flint-home-border-strong);
+      background: var(--flint-home-surface);
+    }
+  }
+
+  /* 52-Week Constellation Dot Matrix */
+  &__heat-matrix-wrap {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  &__heat-matrix {
+    display: grid;
+    grid-template-columns: repeat(52, minmax(0, 1fr));
+    grid-template-rows: repeat(7, auto);
+    grid-auto-flow: column;
+    gap: clamp(2.5px, 0.3vw, 5px);
+  }
+
+  &__heat-cell {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: transform 120ms ease, filter 120ms ease;
+
+    &.is-lv-0 { background: var(--flint-home-h0); }
+    &.is-lv-1 { background: var(--flint-home-h1); }
+    &.is-lv-2 { background: var(--flint-home-h2); }
+    &.is-lv-3 { background: var(--flint-home-h3); }
+    &.is-lv-4 { background: var(--flint-home-h4); }
+
+    &:hover {
+      transform: scale(1.38) !important;
+      filter: brightness(1.18);
+      z-index: 4;
+    }
+  }
+
+  &__heat-matrix-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--flint-home-ink-3);
+  }
+
+  &__heat-months {
+    display: flex;
+    justify-content: space-between;
+    flex: 1 1 auto;
+    max-width: 78%;
+  }
+
+  &__heat-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  &__heat-legend-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+
+    &.is-lv-0 { background: var(--flint-home-h0); }
+    &.is-lv-1 { background: var(--flint-home-h1); }
+    &.is-lv-2 { background: var(--flint-home-h2); }
+    &.is-lv-3 { background: var(--flint-home-h3); }
+    &.is-lv-4 { background: var(--flint-home-h4); }
+  }
+
+  /* 24h Activity Pulse */
+  &__hourly-block {
+    position: relative;
+    z-index: 2;
+    padding-top: 4px;
+  }
+
+  &__hourly-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--flint-home-ink-2);
+    margin-bottom: 10px;
+
+    .flint-home__mono {
+      font-size: 11.5px;
+      color: var(--flint-home-ink-3);
+    }
+  }
+
+  &__hourly-bars {
+    height: clamp(84px, 13vh, 144px);
+    display: grid;
+    grid-template-columns: repeat(24, minmax(0, 1fr));
+    align-items: end;
+    gap: clamp(3px, 0.34vw, 6px);
+  }
+
+  &__hourly-bar {
+    border-radius: 5px 5px 2px 2px;
+    background: linear-gradient(
+      180deg,
+      var(--flint-home-brand) 0%,
+      color-mix(in srgb, var(--flint-home-brand) 62%, var(--flint-home-c2)) 100%
+    );
+    opacity: 0.36;
+    cursor: pointer;
+    transition: opacity 140ms ease, transform 140ms ease, filter 140ms ease;
+
+    &.is-peak {
+      opacity: 0.96;
+    }
+
+    &:hover {
+      opacity: 1;
+      filter: brightness(1.16);
+      transform: scaleY(1.04);
+      transform-origin: bottom;
+    }
+  }
+
+  &__hourly-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--flint-home-ink-3);
+    margin-top: 8px;
+  }
+
+  /* ================= Left Bottom: Twin 3D Flip Metric Cards ================= */
+  &__flip-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  &__flip-scene {
+    perspective: 1100px;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+
+    &:hover .flint-home__flip-face {
+      border-color: var(--flint-home-border-strong);
+      box-shadow: var(--flint-home-shadow-md);
+    }
+
+    &:hover .flint-home__flip-hint {
+      color: var(--flint-home-brand);
+    }
+  }
+
+  &__flip-card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+
+    &.is-flipped {
+      transform: rotateY(180deg);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--flint-home-brand);
+      outline-offset: 2px;
+      border-radius: var(--flint-home-radius-panel);
+    }
+  }
+
+  &__flip-face {
+    position: absolute;
+    inset: 0;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    background: var(--flint-home-surface);
+    border: 1px solid var(--flint-home-border);
+    border-radius: var(--flint-home-radius-panel);
+    padding: 18px 22px 16px;
+    box-shadow: var(--flint-home-shadow-sm);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+
+    &--back {
+      transform: rotateY(180deg);
+      background: var(--flint-home-back-bg);
+      border-color: var(--flint-home-back-border);
+      color: var(--flint-home-back-ink);
+
+      .flint-home__flip-code {
+        color: var(--flint-home-back-ink);
+      }
+
+      .flint-home__flip-hint {
+        color: var(--flint-home-accent-hw);
+      }
+    }
+  }
+
+  &__flip-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__flip-code {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--flint-home-ink-2);
+    white-space: nowrap;
+  }
+
+  &__flip-hint {
+    font-size: 11.5px;
+    color: var(--flint-home-ink-3);
+    white-space: nowrap;
+    transition: color 140ms ease;
+  }
+
+  &__flip-mid {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    margin: auto 0;
+  }
+
+  &__flip-big {
+    font-size: clamp(36px, 3vw, 48px);
+    font-weight: 800;
+    letter-spacing: -0.045em;
+    line-height: 0.96;
+    color: var(--flint-home-ink);
+
+    &--ok {
+      color: var(--flint-home-ok);
+    }
+  }
+
+  &__flip-meter {
+    height: 4.5px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--flint-home-surface-3);
+    overflow: hidden;
+    display: flex;
+    gap: 2.5px;
+
+    > span {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  &__flip-foot {
+    font-size: 12px;
+    color: var(--flint-home-ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    strong {
+      color: var(--flint-home-ink-2);
+      font-weight: 600;
+    }
+  }
+
+  &__back-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    margin: auto 0 2px;
+  }
+
+  &__back-empty {
+    font-size: 12px;
+    color: var(--flint-home-back-ink-2);
+    text-align: center;
+    padding: 12px 0;
+  }
+
+  &__back-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__back-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  &__back-row-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--flint-home-back-ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__back-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  &__back-row-val {
+    color: var(--flint-home-back-ink);
+    font-size: 12.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  &__back-track {
+    height: 3.5px;
+    border-radius: 999px;
+    background: var(--flint-home-back-surface);
+    overflow: hidden;
+
+    > span {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+    }
+  }
+
+  /* ================= Right Panel: Figurine Pedestals x Optical Flow ================= */
+  &__topology-panel {
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 58% 36% at 20% 0%, color-mix(in srgb, var(--flint-home-brand) 10%, transparent), transparent 68%),
+        radial-gradient(ellipse 52% 34% at 84% 100%, color-mix(in srgb, var(--flint-home-c3) 8%, transparent), transparent 68%);
+    }
+  }
+
+  &__topo-head {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    padding: 0 2px;
+  }
+
+  &__topo-head-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  &__topo-col-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--flint-home-ink-3);
+    letter-spacing: 0.02em;
+  }
+
+  &__reset-link-btn {
+    border: 1px solid var(--flint-home-border-glow);
+    background: var(--flint-home-brand-soft);
+    color: var(--flint-home-brand);
+    padding: 3px 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: filter 130ms ease;
+
+    &:hover {
+      filter: brightness(1.08);
+    }
+  }
+
+  &__topo-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: grid;
+    grid-template-columns: clamp(192px, 40%, 268px) minmax(56px, 1fr) clamp(174px, 36%, 242px);
+    align-items: stretch;
+    z-index: 2;
+  }
+
+  &__topo-svg,
+  &__topo-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+  }
+
+  &__topo-svg {
+    overflow: visible;
+  }
+
+  &__topo-canvas {
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  &__topo-col {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: clamp(8px, 1.15vh, 13px);
+    padding: 2px 0;
+    min-height: 0;
+
+    &--right {
+      justify-content: space-between;
+      padding: clamp(10px, 2vh, 26px) 0;
+      gap: clamp(10px, 1.4vh, 16px);
+    }
+  }
+
+  &__topo-empty {
+    margin: auto;
+    font-size: 12px;
+    color: var(--flint-home-ink-3);
+    text-align: center;
+    padding: 16px 10px;
+  }
+
+  &__topo-node {
+    position: relative;
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--flint-home-border);
+    background: var(--flint-home-surface-2);
+    border-radius: 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 160ms ease,
+      background 160ms ease,
+      opacity 200ms ease,
+      box-shadow 180ms ease;
+
+    &:hover {
+      border-color: var(--flint-home-border-strong);
+      background: var(--flint-home-surface);
+      transform: translateY(-1px);
+      box-shadow: var(--flint-home-shadow-sm);
+    }
+
+    &.is-dim {
+      opacity: 0.24;
+
+      &:hover {
+        opacity: 0.82;
+      }
+    }
+
+    &--agent {
+      flex: 1 1 0;
+      min-height: 0;
+      max-height: 122px;
+      padding: 6px 14px 6px 8px;
+      overflow: hidden;
+      background:
+        radial-gradient(
+          ellipse 84% 76% at 24% 0%,
+          color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 15%, transparent),
+          transparent 72%
+        ),
+        var(--flint-home-surface-2);
+
+      &:hover {
+        border-color: color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 48%, var(--flint-home-border-strong));
+        background:
+          radial-gradient(
+            ellipse 90% 82% at 24% 0%,
+            color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 22%, transparent),
+            transparent 74%
+          ),
+          var(--flint-home-surface);
+      }
+
+      &.is-selected {
+        border-color: var(--flint-home-char-accent, var(--flint-home-brand));
+        background:
+          radial-gradient(
+            ellipse 96% 86% at 24% 0%,
+            color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 24%, transparent),
+            transparent 76%
+          ),
+          var(--flint-home-surface);
+        box-shadow:
+          0 0 0 1px var(--flint-home-char-accent, var(--flint-home-brand)),
+          0 12px 28px -16px color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 62%, transparent);
+      }
+
+      &:hover .flint-home__diorama-spot,
+      &.is-selected .flint-home__diorama-spot {
+        opacity: 1;
+      }
+
+      &:hover .flint-home__diorama-shadow,
+      &.is-selected .flint-home__diorama-shadow {
+        transform: scale(0.76);
+        opacity: 0.42;
+      }
+
+      &:hover .flint-home__diorama-actor,
+      &.is-selected .flint-home__diorama-actor {
+        transform: translateX(-50%) translateY(-5px) scale(1.07);
+      }
+
+      &.is-online .flint-home__diorama-led {
+        background: var(--flint-home-ok);
+        opacity: 1;
+        box-shadow: 0 0 6px var(--flint-home-ok);
+        animation: flintHomeLedBreathe 2.8s ease-in-out infinite;
+      }
+    }
+
+    &--channel {
+      padding: clamp(10px, 1.35vh, 15px) clamp(12px, 1vw, 15px);
+      gap: 6px;
+
+      &.is-selected {
+        border-color: var(--flint-home-node-color, var(--flint-home-brand));
+        background: var(--flint-home-surface);
+        box-shadow:
+          0 0 0 1px var(--flint-home-node-color, var(--flint-home-brand)),
+          0 10px 26px -14px color-mix(in srgb, var(--flint-home-node-color, var(--flint-home-brand)) 38%, transparent);
+      }
+
+      .flint-home__node-sub {
+        padding-left: 18px;
+        color: var(--flint-home-ink-2);
+        opacity: 0.82;
+      }
+    }
+  }
+
+  &__agent-showcase {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    height: 100%;
+  }
+
+  &__mini-diorama {
+    position: relative;
+    width: clamp(68px, 4.8vw, 88px);
+    height: clamp(60px, 8.2vh, 82px);
+    flex-shrink: 0;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  &__diorama-spot {
+    position: absolute;
+    inset: -4px 4px 10px;
+    background: radial-gradient(
+      ellipse 68% 72% at 50% 18%,
+      color-mix(in srgb, var(--flint-home-char-accent, var(--flint-home-brand)) 28%, transparent),
+      transparent 76%
+    );
+    opacity: 0.72;
+    transition: opacity 220ms ease;
+  }
+
+  &__diorama-plinth {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+    overflow: visible;
+  }
+
+  &__diorama-shadow {
+    transform-origin: 60px 76px;
+    transition: transform 280ms cubic-bezier(0.22, 1.25, 0.36, 1), opacity 280ms ease;
+  }
+
+  &__diorama-actor {
+    position: absolute;
+    left: 50%;
+    bottom: 18%;
+    width: 76%;
+    height: 76%;
+    transform: translateX(-50%);
+    z-index: 2;
+    transition: transform 280ms cubic-bezier(0.22, 1.25, 0.36, 1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  &__diorama-char,
+  &__diorama-char > svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    overflow: visible;
+  }
+
+  &__diorama-photo {
+    width: 82%;
+    height: 82%;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  &__diorama-emoji {
+    font-size: 28px;
+    line-height: 1;
+  }
+
+  &__diorama-led {
+    position: absolute;
+    left: 50%;
+    bottom: 2px;
+    width: 20px;
+    height: 2px;
+    border-radius: 1px;
+    transform: translateX(-50%);
+    background: var(--flint-home-ink-3);
+    opacity: 0.28;
+    z-index: 4;
+  }
+
+  &__agent-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__agent-info-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  &__node-identity {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  &__channel-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    background: var(--flint-home-node-color, var(--flint-home-brand));
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--flint-home-node-color, var(--flint-home-brand)) 18%, transparent),
+      0 0 10px var(--flint-home-node-color, var(--flint-home-brand));
+  }
+
+  &__node-name {
+    font-size: 13.5px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--flint-home-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__node-val {
+    font-size: clamp(13.5px, 1vw, 15px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--flint-home-ink);
+    flex-shrink: 0;
+  }
+
+  &__node-sub {
+    font-size: 11.5px;
+    color: var(--flint-home-ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__channel-bar {
+    height: 3px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--flint-home-surface-3);
+    overflow: hidden;
+    margin-top: 2px;
+
+    > span {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+      background: var(--flint-home-node-color, var(--flint-home-brand));
+      opacity: 0.92;
+      transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  /* Optical Fiber SVG Layers */
+  &__flow-group {
+    cursor: pointer;
+  }
+
+  &__flow-glow,
+  &__flow-core,
+  &__port-halo,
+  &__port-dot {
+    transition: stroke-opacity 240ms ease, opacity 220ms ease;
+    pointer-events: none;
+  }
+
+  &__flow-glow,
+  &__flow-core {
+    fill: none;
+    stroke-linecap: round;
+  }
+
+  &__flow-tube {
+    fill: none;
+    stroke-linecap: butt;
+    transition: stroke-opacity 240ms ease;
+  }
+
+  &__flow-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 16;
+    cursor: pointer;
+  }
+
+  /* ================= Floating Tooltip ================= */
+  &__floating-tip {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 90;
+    pointer-events: none;
+    background: var(--flint-home-surface-elev);
+    border: 1px solid var(--flint-home-border-strong);
+    border-radius: 12px;
+    padding: 9px 12px;
+    box-shadow: var(--flint-home-shadow-md);
+    backdrop-filter: blur(12px);
+    max-width: 268px;
+    font-size: 12px;
+  }
+
+  &__tip-title {
+    font-weight: 650;
+    color: var(--flint-home-ink);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  &__tip-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    color: var(--flint-home-ink-2);
+    font-size: 11.5px;
+    line-height: 1.5;
+
+    strong {
+      color: var(--flint-home-ink);
+      font-weight: 650;
+    }
+  }
+
+  /* ================= Poster Export Modal ================= */
+  &__modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: var(--openbitfun-color-overlay-scrim);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  &__modal-card {
+    width: min(860px, 92vw);
+    background: var(--flint-home-surface);
+    border: 1px solid var(--flint-home-border-strong);
+    border-radius: 20px;
+    padding: 18px 20px;
+    box-shadow: var(--flint-home-shadow-md);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  &__modal-head,
+  &__modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  &__modal-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--flint-home-ink);
+  }
+
+  &__modal-sub,
+  &__modal-hint {
+    font-size: 12px;
+    color: var(--flint-home-ink-3);
+  }
+
+  &__modal-canvas-wrap {
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid var(--flint-home-border);
+    background: var(--flint-home-back-bg);
+    line-height: 0;
+
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+  }
+
+  &__modal-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__icon-btn {
+    height: 30px;
+    width: 30px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--flint-home-ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13.5px;
+    cursor: pointer;
+    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+
+    &:hover {
+      color: var(--flint-home-ink);
+      border-color: var(--flint-home-border);
+      background: var(--flint-home-surface-2);
+    }
+  }
+
+  &__btn-ghost,
+  &__btn-primary {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: filter 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  &__btn-ghost {
+    background: var(--flint-home-surface-2);
+    border: 1px solid var(--flint-home-border);
+    color: var(--flint-home-ink-2);
+
+    &:hover {
+      color: var(--flint-home-ink);
+      border-color: var(--flint-home-border-strong);
+    }
+  }
+
+  &__btn-primary {
+    background: var(--flint-home-brand);
+    border: 1px solid transparent;
+    color: var(--openbitfun-color-content-on-dark);
+
+    &:hover {
+      filter: brightness(1.08);
+    }
+  }
+}
+
+@keyframes flintHomeLedBreathe {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+
+@container flint-home (max-width: 1360px) {
+  .flint-home {
+    &__stage {
+      padding: 16px 18px 18px;
+    }
+
+    &__grid {
+      grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    &__left-column,
+    &__flip-row {
+      gap: 14px;
+    }
+
+    &__topology-panel {
+      padding: 16px;
+    }
+
+    &__topo-stage {
+      grid-template-columns: minmax(176px, 41%) minmax(48px, 1fr) minmax(164px, 38%);
+    }
+
+    &__topo-node--agent {
+      padding: 4px 10px 4px 6px;
+    }
+
+    &__mini-diorama {
+      width: 62px;
+      height: 54px;
+    }
+
+    &__agent-showcase {
+      gap: 8px;
+    }
+
+    &__node-name {
+      font-size: 12.5px;
+    }
+
+    &__node-val {
+      font-size: 13px;
+    }
+  }
+}
+
+@container flint-home (max-width: 980px) {
+  .flint-home {
+    overflow-y: auto;
+
+    &__stage {
+      height: auto;
+      overflow: visible;
+    }
+
+    &__grid {
+      height: auto;
+      grid-template-columns: 1fr;
+    }
+
+    &__left-column {
+      grid-template-rows: auto 206px;
+    }
+
+    &__topology-panel {
+      min-height: 520px;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-home {
+    &__flip-card,
+    &__diorama-actor,
+    &__diorama-shadow,
+    &__topo-node,
+    &__heat-cell {
+      transition: none;
+    }
+
+    &__topo-node--agent.is-online .flint-home__diorama-led {
+      animation: none;
+    }
+  }
+}

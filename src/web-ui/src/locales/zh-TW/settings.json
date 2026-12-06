@@ -5,10 +5,10 @@
       "empty": "沒有匹配的設定"
     },
     "categories": {
-      "application": "應用程式與介面",
-      "ai": "模型與智慧體",
-      "development": "程式設計與開發",
-      "tools": "工具與整合",
+      "application": "應用程式與環境",
+      "ai": "AI 與智慧體",
+      "development": "開發",
+      "tools": "工具與擴充",
       "data": "資料與維護"
     },
     "pages": {
@@ -18,31 +18,51 @@
       },
       "appearance": {
         "label": "外觀",
-        "description": "調整主題、外觀套件與字型"
+        "description": "調整主題、字型與版面配置，面板與小卡片收在進階區"
+      },
+      "network": {
+        "label": "網路與代理",
+        "description": "設定模型與網路請求的代理伺服器"
+      },
+      "remote": {
+        "label": "遠端與裝置",
+        "description": "管理已儲存的 SSH 主機、手機伴侶與多裝置偏好"
       },
       "terminal": {
         "label": "終端",
-        "description": "選擇新建終端機與本機工作區命令使用的 Shell"
+        "description": "設定預設 Shell、字型、游標樣式與回滾緩衝區"
       },
       "editor": {
         "label": "編輯器",
-        "description": "調整程式碼的顯示、縮排與自動格式化"
+        "description": "調整常用編輯偏好與自動儲存，細項設定收在進階區"
       },
       "models": {
         "label": "模型",
-        "description": "連線模型服務，並選擇各類任務使用的模型"
+        "description": "連線模型服務，並選擇各類任務使用的預設模型"
+      },
+      "media": {
+        "label": "語音與媒體",
+        "description": "設定圖像生成、語音輸入（STT）與即時語音通話"
+      },
+      "session": {
+        "label": "工作階段",
+        "description": "設定新工作階段預設模式、自動標題、提示詞建議與側問"
+      },
+      "memory": {
+        "label": "記憶",
+        "description": "管理長期記憶、統一向量檢索設定與記憶工作台"
       },
       "execution": {
-        "label": "執行與協作",
-        "description": "設定工具執行時限、智慧體並行方式與審核容量"
+        "label": "編排與執行",
+        "description": "設定 Chief 總控編排、子智慧體並行與執行預算護欄"
       },
       "browserDesktopControl": {
         "label": "瀏覽器與桌面控制",
-        "description": "連線瀏覽器，授權螢幕查看與桌面操作"
+        "description": "設定連結開啟方式與桌面操控授權，引擎維運收進進階"
       },
       "automation": {
         "label": "自動化",
-        "description": "設定常用 AI 指令與事件觸發的自動命令"
+        "description": "管理排程任務總覽、常用 AI 快捷動作與事件 Hooks"
       },
       "webSearch": {
         "label": "網頁搜尋",
@@ -53,16 +73,20 @@
         "description": "連線 MCP 服務，為智能體提供外部工具與資料來源"
       },
       "acp": {
-        "label": "ACP",
-        "description": "透過 ACP 接入本機或 SSH 主機上的外部智慧體"
+        "label": "外部智慧體 (ACP)",
+        "description": "接入本機或 SSH 外部智慧體，並管理 Antigravity 帳號池"
       },
       "modules": {
-        "label": "模組與面板",
-        "description": "切換可選模組並匯入本機宣告式面板"
+        "label": "外掛與市集",
+        "description": "管理可選模組、宣告式面板、後端外掛與 Skill 市集來源"
       },
       "usage": {
         "label": "調用統計",
         "description": "檢視模型請求數、Token 用量與快取命中率"
+      },
+      "backup": {
+        "label": "匯入與備份",
+        "description": "匯出／匯入或重設 Flint 設定，以及從其他 AI 應用程式遷移資料"
       },
       "archivedSessions": {
         "label": "已歸檔會話",
@@ -70,23 +94,23 @@
       },
       "diagnostics": {
         "label": "日誌與診斷",
-        "description": "調整日誌記錄，匯出疑難排解資訊"
+        "description": "調整日誌記錄、進階報文追蹤，匯出疑難排解資訊"
       },
       "input": {
-        "label": "輸入與互動",
-        "description": "設定訊息傳送、文字選取操作與鍵盤快速鍵"
+        "label": "輸入與快捷鍵",
+        "description": "設定訊息傳送、文字劃詞工具列與鍵盤快捷鍵"
       },
       "sessionMemory": {
         "label": "工作階段與記憶",
         "description": "設定新工作階段的執行模式、標題產生與記憶策略"
       },
       "permissions": {
-        "label": "權限規則",
-        "description": "設定新工作階段的核准模式與全域工具權限規則"
+        "label": "權限與安全",
+        "description": "設定新工作階段預設核准模式與全域工具權限規則"
       },
       "workspaceGit": {
         "label": "工作區與 Git",
-        "description": "設定檔案搜尋、Git 提交署名與 Worktree，管理隔離工作目錄"
+        "description": "設定檔案排除與編碼、搜尋、Git 提交署名與 Worktree 隔離"
       },
       "externalImport": {
         "label": "外部匯入",
@@ -94,21 +118,24 @@
       },
       "storage": {
         "label": "儲存空間",
-        "description": "檢視本機儲存用量並清理檔案快照"
+        "description": "檢視本機資料目錄與儲存用量並清理檔案快照"
       }
     },
     "views": {
       "local": "本機",
+      "accounts": "Antigravity 帳號池",
       "ssh": "SSH",
       "json": "進階 JSON"
     },
     "sections": {
+      "updates": "應用程式更新",
       "text-selection": "文字選取",
       "message-sending": "訊息傳送",
       "shortcuts": "快捷鍵",
       "session": "工作階段預設行為",
       "memory": "記憶",
       "memoryWorkbench": "記憶工作台",
+      "chief": "總控編排 (Chief)",
       "workspace-search": "工作區搜尋",
       "worktrees": "Worktrees",
       "git": "Git 提交",
@@ -116,7 +143,9 @@
       "hooks": "事件 Hooks",
       "desktop-cards": "小卡片",
       "sidebar-navigation": "左側導覽列",
-      "btw": "側問"
+      "btw": "側問",
+      "backup": "設定備份與重設",
+      "external-import": "從其他 AI 應用程式匯入"
     }
   },
   "changeGuard": {
@@ -661,5 +690,237 @@
     "sessionCount": "{{sessions}} 個工作階段",
     "removedSession": "工作階段已移除",
     "noCandidates": "目前範圍內沒有可清理的工作階段"
+  },
+  "mediaVoice": {
+    "voiceInput": {
+      "title": "語音輸入（STT）",
+      "description": "將語音轉為文字輸入，支援離線本機模型與雲端辨識",
+      "enable": "啟用語音輸入",
+      "provider": "辨識引擎",
+      "providerLocal": "本機離線（SenseVoice）",
+      "providerCloud": "雲端辨識",
+      "language": "預設辨識語言",
+      "langAuto": "自動偵測",
+      "maxSeconds": "單次最長錄音時長",
+      "saved": "已儲存語音輸入設定",
+      "saveFailed": "儲存語音輸入設定失敗"
+    },
+    "voiceCall": {
+      "title": "即時語音通話（Voice Call）",
+      "description": "設定本機全雙工即時語音對話音色、語速與音量偏移",
+      "enable": "啟用即時語音通話",
+      "apiKey": "語音服務 API Key",
+      "apiKeyDesc": "僅儲存在本機控制端，不會同步至遠端工作區",
+      "voice": "預設音色識別碼",
+      "speed": "語速調節",
+      "speedDesc": "相對預設語速的整數偏移（-50% ~ +100%，0 為預設）",
+      "loudness": "音量調節",
+      "loudnessDesc": "相對預設音量的整數偏移（-50% ~ +100%，0 為預設）",
+      "saved": "已儲存即時語音通話設定",
+      "saveFailed": "儲存語音通話設定失敗"
+    }
+  },
+  "chiefOrchestration": {
+    "title": "Super-Agent Chief 總控編排",
+    "description": "設定總控引擎、預設模型、並發寫入 Worker 上限與主動巡檢",
+    "patrolNow": "立即巡檢",
+    "engine": "Chief 執行引擎",
+    "model": "Chief 預設模型",
+    "followPrimary": "跟隨主力預設模型",
+    "proactivePatrol": "啟用主動巡檢（Proactive Patrol）",
+    "proactivePatrolDesc": "定期偵測跨助理寫入衝突、停滯 Worker 與待彙總核准",
+    "maxWriteWorkers": "最大並發寫入 Worker 數",
+    "maxRetryRounds": "失敗最大重試輪次",
+    "patrolCooldown": "主動巡檢冷卻時間",
+    "applyLabel": "套用 Chief 編排變更",
+    "save": "儲存編排設定",
+    "saved": "已儲存 Chief 總控編排設定",
+    "saveFailed": "儲存 Chief 編排設定失敗",
+    "patrolDone": "巡檢完成，發現 {{count}} 則提醒",
+    "patrolFailed": "主動巡檢執行失敗"
+  },
+  "executionBudget": {
+    "title": "單任務執行預算護欄",
+    "description": "限制單輪任務最大推理輪次與 Token 消耗上限，防止異常迴圈過度消耗額度",
+    "maxRounds": "最大推理輪次（max_rounds）",
+    "maxRoundsDesc": "預設 128 輪，達到上限後自動暫停並交還控制權",
+    "maxTurnTokens": "單任務 Token 上限（max_turn_tokens）",
+    "maxTurnTokensDesc": "預設 20M Tokens，超出預算時強制中斷該輪",
+    "saved": "已儲存執行預算護欄",
+    "saveFailed": "儲存執行預算失敗"
+  },
+  "workspaceGeneral": {
+    "disclosureTitle": "進階：工作區檔案編碼、換行符號與預設忽略規則",
+    "title": "檔案讀寫與忽略規則",
+    "description": "控制工作區預設文字編碼、換行符號與掃描忽略目錄",
+    "encoding": "預設檔案編碼",
+    "lineEnding": "預設換行符號",
+    "lineEndingAuto": "自動跟隨系統",
+    "trimTrailing": "儲存時移除行尾空白",
+    "finalNewline": "儲存時確保檔案結尾換行",
+    "excludePatterns": "預設忽略目錄 / 模式",
+    "excludePatternsDesc": "英文逗號分隔，檔案檢索與監聽會自動略過這些路徑",
+    "saved": "已儲存工作區檔案規則",
+    "saveFailed": "儲存工作區設定失敗"
+  },
+  "networkProxy": {
+    "description": "支援 HTTP / HTTPS / SOCKS5 代理，修改後自動套用於模型與網路請求",
+    "checkFormat": "校驗設定",
+    "directMode": "目前未啟用代理（直連模式）",
+    "invalidUrl": "代理位址需以 http://、https:// 或 socks5:// 開頭",
+    "urlValid": "代理格式校驗通過：{{url}}",
+    "authDisclosure": "進階：代理驗證憑證（僅企業內網代理需要）"
+  },
+  "remoteDevices": {
+    "actions": {
+      "refresh": "重新整理",
+      "retry": "重試",
+      "cancel": "取消",
+      "save": "儲存"
+    },
+    "ssh": {
+      "title": "SSH 遠端主機",
+      "description": "統一檢視、新增、測試與管理本機已儲存的 SSH 連線（工作區與 ACP 遠端檢視共用）",
+      "add": "新增主機",
+      "addDialogTitle": "新增 SSH 遠端主機",
+      "loading": "正在讀取 SSH 連線…",
+      "loadFailed": "無法讀取 SSH 主機清單",
+      "empty": "尚無已儲存的 SSH 主機，點擊右上角「新增主機」即可建立。",
+      "test": "測試",
+      "delete": "刪除",
+      "requiredFields": "請填寫主機位址與使用者名稱",
+      "saved": "已儲存 SSH 主機設定",
+      "saveFailed": "儲存 SSH 主機失敗",
+      "testSuccess": "SSH 交握成功：{{name}}",
+      "testFailed": "SSH 連通測試失敗",
+      "deleteTitle": "刪除 SSH 主機設定？",
+      "deleteConfirm": "確定刪除已儲存的連線「{{name}}」({{endpoint}})？",
+      "deleted": "已刪除 SSH 主機設定",
+      "deleteFailed": "刪除失敗",
+      "name": "備註名稱",
+      "host": "主機位址",
+      "port": "連接埠",
+      "username": "使用者名稱",
+      "authType": "驗證方式",
+      "authPrivateKey": "私鑰檔案",
+      "authPassword": "密碼",
+      "keyPath": "私鑰路徑",
+      "password": "密碼"
+    },
+    "forwards": {
+      "title": "使用中連接埠轉發",
+      "description": "目前 SSH 通道正在執行的連接埠對應",
+      "stop": "停止",
+      "stopped": "已停止連接埠轉發",
+      "stopFailed": "停止連接埠轉發失敗"
+    },
+    "companion": {
+      "title": "手機伴侶與多裝置互聯",
+      "description": "管理遠端伴侶存取權限與 Relay 互聯狀態",
+      "status": "Relay 與伴侶連線狀態",
+      "botConnected": "已連線 Bot：{{bot}}",
+      "clientsDesc": "目前已連遠端用戶端：{{count}}",
+      "connected": "Relay 已連線",
+      "standby": "待命",
+      "allowControl": "允許遠端裝置操控本機",
+      "allowControlDesc": "關閉時已配對裝置僅可唯讀檢視，不可下發寫入指令",
+      "saved": "已更新遠端控制權限",
+      "saveFailed": "更新遠端控制權限失敗"
+    }
+  },
+  "modulesExtra": {
+    "skillMarketTitle": "Skill 市集來源",
+    "skillMarketDesc": "統一管理技能市集索引與私有儲存庫存取權杖",
+    "skillMarketSaved": "Skill 市集來源已儲存",
+    "backendPluginsTitle": "後端外掛宣告（GlobalConfig.plugin）",
+    "backendPluginsDesc": "管理 OpenCode / Flint 後端外掛套件宣告，無需手動修改 app.json",
+    "addPluginLabel": "新增後端外掛",
+    "addPluginDesc": "填寫外掛套件名稱或本機路徑後點擊新增",
+    "addPluginBtn": "新增",
+    "removePluginBtn": "移除",
+    "pluginExists": "該後端外掛已在清單中",
+    "pluginAdded": "已新增後端外掛宣告",
+    "pluginRemoved": "已移除後端外掛",
+    "pluginSaveFailed": "儲存後端外掛失敗"
+  },
+  "storageExtra": {
+    "directoriesTitle": "本機資料與日誌目錄",
+    "directoriesDesc": "快速定位本機持久化記憶與執行日誌目錄以便手動封存或排查",
+    "memoryDirLabel": "記憶與設定資料目錄",
+    "logDirLabel": "執行與工作階段日誌目錄",
+    "pathLoading": "讀取路徑中…",
+    "openFolder": "開啟目錄",
+    "openFailed": "開啟目錄失敗"
+  },
+  "memoryExtra": {
+    "openWorkbenchLabel": "瀏覽、檢索與管理長期記憶項目",
+    "openWorkbenchDesc": "在獨立工作台視窗中檢視全域與助理記憶，支援語意搜尋、編輯與遺忘",
+    "openWorkbenchBtn": "開啟記憶工作台",
+    "chiefVectorDisclosure": "Super-Agent Chief 向量檢索（支援本機 Ollama / OpenAI 相容）",
+    "chiefVectorTitle": "Chief 混合檢索（FTS5 + Vector RRF）",
+    "chiefVectorDesc": "統一管理 Chief 語意向量檢索服務與索引維度",
+    "chiefVectorEnable": "啟用 Chief 向量混合檢索",
+    "chiefVectorProvider": "Embedding 來源",
+    "providerLocalOllama": "本機 Ollama",
+    "providerLocalOpenAI": "本機 OpenAI 相容服務",
+    "providerCloudOpenAI": "雲端 OpenAI 相容 API",
+    "chiefVectorEndpoint": "服務位址（Endpoint）",
+    "chiefVectorModel": "Embedding 模型名稱",
+    "chiefVectorDimensions": "向量維度（選填）",
+    "chiefVectorApiKey": "API Key（留空保持不變）",
+    "chiefVectorSaveLabel": "儲存向量檢索設定",
+    "chiefVectorSaveBtn": "儲存設定",
+    "chiefVectorSaved": "已儲存 Chief 混合語意檢索設定",
+    "chiefVectorSaveFailed": "儲存混合語意檢索設定失敗"
+  },
+  "backupImport": {
+    "title": "Flint 設定備份與重設",
+    "description": "匯出、匯入、校驗或還原全域設定檔",
+    "exportLabel": "匯出全域設定",
+    "exportDesc": "將目前模型結構、快速鍵、工作區與偏好匯出為 JSON 備份",
+    "exportBtn": "匯出 JSON",
+    "exportSuccess": "已匯出 Flint 設定備份檔",
+    "exportFailed": "匯出設定失敗",
+    "importLabel": "匯入設定備份",
+    "importDesc": "從先前匯出的 JSON 備份還原設定",
+    "importBtn": "選擇備份檔",
+    "importSuccess": "設定已匯入並生效",
+    "importFailed": "匯入設定失敗，請檢查 JSON 格式",
+    "validateLabel": "校驗目前設定完整性",
+    "validateDesc": "檢查設定檔是否存在損毀或衝突欄位",
+    "validateBtn": "立即校驗",
+    "validateSuccess": "目前設定檔校驗通過，未發現錯誤",
+    "validateIssues": "設定校驗發現 {{count}} 個問題",
+    "validateFailed": "設定校驗失敗",
+    "resetLabel": "重設所有設定為預設值",
+    "resetDesc": "還原全部全域設定為出廠預設值",
+    "resetBtn": "重設全部設定",
+    "resetConfirmTitle": "重設所有 Flint 設定？",
+    "resetConfirmMessage": "所有全域設定將還原為出廠預設值（後端會自動在 backups/ 產生還原備份）。確定繼續嗎？",
+    "resetSuccess": "已重設全部全域設定",
+    "resetFailed": "重設設定失敗"
+  },
+  "diagnosticsExtra": {
+    "advancedTracingTitle": "進階追蹤（模型報文與 FlowChat 診斷）",
+    "devSwitchesTitle": "開發期診斷開關",
+    "modelExchangeLabel": "模型請求 / 回應報文追蹤",
+    "modelExchangeDesc": "記錄模型介面請求與回應報文，便於排查介面與工具呼叫問題",
+    "modeOff": "關閉",
+    "modeUsageOnly": "僅記錄用量",
+    "modeFull": "完整報文",
+    "modelExchangeSaved": "已更新模型報文追蹤模式",
+    "flowChatLabel": "FlowChat 狀態機診斷日誌",
+    "flowChatDesc": "記錄串流對話視埠與狀態機細節診斷資訊",
+    "flowChatSaved": "已更新 FlowChat 診斷開關"
+  },
+  "automationExtra": {
+    "scheduledJobsTitle": "排程任務總覽（Scheduled Jobs）",
+    "scheduledJobsDesc": "彙總檢視全域、專案與助理名下的所有排程自動任務",
+    "manageJobsLabel": "管理全部排程任務",
+    "manageJobsDesc": "跳轉至任務與自動化總覽面板檢視執行計畫與日誌",
+    "viewAllJobsBtn": "檢視全部任務"
+  },
+  "acpExtra": {
+    "antigravityAccountsTitle": "Antigravity 帳號池（Google OAuth）"
   }
 }

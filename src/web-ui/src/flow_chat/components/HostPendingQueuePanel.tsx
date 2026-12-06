@@ -190,11 +190,24 @@ export function HostPendingQueuePanel({ queue, onRestore }: { queue: HostDialogQ
       const fallbackText = orchestrationPrompt?.composerDraft?.value
         ?? orchestrationPrompt?.content
         ?? item.displayContent;
-      const fallbackComposerDraft = orchestrationPrompt?.composerDraft ?? {
-        value: fallbackText,
-        contexts: [],
-        pendingLargePastes: {},
-      };
+      const fallbackComposerDraft = orchestrationPrompt?.composerDraft
+        ? {
+            value: typeof orchestrationPrompt.composerDraft.value === 'string'
+              ? orchestrationPrompt.composerDraft.value
+              : fallbackText,
+            contexts: Array.isArray(orchestrationPrompt.composerDraft.contexts)
+              ? [...orchestrationPrompt.composerDraft.contexts]
+              : [],
+            pendingLargePastes: orchestrationPrompt.composerDraft.pendingLargePastes
+              && typeof orchestrationPrompt.composerDraft.pendingLargePastes === 'object'
+              ? { ...orchestrationPrompt.composerDraft.pendingLargePastes }
+              : {},
+          }
+        : {
+            value: fallbackText,
+            contexts: [],
+            pendingLargePastes: {},
+          };
       const restoredMessage: QueuedMessage = {
         id: item.turnId,
         sessionId: queue.sessionId,

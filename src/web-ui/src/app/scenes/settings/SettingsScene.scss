@@ -1,13 +1,33 @@
 /**
- * SettingsScene styles.
+ * SettingsScene styles — right-pane three-tier visual hierarchy,
+ * elevated card materiality, and tactile micro-motion for all settings controls.
+ *
+ * Strictly scoped to `.openbitfun-settings-scene` (and active settings select popups)
+ * using canonical `--openbitfun-*` semantic tokens for light, dark, and Prism themes.
  */
 
 .openbitfun-settings-scene {
+  --settings-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --settings-ease-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --settings-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  // Tactile switch geometry scoped to Settings
+  --openbitfun-control-switch-track-width: 36px;
+  --openbitfun-control-switch-track-height: 20px;
+  --openbitfun-control-switch-thumb-size: 16px;
+  --openbitfun-control-switch-thumb-travel: 16px;
+  --openbitfun-control-switch-thumb-travel-reverse: -16px;
+  --openbitfun-control-switch-thumb-inset: 2px;
+
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   overflow: hidden;
+  // Keep Windows ClearType crisp and prevent synthetic faux-bold on CJK weights.
+  -webkit-font-smoothing: auto;
+  font-synthesis-weight: none;
+  font-variant-numeric: tabular-nums;
 
   &__content-wrapper {
     display: flex;
@@ -26,6 +46,7 @@
       height: 100%;
       min-width: 0;
       min-height: 0;
+      animation: openbitfun-settings-page-enter 145ms var(--settings-ease-spring) backwards;
     }
   }
 
@@ -35,5 +56,594 @@
     margin: 0;
     padding-inline-start: var(--openbitfun-space-5);
     color: var(--openbitfun-color-content-secondary);
+  }
+
+  // ── 1. Page-level header hierarchy ─────────────────────────
+
+  .openbitfun-config-page-layout {
+    --config-page-section-gap: 28px;
+  }
+
+  .openbitfun-config-page-header {
+    padding-block-start: var(--openbitfun-space-6);
+    margin-bottom: var(--openbitfun-space-6);
+  }
+
+  .openbitfun-config-page-header__inner {
+    padding-block-end: var(--openbitfun-space-4);
+    border-block-end: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
+  }
+
+  [data-openbitfun-component='page-header'] {
+    [data-openbitfun-part='content'] {
+      gap: var(--openbitfun-space-1);
+    }
+
+    [data-openbitfun-part='heading'] {
+      font-size: var(--openbitfun-type-flow-page-title-font-size);
+      font-weight: var(--openbitfun-type-flow-page-title-font-weight);
+      letter-spacing: var(--openbitfun-type-body-md-letter-spacing);
+      line-height: var(--openbitfun-type-flow-page-title-line-height);
+    }
+
+    [data-openbitfun-part='description'] {
+      color: var(--openbitfun-color-content-secondary);
+      font-size: var(--openbitfun-type-body-sm-font-size);
+      font-weight: var(--openbitfun-type-body-sm-font-weight);
+      letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+      line-height: var(--openbitfun-type-body-sm-line-height);
+    }
+  }
+
+  // ── 2. Section-level header vs. row-level label hierarchy ──
+
+  .openbitfun-config-page-section {
+    gap: var(--openbitfun-space-2);
+  }
+
+  .openbitfun-config-page-section > [data-openbitfun-part='header'] {
+    padding-inline: 2px;
+  }
+
+  .openbitfun-config-page-section__title {
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    color: var(--openbitfun-color-content-primary);
+    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
+    line-height: var(--openbitfun-type-heading-card-line-height);
+  }
+
+  .openbitfun-config-page-section__description {
+    margin-block-start: 2px;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    font-weight: var(--openbitfun-type-body-xs-font-weight);
+    line-height: var(--openbitfun-type-body-xs-line-height);
+  }
+
+  // ── 3. Elevated card surfaces & inset row dividers ─────────
+
+  .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-default) 66%, transparent);
+    border-radius: var(--openbitfun-radius-lg);
+    box-shadow:
+      0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
+      0 4px 14px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
+    transition:
+      border-color 180ms var(--settings-ease-snappy),
+      box-shadow 180ms var(--settings-ease-snappy);
+
+    &:hover,
+    &:focus-within {
+      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 86%, transparent);
+    }
+  }
+
+  .openbitfun-config-page-row {
+    padding: 14px var(--openbitfun-space-5);
+    transition: background-color 140ms var(--settings-ease-snappy);
+  }
+
+  .openbitfun-config-page-row + .openbitfun-config-page-row {
+    position: relative;
+    border-top-color: transparent;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: var(--openbitfun-space-5);
+      height: 1px;
+      background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
+      pointer-events: none;
+    }
+  }
+
+  .openbitfun-config-page-row__label {
+    font-size: var(--openbitfun-type-body-md-font-size);
+    font-weight: var(--openbitfun-type-body-md-font-weight);
+    color: var(--openbitfun-color-content-primary);
+    letter-spacing: var(--openbitfun-type-body-md-letter-spacing);
+    line-height: var(--openbitfun-type-body-md-line-height);
+  }
+
+  .openbitfun-config-page-row__description {
+    margin-block-start: 4px;
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    font-weight: var(--openbitfun-type-body-xs-font-weight);
+    color: var(--openbitfun-color-content-secondary);
+    line-height: var(--openbitfun-type-body-xs-line-height);
+  }
+
+  @container config-panel (max-width: 520px) {
+    .openbitfun-config-page-row + .openbitfun-config-page-row::before {
+      inset-inline: var(--openbitfun-space-4);
+    }
+  }
+
+  // ── 4. Switch micro-motion: spring slide + active pill stretch ──
+
+  [data-openbitfun-component='switch'] {
+    [data-openbitfun-part='track'] {
+      box-shadow:
+        inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
+        0 0 0 0 transparent;
+      transition:
+        background-color 200ms var(--settings-ease-spring),
+        box-shadow 180ms var(--settings-ease-snappy);
+    }
+
+    [data-openbitfun-part='thumb'] {
+      box-shadow:
+        0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent),
+        0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+      transition:
+        transform 220ms var(--settings-ease-bounce),
+        inline-size 160ms var(--settings-ease-spring),
+        box-shadow 160ms var(--settings-ease-snappy);
+    }
+
+    &:hover [data-openbitfun-part='input']:not(:disabled) + [data-openbitfun-part='track'] {
+      box-shadow:
+        inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
+        0 0 0 3px color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+    }
+
+    &:hover [data-openbitfun-part='input']:checked:not(:disabled) + [data-openbitfun-part='track'] {
+      box-shadow:
+        inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent),
+        0 0 0 3px color-mix(in srgb, var(--openbitfun-color-control-switch-track-checked) 18%, transparent);
+    }
+
+    // Pill-stretch tactile feedback while pressing the switch
+    [data-openbitfun-part='input']:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      inline-size: calc(var(--openbitfun-control-switch-thumb-size) + 4px);
+    }
+
+    [data-openbitfun-part='input']:checked:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      inline-size: calc(var(--openbitfun-control-switch-thumb-size) + 4px);
+      transform: translateX(calc(var(--openbitfun-control-switch-thumb-travel) - 4px));
+    }
+
+    &:dir(rtl) [data-openbitfun-part='input']:checked:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      transform: translateX(calc(var(--openbitfun-control-switch-thumb-travel-reverse) + 4px));
+    }
+  }
+
+  // ── 5. Button & IconButton tactile keycap physics ──────────
+
+  [data-openbitfun-component='button'],
+  [data-openbitfun-component='icon-button'] {
+    transform-origin: center;
+    transition:
+      transform 130ms var(--settings-ease-snappy),
+      border-color 140ms var(--settings-ease-snappy),
+      color 140ms var(--settings-ease-snappy),
+      box-shadow 160ms var(--settings-ease-snappy);
+
+    [data-openbitfun-part='leading-icon'],
+    [data-openbitfun-part='trailing-icon'],
+    [data-openbitfun-part='icon'] {
+      transition: transform 170ms var(--settings-ease-spring);
+    }
+
+    &:hover:not(:disabled):not([aria-disabled='true']) {
+      transform: translateY(-0.5px);
+    }
+
+    &:active:not(:disabled):not([aria-disabled='true']) {
+      transform: translateY(0) scale(0.96);
+      transition-duration: 90ms;
+    }
+
+    &:active:not(:disabled):not([aria-disabled='true']) [data-openbitfun-part='icon'] {
+      transform: scale(0.92);
+    }
+  }
+
+  [data-openbitfun-component='button'][data-openbitfun-variant='outline']:not(:disabled) {
+    box-shadow:
+      0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 70%, transparent);
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--openbitfun-color-border-strong) 62%, transparent);
+      box-shadow:
+        0 2px 6px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 11%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 82%, transparent);
+    }
+
+    &:active {
+      box-shadow: none;
+    }
+  }
+
+  [data-openbitfun-component='button'][data-openbitfun-variant='primary']:not(:disabled) {
+    box-shadow:
+      0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 14%, transparent);
+
+    &:hover {
+      box-shadow:
+        0 3px 10px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 28%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 20%, transparent);
+    }
+
+    &:active {
+      box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent);
+    }
+  }
+
+  [data-openbitfun-component='button'][data-openbitfun-tone='danger']:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 55%, transparent);
+    box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 20%, transparent);
+  }
+
+  [data-openbitfun-component='button'][data-loading='true'] {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, var(--openbitfun-color-border-default));
+    animation: openbitfun-settings-loading-pulse 1.4s ease-in-out infinite;
+  }
+
+  // ── 6. Select / Combobox / MultiSelect triggers ────────────
+
+  :where(
+    [data-openbitfun-component='select'],
+    [data-openbitfun-component='combobox'],
+    [data-openbitfun-component='multi-select']
+  ) {
+    [data-openbitfun-part='trigger'] {
+      transform-origin: center;
+      transition:
+        background-color 140ms var(--settings-ease-snappy),
+        border-color 140ms var(--settings-ease-snappy),
+        box-shadow 160ms var(--settings-ease-snappy),
+        transform 120ms var(--settings-ease-snappy);
+
+      &:hover:not(:disabled) {
+        border-color: color-mix(in srgb, var(--openbitfun-color-border-strong) 56%, transparent);
+        box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent);
+
+        [data-openbitfun-part='indicator'] {
+          color: var(--openbitfun-color-content-primary);
+          transform: translateY(1px);
+        }
+      }
+
+      &:active:not(:disabled) {
+        transform: scale(0.985);
+      }
+
+      &:focus-visible {
+        border-color: var(--openbitfun-color-accent-default);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
+      }
+    }
+
+    [data-openbitfun-part='indicator'] {
+      transition:
+        transform 180ms var(--settings-ease-spring),
+        color 140ms var(--settings-ease-snappy);
+    }
+  }
+
+  // ── 7. SegmentedControl smooth tactile transitions ─────────
+
+  [data-openbitfun-component='segmented-control'] {
+    &:not([data-variant='pills']) {
+      border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
+      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent);
+    }
+
+    [data-openbitfun-part='segment'] {
+      transform-origin: center;
+      transition:
+        background-color 180ms var(--settings-ease-spring),
+        color 150ms var(--settings-ease-snappy),
+        box-shadow 180ms var(--settings-ease-spring),
+        transform 120ms var(--settings-ease-snappy);
+
+      &:active:not(:disabled) {
+        transform: scale(0.96);
+      }
+
+      &:is([aria-checked='true'], [aria-pressed='true']) {
+        box-shadow:
+          0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
+          inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
+        animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
+      }
+    }
+  }
+
+  // ── 8. Disclosure ("高级") elevated collapsible surface ────
+
+  [data-openbitfun-component='disclosure'] {
+    > [data-openbitfun-part='header'] {
+      border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent);
+      border-radius: var(--openbitfun-radius-base);
+      background: color-mix(in srgb, var(--openbitfun-color-field-group-background) 85%, transparent);
+      transition:
+        background-color 150ms var(--settings-ease-snappy),
+        border-color 150ms var(--settings-ease-snappy),
+        transform 120ms var(--settings-ease-snappy);
+
+      &:hover {
+        border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent);
+      }
+
+      &:has(> [data-openbitfun-part='trigger']:active) {
+        transform: scale(0.992);
+      }
+    }
+
+    [data-openbitfun-part='indicator'] {
+      transition: transform 200ms var(--settings-ease-spring);
+    }
+  }
+
+  // ── 9. Inputs, Checkbox & Radio subtle tactile feedback ────
+
+  :where(
+    [data-openbitfun-component='input'],
+    [data-openbitfun-component='number-input'],
+    [data-openbitfun-component='search-field'],
+    [data-openbitfun-component='textarea']
+  ) {
+    transition:
+      border-color 150ms var(--settings-ease-snappy),
+      box-shadow 160ms var(--settings-ease-snappy);
+  }
+
+  :where([data-openbitfun-component='checkbox'], [data-openbitfun-component='radio']) {
+    transition: transform 120ms var(--settings-ease-snappy);
+
+    &:active:not([data-disabled='true']) {
+      transform: scale(0.94);
+    }
+  }
+}
+
+// ── Dark theme calibration for cards & elevated surfaces ─────
+
+:root[data-openbitfun-appearance-mode='dark'] .openbitfun-settings-scene,
+[data-color-scheme='dark'] .openbitfun-settings-scene {
+  .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
+    border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 76%, transparent);
+    box-shadow:
+      0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
+      0 8px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 28%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 7.5%, transparent);
+
+    &:hover,
+    &:focus-within {
+      border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 16%, var(--openbitfun-color-border-subtle));
+    }
+  }
+
+  [data-openbitfun-component='button'][data-openbitfun-variant='outline']:not(:disabled) {
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 7%, transparent);
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 22%, var(--openbitfun-color-border-default));
+      box-shadow:
+        0 2px 8px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 36%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, transparent);
+    }
+  }
+
+  [data-openbitfun-component='segmented-control'] [data-openbitfun-part='segment']:is([aria-checked='true'], [aria-pressed='true']) {
+    box-shadow:
+      0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 9%, transparent);
+  }
+}
+
+// ── Portalled Select Popover polish (scoped strictly to active Settings) ──
+
+body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitfun-component='select-popup'] {
+  border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
+  animation: openbitfun-settings-popover-in 165ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+
+  &[data-placement='top'] {
+    animation-name: openbitfun-settings-popover-in-top;
+  }
+
+  [data-openbitfun-part='header'] [data-openbitfun-part='indicator'] {
+    animation: openbitfun-settings-chevron-flip 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  [data-openbitfun-listbox-option] {
+    transform-origin: center;
+    transition:
+      background-color 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      color 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    &:active:not(:disabled) {
+      transform: scale(0.988);
+    }
+  }
+}
+
+// ── Keyframes (GPU-composited only) ──────────────────────────
+
+@keyframes openbitfun-settings-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes openbitfun-settings-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes openbitfun-settings-popover-in-top {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes openbitfun-settings-chevron-flip {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(180deg);
+  }
+}
+
+@keyframes openbitfun-settings-segment-pop {
+  from {
+    transform: scale(0.95);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes openbitfun-settings-loading-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+  }
+}
+
+// ── Accessibility: Reduced Motion & High Contrast ────────────
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-settings-scene {
+    &__content-wrapper > [data-testid='settings-scene-content'] {
+      animation: none;
+    }
+
+    .openbitfun-config-page-section__body,
+    .openbitfun-config-page-row,
+    [data-openbitfun-component='switch'] [data-openbitfun-part='track'],
+    [data-openbitfun-component='switch'] [data-openbitfun-part='thumb'],
+    [data-openbitfun-component='button'],
+    [data-openbitfun-component='button'] [data-openbitfun-part='leading-icon'],
+    [data-openbitfun-component='button'] [data-openbitfun-part='trailing-icon'],
+    [data-openbitfun-component='icon-button'],
+    [data-openbitfun-component='icon-button'] [data-openbitfun-part='icon'],
+    [data-openbitfun-component='select'] [data-openbitfun-part='trigger'],
+    [data-openbitfun-component='select'] [data-openbitfun-part='indicator'],
+    [data-openbitfun-component='combobox'] [data-openbitfun-part='trigger'],
+    [data-openbitfun-component='combobox'] [data-openbitfun-part='indicator'],
+    [data-openbitfun-component='multi-select'] [data-openbitfun-part='trigger'],
+    [data-openbitfun-component='multi-select'] [data-openbitfun-part='indicator'],
+    [data-openbitfun-component='segmented-control'] [data-openbitfun-part='segment'],
+    [data-openbitfun-component='disclosure'] > [data-openbitfun-part='header'],
+    [data-openbitfun-component='disclosure'] [data-openbitfun-part='indicator'],
+    [data-openbitfun-component='input'],
+    [data-openbitfun-component='number-input'],
+    [data-openbitfun-component='search-field'],
+    [data-openbitfun-component='textarea'],
+    [data-openbitfun-component='checkbox'],
+    [data-openbitfun-component='radio'] {
+      transition: none;
+      animation: none;
+    }
+
+    [data-openbitfun-component='button']:hover:not(:disabled),
+    [data-openbitfun-component='button']:active:not(:disabled),
+    [data-openbitfun-component='icon-button']:hover:not(:disabled),
+    [data-openbitfun-component='icon-button']:active:not(:disabled),
+    [data-openbitfun-component='icon-button']:active:not(:disabled) [data-openbitfun-part='icon'],
+    [data-openbitfun-component='select'] [data-openbitfun-part='trigger']:hover:not(:disabled) [data-openbitfun-part='indicator'],
+    [data-openbitfun-component='select'] [data-openbitfun-part='trigger']:active:not(:disabled),
+    [data-openbitfun-component='combobox'] [data-openbitfun-part='trigger']:active:not(:disabled),
+    [data-openbitfun-component='multi-select'] [data-openbitfun-part='trigger']:active:not(:disabled),
+    [data-openbitfun-component='segmented-control'] [data-openbitfun-part='segment']:active:not(:disabled),
+    [data-openbitfun-component='disclosure'] > [data-openbitfun-part='header']:has(> [data-openbitfun-part='trigger']:active),
+    [data-openbitfun-component='checkbox']:active:not([data-disabled='true']),
+    [data-openbitfun-component='radio']:active:not([data-disabled='true']) {
+      transform: none;
+    }
+
+    [data-openbitfun-component='switch'] [data-openbitfun-part='input']:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      inline-size: var(--openbitfun-control-switch-thumb-size);
+    }
+
+    [data-openbitfun-component='switch'] [data-openbitfun-part='input']:checked:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      inline-size: var(--openbitfun-control-switch-thumb-size);
+      transform: translateX(var(--openbitfun-control-switch-thumb-travel));
+    }
+
+    [data-openbitfun-component='switch']:dir(rtl) [data-openbitfun-part='input']:checked:not(:disabled):active + [data-openbitfun-part='track'] [data-openbitfun-part='thumb'] {
+      transform: translateX(var(--openbitfun-control-switch-thumb-travel-reverse));
+    }
+  }
+
+  body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitfun-component='select-popup'] {
+    animation: none;
+
+    [data-openbitfun-part='header'] [data-openbitfun-part='indicator'] {
+      animation: none;
+    }
+
+    [data-openbitfun-listbox-option] {
+      transition: none;
+
+      &:active:not(:disabled) {
+        transform: none;
+      }
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .openbitfun-settings-scene {
+    .openbitfun-config-page-header__inner {
+      border-block-end-color: CanvasText;
+    }
+
+    .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+
+    .openbitfun-config-page-row + .openbitfun-config-page-row::before {
+      background: CanvasText;
+    }
   }
 }

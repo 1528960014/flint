@@ -1,4 +1,5 @@
 import { isSessionSceneId } from '@/app/components/SceneBar/types';
+import { isGlobalOverlaySceneId } from '@/app/scenes/registry';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
 import { openEcosystemCompatibility } from '@/app/scenes/ecosystem-compatibility/ecosystemCompatibilityStore';
@@ -78,7 +79,7 @@ export async function activateProductAction(
       sceneStore.openScene('settings');
       return;
     case 'settings.memory-workbench.open':
-      useSettingsStore.getState().openDestination({ pageId: 'ai.session-memory', sectionId: 'memory-workbench' });
+      useSettingsStore.getState().openDestination({ pageId: 'ai.memory', sectionId: 'memory-workbench' });
       sceneStore.openScene('settings');
       return;
     case 'settings.shortcuts.open':
@@ -88,11 +89,20 @@ export async function activateProductAction(
       sceneStore.openScene('settings');
       return;
     case 'session.inspector.toggle':
+      if (isGlobalOverlaySceneId(sceneStore.activeTabId)) {
+        sceneStore.returnToWorkbench();
+      }
       sessionPaneLayoutStore.getState().toggleContent();
       return;
     case 'session.compact': {
       const sessionId = flowChatStore.getState().activeSessionId;
-      if (!sessionId) return;
+      if (!sessionId) {
+        notificationService.info(
+          options.t?.('nav.search.errors.noActiveSession') ?? 'No active conversation to compact',
+          { duration: 3500 },
+        );
+        return;
+      }
       const result = await flowChatManager.compactSession(sessionId);
       if (!result.accepted) {
         notificationService.error(options.t?.('nav.search.errors.compactFailed') ?? 'Failed to compact the conversation', { duration: 5000 });

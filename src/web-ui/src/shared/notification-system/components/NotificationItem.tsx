@@ -123,10 +123,57 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({
 
   const copyLabel = copied ? tNotifications('actions.copied') : tNotifications('actions.copy');
   const hasCopyButton = copyText.length > 0;
+  const hasTitle = title.trim().length > 0;
+  const hasMessage = Boolean(messageNode) || message.trim().length > 0;
+  const hasActions = Boolean(actions && actions.length > 0);
+  const isSingleLine = (!hasTitle || !hasMessage) && !hasActions;
+
+  const topActions = (hasCopyButton || closable) ? (
+    <div
+      className="notification-item__top-actions"
+      data-openbitfun-component="notification"
+      data-openbitfun-part="itemTopActions"
+    >
+      {hasCopyButton && (
+        <span
+          className={`notification-item__copy${copied ? ' is-copied' : ''}`}
+          data-openbitfun-component="notification"
+          data-openbitfun-part="itemCopy"
+          data-copied={copied ? 'true' : 'false'}
+        >
+          <IconButton
+            shape="circle"
+            size="xs"
+            variant="quiet"
+            onClick={handleCopy}
+            aria-label={copyLabel}
+            title={copyLabel}
+            icon={copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          />
+        </span>
+      )}
+      {closable && (
+        <span
+          className="notification-item__close"
+          data-openbitfun-component="notification"
+          data-openbitfun-part="itemClose"
+        >
+          <IconButton
+            shape="circle"
+            size="xs"
+            variant="quiet"
+            onClick={handleClose}
+            aria-label={t('actions.close')}
+            icon={<Icon name="xmark" size="sm" />}
+          />
+        </span>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div
-      className={`notification-item notification-item--${type}${closable ? ' notification-item--closable' : ''}${hasCopyButton ? ' notification-item--copyable' : ''}${isExiting ? ' notification-item--exiting' : ''}`}
+      className={`notification-item notification-item--${type}${closable ? ' notification-item--closable' : ''}${hasCopyButton ? ' notification-item--copyable' : ''}${isSingleLine ? ' notification-item--single-line' : ''}${isExiting ? ' notification-item--exiting' : ''}`}
       data-openbitfun-component="notification"
       data-openbitfun-part="item"
       role={isAssertive ? 'alert' : 'status'}
@@ -138,10 +185,26 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({
       </div>
 
       <div className="notification-item__content" data-openbitfun-component="notification" data-openbitfun-part="itemContent">
-        <div className="notification-item__title" data-openbitfun-component="notification" data-openbitfun-part="itemTitle">{title}</div>
-        <div className="notification-item__message" data-openbitfun-component="notification" data-openbitfun-part="itemMessage">{messageNode ?? message}</div>
+        {hasTitle ? (
+          <>
+            <div className="notification-item__header">
+              <div className="notification-item__title" data-openbitfun-component="notification" data-openbitfun-part="itemTitle">{title}</div>
+              {topActions}
+            </div>
+            {hasMessage && (
+              <div className="notification-item__message" data-openbitfun-component="notification" data-openbitfun-part="itemMessage">{messageNode ?? message}</div>
+            )}
+          </>
+        ) : (
+          <div className="notification-item__header">
+            {hasMessage && (
+              <div className="notification-item__message" data-openbitfun-component="notification" data-openbitfun-part="itemMessage">{messageNode ?? message}</div>
+            )}
+            {topActions}
+          </div>
+        )}
 
-        {actions && actions.length > 0 && (
+        {hasActions && actions && (
           <div className="notification-item__actions" data-openbitfun-component="notification" data-openbitfun-part="itemActions">
             {actions.map((action, index) => (
               <Button
@@ -157,49 +220,6 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({
           </div>
         )}
       </div>
-
-      {(hasCopyButton || closable) && (
-        <div
-          className="notification-item__top-actions"
-          data-openbitfun-component="notification"
-          data-openbitfun-part="itemTopActions"
-        >
-          {hasCopyButton && (
-            <span
-              className={`notification-item__copy${copied ? ' is-copied' : ''}`}
-              data-openbitfun-component="notification"
-              data-openbitfun-part="itemCopy"
-              data-copied={copied ? 'true' : 'false'}
-            >
-              <IconButton
-                shape="circle"
-                size="xs"
-                variant="quiet"
-                onClick={handleCopy}
-                aria-label={copyLabel}
-                title={copyLabel}
-                icon={copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-              />
-            </span>
-          )}
-          {closable && (
-            <span
-              className="notification-item__close"
-              data-openbitfun-component="notification"
-              data-openbitfun-part="itemClose"
-            >
-              <IconButton
-                shape="circle"
-                size="xs"
-                variant="fill"
-                onClick={handleClose}
-                aria-label={t('actions.close')}
-                icon={<Icon name="xmark" size="sm" />}
-              />
-            </span>
-          )}
-        </div>
-      )}
     </div>
   );
 };

@@ -8,13 +8,14 @@ interface SkillScanDiagnosticsProps {
   diagnosticsAvailable: boolean;
   loading: boolean;
   canRevealPath: boolean;
+  defaultOpen?: boolean;
   onRetry: () => void;
   onCopyPath: (path: string) => void;
   onRevealPath: (path: string) => void;
 }
 
 export function SkillScanDiagnostics({ diagnostics, diagnosticsAvailable, loading, canRevealPath,
-  onRetry, onCopyPath, onRevealPath }: SkillScanDiagnosticsProps) {
+  defaultOpen = false, onRetry, onCopyPath, onRevealPath }: SkillScanDiagnosticsProps) {
   const { t } = useI18n('scenes/skills');
   const { t: tCommon } = useI18n('common');
   if (diagnostics.length === 0 && diagnosticsAvailable) return null;
@@ -33,6 +34,7 @@ export function SkillScanDiagnostics({ diagnostics, diagnosticsAvailable, loadin
     <details
       className={`skill-scan-diagnostics${isCompatibilityNoticeOnly ? ' skill-scan-diagnostics--notice' : ''}`}
       data-diagnostics-severity={isCompatibilityNoticeOnly ? 'notice' : 'warning'}
+      open={defaultOpen || undefined}
     >
       <summary>{summaryText}</summary>
       <div className="skill-scan-diagnostics__content">

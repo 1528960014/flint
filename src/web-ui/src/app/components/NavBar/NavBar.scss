@@ -32,6 +32,23 @@
     background: transparent;
   }
 
+  &--has-brand:not(&--macos) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+
+    .openbitfun-nav-bar__brand {
+      grid-column: 2;
+      justify-self: center;
+      padding-inline-start: 0;
+    }
+
+    .openbitfun-nav-bar__controls {
+      grid-column: 3;
+      justify-self: end;
+      margin-inline-start: 0;
+    }
+  }
+
   &--macos {
     padding-left: 78px;
     padding-right: 2px;
@@ -49,8 +66,21 @@
     .openbitfun-app-layout--fullscreen-chrome & {
       padding-left: var(--openbitfun-space-2);
 
-      .openbitfun-nav-bar__brand {
-        padding-inline-start: var(--openbitfun-space-2);
+      &.openbitfun-nav-bar--has-brand {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+
+        .openbitfun-nav-bar__brand {
+          grid-column: 2;
+          justify-self: center;
+          padding-inline-start: 0;
+        }
+
+        .openbitfun-nav-bar__controls {
+          grid-column: 3;
+          justify-self: end;
+          margin-inline-start: 0;
+        }
       }
 
       .openbitfun-nav-bar__title {

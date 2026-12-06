@@ -579,7 +579,7 @@ pub(crate) async fn start_job(
                 turns::Mode::Queue,
                 Vec::new(),
                 Some(WAKEUP_ORIGIN),
-                Some(serde_json::json!({ "value": display_summary })),
+                Some(serde_json::json!({ "value": display_summary, "contexts": [], "pendingLargePastes": {} })),
             )
             .await
             {
@@ -945,7 +945,7 @@ mod tests {
             id: "job-abc123".into(),
             session_id: "sess-42".into(),
             workspace_path: "C:/ws".into(),
-            title: "gpu05 48 核编译".into(),
+            title: "remote build node".into(),
             command: "python build.py --stage".into(),
             cwd: "C:/ws".into(),
             status: BackgroundJobStatus::Completed,
@@ -956,7 +956,7 @@ mod tests {
             log_path: "C:/logs/job-abc123.log".into(),
             last_output_line: Some("staged successfully".into()),
             line_count: 42,
-            on_complete_prompt: Some("向小雨汇报编译结果并确认产物已暂存".into()),
+            on_complete_prompt: Some("向用户汇报编译结果并确认产物已暂存".into()),
             wake_on_complete: true,
             dismissed: false,
         };
@@ -966,10 +966,10 @@ mod tests {
             Duration::from_secs(95),
         );
         assert!(prompt.contains("[Flint Background Job Completed]"));
-        assert!(prompt.contains("gpu05 48 核编译"));
+        assert!(prompt.contains("remote build node"));
         assert!(prompt.contains("exit code: 0, duration: 1m 35s"));
         assert!(prompt.contains("staged successfully"));
-        assert!(prompt.contains("向小雨汇报编译结果并确认产物已暂存"));
+        assert!(prompt.contains("向用户汇报编译结果并确认产物已暂存"));
     }
 
     #[test]

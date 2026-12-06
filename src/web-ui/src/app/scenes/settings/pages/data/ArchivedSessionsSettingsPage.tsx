@@ -159,6 +159,7 @@ const ArchivedRow: React.FC<ArchivedRowProps> = ({
 
 const ArchivedSessionsSettingsPage: React.FC = () => {
   const { t } = useTranslation('common');
+  const { t: tSettings } = useTranslation('settings');
   const { openedWorkspacesList } = useWorkspaceContext();
 
   const [loading, setLoading] = useState(true);
@@ -480,6 +481,7 @@ const ArchivedSessionsSettingsPage: React.FC = () => {
     <ConfigPageLayout data-openbitfun-component="archived-sessions-config" data-openbitfun-part="root" className="archived-sessions-config">
       <ConfigPageHeader
         title={t('nav.sessions.archivedSessions')}
+        subtitle={tSettings('navigation.pages.archivedSessions.description', { defaultValue: '' }) || undefined}
       />
       <ConfigPageContent>
         <ConfigPageSection

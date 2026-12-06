@@ -1663,4 +1663,106 @@ describeWithJsdom('RichTextInput external sync', () => {
     });
     expect(document.body.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
   });
+
+  it('does not steal focus or clobber selection when a second unfocused RichTextInput mirrors shared draft value during continuous IME typing', async () => {
+    const SharedDraftPair = () => {
+      const [sharedValue, setSharedValue] = useState('');
+      return (
+        <div>
+          <RichTextInput
+            data-testid="active-editor"
+            value={sharedValue}
+            onChange={(next) => setSharedValue(next)}
+            contexts={emptyContexts}
+            onRemoveContext={() => {}}
+          />
+          <RichTextInput
+            data-testid="background-editor"
+            value={sharedValue}
+            onChange={(next) => setSharedValue(next)}
+            contexts={emptyContexts}
+            onRemoveContext={() => {}}
+          />
+        </div>
+      );
+    };
+
+    await act(async () => {
+      root.render(<SharedDraftPair />);
+    });
+
+    const activeEditor = container.querySelector('[data-testid="active-editor"]') as HTMLDivElement;
+    const backgroundEditor = container.querySelector('[data-testid="background-editor"]') as HTMLDivElement;
+    const backgroundFocusSpy = vi.spyOn(backgroundEditor, 'focus');
+
+    await act(async () => {
+      activeEditor.focus();
+    });
+    expect(document.activeElement).toBe(activeEditor);
+
+    // First Chinese IME commit ("你好") mirrors to backgroundEditor via shared state.
+    await act(async () => {
+      Simulate.compositionStart(activeEditor);
+      activeEditor.textContent = 'ni';
+      activeEditor.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }));
+      activeEditor.textContent = '你好';
+      setCaret(activeEditor, 2);
+      Simulate.compositionEnd(activeEditor);
+    });
+
+    expect(document.activeElement).toBe(activeEditor);
+    expect(backgroundFocusSpy).not.toHaveBeenCalled();
+    expect(backgroundEditor.textContent).toBe('你好');
+    expect(activeEditor.contains(window.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(window.getSelection()?.anchorOffset).toBe(2);
+
+    // Second consecutive Chinese IME commit ("你好世界") must remain uninterrupted.
+    await act(async () => {
+      Simulate.compositionStart(activeEditor);
+      activeEditor.textContent = '你好shijie';
+      activeEditor.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }));
+      activeEditor.textContent = '你好世界';
+      setCaret(activeEditor, 4);
+      Simulate.compositionEnd(activeEditor);
+    });
+
+    expect(document.activeElement).toBe(activeEditor);
+    expect(backgroundFocusSpy).not.toHaveBeenCalled();
+    expect(activeEditor.textContent).toBe('你好世界');
+    expect(backgroundEditor.textContent).toBe('你好世界');
+    expect(activeEditor.contains(window.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+  });
+
+  it('restores caret to end on external replace when focused, while skipping external sync during active IME composition', async () => {
+    const harnessRef = createRef<HarnessHandle>();
+    const editor = await renderHarness(harnessRef);
+
+    await act(async () => {
+      editor.focus();
+    });
+    expect(document.activeElement).toBe(editor);
+
+    await act(async () => {
+      harnessRef.current?.setValue('外部更新');
+    });
+    expect(editor.textContent).toBe('外部更新');
+    expect(document.activeElement).toBe(editor);
+    expect(editor.contains(window.getSelection()?.anchorNode ?? null)).toBe(true);
+
+    // During IME composition, external value updates must not clobber the live DOM.
+    await act(async () => {
+      Simulate.compositionStart(editor);
+      editor.textContent = '外部更新zhongwen';
+      harnessRef.current?.setValue('外部覆盖');
+    });
+    expect(editor.textContent).toBe('外部更新zhongwen');
+
+    await act(async () => {
+      editor.textContent = '外部更新中文';
+      setCaret(editor, 6);
+      Simulate.compositionEnd(editor);
+    });
+    expect(editor.textContent).toBe('外部更新中文');
+  });
 });

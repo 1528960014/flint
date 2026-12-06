@@ -66,6 +66,8 @@ import { getMiniAppSceneId, stopMiniAppActivity } from '../miniAppActivity';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
 import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import { useMiniAppStore } from '../miniAppStore';
+import { useSparkSurfaceStore } from '../sparkSurfaceStore';
+import { closeSparkPipWindow } from '../sparkPipClient';
 import { openSparkInTile } from '../sparkSurfaceLauncher';
 import {
   useSparkLibraryPrefsStore,
@@ -405,6 +407,10 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       if (selectedApp?.id === appId) closeDetail();
       setApps(useMiniAppStore.getState().apps.filter((app) => app.id !== appId));
       markWorkerStopped(appId);
+      const surfaceStore = useSparkSurfaceStore.getState();
+      const shouldClosePip = surfaceStore.pip?.appId === appId;
+      surfaceStore.clearAppSurfaces(appId);
+      if (shouldClosePip) void closeSparkPipWindow().catch(() => {});
       const tabId = getMiniAppSceneId(appId);
       if (openTabIds.has(tabId)) closeScene(tabId);
     } catch (error) {

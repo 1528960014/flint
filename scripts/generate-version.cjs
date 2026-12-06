@@ -19,6 +19,20 @@ const {
 const packageJsonPath = path.resolve(__dirname, '../package.json');
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
 
+function resolveDefaultProductDisplayName() {
+  try {
+    const productLocalePath = path.resolve(__dirname, '../products/flint/locales/en-US.json');
+    const productLocale = JSON.parse(fs.readFileSync(productLocalePath, 'utf-8'));
+    const displayName = productLocale['product.desktop.name'];
+    if (typeof displayName === 'string' && displayName.trim()) {
+      return displayName.trim();
+    }
+  } catch {
+    // Fall back to Flint if the default product locale cannot be read.
+  }
+  return 'Flint';
+}
+
 function parseBuildEnv(args) {
   const index = args.indexOf('--build-env');
   const buildEnv = index >= 0 ? args[index + 1] : undefined;
@@ -65,7 +79,7 @@ function generateVersionInfo(buildEnv) {
   }
   
   const versionInfo = {
-    name: process.env.OPENBITFUN_PRODUCT_DISPLAY_NAME || packageJson.name,
+    name: process.env.OPENBITFUN_PRODUCT_DISPLAY_NAME?.trim() || resolveDefaultProductDisplayName(),
     version: packageJson.version,
     buildDate,
     buildTimestamp,

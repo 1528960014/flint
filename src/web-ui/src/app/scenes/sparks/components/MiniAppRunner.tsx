@@ -13,7 +13,7 @@ import {
   registerMiniAppAgentSurface,
   updateMiniAppAgentSurfaceStatus,
 } from '../agent/miniAppAgentSurfaceRegistry';
-import { registerSparkSurfaceDispatcher } from '../sparkSurfaceStore';
+import { registerSparkSurfaceDispatcher, useSparkSurfaceStore } from '../sparkSurfaceStore';
 
 interface MiniAppRunnerProps {
   app: MiniApp;
@@ -56,6 +56,11 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
   // Only the user-visible installed runner is Agent-controllable. A draft
   // preview shares the app id but is a different surface, and unmounting must
   // remove the surface so no stale handle answers for a closed tab.
+  useEffect(() => {
+    if (runKind !== 'active' || surface === 'island') return undefined;
+    return useSparkSurfaceStore.getState().registerVisibleSurface(app.id);
+  }, [app.id, runKind, surface]);
+
   useEffect(() => {
     if (runKind !== 'active' || !surfaceFrame) return undefined;
     return registerMiniAppAgentSurface({

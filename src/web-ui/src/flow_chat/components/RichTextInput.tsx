@@ -507,6 +507,7 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
   onRestoreLargePastes,
   onRemoveLargePaste,
   onKeyDown,
+  onMouseDown,
   onCompositionStart,
   onCompositionEnd,
   onFocus,
@@ -536,6 +537,8 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
   } | null>(null);
   const [largePasteCopied, setLargePasteCopied] = useState(false);
   const isComposingRef = useRef(false);
+  const pendingCaretToEndOnFocusRef = useRef(false);
+  const pointerDownOnEditorRef = useRef(false);
   const lastContextIdsRef = useRef<Set<string>>(new Set());
   const contextTriggerStateRef = useRef<ContextTriggerState>({ isActive: false, query: '', startOffset: 0 });
   const inlineTriggerStateRef = useRef<InlineTriggerState>({
@@ -1356,6 +1359,7 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
 
   const handleInput = useCallback(() => {
     if (isComposingRef.current) return;
+    pendingCaretToEndOnFocusRef.current = false;
 
     const editor = internalRef.current;
 
@@ -1876,6 +1880,7 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
       range.insertNode(space);
       range.insertNode(tag);
 
+      editor.focus();
       const selection = window.getSelection();
       if (selection) {
         const newRange = document.createRange();
@@ -1884,7 +1889,6 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
         selection.removeAllRanges();
         selection.addRange(newRange);
       }
-      editor.focus();
       closeContextPicker();
       handleInput();
       return;
@@ -1910,6 +1914,7 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
     }
 
     range.deleteContents();
+    editor.focus();
     const selection = window.getSelection();
     if (replacementText) {
       const inlineTokenElement = createInlineTokenElement(replacementText);
@@ -1935,7 +1940,6 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
       selection.addRange(newRange);
     }
 
-    editor.focus();
     closeTrigger();
     handleInput();
   }, [createInlineTokenElement, getRangeByTextOffsets, handleInput, internalRef]);
@@ -2003,10 +2007,17 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
     const editor = internalRef.current;
     if (!editor) return;
 
-    editor.focus();
     const sel = window.getSelection();
-    let range: Range | null = null;
-    if (sel && sel.rangeCount > 0) {
+    const preservedRange = sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)
+      ? sel.getRangeAt(0).cloneRange()
+      : null;
+
+    editor.focus();
+    let range: Range | null = preservedRange;
+    if (range && sel) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else if (sel && sel.rangeCount > 0) {
       range = sel.getRangeAt(0);
     }
     if (!range || !editor.contains(range.commonAncestorContainer)) {
@@ -2073,17 +2084,31 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
     }
 
     if (syncAction === 'clear') {
+      pendingCaretToEndOnFocusRef.current = false;
       editor.textContent = '';
       resetHistory();
       return;
     }
     
     if (syncAction === 'replace') {
+      const hadFocus = document.activeElement === editor;
       renderValueWithInlineTokens(editor, value);
       resetHistory();
       
-      // Restore cursor to the end
-      requestAnimationFrame(() => {
+      // Only restore the caret when this editor already owns focus. An
+      // unfocused or background retained editor sharing a session draft must
+      // never mutate the document-global Selection or steal focus while the
+      // user is typing/composing in another composer instance.
+      if (!hadFocus || disabled) {
+        pendingCaretToEndOnFocusRef.current = true;
+        return;
+      }
+
+      pendingCaretToEndOnFocusRef.current = false;
+      const frameId = requestAnimationFrame(() => {
+        if (!editor.isConnected || disabled || document.activeElement !== editor) {
+          return;
+        }
         if (editor.childNodes.length > 0) {
           const range = document.createRange();
           const sel = window.getSelection();
@@ -2092,10 +2117,12 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
           sel?.removeAllRanges();
           sel?.addRange(range);
         }
-        editor.focus();
       });
+      return () => {
+        cancelAnimationFrame(frameId);
+      };
     }
-  }, [extractTextContent, internalRef, renderValueWithInlineTokens, resetHistory, value]);
+  }, [disabled, extractTextContent, internalRef, renderValueWithInlineTokens, resetHistory, value]);
 
   // Remove tags for deleted contexts
   useEffect(() => {
@@ -2129,10 +2156,30 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
     resetHistory();
   }, [historyScope, resetHistory]);
 
+  const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    pointerDownOnEditorRef.current = true;
+    queueMicrotask(() => {
+      pointerDownOnEditorRef.current = false;
+    });
+    onMouseDown?.(event);
+  }, [onMouseDown]);
+
   const handleFocus = useCallback(() => {
     setIsFocused(true);
+    if (pendingCaretToEndOnFocusRef.current) {
+      pendingCaretToEndOnFocusRef.current = false;
+      const editor = internalRef.current;
+      if (!pointerDownOnEditorRef.current && editor && editor.childNodes.length > 0 && document.activeElement === editor) {
+        const range = document.createRange();
+        const sel = window.getSelection();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+    }
     onFocus?.();
-  }, [onFocus]);
+  }, [internalRef, onFocus]);
 
   const handleBlur = useCallback(() => {
     setIsFocused(false);
@@ -2231,6 +2278,7 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
         onDrop={handleDrop}
         onCopy={handleCopy}
         onKeyDown={handleKeyDown}
+        onMouseDown={handleMouseDown}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onCompositionStart={handleCompositionStart}

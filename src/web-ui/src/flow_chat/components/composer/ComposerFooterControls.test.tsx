@@ -92,6 +92,30 @@ describe('ComposerFooterControls', () => {
     expect(onChange).toHaveBeenCalledWith('ask');
   });
 
+  it('unifies external engine badge and permission trigger inside a twin dock with chevron and shield-zap icon for full_access', async () => {
+    await act(async () => {
+      root.render(
+        <ComposerEngineOrPermissionBadge
+          isExternalEngine
+          externalEngineId="antigravity"
+          permissionControl={{
+            mode: 'full_access',
+            onChange: vi.fn(),
+          }}
+        />,
+      );
+    });
+
+    const dock = container.querySelector('[data-openbitfun-part="enginePermDock"]');
+    expect(dock?.getAttribute('data-dock-mode')).toBe('twin');
+    expect(dock?.querySelector('.openbitfun-chat-input__engine-perm-divider')).not.toBeNull();
+    expect(dock?.querySelector('[data-testid="chat-input-engine-badge"]')?.textContent).toBe('Antigravity');
+    const trigger = dock?.querySelector('[data-testid="chat-input-permission-trigger"]');
+    expect(trigger?.querySelector('.openbitfun-chat-input__permission-chevron')).not.toBeNull();
+    // ShieldZapIcon uses the bolt path inside the shield for full_access
+    expect(trigger?.querySelector('svg path[d="m13 8-3 4h4l-3 4"]')).not.toBeNull();
+  });
+
   it('renders the compact context usage ring with percentage and shows a clean estimated breakdown when ACP returns Not implemented', async () => {
     const anchorRef = { current: container } as React.RefObject<HTMLElement>;
     const loadContext = vi.fn(async () => ({

@@ -2,14 +2,15 @@
  * ItemList — grouped, scannable item index shared by the inspector and the
  * cross-project inbox.
  *
- * Needs-you items lead as cards with their question gist and at most three
- * one-click answers. Every other group is a collapsible section with a
- * five-row window. Rows carry the owner, the unseen dot, and the status shape
- * so the human can triage without opening the detail pane.
+ * Needs-you items lead as warm tactile decision cards with their question gist,
+ * optional completion criteria, and at most three one-click answers. Every
+ * other group is a collapsible section with a five-row window. When no active
+ * working/waiting items exist, `stale` auto-expands so the pane never falls
+ * into an empty void.
  */
 
 import { useCallback, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Target } from 'lucide-react';
 import { OverflowText } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
@@ -22,6 +23,7 @@ import {
 } from '@/core/orchestration/itemGroups';
 import {
   flintItemNeedsYou,
+  flintItemOwner,
   flintItemQuestionGist,
   type FlintItem,
 } from '@/core/orchestration/types';
@@ -48,6 +50,12 @@ function itemActivityTime(item: FlintItem): string {
   return Number.isNaN(parsed) ? item.createdAt : new Date(parsed).toISOString();
 }
 
+function groupDotTone(groupId: FlintItemGroupId): string {
+  if (groupId === 'working' || groupId === 'needs_you') return 'is-accent';
+  if (groupId === 'waiting') return 'is-info';
+  return 'is-muted';
+}
+
 function GroupSection({
   groupId,
   items,
@@ -56,6 +64,7 @@ function GroupSection({
   seenEventIds,
   windowSize,
   onShowMore,
+  defaultCollapsed,
 }: {
   groupId: FlintItemGroupId;
   items: FlintItem[];
@@ -64,9 +73,10 @@ function GroupSection({
   seenEventIds: Record<string, string>;
   windowSize: number;
   onShowMore: () => void;
+  defaultCollapsed: boolean;
 }) {
   const { t, formatRelativeTime } = useI18n('components');
-  const [collapsed, setCollapsed] = useState(FOLDED_GROUPS.has(groupId));
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const remaining = items.length - windowSize;
 
   return (
@@ -89,6 +99,7 @@ function GroupSection({
           onClick={() => setCollapsed(value => !value)}
         >
           {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          <span className={`flint-items-panel__group-dot ${groupDotTone(groupId)}`} aria-hidden="true" />
           <span className="flint-items-panel__group-label">{t(`itemsPanel.group.${groupId}`)}</span>
           <span className="flint-items-panel__group-count">{items.length}</span>
         </button>
@@ -102,7 +113,9 @@ function GroupSection({
               selected={item.id === selectedItemId}
               onSelect={onSelect}
               unseen={isItemUnseen(item, seenEventIds)}
-              relativeTime={formatRelativeTime(new Date(itemActivityTime(item)))}
+              relativeTime={typeof formatRelativeTime === 'function'
+                ? formatRelativeTime(new Date(itemActivityTime(item)))
+                : ''}
             />
           ))}
           {remaining > 0 && (
@@ -138,7 +151,7 @@ function ItemRow({
   unseen: boolean;
   relativeTime: string;
 }) {
-  const gist = flintItemNeedsYou(item) ? flintItemQuestionGist(item) : null;
+  const gist = flintItemNeedsYou(item) ? flintItemQuestionGist(item) : (item.waitingNote || null);
   return (
     <li>
       <button
@@ -191,7 +204,7 @@ function NeedsYouLead({
   onSelect: (itemId: string) => void;
   seenEventIds: Record<string, string>;
 }) {
-  const { t } = useI18n('components');
+  const { t, formatRelativeTime } = useI18n('components');
   const answerItemQuestion = useOrchestrationStore(state => state.answerItemQuestion);
   const [answering, setAnswering] = useState<string | null>(null);
 
@@ -210,11 +223,22 @@ function NeedsYouLead({
       data-openbitfun-part="needsYouLead"
       data-testid="item-needs-you-lead"
     >
+      <div className="flint-items-panel__needs-you-heading">
+        <span className="flint-items-panel__group-dot is-accent" aria-hidden="true" />
+        <span className="flint-items-panel__group-label">{t('itemsPanel.needsYouHeading')}</span>
+        <span className="flint-items-panel__group-count">{items.length}</span>
+      </div>
       {items.map(item => {
         const question = item.questions[0];
         const options = (question?.options ?? []).slice(0, LEAD_OPTION_LIMIT);
         const selected = item.id === selectedItemId;
         const unseen = isItemUnseen(item, seenEventIds);
+        const namedOwner = Boolean(flintItemOwner(item)?.name?.trim());
+        const relativeTime = typeof formatRelativeTime === 'function'
+          ? formatRelativeTime(new Date(itemActivityTime(item)))
+          : '';
+        const doneMeans = item.doneMeans?.trim();
+
         return (
           <article
             key={item.id}
@@ -233,14 +257,26 @@ function NeedsYouLead({
             >
               <span className="flint-items-panel__row-number">#{item.number}</span>
               <OverflowText className="flint-items-panel__needs-you-title">{item.title}</OverflowText>
+              <span className="flint-items-panel__needs-you-time">{relativeTime}</span>
+              <ChevronRight size={13} className="flint-items-panel__needs-you-caret" aria-hidden="true" />
             </button>
             {flintItemQuestionGist(item) && (
-              <p className="flint-items-panel__needs-you-question" data-openbitfun-component="items-panel" data-openbitfun-part="needsYouQuestion">
+              <p
+                className="flint-items-panel__needs-you-question"
+                data-openbitfun-component="items-panel"
+                data-openbitfun-part="needsYouQuestion"
+                onClick={() => onSelect(item.id)}
+              >
                 {flintItemQuestionGist(item)}
               </p>
             )}
+            {doneMeans && (
+              <div className="flint-items-panel__needs-you-context" title={doneMeans}>
+                <Target size={11} aria-hidden="true" />
+                <span>{doneMeans}</span>
+              </div>
+            )}
             <div className="flint-items-panel__needs-you-foot">
-              <ItemOwnerBadge item={item} compact />
               {options.length > 0 ? (
                 <div className="flint-items-panel__needs-you-options">
                   {options.map(option => {
@@ -264,7 +300,7 @@ function NeedsYouLead({
               ) : (
                 <button
                   type="button"
-                  className="flint-items-panel__answer-chip"
+                  className="flint-items-panel__answer-chip is-recommended"
                   data-openbitfun-component="items-panel"
                   data-openbitfun-part="answerChip"
                   data-testid="item-needs-you-answer"
@@ -272,6 +308,11 @@ function NeedsYouLead({
                 >
                   {t('itemsPanel.question.answer')}
                 </button>
+              )}
+              {namedOwner && (
+                <div className="flint-items-panel__needs-you-owner">
+                  <ItemOwnerBadge item={item} compact />
+                </div>
               )}
             </div>
           </article>
@@ -290,6 +331,7 @@ export function ItemList({ items, selectedItemId, onSelect, seenEventIds = {}, n
 
   const needsYou = groups.find(group => group.id === 'needs_you');
   const visibleGroups = groups.filter(group => group.id !== 'needs_you');
+  const hasActiveGroups = visibleGroups.some(group => group.id === 'working' || group.id === 'waiting');
 
   return (
     <div className="flint-items-panel__groups" data-openbitfun-component="items-panel" data-openbitfun-part="groups">
@@ -301,21 +343,26 @@ export function ItemList({ items, selectedItemId, onSelect, seenEventIds = {}, n
           seenEventIds={seenEventIds}
         />
       )}
-      {visibleGroups.map(group => (
-        <GroupSection
-          key={group.id}
-          groupId={group.id}
-          items={group.items}
-          selectedItemId={selectedItemId}
-          onSelect={onSelect}
-          seenEventIds={seenEventIds}
-          windowSize={windows[group.id] ?? FLINT_ITEM_GROUP_WINDOW}
-          onShowMore={() => setWindows(current => ({
-            ...current,
-            [group.id]: (current[group.id] ?? FLINT_ITEM_GROUP_WINDOW) + FLINT_ITEM_GROUP_WINDOW,
-          }))}
-        />
-      ))}
+      {visibleGroups.map(group => {
+        const autoExpandStale = group.id === 'stale' && !hasActiveGroups;
+        const defaultCollapsed = autoExpandStale ? false : FOLDED_GROUPS.has(group.id);
+        return (
+          <GroupSection
+            key={group.id}
+            groupId={group.id}
+            items={group.items}
+            selectedItemId={selectedItemId}
+            onSelect={onSelect}
+            seenEventIds={seenEventIds}
+            defaultCollapsed={defaultCollapsed}
+            windowSize={windows[group.id] ?? FLINT_ITEM_GROUP_WINDOW}
+            onShowMore={() => setWindows(current => ({
+              ...current,
+              [group.id]: (current[group.id] ?? FLINT_ITEM_GROUP_WINDOW) + FLINT_ITEM_GROUP_WINDOW,
+            }))}
+          />
+        );
+      })}
     </div>
   );
 }

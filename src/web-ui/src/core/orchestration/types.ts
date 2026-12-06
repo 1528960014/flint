@@ -151,10 +151,19 @@ export function flintItemEventImages(event: Pick<FlintItemEvent, 'metadata'>): F
 }
 
 /** Optional `flint://turn-queue-updated` marker: this prompt is host machinery, not owner mail. */
-export type FlintQueuedPromptOrigin = 'flint_item' | 'flint_bg_job';
+export type FlintQueuedPromptOrigin =
+  | 'flint_item'
+  | 'flint_bg_job'
+  | 'flint-super-agent-delivery'
+  | 'flint-chief-delegation';
 
 export function isSystemWakeupOrigin(origin?: string | null): boolean {
-  return origin === 'flint_item' || origin === 'flint_bg_job';
+  return (
+    origin === 'flint_item'
+    || origin === 'flint_bg_job'
+    || origin === 'flint-super-agent-delivery'
+    || origin === 'flint-chief-delegation'
+  );
 }
 
 /** One paged read of an item's events. Older hosts return a bare array. */

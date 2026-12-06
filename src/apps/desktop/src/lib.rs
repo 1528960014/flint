@@ -529,6 +529,7 @@ pub async fn run() {
     };
     startup_trace.record_phase("native_process_start", "native");
     crash_diagnostics::initialize_run_state(session_log_dir.clone(), &startup_trace_id);
+    crash_diagnostics::install_native_crash_handler();
     setup_panic_hook();
 
     // Install the rustls ring CryptoProvider as the process-level default early,
@@ -1779,6 +1780,9 @@ pub async fn run() {
             api::flint_super_agent_api::flint_super_agent_chief_search,
             api::flint_super_agent_api::flint_super_agent_distill_cooldown,
             api::flint_super_agent_api::flint_super_agent_update_profile,
+            api::flint_super_agent_api::flint_super_agent_upsert_workflow_draft,
+            api::flint_super_agent_api::flint_super_agent_discard_workflow_draft,
+            api::flint_super_agent_api::flint_super_agent_launch_workflow_draft,
             api::flint_super_agent_api::flint_super_agent_vector_config_get,
             api::flint_super_agent_api::flint_super_agent_vector_config_set,
             api::flint_memory2_api::memory_workbench_list,
@@ -2159,7 +2163,8 @@ pub async fn run() {
         Ok(app) => {
             app.run(|app_handle, event| match event {
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
-                    if code.is_none()
+                    if !desktop_exit_in_progress()
+                        && code.is_none()
                         && (app_handle.get_window("main").is_none()
                             || app_handle
                                 .state::<miniapp_desktop::DesktopMiniApps>()
@@ -2539,6 +2544,38 @@ pub(crate) async fn perform_process_exit_cleanup() -> bool {
     true
 }
 
+pub(crate) async fn cleanup_desktop_app_surfaces_and_workers(app: &tauri::AppHandle) {
+    if let Some(pip_win) = app.get_webview_window(spark_pip_host::SPARK_PIP_WINDOW_LABEL) {
+        let _ = pip_win.close();
+    }
+    if let Some(state) = app.try_state::<api::app_state::AppState>() {
+        if let Some(ref pool) = state.js_worker_pool {
+            if tokio::time::timeout(std::time::Duration::from_secs(2), pool.stop_all())
+                .await
+                .is_err()
+            {
+                log::warn!("Timed out stopping MiniApp JS worker pool during desktop exit");
+            }
+        }
+    }
+}
+
+/// Hard-exit fallback so Windows WebView2 or aux windows can never deadlock
+/// `app.exit()` indefinitely after graceful shutdown has already completed.
+pub(crate) fn spawn_forced_exit_watchdog(exit_code: i32, reason: &'static str) {
+    let _ = std::thread::Builder::new()
+        .name("desktop-exit-watchdog".to_string())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            log::warn!(
+                "Desktop process did not exit within 2500ms after app.exit(); forcing process termination: reason={}, exit_code={}",
+                reason,
+                exit_code
+            );
+            std::process::exit(exit_code);
+        });
+}
+
 pub(crate) fn request_desktop_exit(app: &tauri::AppHandle, exit_code: i32, reason: &'static str) {
     if DESKTOP_EXIT_REQUESTED.swap(true, Ordering::AcqRel) {
         return;
@@ -2546,6 +2583,7 @@ pub(crate) fn request_desktop_exit(app: &tauri::AppHandle, exit_code: i32, reaso
     save_main_window_state(app, reason);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        cleanup_desktop_app_surfaces_and_workers(&app).await;
         perform_process_exit_cleanup().await;
         crash_diagnostics::mark_clean_shutdown(reason);
         log::info!(
@@ -2553,6 +2591,7 @@ pub(crate) fn request_desktop_exit(app: &tauri::AppHandle, exit_code: i32, reaso
             reason,
             exit_code
         );
+        spawn_forced_exit_watchdog(exit_code, reason);
         app.exit(exit_code);
     });
 }
