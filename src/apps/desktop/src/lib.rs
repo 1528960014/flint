@@ -28,6 +28,7 @@ mod external_control;
 mod figure_verifier;
 mod frontend_asset_cache;
 pub mod frontend_workbench;
+pub mod host_events;
 pub mod kernel_host;
 pub mod logging;
 pub mod macos_menubar;
@@ -46,6 +47,7 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 mod openbitfun_control_host;
 pub mod runtime;
 pub mod sleep_prevention;
+pub mod fingerprint_browser_runtime;
 pub mod slipwing_runtime;
 pub mod spark_pip_host;
 pub mod spark_protocol;
@@ -57,7 +59,7 @@ mod window_state_support;
 #[cfg(target_os = "windows")]
 mod window_webview_geometry;
 
-use openbitfun_agent_runtime::sdk::{attach_session_event_cursor, SessionEventJournal};
+use openbitfun_agent_runtime::sdk::SessionEventJournal;
 use openbitfun_core::service::host_bridges::computer_use_capability::set_computer_use_host_available;
 use openbitfun_core::infrastructure::ai::AIClientFactory;
 use openbitfun_core::infrastructure::{get_path_manager_arc, try_get_path_manager_arc};
@@ -66,9 +68,7 @@ use openbitfun_core::service::session_projection_store::{
     runtime_event_log_dir, FileSessionProjectionStore,
 };
 use openbitfun_core::util::{elapsed_ms, TimingCollector};
-use openbitfun_events::AgenticEvent;
 use openbitfun_transport::{TauriTransportAdapter, TransportAdapter};
-use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -85,6 +85,7 @@ use api::acp_client_api::*;
 use api::clipboard_file_api::*;
 use api::commands::*;
 use api::computer_use_api::*;
+use api::fingerprint_browser_api::*;
 use api::config_api::*;
 use api::cron_api::*;
 use api::custom_agent_api::{
@@ -109,18 +110,6 @@ use startup_trace::{DesktopStartupTrace, DesktopStartupTraceSnapshot};
 
 pub(crate) fn ensure_rustls_crypto_provider() {
     openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
-}
-
-/// Agentic Coordinator state
-#[derive(Clone)]
-pub struct CoordinatorState {
-    pub coordinator: Arc<openbitfun_core::agentic::coordination::ConversationCoordinator>,
-}
-
-/// Dialog scheduler state (primary entry point for user messages)
-#[derive(Clone)]
-pub struct SchedulerState {
-    pub scheduler: Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
 }
 
 #[cfg(target_os = "macos")]
@@ -487,16 +476,6 @@ pub async fn run() {
 
     eprintln!("=== Flint Desktop Starting ===");
 
-    if let Err(error) = openbitfun_core::agentic::system::select_agentic_system_profile(
-        openbitfun_core::agentic::system::DeliveryProfile::Desktop,
-    ) {
-        log::error!("Failed to select Desktop agent profile: {}", error);
-        show_fatal_startup_error(&format!(
-            "Flint could not select its Desktop agent profile and cannot continue.\n\n{error}\n\nSee early-startup.log for details."
-        ));
-        return;
-    }
-
     let step_started = Instant::now();
     if let Err(e) = openbitfun_core::service::config::initialize_global_config().await {
         log::error!("Failed to initialize global config service: {}", e);
@@ -592,16 +571,31 @@ pub async fn run() {
     }
 
     let step_started = Instant::now();
-    let (coordinator, scheduler, event_queue, event_router, ai_client_factory, token_usage_service) =
-        match init_agentic_system().await {
-            Ok(state) => state,
-            Err(e) => {
-                log::error!("Failed to initialize agentic system: {}", e);
-                return;
-            }
-        };
-    startup_timings.record_elapsed("init_agentic_system", step_started);
-    startup_trace.record_elapsed_step("native_pre_tauri", "init_agentic_system", step_started);
+    set_computer_use_host_available(false);
+    let early_path_manager = match try_get_path_manager_arc() {
+        Ok(pm) => pm,
+        Err(e) => {
+            log::error!("Failed to initialize PathManager: {}", e);
+            return;
+        }
+    };
+    let token_usage_service = match openbitfun_core::service::token_usage::TokenUsageService::new(
+        early_path_manager.clone(),
+    )
+    .await
+    {
+        Ok(service) => {
+            let service = Arc::new(service);
+            openbitfun_core::service::token_usage::set_global_token_usage_service(service.clone());
+            service
+        }
+        Err(e) => {
+            log::error!("Failed to initialize token usage service: {}", e);
+            return;
+        }
+    };
+    startup_timings.record_elapsed("init_token_usage_service", step_started);
+    startup_trace.record_elapsed_step("native_pre_tauri", "init_token_usage_service", step_started);
 
     let step_started = Instant::now();
     let workspace_search_enabled =
@@ -634,6 +628,27 @@ pub async fn run() {
     startup_timings.record_elapsed("initialize_app_state", step_started);
     startup_trace.record_elapsed_step("native_pre_tauri", "initialize_app_state", step_started);
 
+    openbitfun_core::infrastructure::app_paths::register_flint_host_paths();
+    let path_manager = get_path_manager_arc();
+    let turn_checkpoint_service = Arc::new(
+        openbitfun_core::flint_checkpoint::TurnCheckpointService::new(
+            path_manager.user_data_dir().join("turn-checkpoints"),
+        ),
+    );
+    let desktop_kernel_manager = Arc::new(kernel_host::DesktopKernelManager::new(
+        path_manager.user_data_dir().join("kernel-sessions"),
+        Arc::clone(&app_state.config_service),
+        Some(Arc::clone(&turn_checkpoint_service)),
+    ));
+    api::remote_connect_api::set_kernel_manager(Arc::clone(&desktop_kernel_manager));
+
+    let runtime_ownership = Arc::new(
+        openbitfun_core::runtime_ownership::CoreRuntimeOwnership::embedded(
+            path_manager.as_ref(),
+            "desktop",
+        ),
+    );
+
     // A Turn that is still executing exists nowhere durable but this log: the
     // persisted Session record stores a running Turn as idle so a restart never
     // revives work. Without it, a client returning to this device after the
@@ -649,8 +664,8 @@ pub async fn run() {
     });
     let step_started = Instant::now();
     let desktop_runtime = match runtime::DesktopRuntimeContext::build(
-        coordinator.clone(),
-        scheduler.clone(),
+        desktop_kernel_manager.clone(),
+        runtime_ownership,
         app_state.token_usage_service.clone(),
         app_state.workspace_service.clone(),
         app_state.ssh_manager.clone(),
@@ -670,18 +685,34 @@ pub async fn run() {
         step_started,
     );
 
-    let coordinator_state = CoordinatorState {
-        coordinator: coordinator.clone(),
-    };
-
-    let scheduler_state = SchedulerState {
-        scheduler: scheduler.clone(),
-    };
+    let cron_dispatcher = Arc::new(kernel_host::cron_dispatcher::DesktopCronTurnDispatcher::new(
+        Arc::clone(&desktop_kernel_manager),
+        Arc::clone(&app_state.workspace_service),
+    ));
+    match openbitfun_core::service::cron::CronService::new_with_dispatcher(
+        path_manager.clone(),
+        cron_dispatcher,
+    )
+    .await
+    {
+        Ok(cron_service) => {
+            openbitfun_core::service::cron::set_global_cron_service(cron_service.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(CRON_DESKTOP_START_FALLBACK_DELAY).await;
+                log::info!(
+                    "Ensuring cron service is started after desktop fallback delay: delay_seconds={}",
+                    CRON_DESKTOP_START_FALLBACK_DELAY.as_secs()
+                );
+                cron_service.start();
+            });
+        }
+        Err(e) => {
+            log::warn!("Failed to initialize cron service: {}", e);
+        }
+    }
 
     let terminal_state = api::terminal_api::TerminalState::new();
 
-    openbitfun_core::infrastructure::app_paths::register_flint_host_paths();
-    let path_manager = get_path_manager_arc();
     let channel_sync_service = Arc::new(
         openbitfun_core::flint_channel_sync::ChannelSyncService::new()
             .expect("Flint channel sync service initialization"),
@@ -690,23 +721,11 @@ pub async fn run() {
         openbitfun_core::flint_automations::AutomationService::product()
             .expect("Flint automations service initialization"),
     );
-    let turn_checkpoint_service = Arc::new(
-        openbitfun_core::flint_checkpoint::TurnCheckpointService::new(
-            path_manager.user_data_dir().join("turn-checkpoints"),
-        ),
-    );
-    let desktop_kernel_manager = Arc::new(kernel_host::DesktopKernelManager::new(
-        path_manager.user_data_dir().join("kernel-sessions"),
-        Arc::clone(&app_state.config_service),
-        Some(Arc::clone(&turn_checkpoint_service)),
-    ));
-    api::remote_connect_api::set_kernel_manager(Arc::clone(&desktop_kernel_manager));
     let voice_input_service = Arc::new(
         api::flint_voice_input::service::VoiceInputService::new(
             path_manager.user_data_dir().to_path_buf(),
         ),
     );
-    coordinator.set_turn_checkpoint_service(Arc::clone(&turn_checkpoint_service));
     let sparks_root = path_manager.sparks_dir();
     let spark_protocol = spark_protocol::SparkProtocol::new(sparks_root.clone());
     let spark_db_manager = Arc::new(openbitfun_core::flint_spark_runtime::SparkDbManager::new(
@@ -798,11 +817,7 @@ pub async fn run() {
         .manage(sleep_prevention::SleepPreventionState::default())
         .manage(desktop_runtime)
         .manage(external_control::DesktopController::new(controller_dir))
-        .manage(coordinator_state)
-        .manage(scheduler_state)
         .manage(path_manager)
-        .manage(coordinator)
-        .manage(scheduler)
         .manage(terminal_state)
         .manage(Arc::clone(&frontend_workbench))
         .manage(startup_trace.clone())
@@ -1109,20 +1124,9 @@ pub async fn run() {
                 });
             }
 
-            let transport = Arc::new(TauriTransportAdapter::new(app_handle.clone()));
-
-            let step_started = Instant::now();
-            start_event_loop_with_transport(
-                event_queue,
-                event_router,
-                transport,
-                session_event_journal.clone(),
-            );
-            startup_trace.record_elapsed_step(
-                "native_setup",
-                "start_event_loop_with_transport",
-                step_started,
-            );
+            host_events::install_tauri_host_event_sink(app_handle.clone());
+            runtime::install_desktop_app_handle(app_handle.clone());
+            let _ = &session_event_journal;
 
             // Flint runs 100% local-first by default; only initialize background
             // Relay/Remote Connect listeners when explicitly opted in via environment.
@@ -1451,6 +1455,19 @@ pub async fn run() {
             slipwing_sync_runtime,
             slipwing_set_default_mode,
             slipwing_open_data_dir,
+            fingerprint_browser_get_status,
+            fingerprint_browser_install,
+            fingerprint_browser_import_local,
+            fingerprint_browser_uninstall,
+            fingerprint_browser_update_settings,
+            fingerprint_browser_upsert_profile,
+            fingerprint_browser_delete_profile,
+            fingerprint_browser_set_default_profile,
+            fingerprint_browser_launch_profile,
+            fingerprint_browser_stop_profile,
+            fingerprint_browser_open_runtime_dir,
+            fingerprint_browser_open_preview_target,
+            fingerprint_browser_close_preview_target,
             set_config,
             get_web_search_credential_status,
             save_web_search_credential,
@@ -1942,6 +1959,7 @@ pub async fn run() {
                     }
                 }
                 tauri::RunEvent::Exit => {
+                    fingerprint_browser_runtime::global_fingerprint_browser_runtime().stop_all();
                     perform_process_exit_cleanup_emergency();
                 }
                 #[cfg(target_os = "macos")]
@@ -1965,163 +1983,6 @@ pub async fn run() {
     }
 }
 
-async fn init_agentic_system() -> anyhow::Result<(
-    Arc<openbitfun_core::agentic::coordination::ConversationCoordinator>,
-    Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
-    Arc<openbitfun_core::agentic::events::EventQueue>,
-    Arc<openbitfun_core::agentic::events::EventRouter>,
-    Arc<AIClientFactory>,
-    Arc<openbitfun_core::service::token_usage::TokenUsageService>,
-)> {
-    use openbitfun_core::agentic::*;
-
-    let ai_client_factory = AIClientFactory::get_global().await?;
-
-    let event_queue = Arc::new(events::EventQueue::new(Default::default()));
-    let event_router = Arc::new(events::EventRouter::new());
-
-    let path_manager = try_get_path_manager_arc()?;
-    let persistence_manager = Arc::new(persistence::PersistenceManager::new(path_manager.clone())?);
-    // The round executor captures this service at construction so failed or
-    // cancelled attempts with unknown usage persist without a usage event.
-    let token_usage_service = Arc::new(
-        openbitfun_core::service::token_usage::TokenUsageService::new(path_manager.clone())
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to initialize token usage service: {}", e))?,
-    );
-    openbitfun_core::service::token_usage::set_global_token_usage_service(
-        token_usage_service.clone(),
-    );
-
-    let context_store = Arc::new(session::SessionContextStore::new());
-    let context_compressor = Arc::new(session::ContextCompressor::new());
-
-    let session_manager = Arc::new(session::SessionManager::new(
-        context_store,
-        persistence_manager,
-        Default::default(),
-    ));
-
-    let tool_registry = tools::registry::get_global_tool_registry();
-    let tool_state_manager = Arc::new(tools::pipeline::ToolStateManager::new(event_queue.clone()));
-    let permission_request_manager =
-        openbitfun_core::product_runtime::core_permission_request_manager()
-            .map_err(anyhow::Error::msg)?;
-
-    set_computer_use_host_available(false);
-
-    let tool_pipeline = Arc::new(
-        tools::pipeline::ToolPipeline::new(tool_registry, tool_state_manager, None)
-            .with_permission_request_manager(permission_request_manager),
-    );
-
-    let stream_processor = Arc::new(execution::StreamProcessor::new(event_queue.clone()));
-    let round_executor = Arc::new(execution::RoundExecutor::new(
-        stream_processor,
-        event_queue.clone(),
-        tool_pipeline.clone(),
-    ));
-
-    let execution_config = execution::execution_engine_config_from_global_config().await;
-
-    let execution_engine = execution::ExecutionEngine::new(
-        round_executor,
-        event_queue.clone(),
-        session_manager.clone(),
-        context_compressor,
-        execution_config,
-    );
-    let execution_engine = Arc::new(execution_engine);
-
-    let runtime_ownership = Arc::new(
-        openbitfun_core::runtime_ownership::CoreRuntimeOwnership::embedded(
-            path_manager.as_ref(),
-            "desktop",
-        ),
-    );
-    let coordinator = Arc::new(coordination::ConversationCoordinator::new(
-        session_manager.clone(),
-        execution_engine,
-        tool_pipeline,
-        event_queue.clone(),
-        event_router.clone(),
-        runtime_ownership,
-    ));
-    coordinator.set_terminal_port(
-        openbitfun_core::product_runtime::CoreRuntimeServicesProvider::terminal_port(),
-    );
-    coordinator.set_remote_exec_port(
-        openbitfun_core::product_runtime::CoreRuntimeServicesProvider::remote_exec_port(),
-    );
-
-    coordination::ConversationCoordinator::set_global(coordinator.clone());
-
-    // The subscriber reuses the round executor's authority. Known-usage events
-    // deduplicate by attempt ID; unknown usage is recorded directly by the round.
-    let token_usage_subscriber = Arc::new(
-        openbitfun_core::service::token_usage::TokenUsageSubscriber::new(
-            token_usage_service.clone(),
-        ),
-    );
-    event_router.subscribe_internal("token_usage".to_string(), token_usage_subscriber);
-    event_router.subscribe_internal(
-        "session_context_usage".to_string(),
-        Arc::new(
-            openbitfun_core::agentic::session::SessionContextUsageSubscriber::new(
-                session_manager.clone(),
-            ),
-        ),
-    );
-
-    log::info!("Token usage service initialized and subscriber registered");
-
-    // Create the DialogScheduler and wire up the outcome notification channel
-    let scheduler =
-        coordination::DialogScheduler::new(coordinator.clone(), session_manager.clone());
-    coordinator.set_scheduler_notifier(scheduler.outcome_sender());
-    coordinator.set_round_injection_source(scheduler.round_injection_monitor());
-    coordination::set_global_scheduler(scheduler.clone());
-    api::remote_connect_api::set_dialog_scheduler(scheduler.clone());
-
-    let cron_service = openbitfun_core::service::cron::CronService::new(
-        path_manager.clone(),
-        coordinator.clone(),
-        scheduler.clone(),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("Failed to initialize cron service: {}", e))?;
-    openbitfun_core::service::cron::set_global_cron_service(cron_service.clone());
-    let cron_subscriber = Arc::new(openbitfun_core::service::cron::CronEventSubscriber::new(
-        cron_service.clone(),
-    ));
-    event_router.subscribe_internal("cron_jobs".to_string(), cron_subscriber);
-    {
-        let cron_service_for_fallback = cron_service.clone();
-        // Desktop cron runs can emit FlowChat events immediately. Prefer the
-        // frontend readiness handshake, but keep a fallback so cron is not left
-        // disabled if the web host never reaches the ready path.
-        tokio::spawn(async move {
-            tokio::time::sleep(CRON_DESKTOP_START_FALLBACK_DELAY).await;
-            log::info!(
-                "Ensuring cron service is started after desktop fallback delay: delay_seconds={}",
-                CRON_DESKTOP_START_FALLBACK_DELAY.as_secs()
-            );
-            cron_service_for_fallback.start();
-        });
-    }
-
-    log::info!("Cron service initialized and waiting for desktop host readiness");
-    log::info!("Agentic system initialized");
-    Ok((
-        coordinator,
-        scheduler,
-        event_queue,
-        event_router,
-        ai_client_factory,
-        token_usage_service,
-    ))
-}
-
 fn init_mcp_servers(app_handle: tauri::AppHandle) {
     tokio::spawn(async move {
         let state: tauri::State<'_, api::AppState> = app_handle.state();
@@ -2135,6 +1996,7 @@ fn init_mcp_servers(app_handle: tauri::AppHandle) {
         {
             log::warn!("Failed to initialize managed Slipwing MCP runtime: {}", error);
         }
+        fingerprint_browser_runtime::spawn_startup_bootstrap(app_handle.clone());
     });
 }
 
@@ -2341,29 +2203,7 @@ fn configure_workspace_search_daemon_env() -> Option<std::path::PathBuf> {
     path
 }
 
-/// Deliver one event to the WebView and, when peer controllers are attached,
-/// fan it out to paired devices. Text chunks arrive here already coalesced by
-/// `TextChunkCoalescer`.
-async fn deliver_event_to_webview(
-    transport: &TauriTransportAdapter,
-    event: AgenticEvent,
-    session_event_journal: &SessionEventJournal,
-) {
-    openbitfun_core::service::remote_connect::notify_session_catalog_event(&event);
-    let cursor = session_event_journal.record(&event);
-    let Some(mut projected) = openbitfun_events::project_agentic_frontend_event(event) else {
-        log::warn!("Unhandled AgenticEvent type in desktop delivery");
-        return;
-    };
-    if let Some(cursor) = cursor {
-        attach_session_event_cursor(&mut projected.payload, cursor);
-    }
-
-    deliver_projected_event(transport, projected).await;
-}
-
-/// Final product delivery for native and ACP projections alike. ACP records
-/// before enqueueing here; native events record after text coalescing above.
+/// Final product delivery for native and ACP projections alike.
 pub(crate) async fn deliver_projected_event(
     transport: &TauriTransportAdapter,
     projected: openbitfun_events::AgenticFrontendEvent,
@@ -2431,215 +2271,6 @@ pub(crate) async fn deliver_projected_event(
 
     // Session events reach controllers through host streams they read on
     // demand. Do not duplicate every payload on the per-controller ephemeral channel.
-}
-
-/// Update the rate EMA from a flush that produced `flushed_chars` characters.
-///
-/// `arm_time` is when the flushed window was armed (the first buffered chunk).
-/// When there is a recorded previous flush, the elapsed interval is measured
-/// from that point so that an idle gap longer than `RATE_EMA_RESET_MS` resets
-/// the estimate instead of blending the old stream's rate into the new one.
-fn update_rate_after_flush(
-    rate_ema: &mut f64,
-    flushed_chars: usize,
-    arm_time: tokio::time::Instant,
-    last_flush_time: &mut Option<tokio::time::Instant>,
-) {
-    let now = tokio::time::Instant::now();
-    let elapsed = last_flush_time
-        .map(|t| now - t)
-        .unwrap_or_else(|| arm_time.elapsed());
-    *rate_ema = crate::api::event_coalescer::update_rate_ema(*rate_ema, flushed_chars, elapsed);
-    *last_flush_time = Some(now);
-}
-
-/// Flush all buffered chunks as merged events and feed the flushed content
-/// volume back into the rate estimate that sizes the next window.
-async fn flush_coalesced<D, F>(
-    deliver: &mut D,
-    coalescer: &mut crate::api::event_coalescer::TextChunkCoalescer,
-    rate_ema: &mut f64,
-    arm_time: tokio::time::Instant,
-    last_flush_time: &mut Option<tokio::time::Instant>,
-) where
-    D: FnMut(AgenticEvent) -> F,
-    F: std::future::Future<Output = ()>,
-{
-    let flushed_chars = coalescer.buffered_chars();
-    update_rate_after_flush(rate_ema, flushed_chars, arm_time, last_flush_time);
-    for event in coalescer.flush() {
-        deliver(event).await;
-    }
-}
-
-/// Drive the agentic event queue: route raw events to internal subscribers,
-/// coalesce streamed text chunks, and deliver merged events through `deliver`.
-///
-/// Scheduling contract:
-/// - The coalescing window is armed as soon as the first chunk is buffered
-///   (even while the queue is still being drained), so the window counts from
-///   the first chunk, not from the end of the drain.
-/// - The window timer is only polled at the outer `select!`. Under sustained
-///   load the queue may stay non-empty and the drain loop never exits, so an
-///   expired deadline is also honored inside the drain: the buffered text is
-///   flushed in place before processing continues. Text therefore waits at
-///   most one window regardless of queue pressure.
-async fn event_loop_driver<D, F>(
-    event_queue: Arc<openbitfun_core::agentic::events::EventQueue>,
-    event_router: Arc<openbitfun_core::agentic::events::EventRouter>,
-    mut deliver: D,
-) where
-    D: FnMut(AgenticEvent) -> F,
-    F: std::future::Future<Output = ()>,
-{
-    use crate::api::event_coalescer::{
-        next_flush_deadline, next_window, TextChunkCoalescer, INITIAL_RATE_EMA_CPS,
-    };
-    use tokio::time::{sleep_until, Instant};
-
-    let mut coalescer = TextChunkCoalescer::new();
-    let mut flush_deadline: Option<Instant> = None;
-    // Instant at which the current `flush_deadline` was armed. Kept in sync
-    // with the deadline so flushes can measure the actual window elapsed.
-    let mut flush_arm_time: Option<Instant> = None;
-    // Instant of the previous flush. Used to detect idle gaps that should
-    // reset the stream-rate EMA.
-    let mut last_flush_time: Option<Instant> = None;
-    // Measured stream rate (chars/sec), blended per window flush. Starts at
-    // the reference rate so the first window matches the previous fixed
-    // 50ms behavior.
-    let mut rate_ema = INITIAL_RATE_EMA_CPS;
-    let mut last_window = next_window(rate_ema);
-
-    loop {
-        let window_timer = async {
-            match flush_deadline {
-                Some(deadline) => sleep_until(deadline).await,
-                // No buffered chunks: wait for the queue without a timer.
-                None => std::future::pending::<()>().await,
-            }
-        };
-
-        tokio::select! {
-            _ = event_queue.wait_for_events() => {
-                loop {
-                    let batch = event_queue.dequeue_configured_batch().await;
-                    if batch.is_empty() {
-                        break;
-                    }
-
-                    for envelope in batch {
-                        // Route to internal subscribers (e.g. RemoteSessionStateTracker)
-                        // sequentially so that text chunks are appended in order.
-                        // Internal routing stays on the raw events; only the
-                        // WebView / peer delivery below is coalesced.
-                        if let Err(e) = event_router.route(envelope.clone()).await {
-                            log::warn!("Internal event routing failed: {:?}", e);
-                        }
-
-                        // A non-chunk event flushes pending text immediately.
-                        // Capture the flushed volume and the arm time before the
-                        // coalescer drains, then feed it into the rate estimate
-                        // through the same path as a timer-driven flush.
-                        let pre_flush_chars = coalescer.buffered_chars();
-                        let arm_time = flush_arm_time;
-                        let pushed = coalescer.push(envelope.event);
-                        let did_flush = !pushed.is_empty();
-
-                        for event in pushed {
-                            deliver(event).await;
-                        }
-
-                        if did_flush && pre_flush_chars > 0 {
-                            if let Some(arm) = arm_time {
-                                update_rate_after_flush(
-                                    &mut rate_ema,
-                                    pre_flush_chars,
-                                    arm,
-                                    &mut last_flush_time,
-                                );
-                            }
-                        }
-
-                        // Arm the coalescing window as soon as the first chunk
-                        // is buffered so the window counts while the drain is
-                        // still running; clear a stale deadline when a flush
-                        // (e.g. a non-chunk event) drained the buffer.
-                        if coalescer.is_pending() && flush_deadline.is_none() {
-                            last_window = next_window(rate_ema);
-                        }
-                        let now = Instant::now();
-                        let new_deadline = next_flush_deadline(
-                            coalescer.is_pending(),
-                            flush_deadline,
-                            now,
-                            last_window,
-                        );
-                        // Keep the arm time in sync with the deadline: record
-                        // it when the window is armed, clear it when drained.
-                        match (flush_deadline, new_deadline) {
-                            (None, Some(_)) => flush_arm_time = Some(now),
-                            (Some(_), None) => flush_arm_time = None,
-                            _ => {}
-                        }
-                        flush_deadline = new_deadline;
-                    }
-
-                    // The window timer is only polled at the outer select, but
-                    // the queue may stay non-empty under sustained load. Honor
-                    // an expired deadline here so the throttle semantics hold
-                    // (text waits at most one window) no matter how busy the
-                    // queue is.
-                    if flush_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        let arm_time = flush_arm_time
-                            .expect("arm_time must be set when a deadline is armed");
-                        flush_deadline = None;
-                        flush_arm_time = None;
-                        flush_coalesced(
-                            &mut deliver,
-                            &mut coalescer,
-                            &mut rate_ema,
-                            arm_time,
-                            &mut last_flush_time,
-                        )
-                        .await;
-                    }
-                }
-            }
-            _ = window_timer => {
-                let arm_time = flush_arm_time
-                    .expect("arm_time must be set when a deadline is armed");
-                flush_deadline = None;
-                flush_arm_time = None;
-                flush_coalesced(
-                    &mut deliver,
-                    &mut coalescer,
-                    &mut rate_ema,
-                    arm_time,
-                    &mut last_flush_time,
-                )
-                .await;
-            }
-        }
-    }
-}
-
-fn start_event_loop_with_transport(
-    event_queue: Arc<openbitfun_core::agentic::events::EventQueue>,
-    event_router: Arc<openbitfun_core::agentic::events::EventRouter>,
-    transport: Arc<TauriTransportAdapter>,
-    session_event_journal: Arc<SessionEventJournal>,
-) {
-    tokio::spawn(async move {
-        event_loop_driver(event_queue, event_router, |event| {
-            let transport = transport.clone();
-            let session_event_journal = session_event_journal.clone();
-            async move {
-                deliver_event_to_webview(&transport, event, &session_event_journal).await;
-            }
-        })
-        .await;
-    });
 }
 
 fn init_services(app_handle: tauri::AppHandle, default_log_level: log::LevelFilter) {
@@ -2847,178 +2478,3 @@ fn spawn_workspace_search_feature_listener(app_handle: tauri::AppHandle) {
 }
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(test)]
-mod event_loop_driver_tests {
-    use super::*;
-    use openbitfun_core::agentic::events::{EventQueue, EventQueueConfig, EventRouter};
-
-    fn text_chunk(text: &str) -> AgenticEvent {
-        AgenticEvent::TextChunk {
-            session_id: "s".to_string(),
-            turn_id: "t".to_string(),
-            round_id: "r".to_string(),
-            attempt_id: None,
-            attempt_index: None,
-            text: text.to_string(),
-        }
-    }
-
-    /// Regression test for the P1 scheduling issue: the window timer is only
-    /// polled at the outer `select!`, so a drain loop that never finds an
-    /// empty queue (sustained producer load) must still honor the deadline
-    /// in place. The first flush must happen ~one window after the first
-    /// chunk, and further windows must keep firing while the queue stays
-    /// non-empty.
-    ///
-    /// Setup: the producer enqueues one chunk per millisecond and delivery
-    /// stalls one millisecond per event, so the drain loop never sees an
-    /// empty queue. The paused clock steps 1ms at a time so producer and
-    /// driver advance deterministically.
-    #[tokio::test(start_paused = true)]
-    async fn flush_timer_fires_while_queue_stays_non_empty() {
-        let queue = Arc::new(EventQueue::new(EventQueueConfig {
-            max_queue_size: 10000,
-            batch_size: 10,
-        }));
-        let router = Arc::new(EventRouter::new());
-        let received: Arc<tokio::sync::Mutex<Vec<AgenticEvent>>> =
-            Arc::new(tokio::sync::Mutex::new(Vec::new()));
-
-        let producer_queue = queue.clone();
-        let producer = tokio::spawn(async move {
-            for i in 0..1000 {
-                producer_queue
-                    .enqueue(text_chunk(&format!("chunk{i} ")), None)
-                    .await
-                    .expect("enqueue should succeed");
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-
-        let driver_queue = queue.clone();
-        let driver_received = received.clone();
-        let driver = tokio::spawn(async move {
-            event_loop_driver(driver_queue, router, |event| {
-                let received = driver_received.clone();
-                async move {
-                    received.lock().await.push(event);
-                    // Slow delivery down so the drain never finds the queue
-                    // empty while the producer keeps enqueueing.
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await;
-        });
-
-        let mut first_flush_at_ms: Option<u128> = None;
-        for step in 0..300 {
-            tokio::time::advance(Duration::from_millis(1)).await;
-            tokio::task::yield_now().await;
-            tokio::task::yield_now().await;
-            tokio::task::yield_now().await;
-            if first_flush_at_ms.is_none() && !received.lock().await.is_empty() {
-                first_flush_at_ms = Some(step as u128 + 1);
-            }
-        }
-
-        let first = first_flush_at_ms.expect(
-            "expected a flush within the first window; with the drain loop never \
-             exiting, the deadline must still be honored in place",
-        );
-        // First chunk lands at ~1ms; the initial window is 50ms, so the first
-        // flush must land around 51ms. 40..=120 is a generous bound that still
-        // fails if the deadline only starts after the drain loop exits.
-        assert!(
-            (40..=120).contains(&first),
-            "first flush at {first}ms, expected ~50ms after the first chunk"
-        );
-
-        let total = received.lock().await.len();
-        assert!(
-            total >= 3,
-            "expected multiple window flushes during sustained drain, got {total}"
-        );
-
-        driver.abort();
-        producer.abort();
-    }
-
-    /// Under sustained drain, merged text must stay a growing prefix of the
-    /// produced stream: no chunk is dropped and none is duplicated.
-    #[tokio::test(start_paused = true)]
-    async fn sustained_drain_does_not_lose_or_duplicate_text() {
-        let queue = Arc::new(EventQueue::new(EventQueueConfig {
-            max_queue_size: 10000,
-            batch_size: 10,
-        }));
-        let router = Arc::new(EventRouter::new());
-        let received: Arc<tokio::sync::Mutex<Vec<AgenticEvent>>> =
-            Arc::new(tokio::sync::Mutex::new(Vec::new()));
-
-        let producer_queue = queue.clone();
-        let producer = tokio::spawn(async move {
-            for i in 0..1000 {
-                producer_queue
-                    .enqueue(text_chunk(&format!("x{i} ")), None)
-                    .await
-                    .expect("enqueue should succeed");
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-
-        let driver_queue = queue.clone();
-        let driver_received = received.clone();
-        let driver = tokio::spawn(async move {
-            event_loop_driver(driver_queue, router, |event| {
-                let received = driver_received.clone();
-                async move {
-                    received.lock().await.push(event);
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await;
-        });
-
-        for _ in 0..300 {
-            tokio::time::advance(Duration::from_millis(1)).await;
-            tokio::task::yield_now().await;
-            tokio::task::yield_now().await;
-            tokio::task::yield_now().await;
-        }
-
-        let events = received.lock().await;
-        assert!(
-            events.len() >= 3,
-            "expected multiple flushes, got {}",
-            events.len()
-        );
-        // Each merged event carries only the chunks of its own window; the
-        // frontend appends them to the same text item. Concatenated, they must
-        // reproduce the producer's chunk sequence exactly: contiguous, no
-        // loss, no duplication, no reordering.
-        let mut joined = String::new();
-        for event in events.iter() {
-            if let AgenticEvent::TextChunk { text, .. } = event {
-                joined.push_str(text);
-            }
-        }
-        let numbers: Vec<u32> = joined
-            .split_whitespace()
-            .map(|word| {
-                word.strip_prefix('x')
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .unwrap_or_else(|| panic!("unexpected chunk payload: {word:?}"))
-            })
-            .collect();
-        for (index, number) in numbers.iter().enumerate() {
-            assert_eq!(
-                *number as usize, index,
-                "chunk sequence must be contiguous: got x{number} at position {index}"
-            );
-        }
-
-        driver.abort();
-        producer.abort();
-    }
-}

@@ -1,3 +1,4 @@
+#[cfg(feature = "agent-runtime")]
 pub mod service;
 
 pub use openbitfun_services_core::session_usage::{classifier, redaction, render, types};
@@ -14,6 +15,7 @@ pub use openbitfun_services_core::session_usage::{
     UsageTokenBreakdown, UsageTokenSource, UsageToolBreakdown, UsageWorkspace, UsageWorkspaceKind,
     SESSION_USAGE_REPORT_SCHEMA_VERSION,
 };
+#[cfg(feature = "agent-runtime")]
 pub use service::{
     build_session_usage_report_from_sources, build_session_usage_report_from_turns,
     generate_session_usage_report, generate_session_usage_report_from_storage_path,

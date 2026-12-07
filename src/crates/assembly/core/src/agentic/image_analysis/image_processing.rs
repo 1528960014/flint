@@ -59,46 +59,10 @@ impl ProcessedImage {
     }
 }
 
-pub fn resolve_vision_model_from_ai_config(
-    ai_config: &ServiceAIConfig,
-) -> OpenBitFunResult<AIModelConfig> {
-    let target_model_id = ai_config
-        .default_models
-        .image_understanding
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
-
-    let Some(id) = target_model_id else {
-        return Err(OpenBitFunError::service(
-            "Image understanding model is not configured.\nPlease select a model in Settings."
-                .to_string(),
-        ));
-    };
-
-    let model = ai_config
-        .models
-        .iter()
-        .find(|m| m.id == id)
-        .cloned()
-        .ok_or_else(|| OpenBitFunError::service(format!("Model not found: {}", id)))?;
-
-    if !model.enabled {
-        return Err(OpenBitFunError::service(format!(
-            "Model is disabled: {}",
-            id
-        )));
-    }
-
-    if !model.supports_image_understanding() {
-        return Err(OpenBitFunError::service(format!(
-            "Model does not support image understanding: {}",
-            id
-        )));
-    }
-
-    Ok(model)
-}
+pub use crate::service::model_pool::{
+    resolve_image_input_route, resolve_vision_model_from_ai_config, validate_image_input_model,
+    ImageInputRequirement, ImageInputRoute,
+};
 
 pub async fn resolve_vision_model_from_global_config() -> OpenBitFunResult<AIModelConfig> {
     let config_service = get_global_config_service().await?;
@@ -108,70 +72,6 @@ pub async fn resolve_vision_model_from_global_config() -> OpenBitFunResult<AIMod
         .map_err(|e| OpenBitFunError::service(format!("Failed to get AI config: {}", e)))?;
 
     resolve_vision_model_from_ai_config(&ai_config)
-}
-
-/// Per-request image requirements, never persisted as session policy.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ImageInputRequirement {
-    #[default]
-    None,
-    Native,
-    NativeOrAnalysisTool,
-}
-
-impl ImageInputRequirement {
-    pub(crate) fn validate(self, config: &ServiceAIConfig, model_id: &str) -> OpenBitFunResult<()> {
-        if self == Self::None {
-            return Ok(());
-        }
-        validate_image_input_model(config, model_id, self == Self::NativeOrAnalysisTool)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImageInputRoute {
-    Native,
-    AnalysisTool,
-}
-
-pub(crate) fn validate_image_input_model(
-    ai_config: &ServiceAIConfig,
-    primary_model_id: &str,
-    analysis_tool_available: bool,
-) -> OpenBitFunResult<()> {
-    resolve_image_input_route(ai_config, primary_model_id, analysis_tool_available).map(|_| ())
-}
-
-pub(crate) fn resolve_image_input_route(
-    ai_config: &ServiceAIConfig,
-    primary_model_id: &str,
-    analysis_tool_available: bool,
-) -> OpenBitFunResult<ImageInputRoute> {
-    let model = ai_config
-        .models
-        .iter()
-        .find(|model| model.id == primary_model_id)
-        .ok_or_else(|| {
-            OpenBitFunError::validation(format!("Model not found: {primary_model_id}"))
-        })?;
-    if model.supports_image_understanding() {
-        return Ok(ImageInputRoute::Native);
-    }
-    if !analysis_tool_available {
-        return Err(OpenBitFunError::validation(
-            "This model cannot read images because analyze_image is unavailable for this request. Select a multimodal model or enable analyze_image and configure an image understanding model.",
-        ));
-    }
-    if !model.capabilities.is_empty()
-        && !model
-            .capabilities
-            .contains(&crate::service::config::types::ModelCapability::FunctionCalling)
-    {
-        return Err(OpenBitFunError::validation(
-            "This model cannot call analyze_image. Select a model with image or tool-call support.",
-        ));
-    }
-    resolve_vision_model_from_ai_config(ai_config).map(|_| ImageInputRoute::AnalysisTool)
 }
 
 #[cfg(test)]

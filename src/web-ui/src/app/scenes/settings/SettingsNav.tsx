@@ -192,6 +192,24 @@ const SettingsNav: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+      if (event.key.toLowerCase() !== 'f') return;
+      const input = searchInputRef.current;
+      if (!input || !input.isConnected) return;
+      // Only intercept when Settings scene is actively visible and no nested/external dialog overlay owns focus.
+      const scene = document.querySelector<HTMLElement>('.openbitfun-settings-scene[data-settings-active="true"]');
+      if (!scene) return;
+      if (document.querySelector('[role="dialog"]:not([data-testid="settings-modal-dialog"]), [role="alertdialog"]')) return;
+      event.preventDefault();
+      input.focus();
+      input.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
     const timer = window.setTimeout(() => {
       if (draftQuery.trim()) {
         setHasSearched(true);
@@ -275,9 +293,14 @@ const SettingsNav: React.FC = () => {
   }, []);
 
   const handleSearchKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      clearSearch();
+      if (draftQuery) {
+        clearSearch();
+      } else {
+        event.currentTarget.blur();
+      }
     } else if (event.key === 'ArrowDown' && results.length > 0) {
       event.preventDefault();
       setHighlightedIndex(0);
@@ -286,7 +309,7 @@ const SettingsNav: React.FC = () => {
       event.preventDefault();
       activate(results[0].destination, true);
     }
-  }, [activate, clearSearch, results]);
+  }, [activate, clearSearch, draftQuery, results]);
 
   const handleResultsKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!results.length) return;

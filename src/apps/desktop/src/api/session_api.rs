@@ -5,9 +5,9 @@ use crate::runtime::{
     DesktopRuntimeContext, DesktopSessionApplicationError, DesktopSessionScopeRequest,
     UiSessionMetadataField,
 };
+use crate::kernel_host::DesktopKernelManager;
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_agent_runtime::sdk::AgentSessionLineageSnapshot;
-use openbitfun_core::agentic::coordination::get_global_scheduler;
 use openbitfun_core::service::remote_ssh::normalize_remote_workspace_path;
 use openbitfun_core::service::session::{
     DialogTurnData, SessionBranchResult, SessionKind, SessionMetadata, SessionMetadataPage,
@@ -19,6 +19,7 @@ use openbitfun_product_domains::product_search::{
     SessionContentSearchRequest, SessionContentSearchResponse,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Instant;
 use tauri::State;
 
@@ -356,13 +357,13 @@ pub async fn search_referenceable_sessions(
     request: SearchReferenceableSessionsRequest,
     runtime: State<'_, DesktopRuntimeContext>,
     app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
 ) -> Result<Vec<SessionReferenceCandidate>, String> {
     let query = request.query.map(|query| query.trim().to_lowercase());
     if query.as_deref() == Some("") {
         return Ok(Vec::new());
     }
     let limit = request.limit.clamp(1, 30);
-    let scheduler = get_global_scheduler();
     let mut workspaces = app_state.workspace_service.get_opened_workspaces().await;
     workspaces.sort_by_key(|workspace| std::cmp::Reverse(workspace.last_accessed));
 
@@ -401,9 +402,7 @@ pub async fn search_referenceable_sessions(
         for session in metadata {
             if session.status == SessionStatus::Archived
                 || !matches!(session.session_kind, SessionKind::Standard)
-                || scheduler.as_ref().is_some_and(|scheduler| {
-                    scheduler.is_session_busy_or_queued(&session.session_id)
-                })
+                || kernel_manager.is_session_busy(&session.session_id)
                 || query
                     .as_ref()
                     .is_some_and(|query| !session.session_name.to_lowercase().contains(query))

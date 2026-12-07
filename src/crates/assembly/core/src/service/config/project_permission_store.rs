@@ -84,6 +84,42 @@ pub async fn load_project_permission_config_remote(
     deserialize_project_permission_config(&content)
 }
 
+/// Compute the stable project permission identifier for a workspace identity
+/// (local or remote SSH) without depending on legacy `agent-runtime`.
+pub fn permission_project_id_for_workspace_identity(
+    identity: &openbitfun_services_core::workspace_identity::WorkspaceSessionIdentity,
+    is_remote: bool,
+) -> OpenBitFunResult<String> {
+    if !is_remote {
+        return Ok(
+            openbitfun_services_core::workspace_identity::local_workspace_stable_storage_id(
+                identity.logical_workspace_path(),
+            ),
+        );
+    }
+
+    if identity.hostname == "_unresolved" {
+        let connection_id = identity.remote_connection_id.as_deref().ok_or_else(|| {
+            OpenBitFunError::validation(
+                "Unresolved remote workspace permission identity has no connection id".to_string(),
+            )
+        })?;
+        let key =
+            openbitfun_services_core::workspace_identity::unresolved_remote_session_storage_key(
+                connection_id,
+                identity.logical_workspace_path(),
+            );
+        return Ok(format!("remote_unresolved_{key}"));
+    }
+
+    Ok(
+        openbitfun_services_core::workspace_identity::remote_workspace_stable_id(
+            &identity.identity_host(),
+            identity.logical_workspace_path(),
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{deserialize_project_permission_config, project_permission_file_path_for_remote};

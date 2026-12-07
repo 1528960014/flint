@@ -6,7 +6,7 @@ import {
   Menu,
   MenuItem,
 } from '@openbitfun/ui';
-import { open } from '@tauri-apps/plugin-dialog';
+import { openDesktopDialog } from '@/infrastructure/desktop-host';
 import {
   ArrowUpDown,
   ChevronDown,
@@ -395,7 +395,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
 
   const handleAddFromFolder = async () => {
     try {
-      const selected = await open({
+      const selected = await openDesktopDialog({
         directory: true,
         multiple: false,
         title: t('selectFolderTitle'),
@@ -418,7 +418,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const handleInspectSparkBundle = async () => {
     if (!canImportSparkBundle || importingBundle) return;
     try {
-      const selected = await open({
+      const selected = await openDesktopDialog({
         multiple: false,
         title: t('bundleImport.selectTitle'),
         filters: [{ name: t('bundleImport.fileFilter'), extensions: ['spark'] }],

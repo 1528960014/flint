@@ -77,7 +77,9 @@
     padding: 0;
   }
 
-  &.is-character.is-active &__art {
+  // Avoid applying CSS filter: drop-shadow onto actively animating 200-node SVGs
+  // (forces per-frame offscreen GPU Gaussian blur in WebView2).
+  &.is-character.is-active:not(.is-running):not(.is-attention):not(.is-error) &__art {
     filter: drop-shadow(0 0 5px color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent));
   }
 

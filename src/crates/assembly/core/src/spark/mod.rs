@@ -3,7 +3,7 @@
 //! Only host-specific bridges live here (workspace registration for agent runs,
 //! and forwarding worker events onto the global event bus).
 
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "workspace-runtime")]
 pub mod agent_workspace;
 
 pub use flint_spark_runtime::*;

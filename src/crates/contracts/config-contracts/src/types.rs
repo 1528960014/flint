@@ -1383,6 +1383,11 @@ pub struct AIConfig {
     #[serde(default = "default_true")]
     pub slipwing_share_with_acp: bool,
 
+    /// Managed open-source fingerprint Chromium kernel (`adryfish/fingerprint-chromium`)
+    /// settings for Agent / Slipwing browser isolation and anti-detection.
+    #[serde(default)]
+    pub fingerprint_browser: FingerprintBrowserConfig,
+
     /// Preferred browser for CDP browser control. Empty/default uses the system default browser.
     #[serde(default)]
     pub browser_control_preferred_browser: String,
@@ -1414,6 +1419,52 @@ fn default_web_search_provider() -> String {
 
 fn default_exa_search_credential_id() -> String {
     "exa-search-api".to_string()
+}
+
+fn default_fingerprint_profile_id() -> String {
+    "agent-default".to_string()
+}
+
+/// Settings for the managed open-source fingerprint Chromium kernel
+/// (`adryfish/fingerprint-chromium`) used by Agent / Slipwing workflows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FingerprintBrowserConfig {
+    /// Enable the managed fingerprint browser kernel (default: true).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Automatically download and install `adryfish/fingerprint-chromium` in
+    /// the background on startup when enabled and not yet installed/bundled.
+    #[serde(default = "default_true")]
+    pub auto_install_on_startup: bool,
+    /// Inject the fingerprint kernel & default profile into Slipwing and ACP
+    /// browser launches (`clean` and `space` sessions).
+    #[serde(default = "default_true")]
+    pub use_with_slipwing: bool,
+    /// Default profile ID used for Agent / Slipwing sessions.
+    #[serde(default = "default_fingerprint_profile_id")]
+    pub default_profile_id: String,
+    /// Optional manually imported local `chrome.exe` / Chromium binary path
+    /// (overrides the managed downloaded runtime when valid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_executable_path: Option<String>,
+    /// Optional GitHub Release mirror prefix (e.g. `https://gh-proxy.com/`) for
+    /// faster downloads in restricted networks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_mirror_prefix: Option<String>,
+}
+
+impl Default for FingerprintBrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_install_on_startup: true,
+            use_with_slipwing: true,
+            default_profile_id: default_fingerprint_profile_id(),
+            custom_executable_path: None,
+            download_mirror_prefix: None,
+        }
+    }
 }
 
 fn default_tavily_credential_id() -> String {
@@ -2399,6 +2450,7 @@ impl Default for AIConfig {
             computer_use_engine: default_computer_use_engine(),
             slipwing_default_mode: default_slipwing_default_mode(),
             slipwing_share_with_acp: true,
+            fingerprint_browser: FingerprintBrowserConfig::default(),
             browser_control_preferred_browser: String::new(),
             web_search: WebSearchConfig::default(),
             browser_control_auto_connect_on_startup: false,

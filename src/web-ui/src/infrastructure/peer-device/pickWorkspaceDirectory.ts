@@ -1,6 +1,8 @@
 /**
- * Native workspace directory picker backed by `@tauri-apps/plugin-dialog`.
+ * Native workspace directory picker backed by `@/infrastructure/desktop-host`.
  */
+
+import { openDesktopDialog } from '@/infrastructure/desktop-host';
 
 export interface PickWorkspaceDirectoryOptions {
   title: string;
@@ -10,8 +12,7 @@ export interface PickWorkspaceDirectoryOptions {
 export async function pickWorkspaceDirectory(
   options: PickWorkspaceDirectoryOptions,
 ): Promise<string | null> {
-  const { open } = await import('@tauri-apps/plugin-dialog');
-  const selected = await open({
+  const selected = await openDesktopDialog({
     directory: true,
     multiple: false,
     title: options.title,

@@ -232,8 +232,8 @@ class CharacterPackServiceImpl {
     if (!isTauriRuntime()) {
       throw new Error('Character pack import is only available in the desktop app.');
     }
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const selected = await open({
+    const { openDesktopDialog } = await import('@/infrastructure/desktop-host');
+    const selected = await openDesktopDialog({
       multiple: false,
       directory: false,
       filters: [{ name: 'Character Pack', extensions: ['zip'] }],

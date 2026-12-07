@@ -69,7 +69,7 @@ export function SettingsPage({
     }
   }, [askAiPrompt]);
 
-  const defaultAskAiLabel = i18n.language?.startsWith('zh') ? '让 AI 帮我配' : 'Configure with AI';
+  const defaultAskAiLabel = i18n?.language?.startsWith('zh') ? '让 AI 帮我配' : 'Configure with AI';
   const resolvedExtra = askAiPrompt || headerExtra ? (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--openbitfun-space-2)' }}>
       {headerExtra}

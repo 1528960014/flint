@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MenuItem } from '@/shared/context-menu-system/types';
+import { browserLinkPreferenceStore } from '@/infrastructure/config/services/browserLinkPreference';
 import { MarkdownRenderer, ThinkingMarkdownRenderer } from './MarkdownRenderer';
 import { resetMarkdownTaskChecksForTest } from './markdownTaskListState';
 import { useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores/canvasStore';
@@ -729,11 +730,13 @@ Second paragraph.
     expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
   });
 
-  it('opens chat http links in the system browser without creating a browser panel tab', async () => {
+  it('routes chat http links according to browserLinkPreferenceStore', async () => {
     container.className = 'openbitfun-session-scene modern-flowchat-container';
     openSessionHost();
+    const previousTarget = browserLinkPreferenceStore.getState().target;
 
     try {
+      browserLinkPreferenceStore.getState().setTarget('builtin');
       await act(async () => {
         root.render(<MarkdownRenderer content={'[Example](https://example.com/docs)'} />);
         await Promise.resolve();
@@ -747,14 +750,24 @@ Second paragraph.
         await Promise.resolve();
       });
 
+      expect(mocks.openExternal).not.toHaveBeenCalled();
+      expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(1);
+      expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content.type).toBe('browser');
+
+      browserLinkPreferenceStore.getState().setTarget('external');
+      await act(async () => {
+        link?.click();
+        await Promise.resolve();
+      });
+
       expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/docs');
-      expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
     } finally {
+      browserLinkPreferenceStore.getState().setTarget(previousTarget);
       useAgentCanvasStore.getState().reset();
     }
   });
 
-  it('offers external browser and copy link actions in the web link context menu', async () => {
+  it('offers built-in browser, external browser, and copy link actions in the web link context menu', async () => {
     container.className = 'openbitfun-session-scene modern-flowchat-container';
     openSessionHost();
     const url = 'https://example.com/docs';
@@ -764,7 +777,7 @@ Second paragraph.
     })));
     const items = mocks.showContextMenu.mock.calls[0][1] as MenuItem[];
     const context = mocks.showContextMenu.mock.calls[0][2];
-    expect(items.some(item => item.id === 'markdown-open-in-built-in-browser')).toBe(false);
+    expect(items.some(item => item.id === 'markdown-open-in-built-in-browser')).toBe(true);
     await act(async () => items.find(item => item.id === 'markdown-open-in-browser')!.onClick?.(context));
     expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
   });

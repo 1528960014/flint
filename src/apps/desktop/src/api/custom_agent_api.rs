@@ -1,11 +1,13 @@
 use super::subagent_api::local_workspace_from_request;
 use crate::api::app_state::AppState;
+use crate::kernel_host::agent_catalog::CustomAgentDetail;
 use log::{debug, warn};
-use openbitfun_core::agentic::agents::{
+use openbitfun_agent_runtime::custom_agent::{
     custom_agent_model_or_default, custom_agent_review_writable_tools, default_custom_agent_tools,
-    default_custom_agent_user_context_policy, CustomAgentDetail, CustomAgentKind, CustomAgentLevel,
-    CustomMode, CustomSubagent, UserContextPolicy, UserContextSection,
+    default_custom_agent_user_context_policy, CustomAgentDefinition, CustomAgentKind,
+    CustomAgentLevel,
 };
+use openbitfun_agent_runtime::prompt::{UserContextPolicy, UserContextSection};
 use serde::Deserialize;
 use std::collections::HashSet;
 use tauri::State;
@@ -18,7 +20,7 @@ fn reject_external_agent_mutation(
     workspace: Option<&str>,
 ) -> Result<(), String> {
     if state
-        .agent_registry
+        .agent_catalog
         .is_external_subagent_route(agent_id, workspace)
     {
         return Err(
@@ -64,13 +66,8 @@ fn policy_from_sections(
         .unwrap_or_else(|| default_custom_agent_user_context_policy(kind))
 }
 
-fn readonly_tool_names(state: &AppState) -> Vec<String> {
-    state
-        .tool_registry
-        .iter()
-        .filter(|tool| tool.is_readonly())
-        .map(|tool| tool.name().to_string())
-        .collect()
+fn readonly_tool_names(_state: &AppState) -> Vec<String> {
+    flint_harness::readonly_builtin_tool_names()
 }
 
 fn ensure_review_tools_are_readonly(
@@ -93,8 +90,8 @@ fn ensure_review_tools_are_readonly(
 }
 
 async fn existing_agent_ids(state: &AppState, workspace: Option<&str>) -> HashSet<String> {
-    let modes = state.agent_registry.get_modes_info().await;
-    let subagents = state.agent_registry.get_subagents_info(workspace).await;
+    let modes = state.agent_catalog.get_modes_info().await;
+    let subagents = state.agent_catalog.get_subagents_info(workspace).await;
     modes
         .iter()
         .map(|mode| mode.id.to_lowercase())
@@ -125,10 +122,9 @@ pub async fn get_custom_agent_detail(
     .await?;
     reject_external_agent_mutation(&state, &request.agent_id, workspace.as_deref())?;
     state
-        .agent_registry
+        .agent_catalog
         .get_custom_agent_detail(&request.agent_id, workspace.as_deref())
         .await
-        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -182,7 +178,7 @@ pub async fn create_custom_agent(
     }
 
     state
-        .agent_registry
+        .agent_catalog
         .load_custom_agents(workspace.as_deref())
         .await;
 
@@ -256,43 +252,25 @@ pub async fn create_custom_agent(
     let user_context_policy =
         policy_from_sections(request.user_context_policy.clone(), request.kind);
 
-    match request.kind {
-        CustomAgentKind::Mode => {
-            let mode = CustomMode::new(
-                id.clone(),
-                request.name.trim().to_string(),
-                request.description.trim().to_string(),
-                tools,
-                request.prompt.trim().to_string(),
-                readonly,
-                path_str.clone(),
-                model.clone(),
-                user_context_policy,
-            );
-            mode.save_to_file(None).map_err(|error| error.to_string())?;
-        }
-        CustomAgentKind::Subagent => {
-            let mut subagent = CustomSubagent::new_with_id_and_model_explicit(
-                id.clone(),
-                request.name.trim().to_string(),
-                request.description.trim().to_string(),
-                tools,
-                request.prompt.trim().to_string(),
-                readonly,
-                path_str.clone(),
-                level,
-                model.clone(),
-                model_is_explicit,
-                user_context_policy,
-            );
-            subagent.set_review(review);
-            subagent
-                .save_to_file(None)
-                .map_err(|error| error.to_string())?;
-        }
-    }
+    let definition = CustomAgentDefinition {
+        id: id.clone(),
+        name: request.name.trim().to_string(),
+        description: request.description.trim().to_string(),
+        kind: request.kind,
+        tools,
+        prompt: request.prompt.trim().to_string(),
+        readonly,
+        review,
+        level,
+        model,
+        model_is_explicit,
+        user_context_policy,
+    };
     state
-        .agent_registry
+        .agent_catalog
+        .save_new_custom_agent(&file_path, &definition)?;
+    state
+        .agent_catalog
         .load_custom_agents(workspace.as_deref())
         .await;
     debug!("Created custom agent {} ({:?})", id, request.kind);
@@ -339,10 +317,9 @@ pub async fn update_custom_agent(
     .await?;
     reject_external_agent_mutation(&state, &request.agent_id, workspace.as_deref())?;
     let current = state
-        .agent_registry
+        .agent_catalog
         .get_custom_agent_detail(&request.agent_id, workspace.as_deref())
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
 
     let kind = match current.kind.as_str() {
         "mode" => CustomAgentKind::Mode,
@@ -366,7 +343,7 @@ pub async fn update_custom_agent(
     }
 
     state
-        .agent_registry
+        .agent_catalog
         .update_custom_agent_definition(
             &request.agent_id,
             workspace.as_deref(),
@@ -380,7 +357,6 @@ pub async fn update_custom_agent(
             request.model.clone(),
         )
         .await
-        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -407,11 +383,7 @@ pub async fn delete_custom_agent(
     .await?;
     reject_external_agent_mutation(&state, &agent_id, workspace.as_deref())?;
 
-    if let Some(path) = state
-        .agent_registry
-        .remove_custom_agent(&agent_id)
-        .map_err(|error| error.to_string())?
-    {
+    if let Some(path) = state.agent_catalog.remove_custom_agent(&agent_id)? {
         if let Err(error) = std::fs::remove_file(&path) {
             warn!(
                 "Failed to delete custom agent file: path={}, error={}",
@@ -471,7 +443,7 @@ pub async fn reload_custom_agents(
     )
     .await?;
     state
-        .agent_registry
+        .agent_catalog
         .load_custom_agents(workspace.as_deref())
         .await;
     Ok(())

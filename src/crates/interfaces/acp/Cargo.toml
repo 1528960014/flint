@@ -19,11 +19,21 @@ client = [
     "dep:tar",
     "dep:openbitfun-core",
     "dep:openbitfun-core-types",
-    "openbitfun-core/agent-runtime",
+    "openbitfun-core/flint-orchestration",
+    "openbitfun-core/local-storage",
+    "openbitfun-core/process-runtime",
+    "openbitfun-core/remote-workspace",
+    "openbitfun-core/runtime-services",
+    "openbitfun-core/snapshot",
     "openbitfun-core/ssh-remote",
+    "openbitfun-core/workspace-runtime",
     "dep:openbitfun-services-core",
     "dep:flint-freehand",
     "dep:url",
+]
+legacy-tool-registry = [
+    "client",
+    "openbitfun-core/agent-runtime",
 ]
 server = [
     "dep:openbitfun-agent-tools",

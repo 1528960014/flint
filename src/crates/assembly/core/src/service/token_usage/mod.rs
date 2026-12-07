@@ -4,6 +4,7 @@
 
 mod service;
 mod statistics;
+#[cfg(feature = "agent-runtime")]
 mod subscriber;
 
 pub use openbitfun_services_core::token_usage::types;
@@ -17,4 +18,5 @@ pub use service::{
     get_global_token_usage_service, set_global_token_usage_service, TokenUsageService,
 };
 pub use statistics::UsageAttributionResolver;
+#[cfg(feature = "agent-runtime")]
 pub use subscriber::TokenUsageSubscriber;

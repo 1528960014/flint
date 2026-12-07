@@ -1,5 +1,8 @@
 import {
   forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useRef,
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
@@ -7,6 +10,8 @@ import { classNames } from "../../internal/classNames";
 import { OverflowText } from "../../primitives/OverflowText";
 import glassStyles from "../../internal/GlassAction.module.css";
 import styles from "./Button.module.css";
+
+const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode;
@@ -18,6 +23,16 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   tone?: "danger" | "neutral";
   trailingIcon?: ReactNode;
   variant?: "fill" | "glass" | "outline" | "primary" | "quiet" | "secondary" | "text";
+}
+
+function getContentSignature(
+  children: ReactNode,
+  leadingIcon: ReactNode,
+  trailingIcon: ReactNode,
+  loading: boolean,
+): string {
+  const label = typeof children === "string" || typeof children === "number" ? String(children) : "";
+  return `${label}|${leadingIcon ? 1 : 0}|${trailingIcon ? 1 : 0}|${loading ? 1 : 0}`;
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({
@@ -34,6 +49,35 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   variant = "outline",
   ...props
 }, ref) {
+  const innerRef = useRef<HTMLButtonElement | null>(null);
+  const lastWidthRef = useRef<number>(0);
+  const contentSignature = getContentSignature(children, leadingIcon, trailingIcon, loading);
+  const lastSignatureRef = useRef<string>(contentSignature);
+
+  // Smoothly morph button width when label/icon/loading state transitions (e.g. Copy -> Copied).
+  useIsomorphicLayoutEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const nextWidth = el.getBoundingClientRect().width;
+    const prevWidth = lastWidthRef.current;
+    const signatureChanged = lastSignatureRef.current !== contentSignature;
+    lastWidthRef.current = nextWidth;
+    lastSignatureRef.current = contentSignature;
+    if (!signatureChanged || prevWidth <= 0 || nextWidth <= 0 || Math.abs(prevWidth - nextWidth) < 1) {
+      return;
+    }
+    if (
+      typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    el.animate?.(
+      [{ inlineSize: `${prevWidth}px` }, { inlineSize: `${nextWidth}px` }],
+      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  });
+
   return (
     <button data-overflow-trigger
       {...props}
@@ -48,7 +92,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       data-label-behavior={labelBehavior}
       data-size={size}
       disabled={disabled || loading}
-      ref={ref}
+      ref={(node) => {
+        innerRef.current = node;
+        if (typeof ref === "function") {
+          ref(node);
+        } else if (ref) {
+          ref.current = node;
+        }
+      }}
       type={type}
     >
       <span aria-hidden="true" className={styles.progress} data-openbitfun-part="progress" />

@@ -809,11 +809,11 @@ const FilesPanel: React.FC<FilesPanelProps> = ({
     // Tauri menu event — Renderer menu mode path.
     let unlistenTauri: (() => void) | null = null;
     let cancelled = false;
-    if (typeof window !== 'undefined' && '__TAURI__' in window) {
+    if (typeof window !== 'undefined' && ('__TAURI__' in window || '__FLINT_DESKTOP_HOST__' in window)) {
       (async () => {
         try {
-          const { listen } = await import('@tauri-apps/api/event');
-          const unsubscribe = await listen('openbitfun_menu_edit_paste', () => {
+          const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
+          const unsubscribe = await listenDesktopEvent('openbitfun_menu_edit_paste', () => {
             if (isPanelFocused()) {
               handlePaste();
             }

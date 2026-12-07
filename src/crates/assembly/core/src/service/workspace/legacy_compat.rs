@@ -1392,7 +1392,7 @@ pub async fn remote_io_for_legacy_or_id(
 
 /// Temporary 1.0.0 persisted/wire Cron adapter. New producers must supply an ID.
 /// Preserve the IO projection for old readers; the runtime refreshes it by ID.
-#[cfg(all(feature = "agent-runtime", feature = "scheduled-jobs"))]
+#[cfg(feature = "scheduled-jobs")]
 pub(crate) async fn upgrade_legacy_cron_target(
     mut target: crate::service::cron::CronJobTarget,
 ) -> OpenBitFunResult<crate::service::cron::CronJobTarget> {

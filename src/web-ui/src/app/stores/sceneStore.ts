@@ -198,7 +198,7 @@ export function syncPersistedPinnedSceneTabs(): void {
 }
 
 function resolveNavSceneId(sceneId: SceneTabId | null): SceneTabId | null {
-  if (sceneId === null) return null;
+  if (sceneId === null || sceneId === 'settings') return null;
   return getSceneNav(sceneId) ? sceneId : null;
 }
 
@@ -1219,6 +1219,47 @@ function navigateHistory(direction: -1 | 1): void {
 export function selectActiveSceneId(state: SceneState): SceneTabId | null {
   return state.activeTabId ? getSceneViewId(state.activeTabId) : null;
 }
+
+/**
+ * Resolve which underlying workspace tab stays visibly painted behind the
+ * dimmed floating Settings modal overlay.
+ */
+export function resolveSettingsModalBackdropTabId(
+  state: Pick<SceneState, 'openTabs' | 'navHistory' | 'navCursor' | 'lastWorkbenchTabId'>,
+): SceneTabId | null {
+  const openIds = new Set(state.openTabs.map(tab => tab.id));
+  for (let i = state.navCursor - 1; i >= 0; i--) {
+    const candidate = state.navHistory[i];
+    if (candidate && candidate !== 'settings' && openIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  if (
+    state.lastWorkbenchTabId
+    && state.lastWorkbenchTabId !== 'settings'
+    && openIds.has(state.lastWorkbenchTabId)
+  ) {
+    return state.lastWorkbenchTabId;
+  }
+  return [...state.openTabs]
+    .filter(tab => tab.id !== 'settings')
+    .sort((a, b) => b.lastUsed - a.lastUsed)[0]?.id ?? null;
+}
+
+/**
+ * Dismiss the floating Settings modal cleanly back to the previous scene,
+ * honoring any unsaved settings draft exit guard first.
+ */
+export function dismissSettingsModal(): void {
+  const snap = useWorkbenchSnapStore.getState();
+  if (snap.suspendedForGlobalPage) {
+    requestAllSettingsDraftsExit(() => {
+      useSceneStore.getState().returnToWorkbench();
+    });
+    return;
+  }
+  void useSceneStore.getState().closeScene('settings');
+}
 /** Whether there's a valid back destination in history. */
 export function selectCanGoBack(state: SceneState): boolean {
   const { navHistory, navCursor, openTabs } = state;
@@ -1269,6 +1310,8 @@ if (typeof window !== 'undefined') {
       const navStore = useNavSceneStore.getState();
       if (navSceneId) {
         navStore.openNavScene(navSceneId);
+      } else if (state.activeTabId === 'settings') {
+        // Opening the floating Settings modal preserves whatever sidebar nav was visible underneath.
       } else if (!(navStore.navSceneId === 'file-viewer'
         && (isSessionSceneId(state.activeTabId) || state.activeTabId === 'terminal'
           || state.activeTabId === 'shell' || state.activeTabId === 'git'

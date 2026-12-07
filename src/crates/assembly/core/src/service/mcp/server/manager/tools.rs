@@ -12,7 +12,10 @@ impl MCPServerManager {
             .await
     }
 
-    /// Registers MCP tools into the global tool registry.
+    /// Registers MCP tools into the legacy global tool registry when `tools-mcp`
+    /// is enabled, or discovers live tool definitions directly for `flint-harness`
+    /// / `MCPService` callers without requiring `agent-runtime`.
+    #[cfg(feature = "tools-mcp")]
     pub(super) async fn register_mcp_tools(
         &self,
         server_id: &str,
@@ -75,11 +78,43 @@ impl MCPServerManager {
         Ok(tool_count)
     }
 
-    /// Unregisters MCP tools from the global tool registry.
+    #[cfg(not(feature = "tools-mcp"))]
+    pub(super) async fn register_mcp_tools(
+        &self,
+        server_id: &str,
+        server_name: &str,
+        connection: Arc<MCPConnection>,
+    ) -> OpenBitFunResult<usize> {
+        let provider = openbitfun_services_integrations::mcp::adapter::MCPDynamicToolProvider::new(
+            server_id,
+            server_name,
+        );
+        let definitions = provider
+            .load_tool_definitions(connection.as_ref())
+            .await
+            .map_err(|e| {
+                error!(
+                    "Failed to load tools from MCP server: server_name={} server_id={} error={}",
+                    server_name, server_id, e
+                );
+                crate::util::errors::OpenBitFunError::from(e)
+            })?;
+        let tool_count = definitions.len();
+        info!(
+            "Discovered {} MCP tools: server_name={} server_id={}",
+            tool_count, server_name, server_id
+        );
+        Ok(tool_count)
+    }
+
+    /// Unregisters MCP tools from the legacy global tool registry when `tools-mcp` is enabled.
     pub(super) async fn unregister_mcp_tools(server_id: &str) {
-        let registry = crate::agentic::tools::registry::get_global_tool_registry();
-        let mut registry_lock = registry.write().await;
-        registry_lock.unregister_mcp_server_tools(server_id);
+        #[cfg(feature = "tools-mcp")]
+        {
+            let registry = crate::agentic::tools::registry::get_global_tool_registry();
+            let mut registry_lock = registry.write().await;
+            registry_lock.unregister_mcp_server_tools(server_id);
+        }
         info!("Unregistered MCP tools: server_id={}", server_id);
     }
 }

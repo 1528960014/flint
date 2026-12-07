@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { listenDesktopEvent } from '@/infrastructure/desktop-host/events';
 import { isWindowsDesktopRuntime } from '@/infrastructure/runtime';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { createLogger } from '@/shared/utils/logger';
@@ -91,8 +92,7 @@ export function useWindowsFileDropPreview(options: Options): void {
     const setup = async () => {
       try {
         // Use the native window event channel, never the peer runtime's transport.
-        const { listen } = await import('@tauri-apps/api/event');
-        unlisten = await listen<PreviewEvent>('openbitfun://file-drop-preview', ({ payload }) => {
+        unlisten = await listenDesktopEvent<PreviewEvent>('openbitfun://file-drop-preview', (payload) => {
           if (disposed || payload.targetId !== targetId) return;
           if (payload.kind === 'unavailable') {
             if (!requested && generation === null) return;

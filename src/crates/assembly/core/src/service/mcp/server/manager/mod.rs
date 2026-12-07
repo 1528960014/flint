@@ -17,7 +17,11 @@ mod tools;
 use super::connection::MCPConnection;
 use super::{MCPServerConfig, MCPServerStatus};
 use crate::infrastructure::events::event_system::{get_global_event_system, BackendEvent};
-use crate::service::mcp::adapter::{MCPToolAdapter, MCPToolContextPolicy, MCPWorkspaceToolRoute};
+#[cfg(feature = "tools-mcp")]
+use crate::service::mcp::adapter::MCPToolAdapter;
+use crate::service::mcp::adapter::{
+    workspace_route_key, MCPToolContextPolicy, MCPWorkspaceToolRoute,
+};
 use crate::service::mcp::auth::MCPRemoteOAuthSessionSnapshot;
 use crate::service::mcp::config::MCPConfigService;
 use crate::service::mcp::protocol::{MCPError, MCPPrompt, MCPResource};
@@ -147,7 +151,7 @@ impl MCPServerManager {
             .await
             .get(server_id)
             .cloned();
-        let workspace_key = crate::agentic::workspace::workspace_route_key(workspace_id);
+        let workspace_key = workspace_route_key(workspace_id);
         self.tool_context_policy.server_available_for_route(
             server_id,
             external_workspace_scope.as_deref(),

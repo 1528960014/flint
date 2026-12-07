@@ -1,7 +1,7 @@
 import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 import { copyTextToClipboard } from '@/shared/utils/textSelection';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { isElectronDesktopHost, openDesktopExternalUrl } from '@/infrastructure/desktop-host';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { productControlAPI } from './ProductControlAPI';
@@ -50,8 +50,8 @@ export class SystemAPI {
 
   async openExternal(url: string): Promise<void> {
     try {
-      if (isTauriRuntime()) {
-        await openUrl(url);
+      if (isElectronDesktopHost() || isTauriRuntime()) {
+        await openDesktopExternalUrl(url);
       } else {
         const protocol = new URL(url).protocol;
         if (!['http:', 'https:', 'mailto:', 'tel:'].includes(protocol) || typeof window === 'undefined') {

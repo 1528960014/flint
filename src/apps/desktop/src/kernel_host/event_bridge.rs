@@ -7,7 +7,7 @@ use std::time::Instant;
 use flint_kernel::providers::StreamEvent;
 use flint_kernel::{EventSinkPort, KernelEvent};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub type RawEventPublisher = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
@@ -45,7 +45,7 @@ pub struct DesktopEventBridge {
 impl DesktopEventBridge {
     pub fn for_tauri(session_id: impl Into<String>, app_handle: AppHandle) -> Self {
         let publisher: RawEventPublisher = Arc::new(move |event_name, payload| {
-            let _ = app_handle.emit(event_name, payload);
+            let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, event_name, &payload);
         });
         Self::with_publisher(session_id, publisher)
     }
@@ -62,6 +62,12 @@ impl DesktopEventBridge {
         if let Ok(mut st) = self.state.lock() {
             st.pending_turn_meta = Some(meta);
         }
+    }
+
+    pub fn active_turn_id(&self) -> Option<String> {
+        let st = self.state.lock().ok()?;
+        let id = st.active_turn_id.trim();
+        (!id.is_empty()).then(|| id.to_string())
     }
 
     fn emit_raw(&self, event_name: &str, payload: Value) {

@@ -964,9 +964,26 @@ export function useFlowChatVirtualizer<T>({
     }
   }, [toVirtualIndex]);
   const measuredOriginRef = useRef(endOrigin);
+  const lastAttachKeyRevisionRef = useRef<string | null>(null);
+  const lastAttachWindowSigRef = useRef<string>('');
   useLayoutEffect(() => {
     const originChanged = measuredOriginRef.current !== endOrigin;
     measuredOriginRef.current = endOrigin;
+    const firstRow = virtualRows[0];
+    const lastRow = virtualRows[virtualRows.length - 1];
+    const windowSig = `${virtualRows.length}:${firstRow ? `${firstRow.index}:${String(firstRow.key)}` : ''}:${lastRow ? `${lastRow.index}:${String(lastRow.key)}` : ''}`;
+    const structureChanged =
+      originChanged ||
+      attachingRowsRef.current.size > 0 ||
+      lastAttachKeyRevisionRef.current !== itemKeyRevision ||
+      lastAttachWindowSigRef.current !== windowSig ||
+      virtualizer.elementsCache.size > virtualRows.length;
+    lastAttachKeyRevisionRef.current = itemKeyRevision;
+    lastAttachWindowSigRef.current = windowSig;
+    // Fast-path streaming text commits where the mounted virtual window and item
+    // keys are unchanged: avoid allocating Sets or touching DOM attributes/observers.
+    if (!structureChanged) return;
+
     for (const element of attachingRowsRef.current) {
       if (!element.isConnected) attachingRowsRef.current.delete(element);
     }

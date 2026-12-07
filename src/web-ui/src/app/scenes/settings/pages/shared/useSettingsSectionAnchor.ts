@@ -2,6 +2,8 @@ import { useLayoutEffect } from 'react';
 import { useSettingsStore } from '../../settingsStore';
 import type { SettingsSectionId } from '../../settingsTypes';
 
+const SECTION_FLASH_DURATION_MS = 1200;
+
 /** Search and legacy links point into the existing page, without opening another view. */
 export function useSettingsSectionAnchor(sectionId: SettingsSectionId, ready = true): string {
   const target = useSettingsStore(state => state.activeSectionId);
@@ -23,10 +25,21 @@ export function useSettingsSectionAnchor(sectionId: SettingsSectionId, ready = t
     const stop = () => { following = false; observer?.disconnect(); };
     if (content) observer?.observe(content);
     align();
+
+    // Gently flash the destination section so search / deep-link jumps are immediately locatable.
+    anchor.removeAttribute('data-settings-flash');
+    void anchor.offsetWidth;
+    anchor.setAttribute('data-settings-flash', 'true');
+    const flashTimer = window.setTimeout(() => {
+      anchor.removeAttribute('data-settings-flash');
+    }, SECTION_FLASH_DURATION_MS);
+
     const page = anchor.closest('.openbitfun-config-page-layout');
     const events = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
     events.forEach(event => page?.addEventListener(event, stop, { passive: true }));
     return () => {
+      window.clearTimeout(flashTimer);
+      anchor.removeAttribute('data-settings-flash');
       observer?.disconnect();
       events.forEach(event => page?.removeEventListener(event, stop));
     };

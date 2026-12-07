@@ -10,7 +10,7 @@ use futures::StreamExt;
 use log::warn;
 use openbitfun_core::util::types::message::Message as AIMessage;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +133,11 @@ pub async fn editor_ai_stream(
                     request_id,
                     error: format!("AI call failed: {}", error),
                 };
-                if let Err(emit_error) = app_handle.emit("editor-ai://error", payload) {
+                if let Err(emit_error) = crate::host_events::emit_host_event_or_tauri(
+                    &app_handle,
+                    "editor-ai://error",
+                    &payload,
+                ) {
                     warn!("Failed to emit editor AI error: {}", emit_error);
                 }
                 return;
@@ -162,7 +166,11 @@ pub async fn editor_ai_stream(
                             request_id: request_id.clone(),
                             text,
                         };
-                        if let Err(error) = app_handle.emit("editor-ai://text-chunk", payload) {
+                        if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+                            &app_handle,
+                            "editor-ai://text-chunk",
+                            &payload,
+                        ) {
                             warn!("Failed to emit editor AI text chunk: {}", error);
                         }
                     }
@@ -173,7 +181,11 @@ pub async fn editor_ai_stream(
                         request_id,
                         error: format!("Stream error: {}", error),
                     };
-                    if let Err(emit_error) = app_handle.emit("editor-ai://error", payload) {
+                    if let Err(emit_error) = crate::host_events::emit_host_event_or_tauri(
+                        &app_handle,
+                        "editor-ai://error",
+                        &payload,
+                    ) {
                         warn!("Failed to emit editor AI error: {}", emit_error);
                     }
                     return;
@@ -192,7 +204,11 @@ pub async fn editor_ai_stream(
             full_text: full_text.trim().to_string(),
             finish_reason: last_finish_reason,
         };
-        if let Err(error) = app_handle.emit("editor-ai://completed", payload) {
+        if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+            &app_handle,
+            "editor-ai://completed",
+            &payload,
+        ) {
             warn!("Failed to emit editor AI completion: {}", error);
         }
     });

@@ -86,6 +86,10 @@ const HtmlPreviewPanel = lazyWithRecovery(() =>
   import('@/app/components/panels/HtmlPreviewPanel')
 );
 
+const BrowserPreviewPanel = lazyWithRecovery(() =>
+  import('./BrowserPreviewPanel')
+);
+
 const SparkTilePanel = lazyWithRecovery(() =>
   import('@/app/scenes/sparks/components/SparkTilePanel')
 );
@@ -855,6 +859,33 @@ const FlexiblePanel: React.FC<ExtendedFlexiblePanelProps> = memo(({
             />
           </React.Suspense>
         );
+
+      case 'browser': {
+        const browserUrl =
+          typeof content.data === 'string'
+            ? content.data
+            : content.data?.url || content.metadata?.url || '';
+        return (
+          <React.Suspense
+            fallback={
+              <div
+                className="openbitfun-flexible-panel__loading"
+                data-openbitfun-component="flexible-panel"
+                data-openbitfun-part="loading"
+                data-openbitfun-state="loading"
+              >
+                Loading web preview...
+              </div>
+            }
+          >
+            <BrowserPreviewPanel
+              url={browserUrl}
+              title={content.title}
+              resizeSuspended={resizeSuspended}
+            />
+          </React.Suspense>
+        );
+      }
 
       case 'generative-widget':
         return (

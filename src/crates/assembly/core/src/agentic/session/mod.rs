@@ -7,7 +7,7 @@ pub mod context_store;
 mod context_usage;
 pub mod evidence_ledger;
 pub mod prompt_cache;
-pub(crate) mod revert;
+pub(crate) use crate::service::session::revert;
 pub mod review_read_receipt;
 pub mod session_manager;
 pub mod session_store_port;

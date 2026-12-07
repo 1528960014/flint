@@ -13,20 +13,98 @@ use flint_kernel::{
 use openbitfun_core::flint_checkpoint::{
     CreateCheckpointRequest, TurnCheckpointBoundary, TurnCheckpointService,
 };
+use openbitfun_product_domains::tool_permissions::PermissionMode;
 use serde_json::json;
 use tokio::sync::oneshot;
 
 use crate::kernel_host::event_bridge::RawEventPublisher;
 
-/// Shared registry of in-flight interactive permission prompts waiting for user confirmation.
+/// Shared registry of in-flight interactive permission prompts and live
+/// per-session / per-turn permission mode overrides for `flint-kernel`.
 #[derive(Default, Clone)]
 pub struct KernelPermissionBroker {
     pending: Arc<DashMap<String, (oneshot::Sender<ApprovalDecision>, RawEventPublisher)>>,
+    session_modes: Arc<DashMap<String, PermissionMode>>,
+    active_turn_modes: Arc<DashMap<String, (String, PermissionMode)>>,
 }
 
 impl KernelPermissionBroker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_session_mode(&self, session_id: &str, mode: Option<PermissionMode>) {
+        match mode {
+            Some(mode) => {
+                self.session_modes.insert(session_id.to_string(), mode);
+            }
+            None => {
+                self.session_modes.remove(session_id);
+            }
+        }
+    }
+
+    pub fn session_mode(&self, session_id: &str) -> Option<PermissionMode> {
+        self.session_modes.get(session_id).map(|entry| *entry.value())
+    }
+
+    pub fn set_active_turn_mode(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        mode: Option<PermissionMode>,
+    ) {
+        match mode {
+            Some(mode) => {
+                self.active_turn_modes
+                    .insert(session_id.to_string(), (turn_id.to_string(), mode));
+            }
+            None => {
+                self.clear_active_turn_mode(session_id, Some(turn_id));
+            }
+        }
+    }
+
+    pub fn clear_active_turn_mode(&self, session_id: &str, expected_turn_id: Option<&str>) {
+        match expected_turn_id {
+            Some(turn_id) => {
+                let matches = self
+                    .active_turn_modes
+                    .get(session_id)
+                    .is_some_and(|entry| entry.value().0 == turn_id);
+                if matches {
+                    self.active_turn_modes.remove(session_id);
+                }
+            }
+            None => {
+                self.active_turn_modes.remove(session_id);
+            }
+        }
+    }
+
+    pub fn active_turn_mode(&self, session_id: &str, turn_id: &str) -> Option<PermissionMode> {
+        self.active_turn_modes
+            .get(session_id)
+            .filter(|entry| entry.value().0 == turn_id)
+            .map(|entry| entry.value().1)
+    }
+
+    pub fn effective_policy(
+        &self,
+        session_id: &str,
+        fallback: BashPermissionPolicy,
+    ) -> BashPermissionPolicy {
+        let mode = self
+            .active_turn_modes
+            .get(session_id)
+            .map(|entry| entry.value().1)
+            .or_else(|| self.session_modes.get(session_id).map(|entry| *entry.value()));
+        match mode {
+            Some(PermissionMode::FullAccess) => BashPermissionPolicy::AutoApprove,
+            Some(PermissionMode::AutoApprove) => BashPermissionPolicy::Smart,
+            Some(PermissionMode::Ask) => BashPermissionPolicy::AlwaysAsk,
+            None => fallback,
+        }
     }
 
     pub fn resolve(&self, call_id: &str, allow: bool, reason: Option<String>) -> bool {
@@ -84,7 +162,8 @@ impl DesktopPermissionPort {
 #[async_trait]
 impl PermissionPort for DesktopPermissionPort {
     async fn authorize(&self, req: PermissionRequest) -> ApprovalDecision {
-        match req.policy {
+        let effective_policy = self.broker.effective_policy(&self.session_id, req.policy);
+        match effective_policy {
             BashPermissionPolicy::AutoApprove => return ApprovalDecision::Allow,
             BashPermissionPolicy::Smart if Self::is_safe_in_smart_mode(&req.intents) => {
                 return ApprovalDecision::Allow;

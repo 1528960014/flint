@@ -11,7 +11,6 @@ const BOOTSTRAP_TEMPLATE: &str = include_str!("templates/BOOTSTRAP.md");
 const SOUL_TEMPLATE: &str = include_str!("templates/SOUL.md");
 const USER_TEMPLATE: &str = include_str!("templates/USER.md");
 const IDENTITY_TEMPLATE: &str = include_str!("templates/IDENTITY.md");
-#[cfg(feature = "agent-runtime")]
 const PERSONA_FILE_NAMES: [&str; 4] = [
     BOOTSTRAP_FILE_NAME,
     SOUL_FILE_NAME,
@@ -216,13 +215,11 @@ pub(crate) async fn write_workspace_persona_prompt(
     Ok(())
 }
 
-#[cfg(feature = "agent-runtime")]
-pub(crate) fn is_workspace_bootstrap_pending(workspace_root: &Path) -> bool {
+pub fn is_workspace_bootstrap_pending(workspace_root: &Path) -> bool {
     workspace_root.join(BOOTSTRAP_FILE_NAME).exists()
 }
 
-#[cfg(feature = "agent-runtime")]
-pub(crate) async fn ensure_workspace_persona_files_for_prompt(
+pub async fn ensure_workspace_persona_files_for_prompt(
     workspace_root: &Path,
 ) -> OpenBitFunResult<()> {
     let gitignore_updated =
@@ -313,7 +310,6 @@ pub async fn reset_workspace_persona_files_to_default(
     Ok(())
 }
 
-#[cfg(feature = "agent-runtime")]
 pub async fn build_workspace_persona_prompt(
     workspace_root: &Path,
 ) -> OpenBitFunResult<Option<String>> {
@@ -389,7 +385,6 @@ The following files are located in the workspace root directory and define your 
     )))
 }
 
-#[cfg(feature = "agent-runtime")]
 fn persona_file_description(file_name: &str) -> &'static str {
     match file_name {
         BOOTSTRAP_FILE_NAME => "Bootstrap guidance and initialization instructions",
@@ -400,7 +395,7 @@ fn persona_file_description(file_name: &str) -> &'static str {
     }
 }
 
-#[cfg(all(test, feature = "agent-runtime"))]
+#[cfg(test)]
 mod tests {
     use super::{
         ensure_workspace_gitignore_ignores_openbitfun, ensure_workspace_persona_files_for_prompt,
@@ -465,7 +460,8 @@ mod tests {
         let content = fs::read_to_string(workspace_root.join(".gitignore"))
             .await
             .expect("Failed to read .gitignore");
-        assert_eq!(content, "target/\n.env\n.openbitfun/\n");
+        let hidden_dir = openbitfun_core_types::product_identity::hidden_data_directory();
+        assert_eq!(content, format!("target/\n.env\n{hidden_dir}/\n"));
 
         fs::remove_dir_all(&workspace_root)
             .await
@@ -478,7 +474,9 @@ mod tests {
         fs::create_dir_all(&workspace_root)
             .await
             .expect("Failed to create temp workspace");
-        fs::write(workspace_root.join(".gitignore"), "target/\n.openbitfun/\n")
+        let hidden_dir = openbitfun_core_types::product_identity::hidden_data_directory();
+        let initial = format!("target/\n{hidden_dir}/\n");
+        fs::write(workspace_root.join(".gitignore"), &initial)
             .await
             .expect("Failed to seed .gitignore");
 
@@ -489,7 +487,7 @@ mod tests {
         let content = fs::read_to_string(workspace_root.join(".gitignore"))
             .await
             .expect("Failed to read .gitignore");
-        assert_eq!(content, "target/\n.openbitfun/\n");
+        assert_eq!(content, initial);
 
         fs::remove_dir_all(&workspace_root)
             .await

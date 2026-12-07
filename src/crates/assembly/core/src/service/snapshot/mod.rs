@@ -19,10 +19,11 @@ pub use events::{
 pub use manager::{
     ensure_snapshot_manager_for_workspace, get_or_create_snapshot_manager,
     get_or_create_snapshot_manager_with_workspace, get_snapshot_manager_for_workspace,
-    get_snapshot_wrapped_tools, initialize_snapshot_manager_for_workspace,
-    open_snapshot_history_for_workspace, open_snapshot_manager_for_view,
-    open_snapshot_manager_for_workspace_view, wrap_tool_for_snapshot_tracking, SnapshotManager,
+    initialize_snapshot_manager_for_workspace, open_snapshot_history_for_workspace,
+    open_snapshot_manager_for_view, open_snapshot_manager_for_workspace_view, SnapshotManager,
 };
+#[cfg(feature = "agent-runtime")]
+pub use manager::{get_snapshot_wrapped_tools, wrap_tool_for_snapshot_tracking};
 pub use service::{SnapshotService, SystemStats};
 pub use snapshot_core::{FileChangeEntry, FileChangeQueue, SessionStats, SnapshotCore};
 pub use types::*;

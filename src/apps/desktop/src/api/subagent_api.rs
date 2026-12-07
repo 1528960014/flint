@@ -1,10 +1,12 @@
 //! Subagent API
 
 use crate::api::app_state::AppState;
+use crate::kernel_host::agent_catalog::{AgentInfo, CustomSubagentDetail};
 use log::warn;
-use openbitfun_core::agentic::agents::{
-    AgentInfo, CustomSubagent, CustomSubagentDetail, CustomSubagentKind, SubAgentSource,
-    SubagentListScope, SubagentQueryContext,
+use openbitfun_agent_runtime::agents::{SubAgentSource, SubagentListScope, SubagentQueryContext};
+use openbitfun_agent_runtime::custom_agent::{
+    custom_agent_model_or_default, default_custom_agent_user_context_policy, CustomAgentDefinition,
+    CustomAgentKind, CustomAgentLevel,
 };
 use openbitfun_core::service::config::model_pool::AgentModelSelection;
 use serde::{Deserialize, Serialize};
@@ -82,7 +84,7 @@ fn reject_external_subagent_mutation(
     workspace: Option<&str>,
 ) -> Result<(), String> {
     if state
-        .agent_registry
+        .agent_catalog
         .is_external_subagent_route(subagent_id, workspace)
     {
         return Err(
@@ -107,7 +109,7 @@ pub async fn list_subagents(
         .then_some(workspace.as_deref())
         .flatten();
     let list = state
-        .agent_registry
+        .agent_catalog
         .get_subagents_for_query(&SubagentQueryContext {
             parent_agent_type: None,
             workspace_id: query_workspace,
@@ -143,7 +145,7 @@ pub async fn list_visible_subagents(
         .then_some(workspace.as_deref())
         .flatten();
     Ok(state
-        .agent_registry
+        .agent_catalog
         .get_subagents_for_query(&SubagentQueryContext {
             parent_agent_type: Some(request.parent_agent_type.as_str()),
             workspace_id: query_workspace,
@@ -169,7 +171,7 @@ pub async fn list_manageable_subagents(
         .then_some(workspace.as_deref())
         .flatten();
     Ok(state
-        .agent_registry
+        .agent_catalog
         .get_subagents_for_query(&SubagentQueryContext {
             parent_agent_type: Some(request.parent_agent_type.as_str()),
             workspace_id: query_workspace,
@@ -203,10 +205,9 @@ pub async fn get_subagent_detail(
     .await?;
     reject_external_subagent_mutation(&state, &request.subagent_id, workspace.as_deref())?;
     state
-        .agent_registry
+        .agent_catalog
         .get_custom_subagent_detail(&request.subagent_id, workspace.as_deref())
         .await
-        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -233,10 +234,7 @@ pub async fn delete_subagent(
     .await?;
     reject_external_subagent_mutation(&state, &subagent_id, workspace.as_deref())?;
 
-    let file_path = state
-        .agent_registry
-        .remove_subagent(&subagent_id)
-        .map_err(|e| e.to_string())?;
+    let file_path = state.agent_catalog.remove_subagent(&subagent_id)?;
 
     if let Some(ref path) = file_path {
         if let Err(e) = std::fs::remove_file(path) {
@@ -288,7 +286,7 @@ pub async fn update_subagent(
     .await?;
     reject_external_subagent_mutation(&state, &request.subagent_id, workspace.as_deref())?;
     state
-        .agent_registry
+        .agent_catalog
         .update_custom_subagent_definition(
             &request.subagent_id,
             workspace.as_deref(),
@@ -299,7 +297,6 @@ pub async fn update_subagent(
             request.review,
         )
         .await
-        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -325,12 +322,9 @@ pub struct CreateSubagentRequest {
     pub workspace_path: Option<String>,
 }
 
-fn readonly_tool_names(state: &AppState) -> HashSet<String> {
-    state
-        .tool_registry
-        .iter()
-        .filter(|tool| tool.is_readonly())
-        .map(|tool| tool.name().to_string())
+fn readonly_tool_names(_state: &AppState) -> HashSet<String> {
+    flint_harness::readonly_builtin_tool_names()
+        .into_iter()
         .collect()
 }
 
@@ -391,9 +385,9 @@ pub async fn create_subagent(
         return Err("Project-level Agent requires opening a workspace first".to_string());
     }
 
-    let modes = state.agent_registry.get_modes_info().await;
+    let modes = state.agent_catalog.get_modes_info().await;
     let subagents = state
-        .agent_registry
+        .agent_catalog
         .get_subagents_info(workspace.as_deref())
         .await;
     let existing: std::collections::HashSet<_> = modes
@@ -433,9 +427,9 @@ pub async fn create_subagent(
             "Grep".to_string(),
         ]
     });
-    let kind = match request.level {
-        SubagentLevel::User => CustomSubagentKind::User,
-        SubagentLevel::Project => CustomSubagentKind::Project,
+    let level = match request.level {
+        SubagentLevel::User => CustomAgentLevel::User,
+        SubagentLevel::Project => CustomAgentLevel::Project,
     };
     let file_path = agents_dir.join(format!("{}.md", name.to_lowercase()));
     let path_str = file_path.to_string_lossy().to_string();
@@ -453,19 +447,25 @@ pub async fn create_subagent(
     } else {
         request.readonly.unwrap_or(true)
     };
-    let mut subagent = CustomSubagent::new(
-        name.to_string(),
-        request.description.trim().to_string(),
+    let definition = CustomAgentDefinition {
+        id: name.to_string(),
+        name: name.to_string(),
+        description: request.description.trim().to_string(),
+        kind: CustomAgentKind::Subagent,
         tools,
-        request.prompt.trim().to_string(),
+        prompt: request.prompt.trim().to_string(),
         readonly,
-        path_str.clone(),
-        kind,
-    );
-    subagent.set_review(review);
-    subagent.save_to_file(None).map_err(|e| e.to_string())?;
+        review,
+        level,
+        model: custom_agent_model_or_default(CustomAgentKind::Subagent, None).to_string(),
+        model_is_explicit: false,
+        user_context_policy: default_custom_agent_user_context_policy(CustomAgentKind::Subagent),
+    };
     state
-        .agent_registry
+        .agent_catalog
+        .save_new_custom_agent(&file_path, &definition)?;
+    state
+        .agent_catalog
         .load_custom_agents(workspace.as_deref())
         .await;
 
@@ -494,20 +494,15 @@ pub async fn reload_subagents(
     .await?
     .ok_or_else(|| "workspaceId is required to reload project subagents".to_string())?;
     state
-        .agent_registry
+        .agent_catalog
         .load_custom_subagents(workspace_root.as_str())
         .await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn list_agent_tool_names(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let names: Vec<String> = state
-        .tool_registry
-        .iter()
-        .map(|t| t.name().to_string())
-        .collect();
-    Ok(names)
+pub async fn list_agent_tool_names(_state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(flint_harness::builtin_tool_names())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -546,7 +541,7 @@ pub async fn update_subagent_config(
     .await?;
     reject_external_subagent_mutation(&state, subagent_id, workspace.as_deref())?;
     if let Some(workspace) = workspace.as_deref() {
-        state.agent_registry.load_custom_subagents(workspace).await;
+        state.agent_catalog.load_custom_subagents(workspace).await;
     }
 
     let mut availability_updated = false;
@@ -561,7 +556,7 @@ pub async fn update_subagent_config(
             "parentAgentType is required when updating subagent availability".to_string()
         })?;
         state
-            .agent_registry
+            .agent_catalog
             .update_subagent_override(
                 parent_agent_type,
                 subagent_id,
@@ -574,13 +569,13 @@ pub async fn update_subagent_config(
     }
 
     if state
-        .agent_registry
+        .agent_catalog
         .get_custom_subagent_config(subagent_id, workspace.as_deref())
         .is_some()
     {
         if request.model.is_some() || request.clear_model_override {
             state
-                .agent_registry
+                .agent_catalog
                 .update_and_save_custom_subagent_config(
                     subagent_id,
                     request.model,
@@ -596,7 +591,7 @@ pub async fn update_subagent_config(
         })
     } else {
         if state
-            .agent_registry
+            .agent_catalog
             .has_project_custom_subagent(subagent_id)
         {
             if let Some(workspace) = workspace.as_deref() {

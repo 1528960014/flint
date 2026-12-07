@@ -1,28 +1,41 @@
+#[cfg(feature = "legacy-tool-registry")]
 use std::sync::Arc;
 
+#[cfg(feature = "legacy-tool-registry")]
 use async_trait::async_trait;
 use openbitfun_agent_tools::{
-    acp_external_agent_tool_input_schema, build_acp_external_agent_tool_definition,
-    build_acp_external_agent_tool_name, build_acp_external_agent_tool_result,
+    build_acp_external_agent_tool_definition, build_acp_external_agent_tool_name,
+    AcpExternalAgentToolDefinition, AcpExternalAgentToolDefinitionInput,
+};
+#[cfg(feature = "legacy-tool-registry")]
+use openbitfun_agent_tools::{
+    acp_external_agent_tool_input_schema, build_acp_external_agent_tool_result,
     render_acp_external_agent_rejected_message, render_acp_external_agent_result_for_assistant,
     render_acp_external_agent_result_message, render_acp_external_agent_use_message,
-    validate_acp_external_agent_tool_input, AcpExternalAgentToolDefinition,
-    AcpExternalAgentToolDefinitionInput, ToolResult, ValidationResult,
+    validate_acp_external_agent_tool_input, ToolResult, ValidationResult,
 };
+#[cfg(feature = "legacy-tool-registry")]
 use openbitfun_core::agentic::tools::framework::{Tool, ToolRenderOptions, ToolUseContext};
+#[cfg(feature = "legacy-tool-registry")]
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
+#[cfg(feature = "legacy-tool-registry")]
 use serde_json::Value;
 
 use super::config::AcpClientConfig;
+#[cfg(feature = "legacy-tool-registry")]
 use super::manager::AcpClientService;
 
 pub(super) struct AcpAgentTool {
+    #[cfg(feature = "legacy-tool-registry")]
     client_id: String,
+    #[cfg(feature = "legacy-tool-registry")]
     service: Arc<AcpClientService>,
+    #[cfg(feature = "legacy-tool-registry")]
     definition: AcpExternalAgentToolDefinition,
 }
 
 impl AcpAgentTool {
+    #[cfg(feature = "legacy-tool-registry")]
     pub(super) fn new(
         client_id: String,
         config: AcpClientConfig,
@@ -40,11 +53,13 @@ impl AcpAgentTool {
         build_acp_external_agent_tool_name(client_id)
     }
 
+    #[cfg(feature = "legacy-tool-registry")]
     fn display_name(&self) -> &str {
         &self.definition.display_name
     }
 }
 
+#[cfg_attr(not(any(test, feature = "legacy-tool-registry")), allow(dead_code))]
 fn acp_external_agent_definition_for_config(
     client_id: &str,
     config: &AcpClientConfig,
@@ -58,6 +73,7 @@ fn acp_external_agent_definition_for_config(
     })
 }
 
+#[cfg(feature = "legacy-tool-registry")]
 #[async_trait]
 impl Tool for AcpAgentTool {
     fn name(&self) -> &str {

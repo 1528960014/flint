@@ -32,6 +32,7 @@ members = [
     "src/crates/flint/kernel",
     "src/crates/flint/harness",
     "src/crates/flint/freehand",
+    "src/crates/flint/daemon-rpc",
 ]
 
 exclude = [

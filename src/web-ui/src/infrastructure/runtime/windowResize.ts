@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listenDesktopEvent, type DesktopHostUnlisten } from '@/infrastructure/desktop-host';
 import { isMacOSDesktopRuntime } from './environment';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -8,8 +8,8 @@ const log = createLogger('WindowResize');
 export function subscribeNativeWindowResizeEnd(receive: () => void): () => void {
   if (!isMacOSDesktopRuntime()) return () => {};
   let disposed = false;
-  let unlisten: UnlistenFn | undefined;
-  void listen<{ version: number }>('window://resize-ended', ({ payload }) => {
+  let unlisten: DesktopHostUnlisten | undefined;
+  void listenDesktopEvent<{ version: number }>('window://resize-ended', (payload) => {
     if (!disposed && payload?.version === 1) receive();
   }).then(stop => {
     if (disposed) stop();

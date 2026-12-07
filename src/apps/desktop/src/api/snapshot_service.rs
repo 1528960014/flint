@@ -2,9 +2,6 @@
 
 use log::{info, warn};
 use openbitfun_core::service::workspace_binding::WorkspaceBinding;
-use openbitfun_core::product_runtime::{
-    CoreSessionMaintenancePermit, CoreSessionMutationPermit, CoreSessionReadPermit,
-};
 use openbitfun_core::service::snapshot::{
     ensure_snapshot_manager_for_workspace, get_snapshot_manager_for_workspace,
     initialize_snapshot_manager_for_workspace, open_snapshot_history_for_workspace,
@@ -15,9 +12,12 @@ use openbitfun_runtime_ports::{AgentSessionWorkspaceLocation, SessionStorePort};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::{path::PathBuf, sync::Arc};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
-use crate::runtime::{DesktopRuntimeContext, DesktopSessionScopeRequest};
+use crate::runtime::{
+    DesktopRuntimeContext, DesktopSessionMutationGuard, DesktopSessionReadPermit,
+    DesktopSessionScopeRequest,
+};
 
 use openbitfun_core::service::snapshot::maintenance::{
     self, Candidate, CleanupResult, Period, StorageOverview,
@@ -426,18 +426,12 @@ async fn snapshot_manager_for_recorded_operation(
         .map_err(|error| format!("Snapshot operation view unavailable: {error}"))
 }
 
-struct SnapshotHistoryMutation {
-    _maintenance: CoreSessionMaintenancePermit,
-    _mutation: CoreSessionMutationPermit,
-    _storage_path: PathBuf,
-}
-
 async fn begin_snapshot_history_read_for_scope(
     runtime: &DesktopRuntimeContext,
     workspace_path: &str,
     session_id: &str,
     remote_scope: &SnapshotRemoteScope,
-) -> Result<CoreSessionReadPermit, String> {
+) -> Result<DesktopSessionReadPermit, String> {
     // Warm the snapshot view before taking the exclusive session read permit.
     // The first view open for a workspace loads the entire snapshot index from
     // disk; holding the session mutation lock across that load stalls every
@@ -450,62 +444,41 @@ async fn begin_snapshot_history_read_for_scope(
             .await
             .map_err(|error| format!("Failed to open snapshot view: {error}"))?;
     }
-    let compatibility = runtime.session_application().compatibility();
     let storage_path = openbitfun_core::service::session::CoreSessionStorePort::default()
         .resolve_workspace_storage(remote_scope.id()?)
         .await
         .map_err(|e| e.to_string())?
         .effective_storage_path;
-    let read = if remote_scope.declares_remote()? {
-        let identity = WorkspaceBinding::resolve(remote_scope.id()?)
-            .await
-            .map_err(|e| e.to_string())?
-            .session_identity;
-        compatibility
-            .begin_persisted_session_read_for_workspace(&storage_path, session_id, &identity)
-            .await
+    let remote_identity = if remote_scope.declares_remote()? {
+        Some(
+            WorkspaceBinding::resolve(remote_scope.id()?)
+                .await
+                .map_err(|e| e.to_string())?
+                .session_identity,
+        )
     } else {
-        compatibility
-            .begin_persisted_session_read(&storage_path, session_id)
-            .await
+        None
     };
-    read.map_err(|error| format!("Failed to open a consistent snapshot view: {error}"))
+    runtime
+        .session_application()
+        .begin_snapshot_history_read(&storage_path, session_id, remote_identity.as_ref())
+        .await
 }
 
 async fn begin_snapshot_history_mutation(
     runtime: &DesktopRuntimeContext,
     remote_scope: &SnapshotRemoteScope,
     session_id: &str,
-) -> Result<SnapshotHistoryMutation, String> {
-    let compatibility = runtime.session_application().compatibility();
+) -> Result<DesktopSessionMutationGuard, String> {
     let storage_path = openbitfun_core::service::session::CoreSessionStorePort::default()
         .resolve_workspace_storage(remote_scope.id()?)
         .await
         .map_err(|e| e.to_string())?
         .effective_storage_path;
-    compatibility
-        .ensure_session_loaded_from_storage_path(&storage_path, session_id, false)
+    runtime
+        .session_application()
+        .begin_snapshot_history_mutation(storage_path, session_id)
         .await
-        .map_err(|error| format!("Failed to load session before snapshot mutation: {error}"))?;
-    let maintenance = compatibility
-        .begin_session_maintenance(&storage_path, session_id, 2_000)
-        .await
-        .map_err(|error| format!("Failed to quiesce session before snapshot mutation: {error}"))?;
-    let mutation = compatibility
-        .begin_persisted_session_mutation(&storage_path, session_id)
-        .await
-        .map_err(|error| format!("Failed to lock snapshot mutation: {error}"))?;
-    compatibility
-        .commit_session_revert_before_snapshot_mutation(&mutation)
-        .await
-        .map_err(|error| {
-            format!("Failed to commit the staged Session undo before snapshot mutation: {error}")
-        })?;
-    Ok(SnapshotHistoryMutation {
-        _maintenance: maintenance,
-        _mutation: mutation,
-        _storage_path: storage_path,
-    })
 }
 
 #[tauri::command]
@@ -538,9 +511,10 @@ pub async fn rollback_session(
         .map(|p| p.to_string_lossy().to_string())
         .collect();
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "session_rolled_back",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.session_id,
             "files_count": restored_files_str.len(),
             "session_deleted": request.delete_session,
@@ -623,9 +597,10 @@ pub async fn accept_session(
         .await
         .map_err(|e| format!("Failed to accept session: {}", e))?;
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "session_accepted",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.session_id,
         }),
     );
@@ -659,9 +634,10 @@ pub async fn accept_file(
         .await
         .map_err(|e| format!("Failed to accept file: {}", e))?;
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "file_accepted",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.session_id,
             "file_path": request.file_path,
         }),
@@ -701,9 +677,10 @@ pub async fn reject_file(
         .map(|path| path.to_string_lossy().to_string())
         .collect();
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "file_rejected",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.session_id,
             "file_path": request.file_path,
             "restored_files": restored_files_str,
@@ -1048,9 +1025,10 @@ pub async fn accept_operation(
         .await
         .map_err(|e| format!("Failed to accept operation: {}", e))?;
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "operation_accepted",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.sessionId,
             "operation_id": request.operationId,
             "file_path": file_path,
@@ -1097,9 +1075,10 @@ pub async fn reject_operation(
         .map(|path| path.to_string_lossy().to_string())
         .collect();
 
-    let _ = app_handle.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app_handle,
         "operation_rejected",
-        serde_json::json!({
+        &serde_json::json!({
             "session_id": request.sessionId,
             "operation_id": request.operationId,
             "file_path": file_path,

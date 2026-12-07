@@ -1,6 +1,10 @@
 import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  isElectronDesktopHost,
+  listenDesktopEvent,
+  type DesktopHostUnlisten,
+} from '@/infrastructure/desktop-host';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 
 export interface StagedUpdateInfo {
@@ -98,12 +102,12 @@ export class AppUpdateAPI {
 
   async onDownloadProgress(
     listener: (progress: DownloadProgressState) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) {
+  ): Promise<DesktopHostUnlisten> {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) {
       return () => undefined;
     }
-    return listen<DownloadProgressState>(APP_UPDATE_PROGRESS_EVENT, (event) => {
-      listener(event.payload);
+    return listenDesktopEvent<DownloadProgressState>(APP_UPDATE_PROGRESS_EVENT, (progress) => {
+      listener(progress);
     });
   }
 }

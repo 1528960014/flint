@@ -23,6 +23,7 @@ pub mod dto;
 pub mod editor_ai_api;
 pub mod event_coalescer;
 pub mod file_drop_preview_api;
+pub mod fingerprint_browser_api;
 pub(crate) mod flint_agy_auth_api;
 pub(crate) mod flint_api;
 pub(crate) mod flint_automations_api;

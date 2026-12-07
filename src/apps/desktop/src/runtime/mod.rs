@@ -1,39 +1,52 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use openbitfun_agent_runtime::sdk::SessionEventJournal;
-use openbitfun_agent_runtime::sdk::{AgentRuntime, PermissionRequestEvent};
-use openbitfun_core::agentic::coordination::{ConversationCoordinator, DialogScheduler};
+use openbitfun_agent_runtime::sdk::{AgentRuntime, PermissionRequestEvent, SessionEventJournal};
+use openbitfun_core::runtime_ownership::CoreRuntimeOwnership;
 use openbitfun_core::service::remote_ssh::SSHConnectionManager;
 use openbitfun_core::service::token_usage::TokenUsageService;
 use openbitfun_core::service::workspace::WorkspaceService;
 use tokio::sync::RwLock;
 
+use crate::kernel_host::DesktopKernelManager;
+
+mod desktop_agent_runtime;
 mod session_application;
 mod session_host_effects;
 
 use session_host_effects::ProductionDesktopSessionHostEffects;
 
+pub(crate) use desktop_agent_runtime::{get_desktop_app_handle, install_desktop_app_handle};
 pub(crate) use session_application::{
-    DesktopSessionApplication, DesktopSessionApplicationError, DesktopSessionScopeRequest,
+    DesktopSessionApplication, DesktopSessionApplicationError, DesktopSessionHeader,
+    DesktopSessionMutationGuard, DesktopSessionReadPermit, DesktopSessionScopeRequest,
     UiSessionMetadataField,
 };
 
-/// Desktop-owned access to the Agent Runtime SDK interaction facade.
-///
-/// Core remains the sole owner of the coordinator, scheduler, sessions, tool
-/// pipeline, and Agentic event queue. This context exposes only the interaction
-/// ports used by current Tauri commands; it does not claim that the complete
-/// Desktop delivery profile or its product services have been assembled.
+pub(crate) async fn cancel_pending_permission_request(
+    request_id: &str,
+    reason: String,
+) -> Result<(), String> {
+    let manager = desktop_agent_runtime::desktop_permission_request_manager()?;
+    manager
+        .cancel_request(request_id, reason)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Desktop-owned access to the Agent Runtime SDK interaction facade backed by
+/// `DesktopKernelManager` and zero-`agent-runtime` Core persistence/ownership owners.
 pub struct DesktopRuntimeContext {
     session_application: DesktopSessionApplication,
     permission_events_started: AtomicBool,
 }
 
 impl DesktopRuntimeContext {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build(
-        coordinator: Arc<ConversationCoordinator>,
-        scheduler: Arc<DialogScheduler>,
+        kernel_manager: Arc<DesktopKernelManager>,
+        runtime_ownership: Arc<CoreRuntimeOwnership>,
         token_usage_service: Arc<TokenUsageService>,
         workspace_service: Arc<WorkspaceService>,
         ssh_manager: Arc<RwLock<Option<SSHConnectionManager>>>,
@@ -47,8 +60,8 @@ impl DesktopRuntimeContext {
         }
         let host_effects = Arc::new(ProductionDesktopSessionHostEffects::new(acp_client_service));
         let session_application = DesktopSessionApplication::build(
-            coordinator,
-            scheduler,
+            kernel_manager,
+            runtime_ownership,
             token_usage_service,
             workspace_service,
             ssh_manager,
@@ -87,8 +100,6 @@ impl DesktopRuntimeContext {
         };
         let runtime = self.agent_runtime().clone();
         tauri::async_runtime::spawn(async move {
-            use tauri::Emitter;
-
             loop {
                 match receiver.recv().await {
                     Ok(event) => {
@@ -101,7 +112,7 @@ impl DesktopRuntimeContext {
                                 );
                             }
                         }
-                        let _ = app.emit("permission://event", event);
+                        let _ = crate::host_events::emit_host_event_or_tauri(&app, "permission://event", &event);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if let Ok(requests) = runtime.pending_permission_requests() {
@@ -117,7 +128,7 @@ impl DesktopRuntimeContext {
                                         );
                                     }
                                 }
-                                let _ = app.emit("permission://event", event);
+                                let _ = crate::host_events::emit_host_event_or_tauri(&app, "permission://event", &event);
                             }
                         }
                     }
@@ -220,10 +231,10 @@ mod tests {
         );
         assert!(
             application
-                .matches(".ensure_workspace_runtime_ownership(")
+                .matches(".ensure_workspace_scope(")
                 .count()
                 == 1,
-            "Desktop application must delegate ownership to one Coordinator gate"
+            "Desktop application must delegate ownership to one CoreRuntimeOwnership gate"
         );
         assert!(
             application

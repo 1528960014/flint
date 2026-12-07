@@ -7,6 +7,7 @@
   }
 
   .root {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: var(--openbitfun-control-segmented-control-gap);
@@ -14,6 +15,39 @@
     border: 0;
     border-radius: var(--openbitfun-control-segmented-control-radius);
     background: var(--openbitfun-color-action-neutral-surface-hover);
+    touch-action: pan-y;
+    user-select: none;
+  }
+
+  .thumb {
+    position: absolute;
+    z-index: 0;
+    inset-block-start: 0;
+    left: 0;
+    right: 100%;
+    border-radius: var(--openbitfun-control-segmented-control-segment-radius);
+    background: var(--openbitfun-color-surface-raised);
+    opacity: 0;
+    pointer-events: none;
+    transform-origin: center;
+    transition:
+      left 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      right 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 120ms ease;
+  }
+
+  /* Leading edge moves slightly faster than trailing edge for an elastic glide. */
+  .thumb[data-slide-dir="right"] {
+    transition-duration: 225ms, 160ms, 120ms, 120ms;
+  }
+
+  .thumb[data-slide-dir="left"] {
+    transition-duration: 160ms, 225ms, 120ms, 120ms;
+  }
+
+  .root[data-pressed="true"] .thumb {
+    transform: scale(0.97);
   }
 
   .root[data-distribution="fill"] {
@@ -26,6 +60,8 @@
   }
 
   .segment {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -55,6 +91,11 @@
     color: var(--openbitfun-color-content-primary);
     background: var(--openbitfun-color-surface-raised);
     font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  /* Once the sliding thumb is measured on the client, let it own the active surface. */
+  .root[data-thumb-ready="true"]:not([data-variant="pills"]) .segment:is([aria-checked="true"], [aria-pressed="true"]) {
+    background: transparent;
   }
 
   .root[data-size="md"] {
@@ -148,8 +189,13 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .segment {
+    .segment,
+    .thumb {
       transition: none;
+    }
+
+    .root[data-pressed="true"] .thumb {
+      transform: none;
     }
   }
 
@@ -158,6 +204,11 @@
       outline: var(--openbitfun-border-width-default) solid ButtonText;
     }
 
+    .thumb {
+      display: none;
+    }
+
+    .root[data-thumb-ready="true"]:not([data-variant="pills"]) .segment:is([aria-checked="true"], [aria-pressed="true"]),
     .segment:is([aria-checked="true"], [aria-pressed="true"]) {
       color: HighlightText;
       background: Highlight;

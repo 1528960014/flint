@@ -3577,7 +3577,7 @@ const ModelSettingsPage: React.FC = () => {
     ? t('providerSelection.customTitle')
     : editingConfig ? getProviderDisplayName(editingConfig) : t('newProvider');
 
-  const isZh = i18n.language?.startsWith('zh') ?? true;
+  const isZh = i18n?.language?.startsWith('zh') ?? true;
   const askAiModelPrompt = isZh
     ? '帮我管理 AI 模型配置：先列出我当前已配置的模型和默认分配，然后告诉我你想添加或调整哪个模型（我会先让你确认再执行）。'
     : 'Help me manage my AI models: list my current configured models and default assignments first, then help me add or update models.';

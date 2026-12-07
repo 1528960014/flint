@@ -346,7 +346,10 @@ export function useFlowChatFollowOutput(options: Options) {
     }
   }, [enterFollowOutput, exitFollowOutput]);
 
+  const lastFollowVirtualCountRef = useRef(options.virtualItemCount);
   useLayoutEffect(() => {
+    const countChanged = lastFollowVirtualCountRef.current !== options.virtualItemCount;
+    lastFollowVirtualCountRef.current = options.virtualItemCount;
     if (session.current !== options.activeSessionId) {
       exitFollowOutput('session-changed');
       session.current = options.activeSessionId;
@@ -363,7 +366,12 @@ export function useFlowChatFollowOutput(options: Options) {
     if (!initialized.current && options.virtualItemCount > 0 && available()) {
       initialized.current = true;
       if (options.startAtTailOnMount !== false) enterFollowOutput('session-open');
-    } else scheduleFollowToLatest();
+    } else if (following.current || phase.current !== 'reading' || options.isOpeningViewport() || countChanged) {
+      // Skip forced synchronous layout reads on every streaming render while the
+      // reader is parked off the tail and no items were added/removed; ResizeObserver
+      // still handles genuine height or width reflows before paint.
+      scheduleFollowToLatest();
+    }
   });
   useEffect(() => subscribeSubmittedMessageScrollIntent(() => refresh.current()), []);
   useEffect(() => {

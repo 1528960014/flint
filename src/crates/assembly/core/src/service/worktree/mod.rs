@@ -4,6 +4,7 @@
 //! This module owns registry reconciliation, idempotency, lifecycle policy,
 //! session association, and safe-removal decisions.
 
+#[cfg(feature = "runtime-services")]
 use crate::infrastructure::events::{emit_global_event, BackendEvent};
 use crate::infrastructure::{get_path_manager_arc, PathManager};
 use crate::service::config::GlobalConfigManager;
@@ -1719,6 +1720,7 @@ async fn notify_changed(project_workspace_path: &Path) {
             .invalidate_worktree_topology(project_workspace_path)
             .await;
     }
+    #[cfg(feature = "runtime-services")]
     if let Err(event_error) = emit_global_event(BackendEvent::Custom {
         event_name: "worktree://changed".to_string(),
         payload: serde_json::json!({
@@ -2444,7 +2446,7 @@ mod tests {
         let user_root = std::env::temp_dir().join("openbitfun-worktree-root-test");
         let path_manager = PathManager::with_user_root_for_tests(user_root);
         let settings = WorktreeSettings {
-            root_path: r"~\.openbitfun\worktrees".to_string(),
+            root_path: format!(r"~\{}\worktrees", super::hidden_data_directory()),
             ..WorktreeSettings::default()
         };
 

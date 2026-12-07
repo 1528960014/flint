@@ -6,6 +6,8 @@
  */
 
 import { sessionAPI } from '@/infrastructure/api/service-api/SessionAPI';
+import { saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
+import { writeDesktopFile } from '@/infrastructure/desktop-host/fs';
 import { i18nService } from '@/infrastructure/i18n';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
@@ -117,11 +119,7 @@ export async function exportSessionToMarkdown(
     const fileName = buildSessionExportFileName(target.title, target.sessionId, exportedAt);
 
     if (isTauriDesktop()) {
-      const [{ save }, { writeFile }] = await Promise.all([
-        import('@tauri-apps/plugin-dialog'),
-        import('@tauri-apps/plugin-fs'),
-      ]);
-      const filePath = await save({
+      const filePath = await saveDesktopDialog({
         title: i18nService.t('flow-chat:transcriptExport.saveDialogTitle'),
         defaultPath: fileName,
         filters: [{ name: 'Markdown', extensions: ['md'] }],
@@ -129,7 +127,7 @@ export async function exportSessionToMarkdown(
       if (!filePath) {
         return { status: 'cancelled' };
       }
-      await writeFile(filePath, new TextEncoder().encode(markdown));
+      await writeDesktopFile(filePath, new TextEncoder().encode(markdown));
       notificationService.success(
         i18nService.t('flow-chat:transcriptExport.exportSuccess', { filePath }),
         { duration: 4000 }

@@ -245,36 +245,10 @@
 
   &.needs-fix {
     box-shadow: 
-      0 0 4px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 25%, transparent),
-      0 0 8px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 20%, transparent),
-      inset 0 0 12px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 20%, transparent),
-      inset 0 0 20px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 15%, transparent),
-      inset 0 0 30px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 8%, transparent),
-      inset 0 0 40px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 3%, transparent);
-    border: none;
-    animation: openbitfun-flexible-panel-yellow-glow-pulse 3s ease-in-out infinite alternate;
-  }
-}
-
-@keyframes openbitfun-flexible-panel-yellow-glow-pulse {
-  from {
-    box-shadow: 
-      0 0 4px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 25%, transparent),
-      0 0 8px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 20%, transparent),
-      inset 0 0 12px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 20%, transparent),
-      inset 0 0 20px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 15%, transparent),
-      inset 0 0 30px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 8%, transparent),
-      inset 0 0 40px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 3%, transparent);
-    border: none;
-  }
-  to {
-    box-shadow: 
-      0 0 6px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 35%, transparent),
-      0 0 12px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 25%, transparent),
-      inset 0 0 16px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 30%, transparent),
-      inset 0 0 25px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 20%, transparent),
-      inset 0 0 35px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 12%, transparent),
-      inset 0 0 45px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 6%, transparent);
+      0 0 5px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 30%, transparent),
+      0 0 10px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 22%, transparent),
+      inset 0 0 14px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 24%, transparent),
+      inset 0 0 24px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 14%, transparent);
     border: none;
   }
 }

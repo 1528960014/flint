@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use super::host_stream::HostStreamHub;
 
+#[cfg(not(feature = "agent-runtime"))]
+pub(super) fn start(_hub: &Arc<HostStreamHub>) {}
+
+#[cfg(feature = "agent-runtime")]
 pub(super) fn start(hub: &Arc<HostStreamHub>) {
     let manager = match crate::product_runtime::core_permission_request_manager() {
         Ok(manager) => manager,

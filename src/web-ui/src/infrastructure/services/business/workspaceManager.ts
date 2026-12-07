@@ -20,7 +20,7 @@ import { normalizeRemoteWorkspacePath } from '@/shared/utils/pathUtils';
 import { createLogger } from '@/shared/utils/logger';
 import { startupTrace } from '@/shared/utils/startupTrace';
 import { elapsedMs, nowMs } from '@/shared/utils/timing';
-import { listen } from '@tauri-apps/api/event';
+import { listenDesktopEvent } from '@/infrastructure/desktop-host';
 import {
   LOCAL_SURFACE_ID,
   SurfaceChangedError,
@@ -544,13 +544,13 @@ class WorkspaceManager {
     };
 
     try {
-      this.identityListenerRegistrationPromise = listen<WorkspaceIdentityChangedEvent>(
+      this.identityListenerRegistrationPromise = listenDesktopEvent<WorkspaceIdentityChangedEvent>(
         'workspace-identity-changed',
-        event => {
-          // This listener is registered directly with the controller's Tauri
+        payload => {
+          // This listener is registered directly with the controller's desktop
           // runtime and is not a peer-fanned event. Always update the local
           // container, even while the window renders a peer with equal ids.
-          this.applyLocalIdentityUpdate(event.payload);
+          this.applyLocalIdentityUpdate(payload);
         }
       )
         .then(() => {
@@ -703,8 +703,8 @@ class WorkspaceManager {
       log.error('Failed to subscribe workspace catalog updates', { error });
     };
     try {
-      listen<WorkspaceCatalogChangedEvent>(WORKSPACE_CATALOG_CHANGED_EVENT, event => {
-        this.handleCatalogChanged(event.payload);
+      listenDesktopEvent<WorkspaceCatalogChangedEvent>(WORKSPACE_CATALOG_CHANGED_EVENT, payload => {
+        this.handleCatalogChanged(payload);
       }).catch(disable);
     } catch (error) {
       disable(error);

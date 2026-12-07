@@ -1,4 +1,4 @@
-import { listen } from '@tauri-apps/api/event';
+import { listenDesktopEvent } from '@/infrastructure/desktop-host';
 import { api } from './ApiClient';
 
 export type ControllerRequest =
@@ -23,7 +23,7 @@ export function desktopControllerSettings(request: ControllerRequest): Promise<D
 }
 
 export function listenForControllerSessionOpen(open: (sessionId: string, workspaceId: string) => void) {
-  return listen<{ sessionId: string; workspaceId: string }>('desktop-control://open-session', ({ payload }) => {
+  return listenDesktopEvent<{ sessionId: string; workspaceId: string }>('desktop-control://open-session', (payload) => {
     open(payload.sessionId, payload.workspaceId);
   });
 }

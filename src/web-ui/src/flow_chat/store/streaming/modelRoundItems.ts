@@ -27,6 +27,7 @@ export function applyBatchModelRoundItemUpdates(
 ): DialogTurn {
   if (updates.length === 0) return turn;
 
+  let anyRoundChanged = false;
   const updatedModelRounds = turn.modelRounds.map((round) => {
     const activeAttempts = round.attempts ?? deriveRoundAttemptsFromItems(round.items);
 
@@ -48,22 +49,41 @@ export function applyBatchModelRoundItemUpdates(
         return attemptChanged ? { ...attempt, items: nextItems } : attempt;
       });
 
-      return roundChanged
-        ? synchronizeRoundAttempts({
-            ...round,
-            attempts: nextAttempts,
-          })
-        : round;
+      if (!roundChanged) {
+        return round;
+      }
+
+      anyRoundChanged = true;
+      return synchronizeRoundAttempts({
+        ...round,
+        attempts: nextAttempts,
+      });
     }
 
+    let roundChanged = false;
+    const nextItems = round.items.map((item) => {
+      const update = updates.find((u) => itemMatchesIdentity(item, u.itemId));
+      if (!update) {
+        return item;
+      }
+      roundChanged = true;
+      return { ...item, ...update.changes } as AnyFlowItem;
+    });
+
+    if (!roundChanged) {
+      return round;
+    }
+
+    anyRoundChanged = true;
     return {
       ...round,
-      items: round.items.map((item) => {
-        const update = updates.find((u) => itemMatchesIdentity(item, u.itemId));
-        return update ? ({ ...item, ...update.changes } as AnyFlowItem) : item;
-      }),
+      items: nextItems,
     };
   });
+
+  if (!anyRoundChanged) {
+    return turn;
+  }
 
   return {
     ...turn,

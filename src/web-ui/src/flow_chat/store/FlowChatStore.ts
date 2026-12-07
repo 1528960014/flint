@@ -594,7 +594,33 @@ export class FlowChatStore {
             // Terminal turns backed by persisted reads, disk saves, catalog
             // entries or ACP runtime history remain reconstructable even after
             // shallow metadata updates replace their object identity.
-            if (current.dialogTurns.some(turn => !this.isTurnEvictableFromMemory(id, current, turn))) return 'live-or-unsaved';
+            // Never evict a session with any active non-terminal turn.
+            if (current.dialogTurns.some(turn => turn.status !== 'completed' && turn.status !== 'cancelled' && turn.status !== 'error')) {
+              return 'live-or-unsaved';
+            }
+            const currentView = surface.sessionHistoryViews.get(sessionId);
+            const currentCatalog = currentView?.catalog ?? current.turnCatalog ?? null;
+            const currentTail = current.dialogTurns.filter(turn => !isProvisionalUsageReportTurn(turn))
+              .slice(-RESIDENT_TAIL_TURN_COUNT);
+            const currentTotal = projectedSessionTurnCount(current);
+            const canStageOneTrim = Boolean(
+              currentView &&
+              currentCatalog &&
+              currentTail.length > 0 &&
+              currentTotal >= currentTail.length &&
+              (current.dialogTurns.length > currentTail.length
+                || (currentView.loadedRanges.some(range => range.turns.length > 0 && range.startOrdinal < currentTotal - currentTail.length))),
+            );
+            if (canStageOneTrim) {
+              // Stage-1 eviction keeps `currentTail` intact and only drops older turns.
+              // Do not let an unpersisted tail turn permanently pin dozens of older turns.
+              const keptTailSet = new Set(currentTail);
+              if (current.dialogTurns.some(turn => !keptTailSet.has(turn) && !this.isTurnEvictableFromMemory(id, current, turn))) {
+                return 'live-or-unsaved';
+              }
+            } else if (current.dialogTurns.some(turn => !this.isTurnEvictableFromMemory(id, current, turn))) {
+              return 'live-or-unsaved';
+            }
             return undefined;
           },
           evict: () => {

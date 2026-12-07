@@ -1,10 +1,9 @@
 /**
  * Native file pickers for SSH authentication files; default folder is ~/.ssh
- * (via Tauri homeDir + join).
+ * (via desktop-host homeDir + join).
  */
 
-import { open } from '@tauri-apps/plugin-dialog';
-import { homeDir, join } from '@tauri-apps/api/path';
+import { getHomeDir, joinDesktopPath, openDesktopDialog } from '@/infrastructure/desktop-host';
 import { createLogger } from '@/shared/utils/logger';
 
 const log = createLogger('pickSshAuthFilePath');
@@ -14,15 +13,15 @@ async function pickSshAuthFilePath(
   options: { title?: string } = {},
 ): Promise<string | null> {
   try {
-    const home = await homeDir();
-    const defaultPath = await join(home, '.ssh');
-    const selected = await open({
+    const home = await getHomeDir();
+    const defaultPath = await joinDesktopPath(home, '.ssh');
+    const selected = await openDesktopDialog({
       multiple: false,
       directory: false,
       defaultPath,
       title: options.title,
     });
-    return selected ?? null;
+    return typeof selected === 'string' ? selected : null;
   } catch (e) {
     log.error(`SSH ${kind} file picker failed`, e);
     return null;

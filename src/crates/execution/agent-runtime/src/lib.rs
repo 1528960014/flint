@@ -5,7 +5,7 @@
 
 #[cfg(feature = "account-routing")]
 pub mod account_routing;
-#[cfg(feature = "agent-runtime")]
+#[cfg(any(feature = "agent-runtime", feature = "definition-contracts"))]
 pub mod agents;
 #[cfg(feature = "account-routing")]
 pub mod channel_routing;
@@ -17,7 +17,7 @@ pub mod compression_prefetch;
 pub mod custom_agent;
 #[cfg(feature = "agent-runtime")]
 pub mod custom_subagent;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "deep-review")]
 pub mod deep_review;
 #[cfg(feature = "agent-runtime")]
 pub mod dialog_turn;
@@ -33,7 +33,7 @@ pub mod event_source;
 pub mod events;
 #[cfg(feature = "agent-runtime")]
 pub mod evidence_ledger;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "model-pool")]
 pub mod model_pool;
 #[cfg(feature = "native-hook-settings")]
 pub mod native_hooks;
@@ -59,7 +59,7 @@ pub mod router_context;
 pub mod router_summary_queue;
 #[cfg(feature = "agent-runtime")]
 pub mod runtime;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "scheduled-job")]
 pub mod scheduled_job;
 #[cfg(feature = "agent-runtime")]
 pub mod scheduler;
@@ -67,6 +67,8 @@ pub mod scheduler;
 pub mod sdk;
 #[cfg(feature = "agent-runtime")]
 pub mod session;
+#[cfg(feature = "session-event-journal")]
+pub mod session_event_journal;
 #[cfg(feature = "agent-runtime")]
 pub mod session_control;
 #[cfg(feature = "agent-runtime")]
@@ -79,9 +81,9 @@ pub mod side_question;
 pub mod skill_agent_snapshot;
 #[cfg(any(feature = "agent-runtime", feature = "definition-contracts"))]
 pub mod skills;
-#[cfg(feature = "agent-runtime")]
+#[cfg(any(feature = "agent-runtime", feature = "deep-review"))]
 pub mod subagent_task;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "thread-goal")]
 pub mod thread_goal;
 #[cfg(feature = "agent-runtime")]
 pub mod thread_goal_tools;

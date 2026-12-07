@@ -51,7 +51,7 @@ pub use cli_bridge::{
 };
 pub use primitives::{
     BackgroundJobBackend, BoardBudget, BoardLock, BoardPostRequest, BoardPostResponse,
-    FlintOrchestrationTools,
+    FingerprintBrowserBackend, FlintOrchestrationTools,
     ItemAddRequest, ItemCloseRequest, ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey,
     ItemKeyRequest, ItemListFilter, ItemSetRequest, ItemSummary, ItemView, MemoryBackend,
     MemoryForgetRequest, MemoryRecord, MemoryRememberRequest, MemorySearchRequest, NewChatRequest,

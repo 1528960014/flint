@@ -4,6 +4,7 @@ pub mod errors;
 #[cfg(feature = "workspace-runtime")]
 pub mod front_matter_markdown;
 pub mod json_extract;
+pub(crate) mod keyed_lock;
 pub mod plain_output;
 #[cfg(feature = "process-runtime")]
 pub use openbitfun_services_core::process_manager;

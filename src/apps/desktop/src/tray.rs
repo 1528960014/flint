@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use openbitfun_core::service::config::app_language::get_app_language;
 use openbitfun_core::service::i18n::LocaleId;
@@ -214,7 +214,11 @@ pub fn setup_tray(
             if id == "mark_all_read" {
                 // The web UI owns read receipts and will push the cleared count
                 // back through `set_tray_unread_count`.
-                if let Err(error) = app.emit(TRAY_MARK_ALL_READ_EVENT, ()) {
+                if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+                    app,
+                    TRAY_MARK_ALL_READ_EVENT,
+                    &(),
+                ) {
                     log::warn!("Failed to emit tray mark-all-read: {}", error);
                 }
             } else if id == "show_window" {

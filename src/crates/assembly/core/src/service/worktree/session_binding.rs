@@ -9,15 +9,19 @@
 //! exists it describes work done in a specific directory, and moving that
 //! directory underneath it would silently invalidate the history.
 
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::coordination::get_global_coordinator;
-use crate::agentic::keyed_lock::KeyedAsyncLock;
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::session::{SessionExecutionBindingError, SessionExecutionBindingUpdate};
+#[cfg(feature = "agent-runtime")]
 use crate::service::worktree::{
-    WorktreeCreateRequest, WorktreeListRequest, WorktreeRemoveRequest, WorktreeService,
+    WorktreeCreateRequest, WorktreeListRequest, WorktreeRemoveRequest,
 };
-use openbitfun_core_types::{
-    SessionExecutionTarget, WorktreeError, WorktreeErrorCode, WorktreeLifecycle,
-};
+use crate::service::worktree::WorktreeService;
+use crate::util::keyed_lock::KeyedAsyncLock;
+#[cfg(feature = "agent-runtime")]
+use openbitfun_core_types::WorktreeLifecycle;
+use openbitfun_core_types::{SessionExecutionTarget, WorktreeError, WorktreeErrorCode};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -88,6 +92,7 @@ fn error(code: WorktreeErrorCode, message: impl Into<String>) -> WorktreeError {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 async fn load_binding_context(
     request: &WorktreeSessionBindingRequest,
 ) -> Result<SessionBindingContext, WorktreeError> {
@@ -172,7 +177,7 @@ async fn load_binding_context(
                             .map_err(|workspace_error| {
                                 error(WorktreeErrorCode::InvalidPath, workspace_error.to_string())
                             })?;
-                        let storage = crate::agentic::session::session_store_port::CoreSessionStorePort::default()
+                        let storage = crate::service::session::CoreSessionStorePort::default()
                         .resolve_workspace_storage(&workspace.id)
                         .await
                         .map_err(|storage_error| {
@@ -308,6 +313,7 @@ fn binding_action(
     })
 }
 
+#[cfg(feature = "agent-runtime")]
 async fn rebind(
     session_id: &str,
     project_workspace_path: &str,
@@ -375,27 +381,40 @@ impl WorktreeService {
         openbitfun_core_types::validate_session_id(&request.session_id)
             .map_err(|message| error(WorktreeErrorCode::InvalidPath, message))?;
         let _binding_guard = SESSION_BINDING_LOCKS.lock(&request.session_id).await;
-        let context = load_binding_context(&request).await?;
-        match binding_action(&context, request.enabled)? {
-            SessionBindingAction::AlreadyBound => {
-                // Already in the requested state; report it rather than churn Git.
-                Ok(WorktreeSessionBindingResult {
-                    project_workspace_id: context.project_workspace_id.clone(),
-                    session_id: request.session_id,
-                    workspace_path: context.execution_target.root_path.clone(),
-                    project_workspace_path: context.project_workspace_path,
-                    workspace_id: context.workspace_id.clone(),
-                    execution_target: context.execution_target,
-                    retained_worktree_path: None,
-                })
-            }
-            SessionBindingAction::Enable => Self::enable_session_worktree(&request, &context).await,
-            SessionBindingAction::Disable => {
-                Self::disable_session_worktree(&request, &context).await
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            Err(error(
+                WorktreeErrorCode::IoFailed,
+                "Session coordinator is not initialized",
+            ))
+        }
+        #[cfg(feature = "agent-runtime")]
+        {
+            let context = load_binding_context(&request).await?;
+            match binding_action(&context, request.enabled)? {
+                SessionBindingAction::AlreadyBound => {
+                    // Already in the requested state; report it rather than churn Git.
+                    Ok(WorktreeSessionBindingResult {
+                        project_workspace_id: context.project_workspace_id.clone(),
+                        session_id: request.session_id,
+                        workspace_path: context.execution_target.root_path.clone(),
+                        project_workspace_path: context.project_workspace_path,
+                        workspace_id: context.workspace_id.clone(),
+                        execution_target: context.execution_target,
+                        retained_worktree_path: None,
+                    })
+                }
+                SessionBindingAction::Enable => {
+                    Self::enable_session_worktree(&request, &context).await
+                }
+                SessionBindingAction::Disable => {
+                    Self::disable_session_worktree(&request, &context).await
+                }
             }
         }
     }
 
+    #[cfg(feature = "agent-runtime")]
     async fn enable_session_worktree(
         request: &WorktreeSessionBindingRequest,
         context: &SessionBindingContext,
@@ -445,6 +464,7 @@ impl WorktreeService {
         }
     }
 
+    #[cfg(feature = "agent-runtime")]
     async fn disable_session_worktree(
         request: &WorktreeSessionBindingRequest,
         context: &SessionBindingContext,

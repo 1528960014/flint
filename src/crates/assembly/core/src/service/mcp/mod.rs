@@ -32,9 +32,9 @@ pub use server::{
     MCPServerTimeouts, MCPServerTransport, MCPServerType,
 };
 
-pub use adapter::{
-    ContextEnhancer, MCPContextProvider, MCPToolAdapter, PromptAdapter, ResourceAdapter,
-};
+#[cfg(feature = "tools-mcp")]
+pub use adapter::MCPToolAdapter;
+pub use adapter::{ContextEnhancer, MCPContextProvider, PromptAdapter, ResourceAdapter};
 
 pub use config::{ConfigLocation, MCPConfigService};
 pub use tool_info::McpToolInfo;

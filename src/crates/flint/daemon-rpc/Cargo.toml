@@ -1,0 +1,22 @@
+[package]
+name = "flint-daemon-rpc"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Host-agnostic NDJSON JSON-RPC 2.0 stdio daemon runtime for the Flint Electron shell"
+
+[lib]
+name = "flint_daemon_rpc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flint-daemon"
+path = "src/bin/flint-daemon.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

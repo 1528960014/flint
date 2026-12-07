@@ -128,7 +128,7 @@ impl CoreRuntimeOwnership {
 
     /// Records a Remote workspace binding resolved by the Workspace owner.
     /// Raw transport strings are never sufficient to bypass local ownership.
-    pub(crate) fn register_verified_remote_scope(
+    pub fn register_verified_remote_scope(
         &self,
         workspace: &Path,
         connection_id: &str,

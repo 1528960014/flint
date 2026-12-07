@@ -1,18 +1,59 @@
 //! Desktop Tauri commands for M12 Turn Checkpoint & Scoped Rewind.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use openbitfun_core::flint_checkpoint::{
-    CreateCheckpointRequest, ListTurnCheckpointsRequest, ListTurnCheckpointsResult,
-    RewindSessionToTurnRequest, RewindSessionToTurnResult, TurnCheckpointBoundary,
-    TurnCheckpointRecord, TurnCheckpointService, TurnCheckpointSummary,
+    CheckpointError, CreateCheckpointRequest, ListTurnCheckpointsRequest,
+    ListTurnCheckpointsResult, RewindMaintenancePermit, RewindSessionToTurnRequest,
+    RewindSessionToTurnResult, SessionRewindHost, TurnCheckpointBoundary, TurnCheckpointRecord,
+    TurnCheckpointService, TurnCheckpointSummary,
 };
 use openbitfun_core::service::workspace::WorkspaceKind;
 use serde::Deserialize;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::api::AppState;
-use crate::{CoordinatorState, SchedulerState};
+use crate::kernel_host::DesktopKernelManager;
+
+struct DesktopKernelRewindHost {
+    kernel_manager: Arc<DesktopKernelManager>,
+    app_handle: tauri::AppHandle,
+}
+
+#[async_trait]
+impl SessionRewindHost for DesktopKernelRewindHost {
+    async fn begin_idle_rewind(
+        &self,
+        session_id: &str,
+        _storage_path: &Path,
+    ) -> Result<RewindMaintenancePermit, CheckpointError> {
+        if self.kernel_manager.is_session_busy(session_id) {
+            return Err(CheckpointError::InvalidRequest(
+                "Session rollback requires an idle session with an empty queue".to_string(),
+            ));
+        }
+        Ok(RewindMaintenancePermit::default())
+    }
+
+    async fn on_history_truncated(
+        &self,
+        session_id: &str,
+        _storage_path: &Path,
+        _boundary_turn: usize,
+        _retired_turn_ids: &[String],
+    ) -> Result<(), CheckpointError> {
+        let _ = self.app_handle.emit(
+            "agentic://session-history-changed",
+            serde_json::json!({
+                "sessionId": session_id,
+                "settledTurnId": serde_json::Value::Null,
+            }),
+        );
+        Ok(())
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,16 +142,20 @@ pub async fn create_turn_checkpoint(
 
 #[tauri::command]
 pub async fn rewind_session_to_turn(
+    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
     service: State<'_, Arc<TurnCheckpointService>>,
-    coordinator: State<'_, CoordinatorState>,
-    scheduler: State<'_, SchedulerState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: RewindSessionToTurnRequest,
 ) -> Result<RewindSessionToTurnResult, String> {
     reject_remote_workspace(state.inner()).await?;
+    let host = DesktopKernelRewindHost {
+        kernel_manager: Arc::clone(kernel_manager.inner()),
+        app_handle,
+    };
     service
         .inner()
-        .rewind_session_to_turn(&coordinator.coordinator, &scheduler.scheduler, &request)
+        .rewind_session_to_turn_with_host(&host, &request)
         .await
         .map_err(|error| error.to_string())
 }

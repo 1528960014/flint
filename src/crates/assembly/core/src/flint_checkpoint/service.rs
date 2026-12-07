@@ -11,7 +11,7 @@ use super::types::{
 };
 use super::CheckpointError;
 #[cfg(feature = "agent-runtime")]
-use crate::agentic::WorkspaceBinding;
+use crate::service::workspace_binding::WorkspaceBinding;
 use std::path::PathBuf;
 #[cfg(feature = "agent-runtime")]
 use std::sync::Arc;

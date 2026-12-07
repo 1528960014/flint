@@ -7,9 +7,11 @@
  * tests) keeps the Web API path.
  */
 import {
-  readText as readNativeText,
-  writeText as writeNativeText,
-} from '@tauri-apps/plugin-clipboard-manager';
+  hasDesktopNativeClipboard,
+  isElectronDesktopHost,
+  readDesktopClipboardText,
+  writeDesktopClipboardText,
+} from '@/infrastructure/desktop-host';
 import type { ITransportAdapter } from '@/infrastructure/api/adapters/base';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -26,6 +28,10 @@ let controllerAdapter: Promise<ITransportAdapter> | null = null;
  * Loaded on first use: text clipboard callers never need the transport.
  */
 function controllerHost(): Promise<ITransportAdapter> {
+  if (isElectronDesktopHost()) {
+    return import('@/infrastructure/api/adapters/electron-adapter')
+      .then(({ ElectronTransportAdapter }) => new ElectronTransportAdapter());
+  }
   controllerAdapter ??= import('@/infrastructure/api/adapters/tauri-adapter')
     .then(({ TauriTransportAdapter }) => new TauriTransportAdapter());
   return controllerAdapter;
@@ -33,7 +39,7 @@ function controllerHost(): Promise<ITransportAdapter> {
 
 /** True when a native clipboard host can serve the request. */
 export function hasNativeClipboard(): boolean {
-  return typeof window !== 'undefined' && '__TAURI__' in window;
+  return hasDesktopNativeClipboard();
 }
 
 /**
@@ -46,7 +52,7 @@ export async function readNativeClipboardText(): Promise<string | null> {
   }
 
   try {
-    return await readNativeText();
+    return await readDesktopClipboardText();
   } catch (error) {
     log.warn('Native clipboard read failed', { error });
     return null;
@@ -60,7 +66,7 @@ export async function writeNativeClipboardText(text: string): Promise<boolean> {
   }
 
   try {
-    await writeNativeText(text);
+    await writeDesktopClipboardText(text);
     return true;
   } catch (error) {
     log.warn('Native clipboard write failed', { error });

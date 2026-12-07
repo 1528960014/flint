@@ -18,12 +18,11 @@ tauri-build = { workspace = true }
 serde_json = { workspace = true }
 
 [dependencies]
-openbitfun-services-core = { path = "../../crates/services/services-core", features = ["local-storage", "installed-apps", "character-packs"] }
+openbitfun-services-core = { path = "../../crates/services/services-core", features = ["local-storage", "installed-apps", "character-packs", "permission", "session-search"] }
 # Internal crates
 # Explicit desktop capability list instead of the `product-full` umbrella so
 # individual subsystems can be pruned cleanly without dragging unused crates.
 openbitfun-core = { path = "../../crates/assembly/core", features = [
-    "agent-runtime",
     "decision-model-credentials",
     "product-search",
     "diagnostics",
@@ -31,19 +30,15 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "subscription-auth",
     "i18n-runtime",
     "model-catalog",
+    "model-pool",
+    "token-usage",
     "mcp-runtime",
     "remote-connect",
     "workspace-search",
     "web-tools",
     "scheduled-jobs",
+    "image-generation",
     "tools-basic",
-    "tools-git",
-    "tools-mcp",
-    "tools-browser-web",
-    "tools-image-analysis",
-    "tools-image-generation",
-    "tools-miniapp",
-    "tools-creation",
     "tools-agent-control",
     "file-watch",
     "workspace-watch",
@@ -53,6 +48,8 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "filesystem",
     "git",
     "local-storage",
+    "session-projection",
+    "snapshot",
     "process-runtime",
     "remote-workspace",
     "skills",
@@ -64,10 +61,12 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "flint-memory2",
     "flint-channel-sync",
     "flint-checkpoint",
+    "flint-orchestration",
     "flint-spark-runtime",
 ] }
 openbitfun-agent-runtime = { path = "../../crates/execution/agent-runtime", features = ["agent-runtime"] }
-openbitfun-runtime-ports = { path = "../../crates/contracts/runtime-ports", features = ["agent-api", "permission", "workspace-ports"] }
+openbitfun-runtime-ports = { path = "../../crates/contracts/runtime-ports", features = ["agent-api", "permission", "workspace-ports", "terminal-port", "remote-exec-port"] }
+tool-runtime = { path = "../../crates/execution/tool-execution" }
 openbitfun-product-domains = { path = "../../crates/contracts/product-domains" }
 openbitfun-services-integrations = { path = "../../crates/services/services-integrations", features = ["skillhub", "remote-ssh-concrete"] }
 openbitfun-core-types = { path = "../../crates/contracts/core-types" }

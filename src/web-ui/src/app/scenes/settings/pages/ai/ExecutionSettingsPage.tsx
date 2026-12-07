@@ -406,7 +406,7 @@ const ExecutionSettingsPage: React.FC = () => {
       </div>
     );
   };
-  const isZh = i18n.language?.startsWith('zh');
+  const isZh = i18n?.language?.startsWith('zh');
   const concurrencySummary = isZh
     ? `并发 ${subagentMaxConcurrency} / Swarm ${swarmMaxConcurrency}`
     : `Subagent ${subagentMaxConcurrency} · Swarm ${swarmMaxConcurrency}`;

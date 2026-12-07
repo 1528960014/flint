@@ -21,7 +21,7 @@ use openbitfun_core::service::workspace::{
 use openbitfun_services_integrations::remote_ssh::{
     build_remote_git_tracked_change_count_command, SSHCommandOptions,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::time::Instant;
 use tauri::State;
 

@@ -39,6 +39,7 @@ export class AppearanceRuntime {
   private applyQueue: Promise<ResolvedAppearance | null> = Promise.resolve(null);
   private readonly assetGenerations = new Map<number, AssetGeneration>();
   private activeAssetRevision: number | null = null;
+  private themeSwitchSequence = 0;
 
   constructor(private readonly registry: AppearanceRegistry) {
     this.compiler = new AppearanceCompiler(registry);
@@ -179,15 +180,62 @@ export class AppearanceRuntime {
     }
 
     const root = document.documentElement;
-    root.setAttribute('data-openbitfun-appearance-root', 'true');
-    applyPrismPreferencesToRoot();
-    root.setAttribute('data-openbitfun-appearance', next.id);
-    root.setAttribute('data-openbitfun-appearance-mode', next.mode);
-    // Revision is the activation switch because every generated selector is revision-scoped.
-    root.setAttribute('data-openbitfun-appearance-revision', String(next.revision));
-    document.querySelectorAll<HTMLStyleElement>(`style[${STYLE_ATTRIBUTE}]`).forEach(node => {
-      if (node !== nextStyle) node.remove();
-    });
+    const commitDom = () => {
+      root.setAttribute('data-openbitfun-appearance-root', 'true');
+      applyPrismPreferencesToRoot();
+      root.setAttribute('data-openbitfun-appearance', next.id);
+      root.setAttribute('data-openbitfun-appearance-mode', next.mode);
+      // Revision is the activation switch because every generated selector is revision-scoped.
+      root.setAttribute('data-openbitfun-appearance-revision', String(next.revision));
+      document.querySelectorAll<HTMLStyleElement>(`style[${STYLE_ATTRIBUTE}]`).forEach(node => {
+        if (node !== nextStyle) node.remove();
+      });
+    };
+
+    const shouldCrossFade = previous !== null
+      && (previous.id !== next.id || previous.mode !== next.mode)
+      && (typeof document.visibilityState === 'undefined' || document.visibilityState === 'visible')
+      && !(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+    const startViewTransition = (
+      document as Document & {
+        startViewTransition?: (update: () => void) => {
+          ready: Promise<void>;
+          updateCallbackDone: Promise<void>;
+          finished: Promise<void>;
+        };
+      }
+    ).startViewTransition;
+
+    if (shouldCrossFade && typeof startViewTransition === 'function') {
+      const switchSeq = ++this.themeSwitchSequence;
+      const releaseSwitchLock = () => {
+        const clear = () => {
+          if (this.themeSwitchSequence === switchSeq) {
+            root.removeAttribute('data-openbitfun-switching-theme');
+          }
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(clear));
+        } else {
+          clear();
+        }
+      };
+      try {
+        const transition = startViewTransition.call(document, () => {
+          root.setAttribute('data-openbitfun-switching-theme', 'true');
+          commitDom();
+        });
+        transition.ready.catch(() => undefined);
+        void transition.finished.then(releaseSwitchLock, releaseSwitchLock);
+        await transition.updateCallbackDone.catch(() => undefined);
+      } catch {
+        root.removeAttribute('data-openbitfun-switching-theme');
+        commitDom();
+      }
+    } else {
+      commitDom();
+    }
     const previousAssetRevision = this.activeAssetRevision;
     this.assetGenerations.set(nextRevision, {
       urls: preparedAssets.urls,

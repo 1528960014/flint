@@ -176,30 +176,35 @@ export function processToolEvent(
     }
     
     case 'Started': {
+      clearParamsPartialTracker(toolEvent.tool_id);
       flushPendingBatchedEvents(context);
       handleStarted(store, sessionId, turnId, roundId, dialogTurn, toolEvent, attemptId, attemptIndex, options);
       break;
     }
     
     case 'Completed': {
+      clearParamsPartialTracker(toolEvent.tool_id);
       flushPendingBatchedEvents(context);
       handleCompleted(context, store, sessionId, turnId, roundId, dialogTurn, toolEvent, options, onTodoWriteResult);
       break;
     }
     
     case 'Failed': {
+      clearParamsPartialTracker(toolEvent.tool_id);
       flushPendingBatchedEvents(context);
       handleFailed(context, store, sessionId, turnId, roundId, dialogTurn, toolEvent);
       break;
     }
     
     case 'Cancelled': {
+      clearParamsPartialTracker(toolEvent.tool_id);
       flushPendingBatchedEvents(context);
       handleCancelled(context, store, sessionId, turnId, roundId, dialogTurn, toolEvent);
       break;
     }
 
     case 'Rejected': {
+      clearParamsPartialTracker(toolEvent.tool_id);
       flushPendingBatchedEvents(context);
       handleRejected(context, store, sessionId, turnId, roundId, dialogTurn, toolEvent);
       break;
@@ -258,8 +263,18 @@ function reconcileToolEventWireIdentity(
     return;
   }
 
+  const existingTool = existing as FlowToolItem;
+  const isAuthoritativeToolCallEvent =
+    toolEvent.event_type === 'Started' || toolEvent.event_type === 'ConfirmationNeeded';
+
+  // Avoid a redundant FlowChatStore map clone + broadcast before the switch handler
+  // runs when the wire tool name is already up-to-date.
+  if (!isAuthoritativeToolCallEvent && existingTool.toolName === toolEvent.tool_name) {
+    return;
+  }
+
   const updates: Partial<FlowToolItem> = { toolName: toolEvent.tool_name };
-  if (toolEvent.event_type === 'Started' || toolEvent.event_type === 'ConfirmationNeeded') {
+  if (isAuthoritativeToolCallEvent) {
     updates.toolCall = {
       input: toolEvent.params,
       id: toolEvent.tool_id,
@@ -268,7 +283,9 @@ function reconcileToolEventWireIdentity(
         : {}),
     };
   }
-  store.updateModelRoundItem(sessionId, turnId, toolEvent.tool_id, updates);
+  // Use silent update here because the switch handler immediately following
+  // reconcileToolEventWireIdentity performs the authoritative state update & notify.
+  store.updateModelRoundItemSilent(sessionId, turnId, toolEvent.tool_id, updates);
 }
 
 function flushPendingBatchedEvents(context: FlowChatContext): void {
@@ -327,6 +344,26 @@ function shouldIgnoreParamsPartial(status: FlowToolItem['status'], toolName: str
   return ['running', 'completed', 'error', 'cancelled', 'rejected', 'pending_confirmation', 'confirmed'].includes(status);
 }
 
+const PARAMS_PARTIAL_THROTTLE_MIN_BYTES = 4096;
+const PARAMS_PARTIAL_LARGE_BYTES = 65536;
+const PARAMS_PARTIAL_PARSE_INTERVAL_MS = 180;
+const PARAMS_PARTIAL_LARGE_PARSE_INTERVAL_MS = 450;
+const PARAMS_PARTIAL_PARSE_DELTA_BYTES = 8192;
+const MAX_PARAMS_PARTIAL_TRACKERS = 256;
+const paramsPartialParseTracker = new Map<string, { len: number; at: number }>();
+
+function clearParamsPartialTracker(toolId: string): void {
+  paramsPartialParseTracker.delete(toolId);
+}
+
+function recordParamsPartialParsed(toolId: string, len: number, at: number): void {
+  if (paramsPartialParseTracker.size >= MAX_PARAMS_PARTIAL_TRACKERS && !paramsPartialParseTracker.has(toolId)) {
+    const oldest = paramsPartialParseTracker.keys().next().value;
+    if (oldest !== undefined) paramsPartialParseTracker.delete(oldest);
+  }
+  paramsPartialParseTracker.set(toolId, { len, at });
+}
+
 function applyParamsPartial(
   store: FlowChatStore,
   sessionId: string,
@@ -352,11 +389,35 @@ function applyParamsPartial(
       return;
     }
     const newBuffer = prevBuffer + incomingParams;
-    
+    const existingTool = existingItem as FlowToolItem;
+    const existingInput =
+      existingTool.toolCall?.input && typeof existingTool.toolCall.input === 'object'
+        ? (existingTool.toolCall.input as Record<string, any>)
+        : null;
+    const now = Date.now();
+    const lastParsed = paramsPartialParseTracker.get(toolEvent.tool_id);
+    const minIntervalMs =
+      newBuffer.length >= PARAMS_PARTIAL_LARGE_BYTES
+        ? PARAMS_PARTIAL_LARGE_PARSE_INTERVAL_MS
+        : PARAMS_PARTIAL_PARSE_INTERVAL_MS;
+    const canSkipFullReparse =
+      newBuffer.length > PARAMS_PARTIAL_THROTTLE_MIN_BYTES &&
+      existingInput !== null &&
+      Object.keys(existingInput).length > 0 &&
+      lastParsed !== undefined &&
+      now - lastParsed.at < minIntervalMs &&
+      (newBuffer.length >= PARAMS_PARTIAL_LARGE_BYTES ||
+        newBuffer.length - lastParsed.len < PARAMS_PARTIAL_PARSE_DELTA_BYTES);
+
     let parsedParams: Record<string, any> = {};
-    try {
-      parsedParams = parsePartialJson(newBuffer);
-    } catch {
+    if (canSkipFullReparse && existingInput) {
+      parsedParams = existingInput;
+    } else {
+      try {
+        parsedParams = parsePartialJson(newBuffer);
+      } catch {
+      }
+      recordParamsPartialParsed(toolEvent.tool_id, newBuffer.length, now);
     }
 
     const effective = effectiveToolInvocation(toolEvent.tool_name, parsedParams);
@@ -366,7 +427,7 @@ function applyParamsPartial(
       : {};
     const isWriteTool = isWriteLikeToolName(effectiveToolName);
 
-    if (isWriteTool) {
+    if (isWriteTool && !canSkipFullReparse) {
       const combinedParts = splitFilePathAndContent(effectiveParams.payload);
       if (combinedParts) {
         Object.assign(effectiveParams, {
@@ -389,7 +450,6 @@ function applyParamsPartial(
     const isEditTool = ['edit', 'search_replace', 'Edit'].includes(effectiveToolName);
     const hasContentField = 'content' in effectiveParams || 'contents' in effectiveParams;
     const hasNewString = 'new_string' in effectiveParams;
-    const existingTool = existingItem as FlowToolItem;
     const awaitingAcpConfirmation =
       existingItem.status === 'pending_confirmation' ||
       (existingTool.acpPermission !== undefined &&
@@ -403,6 +463,15 @@ function applyParamsPartial(
       status = 'receiving';
     }
     
+    const prevContentSize = (existingTool as FlowToolItem & { _contentSize?: number })._contentSize;
+    const nextContentSize = isWriteTool && hasContentField
+      ? canSkipFullReparse
+        ? (typeof prevContentSize === 'number'
+            ? prevContentSize + incomingParams.length
+            : (effectiveParams.content || effectiveParams.contents || '').length)
+        : (effectiveParams.content || effectiveParams.contents || '').length
+      : undefined;
+
     updateToolItem(store, sessionId, turnId, toolEvent.tool_id, {
       toolName: toolEvent.tool_name,
       toolCall: {
@@ -413,7 +482,7 @@ function applyParamsPartial(
       _paramsBuffer: newBuffer,
       status,
       isParamsStreaming: true,
-      _contentSize: isWriteTool && hasContentField ? ((effectiveParams.content || effectiveParams.contents || '').length) : undefined
+      _contentSize: nextContentSize
     }, silent);
     applyPendingTerminalSessionId(store, sessionId, turnId, toolEvent.tool_id, silent);
     applyPendingAcpPermissionForTool(store, toolEvent.tool_id);

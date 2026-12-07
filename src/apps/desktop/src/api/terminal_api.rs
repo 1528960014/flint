@@ -4,7 +4,7 @@ use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 
 use openbitfun_core::infrastructure::try_get_path_manager_arc;
@@ -440,7 +440,7 @@ fn emit_terminal_event(app_handle: &AppHandle, event: &TerminalEvent) -> bool {
         notify_terminal_replay(session_id);
     }
     let event_name = "terminal_event";
-    let local_emit_succeeded = match app_handle.emit(event_name, event) {
+    let local_emit_succeeded = match crate::host_events::emit_host_event_or_tauri(app_handle, event_name, event) {
         Ok(()) => true,
         Err(error) => {
             warn!("Failed to emit terminal event: {}", error);

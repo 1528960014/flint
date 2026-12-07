@@ -1,4 +1,4 @@
-use crate::agentic::session::revert::{SessionRevertState, SessionWorkspaceCheckpoint};
+use crate::service::session::revert::{SessionRevertState, SessionWorkspaceCheckpoint};
 use crate::service::snapshot::snapshot_system::FileSnapshotSystem;
 use crate::service::snapshot::types::{
     DiffSummary, FileOperation, OperationType, SessionFileDiffStats, SnapshotError, SnapshotResult,
@@ -1664,7 +1664,7 @@ fn find_anchor_in_current(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agentic::session::revert::{
+    use crate::service::session::revert::{
         SessionRevertPhase, SessionRevertState, SESSION_REVERT_SCHEMA_VERSION,
     };
     use crate::service::snapshot::snapshot_system::FileSnapshotSystem;

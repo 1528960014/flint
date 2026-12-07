@@ -15,7 +15,7 @@ import {
 import { flowChatStore } from '../store/FlowChatStore';
 import { isProjectedSessionEmpty } from '../utils/flowChatTurnIdentity';
 import { flowChatManager } from '../services/FlowChatManager';
-import type { UnlistenFn } from '@tauri-apps/api/event';
+import type { DesktopHostUnlisten } from '@/infrastructure/desktop-host';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { generateTempTitle } from '../utils/titleUtils';
 import { createLogger } from '@/shared/utils/logger';
@@ -37,7 +37,7 @@ export const useFlowChat = () => {
   }, []);
 
   useEffect(() => {
-    let unlisten: UnlistenFn | null = null;
+    let unlisten: DesktopHostUnlisten | null = null;
 
     unlisten = agentAPI.onSessionTitleGenerated((event) => {
       flowChatStore.updateSessionTitle(

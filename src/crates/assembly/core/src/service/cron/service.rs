@@ -10,21 +10,27 @@ use super::types::{
     UpdateCronJobRequest,
 };
 use super::{CronJobsChangedEvent, CronJobsChangedReason, CRON_JOBS_CHANGED_EVENT};
-use crate::agentic::coordination::scheduler::DIALOG_TURN_ID_ALREADY_SETTLED_MESSAGE;
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::coordination::{
     ConversationCoordinator, DialogQueuePriority, DialogScheduler, DialogSubmissionPolicy,
     DialogTriggerSource,
 };
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::core::SessionConfig;
-use crate::agentic::workspace::WorkspaceBinding;
+#[cfg(feature = "runtime-services")]
 use crate::infrastructure::events::{emit_global_event, BackendEvent};
 use crate::infrastructure::PathManager;
+use crate::service::workspace_binding::WorkspaceBinding;
+#[cfg(feature = "agent-runtime")]
 use crate::service_agent_runtime::CoreServiceAgentRuntime;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
+use async_trait::async_trait;
 use chrono::{Local, SecondsFormat, TimeZone, Utc};
 use log::{debug, error, info, warn};
 use openbitfun_agent_runtime::scheduled_job::ScheduledJobEnqueueFailureAction;
+#[cfg(feature = "agent-runtime")]
 use openbitfun_agent_runtime::sdk::AgentRuntime;
+#[cfg(feature = "agent-runtime")]
 use openbitfun_runtime_ports::{AgentDialogPrependedReminder, AgentDialogTurnRequest};
 use openbitfun_services_core::exclusive_file_lease::{ExclusiveFileLease, ExclusiveFileLeaseError};
 use std::collections::HashMap;
@@ -35,6 +41,164 @@ use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::Duration;
 use uuid::Uuid;
 
+pub const DIALOG_TURN_ID_ALREADY_SETTLED_MESSAGE: &str =
+    "Dialog turn ID is already active or completed";
+
+#[derive(Debug, Clone)]
+pub struct CronPrependedReminder {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CronCreateSessionRequest {
+    pub job_id: String,
+    pub title: String,
+    pub agent_type: String,
+    pub model_id: Option<String>,
+    pub workspace: CronWorkspaceRef,
+}
+
+#[derive(Debug, Clone)]
+pub struct CronCreatedSession {
+    pub session_id: String,
+    pub agent_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CronTurnDispatchRequest {
+    pub job_id: String,
+    pub job_name: String,
+    pub turn_id: String,
+    pub session_id: String,
+    pub agent_type: String,
+    pub workspace: CronWorkspaceRef,
+    pub user_input: String,
+    pub prepended_reminders: Vec<CronPrependedReminder>,
+    pub background_delivery_metadata: serde_json::Value,
+}
+
+#[async_trait]
+pub trait CronTurnDispatcher: Send + Sync {
+    async fn resolve_session_workspace(&self, session_id: &str) -> Option<WorkspaceBinding>;
+
+    async fn resolve_session_agent_type(
+        &self,
+        _session_id: &str,
+        _workspace: &CronWorkspaceRef,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn create_workspace_session(
+        &self,
+        request: CronCreateSessionRequest,
+    ) -> Result<CronCreatedSession, String>;
+
+    async fn submit_turn(&self, request: CronTurnDispatchRequest) -> Result<(), String>;
+}
+
+#[cfg(feature = "agent-runtime")]
+struct LegacyAgentRuntimeCronDispatcher {
+    coordinator: Arc<ConversationCoordinator>,
+    runtime: AgentRuntime,
+}
+
+#[cfg(feature = "agent-runtime")]
+#[async_trait]
+impl CronTurnDispatcher for LegacyAgentRuntimeCronDispatcher {
+    async fn resolve_session_workspace(&self, session_id: &str) -> Option<WorkspaceBinding> {
+        self.coordinator
+            .get_session_manager()
+            .resolve_session_workspace_binding(session_id)
+            .await
+    }
+
+    async fn resolve_session_agent_type(
+        &self,
+        session_id: &str,
+        _workspace: &CronWorkspaceRef,
+    ) -> Option<String> {
+        self.coordinator
+            .get_session_manager()
+            .get_session(session_id)
+            .map(|session| session.agent_type)
+    }
+
+    async fn create_workspace_session(
+        &self,
+        request: CronCreateSessionRequest,
+    ) -> Result<CronCreatedSession, String> {
+        let created = self
+            .coordinator
+            .create_session_with_workspace(
+                None,
+                request.title,
+                request.agent_type,
+                SessionConfig {
+                    tool_presentation_mode: Default::default(),
+                    workspace_path: Some(request.workspace.workspace_path.clone()),
+                    project_workspace_path: request.workspace.project_workspace_path.clone(),
+                    execution_target: request.workspace.execution_target.clone(),
+                    workspace_id: request.workspace.workspace_id.clone(),
+                    remote_connection_id: request.workspace.remote_connection_id.clone(),
+                    remote_ssh_host: request.workspace.remote_ssh_host.clone(),
+                    model_id: request.model_id,
+                    ..Default::default()
+                },
+                request.workspace.workspace_path,
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "Failed to create session for scheduled job {}: {}",
+                    request.job_id, error
+                )
+            })?;
+        Ok(CronCreatedSession {
+            session_id: created.session_id,
+            agent_type: created.agent_type,
+        })
+    }
+
+    async fn submit_turn(&self, request: CronTurnDispatchRequest) -> Result<(), String> {
+        let metadata = serde_json::Map::from_iter([(
+            openbitfun_core_types::background_delivery::BACKGROUND_DELIVERY_METADATA_KEY.to_owned(),
+            request.background_delivery_metadata,
+        )]);
+        let prepended_reminders = request
+            .prepended_reminders
+            .into_iter()
+            .map(|reminder| AgentDialogPrependedReminder {
+                kind: reminder.kind,
+                text: reminder.text,
+            })
+            .collect();
+        self.runtime
+            .submit_dialog_turn(AgentDialogTurnRequest {
+                session_id: request.session_id,
+                message: request.user_input.clone(),
+                output_schema: None,
+                original_message: Some(request.user_input),
+                turn_id: Some(request.turn_id),
+                execution: Default::default(),
+                agent_type: request.agent_type,
+                workspace_path: Some(request.workspace.workspace_path),
+                workspace_id: request.workspace.workspace_id,
+                remote_connection_id: request.workspace.remote_connection_id,
+                remote_ssh_host: request.workspace.remote_ssh_host,
+                policy: scheduled_job_policy(),
+                reply_route: None,
+                prepended_reminders,
+                attachments: Vec::new(),
+                metadata,
+            })
+            .await
+            .map_err(CoreServiceAgentRuntime::runtime_error_message)
+            .map(|_| ())
+    }
+}
+
 static GLOBAL_CRON_SERVICE: OnceLock<Arc<CronService>> = OnceLock::new();
 
 /// How long a standby instance waits before re-checking whether the scheduling
@@ -43,8 +207,7 @@ static GLOBAL_CRON_SERVICE: OnceLock<Arc<CronService>> = OnceLock::new();
 const STANDBY_TAKEOVER_RETRY: Duration = Duration::from_secs(30);
 
 pub struct CronService {
-    coordinator: Arc<ConversationCoordinator>,
-    runtime: AgentRuntime,
+    dispatcher: Arc<dyn CronTurnDispatcher>,
     store: Arc<CronJobStore>,
     jobs: Arc<RwLock<HashMap<String, CronJob>>>,
     mutation_lock: Arc<Mutex<()>>,
@@ -59,10 +222,28 @@ pub struct CronService {
 }
 
 impl CronService {
+    #[cfg(feature = "agent-runtime")]
     pub async fn new(
         path_manager: Arc<PathManager>,
         coordinator: Arc<ConversationCoordinator>,
         scheduler: Arc<DialogScheduler>,
+    ) -> OpenBitFunResult<Arc<Self>> {
+        let runtime = CoreServiceAgentRuntime::agent_runtime_with_dialog_turns(
+            coordinator.clone(),
+            scheduler,
+        )
+        .map_err(OpenBitFunError::service)?;
+        let dispatcher: Arc<dyn CronTurnDispatcher> =
+            Arc::new(LegacyAgentRuntimeCronDispatcher {
+                coordinator,
+                runtime,
+            });
+        Self::new_with_dispatcher(path_manager, dispatcher).await
+    }
+
+    pub async fn new_with_dispatcher(
+        path_manager: Arc<PathManager>,
+        dispatcher: Arc<dyn CronTurnDispatcher>,
     ) -> OpenBitFunResult<Arc<Self>> {
         // Take the scheduling lease before touching the store: it is what makes
         // this instance the only writer of jobs.json.
@@ -74,15 +255,8 @@ impl CronService {
         let store = Arc::new(CronJobStore::new(path_manager).await?);
         let (jobs, needs_save) = materialize_loaded_jobs(store.load().await?).await?;
 
-        let runtime = CoreServiceAgentRuntime::agent_runtime_with_dialog_turns(
-            coordinator.clone(),
-            scheduler,
-        )
-        .map_err(OpenBitFunError::service)?;
-
         let service = Arc::new(Self {
-            coordinator,
-            runtime,
+            dispatcher,
             store,
             jobs: Arc::new(RwLock::new(jobs)),
             mutation_lock: Arc::new(Mutex::new(())),
@@ -226,20 +400,27 @@ impl CronService {
     /// early emit is a no-op; surfaces still bootstrap their lists with an
     /// explicit `list_cron_jobs` fetch.
     async fn notify_jobs_changed(&self, reason: CronJobsChangedReason, job_id: Option<String>) {
-        let payload = match serde_json::to_value(CronJobsChangedEvent { reason, job_id }) {
-            Ok(payload) => payload,
-            Err(error) => {
-                warn!("Failed to serialize scheduled job change event: {}", error);
-                return;
-            }
-        };
-        if let Err(error) = emit_global_event(BackendEvent::Custom {
-            event_name: CRON_JOBS_CHANGED_EVENT.to_string(),
-            payload,
-        })
-        .await
+        #[cfg(feature = "runtime-services")]
         {
-            warn!("Failed to emit scheduled job change event: {}", error);
+            let payload = match serde_json::to_value(CronJobsChangedEvent { reason, job_id }) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    warn!("Failed to serialize scheduled job change event: {}", error);
+                    return;
+                }
+            };
+            if let Err(error) = emit_global_event(BackendEvent::Custom {
+                event_name: CRON_JOBS_CHANGED_EVENT.to_string(),
+                payload,
+            })
+            .await
+            {
+                warn!("Failed to emit scheduled job change event: {}", error);
+            }
+        }
+        #[cfg(not(feature = "runtime-services"))]
+        {
+            let _ = (reason, job_id);
         }
     }
 
@@ -758,32 +939,21 @@ impl CronService {
             enqueue_input.turn_id.clone(),
             enqueue_input.report_policy.clone(),
         );
-        let metadata = serde_json::Map::from_iter([(
-            openbitfun_core_types::background_delivery::BACKGROUND_DELIVERY_METADATA_KEY.to_owned(),
-            serde_json::to_value(delivery).map_err(|error| error.to_string())?,
-        )]);
-        self.runtime
-            .submit_dialog_turn(AgentDialogTurnRequest {
+        let background_delivery_metadata =
+            serde_json::to_value(delivery).map_err(|error| error.to_string())?;
+        self.dispatcher
+            .submit_turn(CronTurnDispatchRequest {
+                job_id: enqueue_input.job_id.clone(),
+                job_name: enqueue_input.job_name.clone(),
+                turn_id: enqueue_input.turn_id.clone(),
                 session_id: resolved.session_id,
-                message: enqueue_input.user_input.clone(),
-                output_schema: None,
-                original_message: Some(enqueue_input.user_input.clone()),
-                turn_id: Some(enqueue_input.turn_id.clone()),
-                execution: Default::default(),
                 agent_type: resolved.agent_type,
-                workspace_path: Some(resolved.workspace_path),
-                workspace_id: resolved.workspace_id,
-                remote_connection_id: resolved.remote_connection_id,
-                remote_ssh_host: resolved.remote_ssh_host,
-                policy: scheduled_job_policy(),
-                reply_route: None,
+                workspace: resolved.workspace,
+                user_input: enqueue_input.user_input.clone(),
                 prepended_reminders: enqueue_input.prepended_messages.clone(),
-                attachments: Vec::new(),
-                metadata,
+                background_delivery_metadata,
             })
             .await
-            .map_err(CoreServiceAgentRuntime::runtime_error_message)
-            .map(|_| ())
     }
 
     async fn resolve_enqueue_submission(
@@ -800,54 +970,31 @@ impl CronService {
                 workspace,
             } => {
                 let agent_type = self
-                    .coordinator
-                    .get_session_manager()
-                    .get_session(session_id)
-                    .map(|session| session.agent_type)
+                    .dispatcher
+                    .resolve_session_agent_type(session_id, workspace)
+                    .await
                     .unwrap_or_default();
                 Ok(ResolvedEnqueueSubmission {
                     session_id: session_id.clone(),
-                    workspace_id: workspace.workspace_id.clone(),
-                    workspace_path: workspace.workspace_path.clone(),
-                    remote_connection_id: workspace.remote_connection_id.clone(),
-                    remote_ssh_host: workspace.remote_ssh_host.clone(),
+                    workspace: workspace.clone(),
                     agent_type,
                 })
             }
             CronJobTarget::Workspace { workspace, launch } => {
                 let created = self
-                    .coordinator
-                    .create_session_with_workspace(
-                        None,
-                        format!("Scheduled: {}", enqueue_input.job_name.trim()),
-                        launch.agent_type.clone(),
-                        SessionConfig {
-                            tool_presentation_mode: Default::default(),
-                            workspace_path: Some(workspace.workspace_path.clone()),
-                            project_workspace_path: workspace.project_workspace_path.clone(),
-                            execution_target: workspace.execution_target.clone(),
-                            workspace_id: workspace.workspace_id.clone(),
-                            remote_connection_id: workspace.remote_connection_id.clone(),
-                            remote_ssh_host: workspace.remote_ssh_host.clone(),
-                            model_id: launch.model_id.clone(),
-                            ..Default::default()
-                        },
-                        workspace.workspace_path.clone(),
-                    )
-                    .await
-                    .map_err(|error| {
-                        format!(
-                            "Failed to create session for scheduled job {}: {}",
-                            enqueue_input.job_id, error
-                        )
-                    })?;
+                    .dispatcher
+                    .create_workspace_session(CronCreateSessionRequest {
+                        job_id: enqueue_input.job_id.clone(),
+                        title: format!("Scheduled: {}", enqueue_input.job_name.trim()),
+                        agent_type: launch.agent_type.clone(),
+                        model_id: launch.model_id.clone(),
+                        workspace: workspace.clone(),
+                    })
+                    .await?;
 
                 Ok(ResolvedEnqueueSubmission {
                     session_id: created.session_id,
-                    workspace_id: workspace.workspace_id.clone(),
-                    workspace_path: workspace.workspace_path.clone(),
-                    remote_connection_id: workspace.remote_connection_id.clone(),
-                    remote_ssh_host: workspace.remote_ssh_host.clone(),
+                    workspace: workspace.clone(),
                     agent_type: created.agent_type,
                 })
             }
@@ -863,7 +1010,8 @@ impl CronService {
         } = &mut target
         {
             *workspace =
-                Self::resolve_session_target_workspace_ref(&self.coordinator, session_id).await?;
+                Self::resolve_session_target_workspace_ref(self.dispatcher.as_ref(), session_id)
+                    .await?;
         } else {
             // The only path reader is the temporary persisted/wire upgrade adapter.
             target = crate::service::workspace::legacy_compat::upgrade_legacy_cron_target(target)
@@ -880,12 +1028,11 @@ impl CronService {
     }
 
     async fn resolve_session_target_workspace_ref(
-        coordinator: &ConversationCoordinator,
+        dispatcher: &dyn CronTurnDispatcher,
         session_id: &str,
     ) -> OpenBitFunResult<CronWorkspaceRef> {
-        let binding = coordinator
-            .get_session_manager()
-            .resolve_session_workspace_binding(session_id)
+        let binding = dispatcher
+            .resolve_session_workspace(session_id)
             .await
             .ok_or_else(|| {
                 OpenBitFunError::validation(format!(
@@ -1300,7 +1447,7 @@ fn next_wakeup_for_job(job: &CronJob) -> Option<i64> {
 fn format_scheduled_job_user_input(
     payload: &str,
     current_ms: i64,
-) -> (String, Vec<AgentDialogPrependedReminder>) {
+) -> (String, Vec<CronPrependedReminder>) {
     let current_time = Local
         .timestamp_millis_opt(current_ms)
         .single()
@@ -1309,7 +1456,7 @@ fn format_scheduled_job_user_input(
 
     (
         payload.to_string(),
-        vec![AgentDialogPrependedReminder {
+        vec![CronPrependedReminder {
             kind: "scheduled_job".to_string(),
             text: format!(
                 "This message was triggered by a scheduled job.\nCurrent time: {}\nAfter completing the work, use Cron action=report with report={{disposition: quiet|report|attention, reason: a brief explanation}} to declare whether this run should be delivered. Quiet is allowed only when the task's instructions permit withholding a report and no reporting condition was met. This records a delivery proposal; it does not run or end a task. Extra final text is still saved in the execution record. If Cron is deferred, load its specification first.",
@@ -1319,6 +1466,7 @@ fn format_scheduled_job_user_input(
     )
 }
 
+#[cfg(feature = "agent-runtime")]
 fn scheduled_job_policy() -> DialogSubmissionPolicy {
     DialogSubmissionPolicy::new(DialogTriggerSource::ScheduledJob, DialogQueuePriority::Low)
 }
@@ -1343,16 +1491,13 @@ struct EnqueueInput {
     turn_id: String,
     target: CronJobTarget,
     user_input: String,
-    prepended_messages: Vec<AgentDialogPrependedReminder>,
+    prepended_messages: Vec<CronPrependedReminder>,
     report_policy: openbitfun_core_types::background_delivery::BackgroundReportPolicy,
 }
 
 struct ResolvedEnqueueSubmission {
     session_id: String,
-    workspace_id: Option<String>,
-    workspace_path: String,
-    remote_connection_id: Option<String>,
-    remote_ssh_host: Option<String>,
+    workspace: CronWorkspaceRef,
     agent_type: String,
 }
 

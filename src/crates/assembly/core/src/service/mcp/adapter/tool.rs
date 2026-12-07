@@ -2,6 +2,7 @@
 //!
 //! Wraps MCP tools as implementations of OpenBitFun's `Tool` trait.
 
+use super::policy::{workspace_route_key, MCPToolContextPolicy};
 use crate::agentic::tools::framework::{
     DynamicToolInfo, PermissionIntent, Tool, ToolExposure, ToolRenderOptions, ToolResult,
     ToolUseContext, ValidationResult,
@@ -22,68 +23,12 @@ use openbitfun_services_integrations::mcp::adapter::{
     MCPDynamicToolProvider, McpDynamicToolDescriptor,
 };
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::RwLock;
 
 const MCP_TOOL_DEFAULT_EXPOSURE: ToolExposure = ToolExposure::Deferred;
 
 fn dynamic_mcp_permission_intent(full_name: &str) -> PermissionIntent {
     PermissionIntent::new("mcp", vec![full_name.to_string()])
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct MCPWorkspaceToolRoute {
-    pub active_external_server_ids: BTreeSet<String>,
-    pub suppressed_native_server_ids: BTreeSet<String>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct MCPToolContextPolicy {
-    routes: RwLock<HashMap<String, MCPWorkspaceToolRoute>>,
-}
-
-impl MCPToolContextPolicy {
-    pub(crate) fn replace_route(&self, workspace_key: String, route: MCPWorkspaceToolRoute) {
-        let mut routes = self.routes.write().expect("MCP route lock poisoned");
-        if route == MCPWorkspaceToolRoute::default() {
-            routes.remove(&workspace_key);
-        } else {
-            routes.insert(workspace_key, route);
-        }
-    }
-
-    pub(crate) fn server_available_for_route(
-        &self,
-        server_id: &str,
-        external_workspace_scope: Option<&str>,
-        workspace_key: Option<&str>,
-        remote: bool,
-    ) -> bool {
-        if let Some(expected_workspace) = external_workspace_scope {
-            if remote || workspace_key != Some(expected_workspace) {
-                return false;
-            }
-            return self
-                .routes
-                .read()
-                .expect("MCP route lock poisoned")
-                .get(expected_workspace)
-                .is_some_and(|route| route.active_external_server_ids.contains(server_id));
-        }
-        if remote {
-            return true;
-        }
-        let Some(workspace_key) = workspace_key else {
-            return true;
-        };
-        !self
-            .routes
-            .read()
-            .expect("MCP route lock poisoned")
-            .get(workspace_key)
-            .is_some_and(|route| route.suppressed_native_server_ids.contains(server_id))
-    }
 }
 
 /// MCP tool wrapper that adapts an MCP tool to OpenBitFun's `Tool`.
@@ -120,7 +65,7 @@ impl MCPToolWrapper {
     }
 
     fn is_blocked_in_context(&self, context: Option<&ToolUseContext>) -> bool {
-        let workspace_key = crate::agentic::workspace::workspace_route_key(
+        let workspace_key = workspace_route_key(
             context.and_then(ToolUseContext::workspace_id),
         );
         !self.context_policy.server_available_for_route(

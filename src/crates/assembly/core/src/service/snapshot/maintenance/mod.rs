@@ -8,7 +8,7 @@ pub(super) use writer_lease::{ViewStamp, WriterLease};
 
 use super::manager::{bound_snapshot_context, maintenance_manager};
 use super::types::{SnapshotError, SnapshotResult};
-use crate::agentic::WorkspaceBinding;
+use crate::service::workspace_binding::WorkspaceBinding;
 use crate::infrastructure::PathManager;
 use crate::service::workspace_runtime::{WorkspaceRuntimeContext, WorkspaceRuntimeTarget};
 use serde::{Deserialize, Serialize};

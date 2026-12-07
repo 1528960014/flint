@@ -3,15 +3,18 @@
 //! Stored configuration keeps only user overrides. Effective tool lists are
 //! derived from the current mode defaults at runtime.
 
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::agents::{
     get_agent_registry, mode_config_profile_member_mode_ids, resolve_mode_config_profile_id,
 };
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::tools::registry::get_all_registered_tools;
 use crate::service::config::global::GlobalConfigManager;
 use crate::service::config::types::{
     AgentProfileConfig, AgentProfileView, ParentSubagentOverrideConfig,
 };
 use crate::util::errors::*;
+#[cfg(feature = "agent-runtime")]
 use openbitfun_agent_runtime::skills::normalize_user_mode_skill_overrides;
 use openbitfun_runtime_ports::PermissionRule;
 use serde::{Deserialize, Serialize};
@@ -75,8 +78,22 @@ fn normalize_skill_override_lists(
     disabled_user_skills: Vec<String>,
     enabled_user_skills: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
-    let overrides = normalize_user_mode_skill_overrides(disabled_user_skills, enabled_user_skills);
-    (overrides.disabled_skills, overrides.enabled_skills)
+    #[cfg(feature = "agent-runtime")]
+    {
+        let overrides =
+            normalize_user_mode_skill_overrides(disabled_user_skills, enabled_user_skills);
+        (overrides.disabled_skills, overrides.enabled_skills)
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        let disabled = dedupe_preserving_order(disabled_user_skills);
+        let disabled_set: HashSet<&str> = disabled.iter().map(String::as_str).collect();
+        let enabled = dedupe_preserving_order(enabled_user_skills)
+            .into_iter()
+            .filter(|key| !disabled_set.contains(key.as_str()))
+            .collect();
+        (disabled, enabled)
+    }
 }
 
 fn normalize_subagent_overrides(
@@ -92,7 +109,14 @@ fn normalize_subagent_overrides(
 }
 
 fn resolve_profile_id(mode_id: &str) -> String {
-    resolve_mode_config_profile_id(mode_id).into_owned()
+    #[cfg(feature = "agent-runtime")]
+    {
+        resolve_mode_config_profile_id(mode_id).into_owned()
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        openbitfun_core_types::agent_identity::canonical_agent_config_id(mode_id).to_string()
+    }
 }
 
 pub fn resolve_effective_tools(
@@ -320,20 +344,62 @@ fn canonicalize_agent_profile(
 }
 
 async fn get_valid_tool_names() -> HashSet<String> {
-    get_all_registered_tools()
-        .await
-        .into_iter()
-        .map(|tool| tool.name().to_string())
-        .collect()
+    #[cfg(feature = "agent-runtime")]
+    {
+        get_all_registered_tools()
+            .await
+            .into_iter()
+            .map(|tool| tool.name().to_string())
+            .collect()
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        let mut names = HashSet::new();
+        if let Ok(stored) = get_agent_profile_configs().await {
+            for cfg in stored.values() {
+                names.extend(cfg.added_tools.iter().cloned());
+                names.extend(cfg.removed_tools.iter().cloned());
+            }
+        }
+        names
+    }
 }
 
 async fn get_mode_defaults() -> HashMap<String, Vec<String>> {
-    get_agent_registry()
-        .get_modes_info()
-        .await
-        .into_iter()
-        .map(|mode| (mode.id, mode.default_tools))
-        .collect()
+    #[cfg(feature = "agent-runtime")]
+    {
+        get_agent_registry()
+            .get_modes_info()
+            .await
+            .into_iter()
+            .map(|mode| (mode.id, mode.default_tools))
+            .collect()
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        const BUILTIN_MODE_IDS: &[&str] = &[
+            "Standard",
+            "Cowork",
+            "Claw",
+            "Plan",
+            "Explore",
+            "Debug",
+            "ComputerUse",
+            "FileFinder",
+            "GeneralPurpose",
+            "DeepReview",
+        ];
+        let mut defaults: HashMap<String, Vec<String>> = BUILTIN_MODE_IDS
+            .iter()
+            .map(|id| ((*id).to_string(), Vec::new()))
+            .collect();
+        if let Ok(stored) = get_agent_profile_configs().await {
+            for id in stored.into_keys() {
+                defaults.entry(id).or_default();
+            }
+        }
+        defaults
+    }
 }
 
 /// Default tool lists for every agent that can own a stored profile.
@@ -343,6 +409,7 @@ async fn get_mode_defaults() -> HashMap<String, Vec<String>> {
 /// lets users configure (`ComputerUse` being the built-in case).
 async fn get_agent_defaults() -> HashMap<String, Vec<String>> {
     let mut defaults = get_mode_defaults().await;
+    #[cfg(feature = "agent-runtime")]
     for subagent in get_agent_registry().get_subagents_info(None).await {
         defaults
             .entry(subagent.id)
@@ -640,7 +707,13 @@ pub async fn canonicalize_agent_profile_configs(
 
 pub fn agent_profile_member_mode_ids_for(agent_id: &str) -> Vec<String> {
     let profile_id = resolve_profile_id(agent_id);
+    #[cfg(feature = "agent-runtime")]
     let members = mode_config_profile_member_mode_ids(&profile_id);
+    #[cfg(not(feature = "agent-runtime"))]
+    let members: &[&str] = match profile_id.trim() {
+        "Standard" => &["Standard"],
+        _ => &[],
+    };
     if members.is_empty() {
         vec![agent_id.to_string()]
     } else {
@@ -658,6 +731,7 @@ mod tests {
         normalize_skill_override_lists, stored_agent_profile_from_overrides,
         StoredAgentProfileOverrides,
     };
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::agents::get_agent_registry;
     use crate::service::config::types::AgentSubagentOverrideState;
     use openbitfun_runtime_ports::{PermissionEffect, PermissionRule};
@@ -698,6 +772,7 @@ mod tests {
             "ComputerUse ships the Skill tool but cannot own a stored profile"
         );
 
+        #[cfg(feature = "agent-runtime")]
         for subagent in get_agent_registry().get_subagents_info(None).await {
             if subagent.default_tools.iter().any(|tool| tool == "Skill") {
                 assert!(

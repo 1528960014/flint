@@ -19,7 +19,7 @@ use openbitfun_product_domains::remote_surface::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::{oneshot, Notify};
 
 use super::remote_connect_api::{account_app_handle, current_device_id_for_peer, RelayRoute};
@@ -269,12 +269,10 @@ pub async fn fail_closed_permission_requests(
     if request_ids.is_empty() {
         return Ok(());
     }
-    let manager = openbitfun_core::product_runtime::core_permission_request_manager()?;
     let mut failures = Vec::new();
     for request_id in request_ids {
-        if let Err(error) = manager
-            .cancel_request(&request_id, reason.to_string())
-            .await
+        if let Err(error) =
+            crate::runtime::cancel_pending_permission_request(&request_id, reason.to_string()).await
         {
             failures.push(format!("{request_id}: {error}"));
         }
@@ -643,7 +641,11 @@ async fn bridge_via_webview(
         args,
     };
 
-    if let Err(e) = app.emit("peer-host-invoke://request", &request) {
+    if let Err(e) = crate::host_events::emit_host_event_or_tauri(
+        &app,
+        "peer-host-invoke://request",
+        &request,
+    ) {
         pending_map().lock().ok().map(|mut map| map.remove(&id));
         return Err(format!("failed to emit peer host invoke request: {e}"));
     }

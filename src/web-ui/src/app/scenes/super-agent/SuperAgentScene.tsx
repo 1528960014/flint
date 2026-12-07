@@ -155,12 +155,22 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     setPinnedPreviews(loadPinnedPreviews(surfaceId));
   }, [surfaceId]);
 
-  // Refresh live-sniffed session artifacts only when viewing the Preview tab
+  // Refresh live-sniffed session artifacts only when viewing the Preview tab (throttled
+  // so 60Hz streaming text chunks do not trigger continuous regex scans across sessions).
   useEffect(() => {
     if (!isActive || liveTarget || rightTab !== 'preview') return;
-    return flowChatStore.subscribe(() => {
-      setChatArtifactVersion((v) => v + 1);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = flowChatStore.subscribe(() => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setChatArtifactVersion((v) => v + 1);
+      }, 500);
     });
+    return () => {
+      unsub();
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [isActive, liveTarget, rightTab]);
 
   const handleChiefSessionChange = useCallback(

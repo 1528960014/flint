@@ -13,15 +13,8 @@ use tauri::State;
 use crate::api::app_state::AppState;
 use crate::kernel_host::DesktopKernelManager;
 
-use openbitfun_core::agentic::coordination::{
-    ConversationCoordinator, DialogSubmissionPolicy, DialogTriggerSource,
-};
-use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::service::host_bridges::side_question::{BtwTurnWatch, BTW_TURN_POLL_INTERVAL};
-
-fn desktop_btw_submission_policy() -> DialogSubmissionPolicy {
-    DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi)
-}
+use openbitfun_core::service::host_bridges::ImageContextData;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,7 +57,6 @@ pub struct BtwCancelRequest {
 #[tauri::command]
 pub async fn btw_cancel(
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: BtwCancelRequest,
 ) -> Result<(), String> {
@@ -81,12 +73,7 @@ pub async fn btw_cancel(
         .get_btw_turn(&request.request_id)
         .await
     {
-        if kernel_manager.cancel_turn(&active_turn.session_id).is_err() {
-            coordinator
-                .cancel_dialog_turn(&active_turn.session_id, &active_turn.turn_id)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+        let _ = kernel_manager.cancel_turn(&active_turn.session_id);
         state
             .side_question_runtime
             .remove(&request.request_id)
@@ -99,7 +86,6 @@ pub async fn btw_cancel(
 pub async fn btw_ask_stream(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: BtwAskStreamRequest,
 ) -> Result<BtwAskStreamResponse, String> {
@@ -117,78 +103,29 @@ pub async fn btw_ask_stream(
         return Err("childSessionId is required".to_string());
     }
     let child_session_id = child_session_id.to_string();
-    let child_session_name = request.child_session_name.clone();
     let model_id = request.model_id.clone();
-    let image_contexts = request.image_contexts;
 
-    // Phase 5B-2: If the parent session is hosted by `flint-kernel`, answer `/btw` natively via
-    // an ephemeral read-only `KernelSession` inheriting the parent's `SessionTree` snapshot.
-    if kernel_manager.has_session(&request.session_id)
-        || kernel_manager.has_session_on_disk(&request.session_id)
-    {
-        let turn_id = kernel_manager
-            .run_btw_turn(
-                &request.session_id,
-                child_session_id.clone(),
-                request.question.clone(),
-                model_id.clone(),
-                app_handle,
-            )
-            .await?;
-        state
-            .side_question_runtime
-            .register_btw_turn(request.request_id.clone(), child_session_id, turn_id)
-            .await;
-        return Ok(BtwAskStreamResponse {
-            ok: true,
-            model_target: None,
-        });
-    }
-
-    let turn_id = coordinator
-        .start_btw_turn(
-            &request.request_id,
+    let turn_id = kernel_manager
+        .run_btw_turn(
             &request.session_id,
-            &child_session_id,
-            child_session_name.as_deref(),
-            &request.question,
-            desktop_btw_submission_policy(),
-            model_id.as_deref(),
-            image_contexts,
-            request.parent_dialog_turn_id.as_deref(),
-            request.parent_turn_index,
-            request.user_message_metadata,
-            request.initial_model_selection,
-            request.initial_model_target,
+            child_session_id.clone(),
+            request.question.clone(),
+            model_id,
+            app_handle,
         )
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let model_target = coordinator
-        .get_session_manager()
-        .get_session(&child_session_id)
-        .map(openbitfun_core::agentic::session::session_model_target);
+        .await?;
     state
         .side_question_runtime
-        .register_btw_turn(
-            request.request_id.clone(),
-            child_session_id.clone(),
-            turn_id.clone(),
-        )
+        .register_btw_turn(request.request_id.clone(), child_session_id.clone(), turn_id)
         .await;
+
     let runtime = state.side_question_runtime.clone();
     let request_id = request.request_id.clone();
-    let coordinator = coordinator.inner().clone();
+    let km = kernel_manager.inner().clone();
     tokio::spawn(async move {
         let mut watch = BtwTurnWatch::new();
         loop {
-            let processing = matches!(
-                coordinator.get_session_manager().get_session_state(&child_session_id),
-                Some(openbitfun_core::agentic::core::SessionState::Processing {
-                    current_turn_id,
-                    ..
-                }) if current_turn_id == turn_id
-            );
+            let processing = km.is_session_busy(&child_session_id);
             if watch.should_release(processing) {
                 runtime.remove(&request_id).await;
                 break;
@@ -199,7 +136,7 @@ pub async fn btw_ask_stream(
 
     Ok(BtwAskStreamResponse {
         ok: true,
-        model_target,
+        model_target: None,
     })
 }
 
@@ -290,13 +227,5 @@ mod tests {
                 target
             );
         }
-    }
-
-    #[test]
-    fn btw_turns_use_the_desktop_chat_output_surface() {
-        assert_eq!(
-            desktop_btw_submission_policy(),
-            DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi)
-        );
     }
 }

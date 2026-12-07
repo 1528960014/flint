@@ -11,9 +11,10 @@
   .input {
     position: absolute;
     z-index: var(--openbitfun-layer-content);
-    inset: 0;
-    inline-size: 100%;
-    block-size: 100%;
+    /* Expand invisible hit target beyond the compact track for effortless clicks. */
+    inset: calc(-1 * var(--openbitfun-space-2));
+    inline-size: calc(100% + 2 * var(--openbitfun-space-2));
+    block-size: calc(100% + 2 * var(--openbitfun-space-2));
     margin: 0;
     opacity: 0;
     cursor: pointer;

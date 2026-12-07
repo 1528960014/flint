@@ -756,6 +756,35 @@
   background: var(--openbitfun-color-surface-chrome);
 }
 
+/* ==================== Kettu-style CJK Optical Weight Discipline & Floating Settings Modal ==================== */
+
+/* Prevent browser synthetic faux-bold smearing on weight-locked CJK strokes across dark/light modes. */
+[data-openbitfun-appearance^='flint-']:lang(zh-CN),
+[data-openbitfun-appearance^='flint-']:lang(zh-TW) {
+  font-synthesis-weight: none;
+}
+
+/* Harmonize centered floating Settings modal materiality with Flint ambient shadows. */
+[data-openbitfun-appearance^='flint-'] .openbitfun-settings-modal__surface {
+  border-color: var(--flint-hairline-elevated);
+}
+
+/* ==================== Seamless Theme Cross-Fade (View Transitions) ==================== */
+
+/* Freeze per-element color transitions during an atomic theme swap so every surface updates
+ * in the exact same frame, while allowing SegmentedControl thumbs to finish gliding. */
+:root[data-openbitfun-switching-theme='true'] :not([data-openbitfun-part='thumb']),
+:root[data-openbitfun-switching-theme='true'] ::before,
+:root[data-openbitfun-switching-theme='true'] ::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--flint-dur-mid);
+  animation-timing-function: var(--flint-ease-snappy);
+}
+
 /* ==================== Accessibility: Reduced Transparency, High Contrast, Reduced Motion ==================== */
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

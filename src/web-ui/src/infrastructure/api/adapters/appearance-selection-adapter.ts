@@ -1,3 +1,4 @@
+import { invokeDesktopHost, isElectronDesktopHost } from '@/infrastructure/desktop-host';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { configAPI } from '../service-api/ConfigAPI';
 import { createTauriCommandError } from '../errors/TauriCommandError';
@@ -39,7 +40,7 @@ function isPreviewOfflineError(error: unknown): boolean {
  */
 export const appearanceSelectionPersistence = {
   async read(): Promise<unknown> {
-    if (!isTauriRuntime()) {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) {
       try {
         const configured = await configAPI.getConfig(SELECTION_PATH, { skipRetryOnNotFound: true });
         return configured ?? readPreviewSelection();
@@ -49,8 +50,7 @@ export const appearanceSelectionPersistence = {
       }
     }
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke('get_config', {
+      return await invokeDesktopHost('get_config', {
         request: { path: SELECTION_PATH, skipRetryOnNotFound: true },
       });
     } catch (error) {
@@ -62,7 +62,7 @@ export const appearanceSelectionPersistence = {
   },
 
   async write(selection: string): Promise<void> {
-    if (!isTauriRuntime()) {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) {
       try {
         await configAPI.setConfig(SELECTION_PATH, selection);
         writePreviewSelection(selection);
@@ -76,8 +76,7 @@ export const appearanceSelectionPersistence = {
       return;
     }
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('set_config', { request: { path: SELECTION_PATH, value: selection } });
+      await invokeDesktopHost('set_config', { request: { path: SELECTION_PATH, value: selection } });
     } catch (error) {
       throw createTauriCommandError('set_config', error, { path: SELECTION_PATH });
     }

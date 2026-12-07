@@ -1,4 +1,4 @@
-import { emitTo } from '@tauri-apps/api/event';
+import { emitDesktopEventTo } from '@/infrastructure/desktop-host';
 import { createLogger } from '@/shared/utils/logger';
 import { isMacOSDesktopRuntime } from './environment';
 
@@ -45,7 +45,7 @@ export function observeNativeSceneBackdrop(element: HTMLElement): {
     const payload = JSON.stringify(surface);
     if (payload === lastPayload) return;
     lastPayload = payload;
-    void emitTo('main', event, { version: 1, clientId, surface })
+    void emitDesktopEventTo('main', event, { version: 1, clientId, surface })
       .catch(error => log.warn('Native scene background unavailable', { error }));
   };
   const measure = () => {
@@ -88,7 +88,7 @@ export function observeNativeSceneBackdrop(element: HTMLElement): {
       observer.disconnect();
       window.removeEventListener('resize', refresh);
       if (frame !== undefined) cancelAnimationFrame(frame);
-      void emitTo('main', event, { version: 1, clientId, release: true })
+      void emitDesktopEventTo('main', event, { version: 1, clientId, release: true })
         .catch(error => log.warn('Failed to release native scene background', { error }));
     },
   };

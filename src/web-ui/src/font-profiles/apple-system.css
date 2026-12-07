@@ -1,17 +1,74 @@
+/*
+ * Kettu-style CJK weight-range locking: lock macOS PingFang SC and cross-platform
+ * local fallbacks to crisp optical weight bands so dark-mode CJK never washes out.
+ */
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("Hiragino Sans GB W3"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 100 399;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Noto Sans CJK SC Medium"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 400 549;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Semibold"),
+    local("PingFangSC-Semibold"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Hiragino Sans GB W6"),
+    local("Microsoft YaHei UI Bold"),
+    local("Microsoft YaHei Bold"),
+    local("Noto Sans CJK SC Medium"),
+    local("Noto Sans CJK SC Bold"),
+    local("Source Han Sans SC Medium");
+  font-style: normal;
+  font-weight: 550 900;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
 @layer openbitfun.tokens.system {
   [data-openbitfun-design-system-root] {
-    --openbitfun-font-family-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-    --openbitfun-font-family-control: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-    --openbitfun-font-family-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, "PingFang SC", "Hiragino Sans GB", monospace;
+    --openbitfun-font-family-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Flint Platform Chinese", "Helvetica Neue", sans-serif;
+    --openbitfun-font-family-control: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Flint Platform Chinese", "Helvetica Neue", sans-serif;
+    --openbitfun-font-family-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, "Flint Platform Chinese", "PingFang SC", "Hiragino Sans GB", monospace;
   }
 
   :where([data-openbitfun-design-system-root]):lang(zh-CN) {
-    --openbitfun-font-family-sans: "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+    --openbitfun-font-family-sans: "Flint Platform Chinese", "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
     --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
   }
 
   :where([data-openbitfun-design-system-root]):lang(zh-TW) {
-    --openbitfun-font-family-sans: "HarmonyOS Sans TC", "Noto Sans TC", "PingFang TC", system-ui, sans-serif;
+    --openbitfun-font-family-sans: "HarmonyOS Sans TC", "Noto Sans TC", "PingFang TC", "Flint Platform Chinese", system-ui, sans-serif;
     --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
   }
 }

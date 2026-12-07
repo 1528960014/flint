@@ -56,3 +56,42 @@ pub use workspace_state::{
     remote_workspace_stable_id, workspace_logical_key, RemoteWorkspaceEntry, RemoteWorkspaceState,
     RemoteWorkspaceStateManager, LOCAL_WORKSPACE_SSH_HOST,
 };
+
+#[cfg(feature = "ssh-remote")]
+#[derive(Debug, Clone, Copy, Default)]
+struct CoreRemoteExecSshManagerProvider;
+
+#[cfg(feature = "ssh-remote")]
+#[async_trait::async_trait]
+impl openbitfun_services_integrations::remote_ssh::RemoteExecSshManagerProvider
+    for CoreRemoteExecSshManagerProvider
+{
+    async fn ssh_manager(
+        &self,
+    ) -> openbitfun_runtime_ports::PortResult<
+        openbitfun_services_integrations::remote_ssh::SSHConnectionManager,
+    > {
+        let manager = get_remote_workspace_manager().ok_or_else(|| {
+            openbitfun_runtime_ports::PortError::new(
+                openbitfun_runtime_ports::PortErrorKind::NotAvailable,
+                "remote workspace manager is not initialized",
+            )
+        })?;
+        manager.get_ssh_manager().await.ok_or_else(|| {
+            openbitfun_runtime_ports::PortError::new(
+                openbitfun_runtime_ports::PortErrorKind::NotAvailable,
+                "remote SSH manager is not initialized",
+            )
+        })
+    }
+}
+
+/// Zero-`agent-runtime` remote exec runtime port backed by the active SSH workspace manager.
+#[cfg(feature = "ssh-remote")]
+pub fn remote_exec_runtime_port() -> std::sync::Arc<dyn openbitfun_runtime_ports::RemoteExecPort> {
+    std::sync::Arc::new(
+        openbitfun_services_integrations::remote_ssh::RemoteExecRuntimePort::new(
+            std::sync::Arc::new(CoreRemoteExecSshManagerProvider),
+        ),
+    )
+}

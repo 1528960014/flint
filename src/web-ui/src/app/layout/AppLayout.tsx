@@ -263,11 +263,11 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     let unlistenFns: Array<() => void> = [];
     void (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
+        const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
         const { pickWorkspaceDirectory } = await import(
           '@/infrastructure/peer-device/pickWorkspaceDirectory'
         );
-        unlistenFns.push(await listen('openbitfun_menu_open_project', async () => {
+        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_open_project', async () => {
           try {
             const selected = await pickWorkspaceDirectory({
               title: t('header.selectProjectDirectory'),
@@ -275,8 +275,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
             if (selected) await openWorkspace(selected);
           } catch {}
         }));
-        unlistenFns.push(await listen('openbitfun_menu_new_project', () => handleNewProject()));
-        unlistenFns.push(await listen('openbitfun_menu_about', () => handleShowAbout()));
+        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_new_project', () => handleNewProject()));
+        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_about', () => handleShowAbout()));
       } catch {}
     })();
     return () => { unlistenFns.forEach(fn => fn()); unlistenFns = []; };
@@ -432,7 +432,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
       try {
         // Both macOS and Windows/Linux: Rust intercepts the native close request
         // and emits this event. We decide hide vs quit; persist interrupted turns only on quit.
-        const { listen } = await import('@tauri-apps/api/event');
+        const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
 
         const persistInterruptedTurnsForExit = async () => {
           try {
@@ -443,7 +443,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
           }
         };
 
-        unlistenFn = await listen('openbitfun_main_window_close_requested', async () => {
+        unlistenFn = await listenDesktopEvent('openbitfun_main_window_close_requested', async () => {
           if (handlingClose) return;
           handlingClose = true;
 

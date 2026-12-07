@@ -33,9 +33,21 @@ function spaceFlags(chrome = installedChrome()) {
  * sign-in made here is kept there. On Windows a child that is not detached is killed when this command exits,
  * so the window would close before the user could sign in.
  */
+function extraLaunchArgs(env = process.env) {
+  const raw = env.AGENT_BROWSER_ARGS;
+  if (!raw || typeof raw !== 'string') return [];
+  return raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean);
+}
+
 function openSignIn(chrome, url, profile, start = spawn) {
-  const child = start(chrome, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', url],
-    { stdio: 'ignore', detached: true });
+  const child = start(
+    chrome,
+    [...extraLaunchArgs(), '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', url],
+    { stdio: 'ignore', detached: true },
+  );
   child.on('error', () => {});
   child.unref();
 }

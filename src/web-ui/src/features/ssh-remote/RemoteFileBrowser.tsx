@@ -6,6 +6,7 @@
 import { captureConfirmationAnchor, subscribeOverlayInteraction, createOverlayPortal, Button, Dialog, DialogHeader, DialogHeading, DialogTitle, DialogClose, DialogBody, DialogFooter, Field, ConfirmDialog, Icon, IconButton, Input, Menu, MenuItem, MenuSeparator, ScrollArea } from '@openbitfun/ui';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
+import { openDesktopDialog, saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
 import { useI18n } from '@/infrastructure/i18n';
 import type { RemoteFileEntry } from './types';
 import { sshApi } from './sshApi';
@@ -305,8 +306,7 @@ export const RemoteFileBrowser: React.FC<RemoteFileBrowserProps> = ({
       setError(t('ssh.remote.transferNeedsDesktop'));
       return;
     }
-    const { save } = await import('@tauri-apps/plugin-dialog');
-    const localPath = await save({
+    const localPath = await saveDesktopDialog({
       title: t('ssh.remote.downloadDialogTitle'),
       defaultPath: entry.name,
     });
@@ -401,8 +401,7 @@ export const RemoteFileBrowser: React.FC<RemoteFileBrowserProps> = ({
       setError(t('ssh.remote.transferNeedsDesktop'));
       return;
     }
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const selected = await open({
+    const selected = await openDesktopDialog({
       title: t('ssh.remote.uploadDialogTitle'),
       multiple: true,
       directory: false,

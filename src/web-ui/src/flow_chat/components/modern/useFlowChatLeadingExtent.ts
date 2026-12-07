@@ -133,7 +133,6 @@ export function useFlowChatLeadingExtent(options: {
   const refresh = useCallback((turnFloor: number | null) => {
     if (!enabled.current) { install(null); return; }
     const s = current();
-    measureLayout();
     s.turnFloor = turnFloor ?? 0;
     const anchor = s.anchor;
     let floor = turnFloor;
@@ -142,6 +141,9 @@ export function useFlowChatLeadingExtent(options: {
       const index = primaryIndex ?? (anchor.group ? indexes.get(anchor.group.key) : undefined);
       if (index === undefined) s.anchor = null;
       else {
+        // Only scan/measure mounted DOM rows when an active leading anchor actually
+        // needs geometry resolution. When `s.anchor` is null, `s.measured` is unused.
+        measureLayout();
         const key = getVirtualItemStableKey(items[index]);
         const measurement = measurementAt(index);
         if (measurement) {

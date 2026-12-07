@@ -3,7 +3,7 @@
  *
  * Listens to backend IDE control events and dispatches them to registered controllers.
  */
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { listenDesktopEvent, type DesktopHostUnlisten } from '@/infrastructure/desktop-host';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { IdeControlEvent, IdeController, IdeControlOperation } from './types';
 import { PanelController } from './PanelController';
@@ -16,7 +16,7 @@ export class IdeControlEventBus {
   private static instance: IdeControlEventBus;
   private controllers: Map<string, IdeController>;
   private initialized: boolean;
-  private unlistenFn?: UnlistenFn;
+  private unlistenFn?: DesktopHostUnlisten;
 
   private constructor() {
     this.controllers = new Map();
@@ -45,7 +45,7 @@ export class IdeControlEventBus {
 
     
     try {
-      this.unlistenFn = await listen<IdeControlEvent>(
+      this.unlistenFn = await listenDesktopEvent<IdeControlEvent>(
         'ide-control-event',
         this.handleEvent.bind(this)
       );
@@ -64,8 +64,8 @@ export class IdeControlEventBus {
   }
 
    
-  private async handleEvent(event: { payload: IdeControlEvent }): Promise<void> {
-    const { operation, target, options, metadata } = event.payload;
+  private async handleEvent(payload: IdeControlEvent): Promise<void> {
+    const { operation, target, options, metadata } = payload;
 
     try {
       

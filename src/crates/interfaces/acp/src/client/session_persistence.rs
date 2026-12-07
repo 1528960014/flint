@@ -1,17 +1,25 @@
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use openbitfun_core::agentic::persistence::PersistenceManager;
+use dashmap::DashMap;
 use openbitfun_core::infrastructure::PathManager;
 use openbitfun_core::service::session::{
     naming::{clear_default_title, is_default_title},
-    DialogTurnData, SessionMetadata, SessionTurnCatalog, SESSION_PROVIDER_ACP,
-    SESSION_PROVIDER_METADATA_KEY,
+    refresh_session_metadata_from_turns, try_refresh_session_metadata_for_saved_turn,
+    CoreSessionStorePort, DialogTurnData, DialogTurnKind, SessionMetadata, SessionMetadataStore,
+    SessionMetadataStoreError, SessionStorageLayout, SessionTurnCatalog, SessionTurnCatalogEntry,
+    SessionWriteLock, SessionWriteLockError, StoredDialogTurnFile, SESSION_PROVIDER_ACP,
+    SESSION_PROVIDER_METADATA_KEY, SESSION_TURN_CATALOG_SCHEMA_VERSION,
 };
+use openbitfun_core::service::WorkspaceRuntimeService;
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
-use openbitfun_core_types::SessionExecutionTarget;
+use openbitfun_core_types::{validate_session_id, SessionExecutionTarget};
+use openbitfun_services_core::json_store::{JsonFileStore, JsonFileStoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
 use super::history_seed::format_seeded_history_context;
 
@@ -110,14 +118,688 @@ pub struct AcpFlowSessionBinding {
     pub execution_target: Option<SessionExecutionTarget>,
 }
 
+const SESSION_REVERT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpRevertMarker {
+    schema_version: u32,
+    boundary_turn: usize,
+}
+
+/// Zero-`openbitfun-core/agent-runtime` disk persistence for ACP sessions.
+///
+/// Shares the exact same on-disk layout (`metadata.json`, `turns/turn-NNNN.json`,
+/// `turn-catalog.json`, `session-revert.json`, and `SessionWriteLock`) as the
+/// core persistence layer via `SessionStorageLayout`, `SessionMetadataStore`,
+/// and `JsonFileStore`.
+pub(super) struct AcpSessionStore {
+    path_manager: Arc<PathManager>,
+    runtime_service: WorkspaceRuntimeService,
+    session_locks: DashMap<PathBuf, Arc<Mutex<()>>>,
+}
+
+impl AcpSessionStore {
+    pub(super) fn new(path_manager: Arc<PathManager>) -> OpenBitFunResult<Self> {
+        let runtime_service = WorkspaceRuntimeService::new(path_manager.clone());
+        Ok(Self {
+            path_manager,
+            runtime_service,
+            session_locks: DashMap::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn path_manager(&self) -> &Arc<PathManager> {
+        &self.path_manager
+    }
+
+    fn validate_session_id(session_id: &str) -> OpenBitFunResult<()> {
+        validate_session_id(session_id)
+            .map_err(|err| OpenBitFunError::Validation(format!("Invalid session ID: {err}")))
+    }
+
+    fn is_resolved_sessions_dir(&self, path: &Path) -> bool {
+        CoreSessionStorePort::is_resolved_sessions_dir(self.path_manager.as_ref(), path)
+    }
+
+    fn project_sessions_dir(&self, workspace_path: &Path) -> PathBuf {
+        if self.is_resolved_sessions_dir(workspace_path) {
+            return workspace_path.to_path_buf();
+        }
+        self.path_manager.project_sessions_dir(workspace_path)
+    }
+
+    fn session_layout(&self, workspace_path: &Path) -> SessionStorageLayout {
+        SessionStorageLayout::new(self.project_sessions_dir(workspace_path))
+    }
+
+    fn session_metadata_store(&self, workspace_path: &Path) -> SessionMetadataStore {
+        SessionMetadataStore::new(self.project_sessions_dir(workspace_path))
+    }
+
+    fn session_revert_path(&self, workspace_path: &Path, session_id: &str) -> PathBuf {
+        self.session_layout(workspace_path)
+            .session_dir(session_id)
+            .join("session-revert.json")
+    }
+
+    fn metadata_store_error(error: SessionMetadataStoreError) -> OpenBitFunError {
+        if error.is_deserialization() {
+            OpenBitFunError::Deserialization(error.to_string())
+        } else if error.is_serialization() {
+            OpenBitFunError::serialization(error.to_string())
+        } else {
+            OpenBitFunError::io(error.to_string())
+        }
+    }
+
+    fn json_store_error(error: JsonFileStoreError) -> OpenBitFunError {
+        if error.is_deserialization() {
+            OpenBitFunError::Deserialization(error.to_string())
+        } else if error.is_serialization() {
+            OpenBitFunError::serialization(error.to_string())
+        } else {
+            OpenBitFunError::io(error.to_string())
+        }
+    }
+
+    fn write_lock_error(session_id: &str, error: SessionWriteLockError) -> OpenBitFunError {
+        match error {
+            SessionWriteLockError::InUse => OpenBitFunError::SessionInUse {
+                session_id: session_id.to_string(),
+            },
+            other => OpenBitFunError::Session(format!(
+                "Failed to protect Session writes: session_id={session_id}, code={}, error={other}",
+                other.code()
+            )),
+        }
+    }
+
+    fn lock_session_write_operation(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<SessionWriteLock> {
+        let sessions_dir = self.project_sessions_dir(workspace_path);
+        SessionWriteLock::try_acquire_for_operation(&sessions_dir, session_id)
+            .map_err(|error| Self::write_lock_error(session_id, error))
+    }
+
+    fn get_session_persistence_lock(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> Arc<Mutex<()>> {
+        let key = self.session_layout(workspace_path).session_dir(session_id);
+        self.session_locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .value()
+            .clone()
+    }
+
+    async fn ensure_runtime_for_write(&self, workspace_path: &Path) -> OpenBitFunResult<()> {
+        if self.is_resolved_sessions_dir(workspace_path) {
+            return Ok(());
+        }
+        self.runtime_service
+            .ensure_local_workspace_runtime(workspace_path)
+            .await
+            .map(|_| ())
+    }
+
+    fn now_unix_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+
+    async fn read_json_optional<T: serde::de::DeserializeOwned>(
+        path: &Path,
+    ) -> OpenBitFunResult<Option<T>> {
+        JsonFileStore
+            .read_optional(path)
+            .await
+            .map_err(Self::json_store_error)
+    }
+
+    async fn write_json_atomic<T: serde::Serialize>(
+        path: &Path,
+        value: &T,
+    ) -> OpenBitFunResult<()> {
+        JsonFileStore
+            .write_atomic(path, value)
+            .await
+            .map_err(Self::json_store_error)
+    }
+
+    fn turn_catalog_entry(turn: &DialogTurnData, ordinal: usize) -> SessionTurnCatalogEntry {
+        const MAX_PREVIEW_CHARS: usize = 160;
+        let trimmed = turn.user_message.content.trim();
+        let (preview, preview_truncated) = if trimmed.is_empty() {
+            (None, false)
+        } else {
+            let mut chars = trimmed.chars();
+            let prefix: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+            let truncated = chars.next().is_some();
+            (Some(prefix), truncated)
+        };
+        SessionTurnCatalogEntry {
+            ordinal,
+            storage_turn_index: turn.turn_index,
+            turn_id: Some(turn.turn_id.clone()),
+            preview,
+            preview_truncated,
+            capsule_preview: None,
+        }
+    }
+
+    fn catalog_revision(session_id: &str, indices: &[usize]) -> String {
+        let mut out = format!("v1:{session_id}:");
+        for (pos, idx) in indices.iter().enumerate() {
+            if pos > 0 {
+                out.push(',');
+            }
+            out.push_str(&idx.to_string());
+        }
+        out
+    }
+
+    fn complete_turn_catalog_indices(
+        observed_indices: impl IntoIterator<Item = usize>,
+        visible_total_turn_count: usize,
+    ) -> Vec<usize> {
+        let mut set: BTreeSet<usize> = observed_indices.into_iter().collect();
+        for index in 0..visible_total_turn_count {
+            set.insert(index);
+        }
+        set.into_iter().collect()
+    }
+
+    pub(super) async fn create_session_metadata_if_absent(
+        &self,
+        workspace_path: &Path,
+        metadata: &SessionMetadata,
+    ) -> OpenBitFunResult<bool> {
+        Self::validate_session_id(&metadata.session_id)?;
+        let _session_write =
+            self.lock_session_write_operation(workspace_path, &metadata.session_id)?;
+        self.ensure_runtime_for_write(workspace_path).await?;
+        let lock = self.get_session_persistence_lock(workspace_path, &metadata.session_id);
+        let _guard = lock.lock().await;
+        if self
+            .load_session_metadata(workspace_path, &metadata.session_id)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        self.session_metadata_store(workspace_path)
+            .save_metadata(metadata)
+            .await
+            .map_err(Self::metadata_store_error)?;
+        Ok(true)
+    }
+
+    pub(super) async fn update_session_metadata_if_present(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        update: impl FnOnce(&mut SessionMetadata) -> OpenBitFunResult<()>,
+    ) -> OpenBitFunResult<bool> {
+        Self::validate_session_id(session_id)?;
+        let _session_write = self.lock_session_write_operation(workspace_path, session_id)?;
+        self.ensure_runtime_for_write(workspace_path).await?;
+        let lock = self.get_session_persistence_lock(workspace_path, session_id);
+        let _guard = lock.lock().await;
+        let Some(mut metadata) = self.load_session_metadata(workspace_path, session_id).await?
+        else {
+            return Ok(false);
+        };
+        update(&mut metadata)?;
+        self.session_metadata_store(workspace_path)
+            .save_metadata(&metadata)
+            .await
+            .map_err(Self::metadata_store_error)?;
+        Ok(true)
+    }
+
+    pub(super) async fn load_session_metadata(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Option<SessionMetadata>> {
+        Self::validate_session_id(session_id)?;
+        self.session_metadata_store(workspace_path)
+            .load_metadata(session_id)
+            .await
+            .map_err(Self::metadata_store_error)
+    }
+
+    pub(super) async fn delete_session(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<()> {
+        Self::validate_session_id(session_id)?;
+        let _session_write = self.lock_session_write_operation(workspace_path, session_id)?;
+        let lock = self.get_session_persistence_lock(workspace_path, session_id);
+        let _guard = lock.lock().await;
+        self.session_metadata_store(workspace_path)
+            .delete_session_dir_and_index(session_id)
+            .await
+            .map_err(Self::metadata_store_error)?;
+        Ok(())
+    }
+
+    async fn list_indexed_turn_paths(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Vec<(usize, PathBuf)>> {
+        self.session_layout(workspace_path)
+            .list_indexed_turn_paths(session_id)
+            .await
+            .map_err(|error| OpenBitFunError::io(format!("Failed to list dialog turn files: {error}")))
+    }
+
+    pub(super) async fn load_dialog_turn(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        turn_index: usize,
+    ) -> OpenBitFunResult<Option<DialogTurnData>> {
+        Self::validate_session_id(session_id)?;
+        let path = self
+            .session_layout(workspace_path)
+            .turn_path(session_id, turn_index);
+        Ok(Self::read_json_optional::<StoredDialogTurnFile>(&path)
+            .await?
+            .map(|file| file.turn))
+    }
+
+    pub(super) async fn max_stored_turn_index(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Option<usize>> {
+        Self::validate_session_id(session_id)?;
+        Ok(self
+            .list_indexed_turn_paths(workspace_path, session_id)
+            .await?
+            .last()
+            .map(|(index, _)| *index))
+    }
+
+    pub(super) async fn load_session_turns(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Vec<DialogTurnData>> {
+        Self::validate_session_id(session_id)?;
+        let indexed_paths = self
+            .list_indexed_turn_paths(workspace_path, session_id)
+            .await?;
+        let mut turns = Vec::with_capacity(indexed_paths.len());
+        for (_, path) in indexed_paths {
+            if let Some(file) = Self::read_json_optional::<StoredDialogTurnFile>(&path).await? {
+                turns.push(file.turn);
+            }
+        }
+        Ok(turns)
+    }
+
+    pub(super) async fn load_visible_session_turns(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Vec<DialogTurnData>> {
+        Self::validate_session_id(session_id)?;
+        let _session_write = match self.lock_session_write_operation(workspace_path, session_id) {
+            Ok(lock) => Some(lock),
+            Err(OpenBitFunError::SessionInUse { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        let revert_path = self.session_revert_path(workspace_path, session_id);
+        let boundary_turn = Self::read_json_optional::<AcpRevertMarker>(&revert_path)
+            .await?
+            .map(|marker| marker.boundary_turn);
+        let mut turns = self.load_session_turns(workspace_path, session_id).await?;
+        if let Some(boundary_turn) = boundary_turn {
+            turns.retain(|turn| turn.turn_index < boundary_turn);
+        }
+        Ok(turns)
+    }
+
+    async fn read_turn_catalog_cache(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+    ) -> Option<SessionTurnCatalog> {
+        let path = self
+            .session_layout(workspace_path)
+            .turn_catalog_path(session_id);
+        match Self::read_json_optional::<SessionTurnCatalog>(&path).await {
+            Ok(Some(catalog))
+                if catalog.schema_version == SESSION_TURN_CATALOG_SCHEMA_VERSION
+                    && catalog.session_id == session_id =>
+            {
+                Some(catalog)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) async fn load_session_turn_catalog(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        loaded_turns: &[DialogTurnData],
+        visible_total_turn_count: usize,
+    ) -> OpenBitFunResult<SessionTurnCatalog> {
+        Self::validate_session_id(session_id)?;
+        let _session_write = self.lock_session_write_operation(workspace_path, session_id)?;
+        let lock = self.get_session_persistence_lock(workspace_path, session_id);
+        let _guard = lock.lock().await;
+
+        let cached = self.read_turn_catalog_cache(workspace_path, session_id).await;
+        let cached_by_index: BTreeMap<usize, SessionTurnCatalogEntry> = cached
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.storage_turn_index, entry))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let loaded_by_index: BTreeMap<usize, &DialogTurnData> = loaded_turns
+            .iter()
+            .map(|turn| (turn.turn_index, turn))
+            .collect();
+
+        let (projected_indices, can_persist) = match self
+            .list_indexed_turn_paths(workspace_path, session_id)
+            .await
+        {
+            Ok(paths) => {
+                let persisted_indices: Vec<usize> = paths
+                    .iter()
+                    .map(|(index, _)| *index)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let projected = Self::complete_turn_catalog_indices(
+                    persisted_indices
+                        .iter()
+                        .copied()
+                        .chain(loaded_turns.iter().map(|turn| turn.turn_index)),
+                    visible_total_turn_count,
+                );
+                let can_persist = projected == persisted_indices;
+                (projected, can_persist)
+            }
+            Err(_) => (
+                Self::complete_turn_catalog_indices(
+                    loaded_turns.iter().map(|turn| turn.turn_index),
+                    visible_total_turn_count,
+                ),
+                false,
+            ),
+        };
+
+        let mut complete = true;
+        let mut entries = Vec::with_capacity(projected_indices.len());
+        for (ordinal, storage_turn_index) in projected_indices.iter().copied().enumerate() {
+            let entry = if let Some(turn) = loaded_by_index.get(&storage_turn_index) {
+                Self::turn_catalog_entry(turn, ordinal)
+            } else if let Some(existing) = cached_by_index.get(&storage_turn_index) {
+                let mut reused = existing.clone();
+                reused.ordinal = ordinal;
+                if reused.turn_id.is_none() {
+                    complete = false;
+                }
+                reused
+            } else {
+                complete = false;
+                SessionTurnCatalogEntry {
+                    ordinal,
+                    storage_turn_index,
+                    turn_id: None,
+                    preview: None,
+                    preview_truncated: false,
+                    capsule_preview: None,
+                }
+            };
+            entries.push(entry);
+        }
+
+        let catalog = SessionTurnCatalog {
+            schema_version: SESSION_TURN_CATALOG_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            revision: Self::catalog_revision(session_id, &projected_indices),
+            total_turn_count: entries.len(),
+            complete,
+            entries,
+        };
+
+        if can_persist && !loaded_turns.is_empty() && cached.as_ref() != Some(&catalog) {
+            let path = self
+                .session_layout(workspace_path)
+                .turn_catalog_path(session_id);
+            let _ = Self::write_json_atomic(&path, &catalog).await;
+        }
+
+        Ok(catalog)
+    }
+
+    async fn persist_turn_catalog_after_save(
+        &self,
+        workspace_path: &Path,
+        turn: &DialogTurnData,
+    ) -> OpenBitFunResult<()> {
+        let cached = self
+            .read_turn_catalog_cache(workspace_path, &turn.session_id)
+            .await;
+        let cached_by_index: BTreeMap<usize, SessionTurnCatalogEntry> = cached
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.storage_turn_index, entry))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let paths = self
+            .list_indexed_turn_paths(workspace_path, &turn.session_id)
+            .await?;
+        let physical_indices: Vec<usize> = paths
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut complete = true;
+        let mut entries = Vec::with_capacity(physical_indices.len());
+        for (ordinal, storage_turn_index) in physical_indices.iter().copied().enumerate() {
+            let entry = if storage_turn_index == turn.turn_index {
+                Self::turn_catalog_entry(turn, ordinal)
+            } else if let Some(existing) = cached_by_index.get(&storage_turn_index) {
+                let mut reused = existing.clone();
+                reused.ordinal = ordinal;
+                if reused.turn_id.is_none() {
+                    complete = false;
+                }
+                reused
+            } else {
+                complete = false;
+                SessionTurnCatalogEntry {
+                    ordinal,
+                    storage_turn_index,
+                    turn_id: None,
+                    preview: None,
+                    preview_truncated: false,
+                    capsule_preview: None,
+                }
+            };
+            entries.push(entry);
+        }
+
+        let catalog = SessionTurnCatalog {
+            schema_version: SESSION_TURN_CATALOG_SCHEMA_VERSION,
+            session_id: turn.session_id.clone(),
+            revision: Self::catalog_revision(&turn.session_id, &physical_indices),
+            total_turn_count: entries.len(),
+            complete,
+            entries,
+        };
+        let path = self
+            .session_layout(workspace_path)
+            .turn_catalog_path(&turn.session_id);
+        Self::write_json_atomic(&path, &catalog).await
+    }
+
+    pub(super) async fn save_dialog_turn(
+        &self,
+        workspace_path: &Path,
+        turn: &DialogTurnData,
+    ) -> OpenBitFunResult<()> {
+        self.write_dialog_turn(workspace_path, turn, false).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn save_external_view_checkpoint(
+        &self,
+        workspace_path: &Path,
+        turn: &DialogTurnData,
+    ) -> OpenBitFunResult<()> {
+        self.write_dialog_turn(workspace_path, turn, true).await
+    }
+
+    async fn write_dialog_turn(
+        &self,
+        workspace_path: &Path,
+        turn: &DialogTurnData,
+        observer: bool,
+    ) -> OpenBitFunResult<()> {
+        Self::validate_session_id(&turn.session_id)?;
+        let _session_write =
+            self.lock_session_write_operation(workspace_path, &turn.session_id)?;
+        self.ensure_runtime_for_write(workspace_path).await?;
+        let lock = self.get_session_persistence_lock(workspace_path, &turn.session_id);
+        let _guard = lock.lock().await;
+
+        let mut metadata = self
+            .load_session_metadata(workspace_path, &turn.session_id)
+            .await?
+            .ok_or_else(|| {
+                OpenBitFunError::NotFound(format!("Session metadata not found: {}", turn.session_id))
+            })?;
+        if observer
+            && turn.kind == DialogTurnKind::UserDialog
+            && metadata
+                .custom_metadata
+                .as_ref()
+                .and_then(|m| m.get("acpRuntimeFromTurn"))
+                .and_then(|v| v.as_u64())
+                .is_some_and(|first| turn.turn_index as u64 >= first)
+        {
+            return Ok(());
+        }
+
+        let layout = self.session_layout(workspace_path);
+        layout
+            .ensure_turns_dir(&turn.session_id)
+            .await
+            .map_err(|error| OpenBitFunError::io(error.to_string()))?;
+
+        let previous_turn = self
+            .load_dialog_turn(workspace_path, &turn.session_id, turn.turn_index)
+            .await
+            .ok()
+            .flatten();
+        let previous_turn_load_failed = previous_turn.is_none()
+            && layout.turn_path(&turn.session_id, turn.turn_index).exists();
+
+        if let Some(revert) = Self::read_json_optional::<AcpRevertMarker>(
+            &self.session_revert_path(workspace_path, &turn.session_id),
+        )
+        .await?
+        {
+            if revert.schema_version != SESSION_REVERT_SCHEMA_VERSION {
+                return Err(OpenBitFunError::Deserialization(format!(
+                    "Unsupported Session revert schema version: session_id={}, version={}",
+                    turn.session_id, revert.schema_version
+                )));
+            }
+            if turn.turn_index >= revert.boundary_turn {
+                return Err(OpenBitFunError::Validation(format!(
+                    "Cannot persist a Turn over the staged Session suffix: session_id={}, turn_index={}, boundary_turn={}",
+                    turn.session_id, turn.turn_index, revert.boundary_turn
+                )));
+            }
+        }
+
+        let file = StoredDialogTurnFile::new(turn.clone());
+        Self::write_json_atomic(&layout.turn_path(&turn.session_id, turn.turn_index), &file)
+            .await?;
+
+        if let Err(error) = self
+            .persist_turn_catalog_after_save(workspace_path, turn)
+            .await
+        {
+            log::warn!(
+                "Failed to refresh derived ACP turn catalog after turn save: session_id={} turn_index={} error={}",
+                turn.session_id,
+                turn.turn_index,
+                error
+            );
+        }
+
+        let last_active_at = turn.end_time.unwrap_or_else(Self::now_unix_ms);
+        let workspace_path_text = workspace_path.to_string_lossy();
+        if previous_turn_load_failed
+            || !try_refresh_session_metadata_for_saved_turn(
+                &mut metadata,
+                workspace_path_text.as_ref(),
+                previous_turn.as_ref(),
+                turn,
+                last_active_at,
+            )
+        {
+            let turns = self
+                .load_session_turns(workspace_path, &turn.session_id)
+                .await?;
+            refresh_session_metadata_from_turns(
+                &mut metadata,
+                workspace_path_text.as_ref(),
+                &turns,
+                last_active_at,
+            );
+        }
+
+        self.session_metadata_store(workspace_path)
+            .save_metadata(&metadata)
+            .await
+            .map_err(Self::metadata_store_error)?;
+        Ok(())
+    }
+}
+
 pub(super) struct AcpSessionPersistence {
-    pub(super) manager: PersistenceManager,
+    pub(super) manager: AcpSessionStore,
 }
 
 impl AcpSessionPersistence {
     pub(super) fn new(path_manager: Arc<PathManager>) -> OpenBitFunResult<Self> {
         Ok(Self {
-            manager: PersistenceManager::new(path_manager)?,
+            manager: AcpSessionStore::new(path_manager)?,
         })
     }
 

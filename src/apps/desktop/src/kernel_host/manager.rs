@@ -18,7 +18,7 @@ use openbitfun_core::flint_checkpoint::TurnCheckpointService;
 use openbitfun_core::service::config::ConfigService;
 use openbitfun_core::service::remote_ssh::{RemoteFileService, SSHConnectionManager};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::Mutex;
 
 use crate::kernel_host::event_bridge::{DesktopEventBridge, RawEventPublisher, TurnStartMetadata};
@@ -116,6 +116,27 @@ impl DesktopKernelManager {
         self.sessions_root.join(session_id).join("session.jsonl").is_file()
     }
 
+    pub fn is_session_busy(&self, session_id: &str) -> bool {
+        let locked = self
+            .sessions
+            .get(session_id)
+            .is_some_and(|entry| entry.value().try_lock().is_err());
+        let queued = self.queues.get(session_id).is_some_and(|q| {
+            q.pending_steering_count() > 0 || q.pending_follow_up_count() > 0
+        });
+        locked || queued
+    }
+
+    /// Returns the currently active `flint-kernel` turn ID while the session is busy.
+    pub fn active_turn_id(&self, session_id: &str) -> Option<String> {
+        if !self.is_session_busy(session_id) {
+            return None;
+        }
+        self.bridges
+            .get(session_id)
+            .and_then(|bridge| bridge.active_turn_id())
+    }
+
     pub fn catalog(&self) -> &DesktopModelCatalog {
         self.catalog.as_ref()
     }
@@ -153,6 +174,45 @@ impl DesktopKernelManager {
         reason: Option<String>,
     ) -> bool {
         self.permission_broker.resolve(call_id, allow, reason)
+    }
+
+    pub fn set_session_permission_mode(
+        &self,
+        session_id: &str,
+        mode: Option<openbitfun_product_domains::tool_permissions::PermissionMode>,
+    ) {
+        self.permission_broker.set_session_mode(session_id, mode);
+    }
+
+    pub fn session_permission_mode(
+        &self,
+        session_id: &str,
+    ) -> Option<openbitfun_product_domains::tool_permissions::PermissionMode> {
+        self.permission_broker.session_mode(session_id)
+    }
+
+    pub fn set_active_turn_permission_mode(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        mode: Option<openbitfun_product_domains::tool_permissions::PermissionMode>,
+    ) {
+        self.permission_broker
+            .set_active_turn_mode(session_id, turn_id, mode);
+    }
+
+    pub fn clear_active_turn_permission_mode(&self, session_id: &str, turn_id: Option<&str>) {
+        self.permission_broker
+            .clear_active_turn_mode(session_id, turn_id);
+    }
+
+    pub fn active_turn_permission_mode(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Option<openbitfun_product_domains::tool_permissions::PermissionMode> {
+        self.permission_broker
+            .active_turn_mode(session_id, turn_id)
     }
 
     pub async fn open_session(
@@ -247,7 +307,7 @@ impl DesktopKernelManager {
         }
 
         let publisher: RawEventPublisher = Arc::new(move |name, payload| {
-            let _ = app_handle.emit(name, payload);
+            let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, name, &payload);
         });
         let events_bridge = Arc::new(DesktopEventBridge::with_publisher(
             &req.session_id,
@@ -331,9 +391,12 @@ impl DesktopKernelManager {
             .map(|e| Arc::clone(e.value()))
             .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
 
+        let broker = self.permission_broker.clone();
+        let sid = session_id.to_string();
         tokio::spawn(async move {
             let mut guard = sess.lock().await;
             let _ = guard.submit_turn(user_text, images).await;
+            broker.clear_active_turn_mode(&sid, None);
         });
         Ok(())
     }
@@ -370,7 +433,34 @@ impl DesktopKernelManager {
             .get(session_id)
             .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
         q.cancel();
+        self.permission_broker
+            .clear_active_turn_mode(session_id, None);
         Ok(())
+    }
+
+    /// Trigger detached manual rolling compaction (`/compact`) on an open `flint-kernel` session.
+    pub fn compact_session(
+        &self,
+        session_id: &str,
+        turn_id: Option<String>,
+    ) -> Result<String, String> {
+        let sess = self
+            .sessions
+            .get(session_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
+        let accepted_turn_id = turn_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("compact_{}", uuid::Uuid::new_v4().simple()));
+        let task_turn_id = accepted_turn_id.clone();
+        let sid = session_id.to_string();
+        tokio::spawn(async move {
+            let mut guard = sess.lock().await;
+            if let Err(err) = guard.compact_now(Some(task_turn_id), "manual").await {
+                log::warn!("flint-kernel manual compaction failed: session_id={sid}, error={err}");
+            }
+        });
+        Ok(accepted_turn_id)
     }
 
     pub async fn switch_preset(
@@ -480,19 +570,18 @@ impl DesktopKernelManager {
                 )
             } else {
                 let tree_path = self.sessions_root.join(parent_session_id).join("session.jsonl");
-                if !tree_path.is_file() {
-                    return Err(format!(
-                        "parent session `{parent_session_id}` not found in flint-kernel"
-                    ));
+                if tree_path.is_file() {
+                    let tree = flint_kernel::SessionTree::load(&tree_path)
+                        .map_err(|e| format!("failed to load parent session tree: {e}"))?;
+                    let entries = tree
+                        .active_branch()
+                        .into_iter()
+                        .map(|e| e.kind.clone())
+                        .collect::<Vec<_>>();
+                    (entries, self.sessions_root.clone(), None)
+                } else {
+                    (Vec::new(), self.sessions_root.clone(), None)
                 }
-                let tree = flint_kernel::SessionTree::load(&tree_path)
-                    .map_err(|e| format!("failed to load parent session tree: {e}"))?;
-                let entries = tree
-                    .active_branch()
-                    .into_iter()
-                    .map(|e| e.kind.clone())
-                    .collect::<Vec<_>>();
-                (entries, self.sessions_root.clone(), None)
             };
 
         let target_model_ref = model_id
@@ -526,7 +615,7 @@ impl DesktopKernelManager {
         cfg.compaction.enabled = false;
 
         let publisher: RawEventPublisher = Arc::new(move |name, payload| {
-            let _ = app_handle.emit(name, payload);
+            let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, name, &payload);
         });
         let events_bridge = Arc::new(DesktopEventBridge::with_publisher(
             &child_session_id,

@@ -1,7 +1,7 @@
 import type { GlobalSkillSettings } from '@/infrastructure/config/types';
 import { classifyPeerHostRefusal } from '@/infrastructure/peer-device/peerHostRefusal';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { openDesktopDialog } from '@/infrastructure/desktop-host';
 import { useTranslation } from 'react-i18next';
 import { configAPI } from '@/infrastructure/api';
 import { globalEventBus } from '@/infrastructure/event-bus';
@@ -293,7 +293,7 @@ export function useInstalledSkills({
       return;
     }
     try {
-      const selected = await open({
+      const selected = await openDesktopDialog({
         directory: true,
         multiple: false,
         title: t('form.path.label'),

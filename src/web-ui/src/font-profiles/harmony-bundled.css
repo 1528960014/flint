@@ -75,22 +75,79 @@
   font-display: swap;
 }
 
+/*
+ * Kettu-style CJK weight-range locking: prevent ultra-light/thin CJK faces from
+ * washing out in dark mode and stop faux-bold smearing across Windows & macOS.
+ */
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("Hiragino Sans GB W3"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 100 399;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Noto Sans CJK SC Medium"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 400 549;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Semibold"),
+    local("PingFangSC-Semibold"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Hiragino Sans GB W6"),
+    local("Microsoft YaHei UI Bold"),
+    local("Microsoft YaHei Bold"),
+    local("Noto Sans CJK SC Medium"),
+    local("Noto Sans CJK SC Bold"),
+    local("Source Han Sans SC Medium");
+  font-style: normal;
+  font-weight: 550 900;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
 @layer openbitfun.tokens.system {
   /* This profile loads before package CSS; outrank its zero-specificity defaults. */
   [data-openbitfun-design-system-root] {
-    --openbitfun-font-family-sans: "OpenBitFun HarmonyOS Sans", system-ui, "Segoe UI", Arial, sans-serif;
-    --openbitfun-font-family-control: "OpenBitFun HarmonyOS Sans", system-ui, "Segoe UI", Arial, sans-serif;
+    --openbitfun-font-family-sans: "OpenBitFun HarmonyOS Sans", "Flint Platform Chinese", system-ui, "Segoe UI", Arial, sans-serif;
+    --openbitfun-font-family-control: "OpenBitFun HarmonyOS Sans", "Flint Platform Chinese", system-ui, "Segoe UI", Arial, sans-serif;
     /* The design system owns the code stack and its localized body fallback. */
   }
 
   :where([data-openbitfun-design-system-root]):lang(zh-CN) {
-    --openbitfun-font-family-sans: "OpenBitFun HarmonyOS Sans SC", "Noto Sans SC", "OpenBitFun HarmonyOS Sans", system-ui, "Microsoft YaHei UI", sans-serif;
+    --openbitfun-font-family-sans: "OpenBitFun HarmonyOS Sans SC", "Flint Platform Chinese", "Noto Sans SC", "OpenBitFun HarmonyOS Sans", system-ui, "Microsoft YaHei UI", sans-serif;
     --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
   }
 
   /* Traditional Chinese deliberately follows the platform's localized face. */
   :where([data-openbitfun-design-system-root]):lang(zh-TW) {
-    --openbitfun-font-family-sans: "HarmonyOS Sans TC", "Noto Sans TC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --openbitfun-font-family-sans: "HarmonyOS Sans TC", "Noto Sans TC", "Flint Platform Chinese", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --openbitfun-font-family-control: var(--openbitfun-font-family-sans);
   }
 }

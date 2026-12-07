@@ -5,8 +5,6 @@ use std::{
 };
 
 use openbitfun_core::{
-    agentic::coordination::ConversationCoordinator,
-    agentic::session::CoreSessionStorePort,
     flint_items::{AddItemLink, ItemKey, LinkKind},
     flint_orchestration::{FlintBackgroundWorker, WorkerStatus},
     flint_super_agent::{
@@ -15,7 +13,9 @@ use openbitfun_core::{
         SessionReusePolicy, SuperAgentStore, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
         DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
     },
+    service::session::{CoreSessionStorePort, SessionMetadataStore},
     service::workspace::{WorkspaceInfo, WorkspaceService},
+    service::workspace_runtime::get_workspace_runtime_service_arc,
     service::worktree::{WorktreeCreateRequest, WorktreeService},
 };
 use openbitfun_runtime_ports::SessionStorePort;
@@ -1429,15 +1429,20 @@ async fn resolve_latest_chief_session_id(app: &AppHandle) -> Option<String> {
         .ok()?
         .effective_storage_path;
 
-    let coordinator = app.state::<Arc<ConversationCoordinator>>();
-    let mut sessions = coordinator.list_sessions(&effective_path).await.ok()?;
+    let sessions_dir = get_workspace_runtime_service_arc()
+        .context_for_local_workspace(&effective_path)
+        .sessions_dir;
+    let mut sessions = SessionMetadataStore::new(sessions_dir)
+        .list_metadata()
+        .await
+        .ok()?;
     sessions.retain(|s| {
-        !matches!(s.kind, SessionKind::Subagent | SessionKind::EphemeralChild)
+        !matches!(s.session_kind, SessionKind::Subagent | SessionKind::EphemeralChild)
             && s.turn_count > 0
     });
     sessions.sort_by(|a, b| {
-        b.last_activity_at
-            .cmp(&a.last_activity_at)
+        b.last_active_at
+            .cmp(&a.last_active_at)
             .then_with(|| b.created_at.cmp(&a.created_at))
     });
     sessions.into_iter().next().map(|s| s.session_id)

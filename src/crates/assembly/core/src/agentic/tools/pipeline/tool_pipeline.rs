@@ -632,39 +632,7 @@ enum PermissionPlanDraft {
     Requests(Vec<PermissionRequest>),
 }
 
-pub fn permission_project_id_for_workspace_identity(
-    identity: &openbitfun_services_core::workspace_identity::WorkspaceSessionIdentity,
-    is_remote: bool,
-) -> OpenBitFunResult<String> {
-    if !is_remote {
-        return Ok(
-            openbitfun_services_core::workspace_identity::local_workspace_stable_storage_id(
-                identity.logical_workspace_path(),
-            ),
-        );
-    }
-
-    if identity.hostname == "_unresolved" {
-        let connection_id = identity.remote_connection_id.as_deref().ok_or_else(|| {
-            OpenBitFunError::validation(
-                "Unresolved remote workspace permission identity has no connection id".to_string(),
-            )
-        })?;
-        let key =
-            openbitfun_services_core::workspace_identity::unresolved_remote_session_storage_key(
-                connection_id,
-                identity.logical_workspace_path(),
-            );
-        return Ok(format!("remote_unresolved_{key}"));
-    }
-
-    Ok(
-        openbitfun_services_core::workspace_identity::remote_workspace_stable_id(
-            &identity.identity_host(),
-            identity.logical_workspace_path(),
-        ),
-    )
-}
+pub use crate::service::config::project_permission_store::permission_project_id_for_workspace_identity;
 
 fn permission_project_id(context: &ToolUseContext) -> OpenBitFunResult<String> {
     let workspace = context.workspace.as_ref().ok_or_else(|| {

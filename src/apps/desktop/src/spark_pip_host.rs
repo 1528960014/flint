@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
@@ -181,7 +181,11 @@ pub fn flint_spark_pip_open(
     let app_for_close = app.clone();
     win.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) {
-            let _ = app_for_close.emit("spark-pip-closed", ());
+            let _ = crate::host_events::emit_host_event_or_tauri(
+                &app_for_close,
+                "spark-pip-closed",
+                &(),
+            );
         }
     });
 

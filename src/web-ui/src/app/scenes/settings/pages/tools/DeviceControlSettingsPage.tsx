@@ -26,7 +26,9 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SettingsPage } from '../shared/SettingsPage';
+import BrowserLinkSettingsSection from './BrowserLinkSettingsSection';
 import ExternalControlSection from './ExternalControlSection';
+import FingerprintBrowserSection from './FingerprintBrowserSection';
 
 const log = createLogger('DeviceControlSettingsPage');
 
@@ -284,6 +286,10 @@ const DeviceControlSettingsPage: React.FC = () => {
 
   return (
     <SettingsPage pageId="tools.desktop-control" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="browser-desktop-control">
+      <BrowserLinkSettingsSection />
+      {IS_TAURI_DESKTOP && !peerModeActive && (
+        <FingerprintBrowserSection onStatusChanged={() => void refreshComputerUseStatus()} />
+      )}
       {loadError ? (
         <ConfigRetryState message={t('loading.failed')} retryLabel={t('loading.retry')} onRetry={() => void loadPageData()} />
       ) : isLoading ? (

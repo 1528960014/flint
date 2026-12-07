@@ -30,7 +30,7 @@ use openbitfun_core::service::config::{subscribe_config_updates, ConfigUpdateEve
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use fetch_gate::FetchGate;
 use store::CardStore;
@@ -181,7 +181,11 @@ impl DesktopCards {
             card: card.cloned(),
             deleted,
         };
-        if let Err(error) = self.app.emit(DESKTOP_CARD_CHANGED_EVENT, payload) {
+        if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+            &self.app,
+            DESKTOP_CARD_CHANGED_EVENT,
+            &payload,
+        ) {
             log::warn!(
                 "Failed to emit desktop card change: card_id={}, error={}",
                 card_id,
@@ -496,9 +500,10 @@ impl DesktopCards {
                 }
             }
         }
-        if let Err(error) = self.app.emit(
+        if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+            &self.app,
             DESKTOP_CARD_STATE_EVENT,
-            DesktopCardStatePayload { enabled },
+            &DesktopCardStatePayload { enabled },
         ) {
             log::warn!("Failed to emit desktop card state: error={}", error);
         }

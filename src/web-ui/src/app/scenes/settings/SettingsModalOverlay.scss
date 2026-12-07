@@ -1,0 +1,230 @@
+/**
+ * SettingsModalOverlay — Kettu-style centered floating modal settings craft.
+ *
+ * Elevates Settings over the dimmed underlying workspace so users never lose
+ * workspace context. All colors strictly derive from canonical `--openbitfun-*`
+ * semantic tokens via `color-mix()` and typography consumes `--openbitfun-type-*`.
+ */
+
+.openbitfun-settings-modal {
+  --settings-modal-hairline: 1px;
+  --settings-modal-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --settings-modal-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  position: fixed;
+  inset: 0;
+  z-index: var(--openbitfun-layer-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--openbitfun-color-overlay-scrim) 72%, transparent);
+  animation: openbitfun-settings-modal-scrim-enter 200ms var(--settings-modal-ease-spring) both;
+
+  &__surface {
+    position: relative;
+    display: flex;
+    flex-direction: row;
+    width: min(1060px, calc(100% - 64px));
+    height: calc(100% - 96px);
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 16px;
+    background: var(--openbitfun-color-surface-scene);
+    border: var(--settings-modal-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-default) 80%, transparent);
+    box-shadow:
+      0 6px 16px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent),
+      0 24px 60px -12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent),
+      inset 0 var(--settings-modal-hairline) 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
+    contain: layout style;
+    isolation: isolate;
+    will-change: opacity, transform;
+    animation: openbitfun-settings-modal-enter 260ms var(--settings-modal-ease-spring) both;
+  }
+
+  &__sidebar {
+    flex: 0 0 236px;
+    width: 236px;
+    min-width: 236px;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--openbitfun-color-surface-chrome);
+    border-inline-end: var(--settings-modal-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 84%, transparent);
+
+    // Keep SettingsNav cleanly inset inside the floating modal's 236px sidebar.
+    .openbitfun-settings-nav {
+      padding: var(--openbitfun-space-3) 0 var(--openbitfun-space-2) var(--openbitfun-space-2);
+      background: transparent;
+    }
+  }
+
+  &__body {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--openbitfun-color-surface-scene);
+
+    // Ensure top page titles never collide with the floating top-right close button.
+    .openbitfun-config-page-header__inner {
+      padding-inline-end: 96px;
+    }
+  }
+
+  &__close {
+    position: absolute;
+    inset-block-start: var(--openbitfun-space-4);
+    inset-inline-end: var(--openbitfun-space-5);
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--openbitfun-radius-sm);
+    border: var(--settings-modal-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+    color: var(--openbitfun-color-content-secondary);
+    cursor: pointer;
+    transform-origin: center;
+    transition:
+      background-color 140ms var(--settings-modal-ease-snappy),
+      border-color 140ms var(--settings-modal-ease-snappy),
+      color 140ms var(--settings-modal-ease-snappy),
+      transform 120ms var(--settings-modal-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-neutral-surface-hover);
+      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 88%, transparent);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(0.96);
+    }
+
+    &:focus-visible {
+      outline: none;
+      border-color: var(--openbitfun-color-accent-default);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+    }
+  }
+
+  &__close-hint {
+    font-family: var(--openbitfun-type-meta-font-family);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-meta-line-height);
+    letter-spacing: var(--openbitfun-type-body-xs-letter-spacing);
+    color: var(--openbitfun-color-content-muted);
+    padding: 0 3px;
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+    pointer-events: none;
+  }
+
+  &__close-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+}
+
+// Dark theme dual-layer ambient floating shadow & specular hairline calibration
+:root[data-openbitfun-appearance-mode='dark'] .openbitfun-settings-modal,
+[data-color-scheme='dark'] .openbitfun-settings-modal {
+  &__surface {
+    border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, var(--openbitfun-color-border-subtle));
+    box-shadow:
+      0 8px 20px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 44%, transparent),
+      0 28px 68px -12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 62%, transparent),
+      inset 0 var(--settings-modal-hairline) 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 9%, transparent);
+  }
+}
+
+@media (min-resolution: 2dppx) {
+  .openbitfun-settings-modal {
+    --settings-modal-hairline: 0.5px;
+  }
+}
+
+@media (max-width: 760px) {
+  .openbitfun-settings-modal {
+    &__surface {
+      width: calc(100% - 24px);
+      height: calc(100% - 32px);
+    }
+
+    &__sidebar {
+      flex: 0 0 200px;
+      width: 200px;
+      min-width: 200px;
+    }
+  }
+}
+
+@keyframes openbitfun-settings-modal-scrim-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes openbitfun-settings-modal-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-settings-modal {
+    animation: none;
+
+    &__surface {
+      animation: none;
+      transform: none;
+    }
+
+    &__close {
+      transition: none;
+
+      &:active {
+        transform: none;
+      }
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .openbitfun-settings-modal {
+    &__surface {
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+
+    &__sidebar {
+      border-inline-end-color: CanvasText;
+    }
+
+    &__close {
+      border-color: CanvasText;
+    }
+  }
+}

@@ -6,12 +6,12 @@
 
 #[cfg(feature = "workspace-runtime")]
 pub(crate) mod bootstrap; // Workspace persona bootstrap helpers
-#[cfg(all(feature = "workspace-runtime", feature = "agent-runtime"))]
+#[cfg(feature = "workspace-runtime")]
 pub use bootstrap::build_workspace_persona_prompt;
 pub mod config; // Config management
 #[cfg(feature = "agent-runtime")]
 pub(crate) mod coordination_persistence;
-#[cfg(all(feature = "agent-runtime", feature = "scheduled-jobs"))]
+#[cfg(feature = "scheduled-jobs")]
 pub mod cron; // Scheduled jobs
 #[cfg(feature = "decision-model-credentials")]
 pub mod decision_model; // Shared decision-model connection and credentials
@@ -19,6 +19,7 @@ pub mod decision_model; // Shared decision-model connection and credentials
 pub mod dispatch; // Outbound dispatch observer index and target contracts
 #[cfg(feature = "filesystem")]
 pub mod filesystem; // FileSystem management
+pub mod fingerprint_browser; // Managed open-source fingerprint Chromium profiles & launch flags
 #[cfg(feature = "git")]
 pub mod git; // Git service
 pub mod host_bridges; // Desktop/host callback registries & image context store
@@ -29,6 +30,10 @@ pub mod image_generation; // Configured image generation service & probe
 pub(crate) mod instruction_context; // Workspace instruction file prompt helpers
 #[cfg(feature = "mcp-runtime")]
 pub mod mcp; // MCP (Model Context Protocol) system
+#[cfg(feature = "model-pool")]
+pub mod model_pool; // Standalone model-pool runtime & routing policy
+#[cfg(feature = "product-capabilities")]
+pub mod product_control; // Zero-agent-runtime OpenBitFun product control host/config/models
 #[cfg(feature = "remote-connect")]
 pub mod remote_connect; // Remote Connect (phone → desktop)
 #[cfg(feature = "remote-workspace")]
@@ -42,17 +47,17 @@ pub mod runtime; // Managed runtime and capability management
 pub mod search; // Workspace search via managed flashgrep daemon
 #[cfg(feature = "local-storage")]
 pub mod session; // Session persistence
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "session-projection")]
 pub(crate) mod session_projection_format;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "session-projection")]
 pub mod session_projection_store; // Durable append-only log of the executing Turn
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "local-storage")]
 pub mod session_usage; // Session runtime usage reports
 #[cfg(feature = "skills")]
 pub mod skills; // Skill registry, built-in skill bundle, and mode overrides
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "snapshot")]
 pub mod snapshot; // Snapshot-based change tracking
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "token-usage")]
 pub mod token_usage; // Token usage tracking
 #[cfg(feature = "web-tools")]
 pub mod web_search; // Provider-neutral WebSearch runtime and local credentials
@@ -62,7 +67,7 @@ pub mod workspace; // Workspace management // Diff calculation and merge service
 pub mod workspace_binding; // Canonical local/SSH workspace execution & storage binding
 #[cfg(feature = "workspace-runtime")]
 pub mod workspace_runtime; // Workspace runtime layout / migration / initialization
-#[cfg(all(feature = "agent-runtime", feature = "git"))]
+#[cfg(all(feature = "git", feature = "workspace-runtime"))]
 pub mod worktree; // Managed Git worktree lifecycle and session bindings
 
 // Terminal is implemented in the workspace-level `terminal-core` crate.
@@ -72,13 +77,19 @@ pub use terminal_core as terminal;
 
 // Re-export main components.
 #[cfg(feature = "workspace-runtime")]
-pub use bootstrap::reset_workspace_persona_files_to_default;
-pub use config::{ConfigManager, ConfigProvider, ConfigService};
-#[cfg(all(feature = "agent-runtime", feature = "scheduled-jobs"))]
-pub use cron::{
-    get_global_cron_service, set_global_cron_service, CronEventSubscriber, CronJobsChangedEvent,
-    CronJobsChangedReason, CronService, CRON_JOBS_CHANGED_EVENT,
+pub use bootstrap::{
+    ensure_workspace_persona_files_for_prompt, is_workspace_bootstrap_pending,
+    reset_workspace_persona_files_to_default,
 };
+pub use config::{ConfigManager, ConfigProvider, ConfigService};
+#[cfg(feature = "scheduled-jobs")]
+pub use cron::{
+    get_global_cron_service, set_global_cron_service, CronCreateSessionRequest, CronCreatedSession,
+    CronJobsChangedEvent, CronJobsChangedReason, CronPrependedReminder, CronService,
+    CronTurnDispatchRequest, CronTurnDispatcher, CRON_JOBS_CHANGED_EVENT,
+};
+#[cfg(all(feature = "agent-runtime", feature = "scheduled-jobs"))]
+pub use cron::CronEventSubscriber;
 #[cfg(feature = "diff")]
 pub use diff::{
     DiffConfig, DiffHunk, DiffLine, DiffLineType, DiffOptions, DiffResult, DiffService,
@@ -121,14 +132,14 @@ pub use search::{
     WorkspaceSearchTaskKind, WorkspaceSearchTaskPhase, WorkspaceSearchTaskState,
     WorkspaceSearchTaskStatus,
 };
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "snapshot")]
 pub use snapshot::SnapshotService;
 #[cfg(feature = "process-runtime")]
 pub use system::{
     check_command, check_commands, run_command, run_command_simple, CheckCommandResult,
     CommandOutput, SystemError,
 };
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "token-usage")]
 pub use token_usage::{
     ModelTokenStats, SessionTokenStats, TimeRange, TokenUsageQuery, TokenUsageRecord,
     TokenUsageService, TokenUsageSummary,
@@ -141,7 +152,7 @@ pub use workspace_runtime::{
     WorkspaceRuntimeContext, WorkspaceRuntimeEnsureResult, WorkspaceRuntimeService,
     WorkspaceRuntimeTarget,
 };
-#[cfg(all(feature = "agent-runtime", feature = "git"))]
+#[cfg(all(feature = "git", feature = "workspace-runtime"))]
 pub use worktree::WorktreeService;
 
 /// Session-scoped output projection shared by remote delivery surfaces.

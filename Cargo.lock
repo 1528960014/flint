@@ -2344,6 +2344,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-daemon-rpc"
+version = "1.0.12"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "flint-freehand"
 version = "1.0.12"
 dependencies = [
@@ -5635,6 +5644,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tool-runtime",
  "tower-http",
  "urlencoding",
  "uuid",

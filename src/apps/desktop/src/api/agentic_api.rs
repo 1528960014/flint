@@ -9,15 +9,14 @@ use std::time::Instant;
 use tauri::{AppHandle, State};
 
 use crate::api::app_state::AppState;
-use crate::api::session_storage_path::{
-    desktop_effective_session_storage_path, desktop_session_storage_root,
-};
+use crate::api::session_storage_path::desktop_session_storage_root;
 use crate::kernel_host::{
     DesktopKernelManager, EngineRoute, EnvEngineOverride, OpenKernelSessionRequest,
     RouteDecisionInput, SessionEngineRouter, TurnStartMetadata,
 };
 use crate::runtime::{
-    DesktopRuntimeContext, DesktopSessionApplicationError, DesktopSessionScopeRequest,
+    DesktopRuntimeContext, DesktopSessionApplicationError, DesktopSessionHeader,
+    DesktopSessionScopeRequest,
 };
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_agent_runtime::deep_review::sanitize_focused_review_public_metadata;
@@ -30,32 +29,22 @@ use openbitfun_agent_runtime::sdk::{
     PermissionAuditRecord, PermissionGrant, PermissionGrantKey, PermissionReply, PermissionRequest,
     RuntimeError, SessionEventBackfill, SessionEventProjectionSnapshot, SessionInteractionSnapshot,
 };
-use openbitfun_core::agentic::agents::AgentSource;
-use openbitfun_core::agentic::coordination::{
-    AssistantBootstrapBlockReason, AssistantBootstrapEnsureOutcome, AssistantBootstrapSkipReason,
-    ConversationCoordinator, DialogScheduler, DialogSubmissionPolicy, DialogTriggerSource,
-    SubagentTimeoutAction,
-};
-use openbitfun_core::agentic::core::*;
-use openbitfun_core::agentic::deep_review_policy::{
+use crate::kernel_host::agent_catalog::AgentSource;
+use openbitfun_agent_runtime::deep_review::{
     apply_deep_review_queue_control, default_review_team_definition, DeepReviewQueueControlAction,
     ReviewTeamDefinition,
 };
-use openbitfun_core::agentic::goal_mode::{ThreadGoal, ThreadGoalStatus};
 use openbitfun_core::service::host_bridges::ImageContextData;
-use openbitfun_core::agentic::session::SessionViewRestoreTiming;
 use openbitfun_core::service::host_bridges::image_context::get_image_context;
-use openbitfun_core::agentic::tools::implementations::exec_command::{
-    background_command_output_capture, control_exec_command_session, send_exec_command_input,
-    ExecCommandControlAction, ExecCommandControlOrigin, ExecCommandControlRequest,
-    ExecCommandInputRequest, ListBackgroundCommandOutputRequest,
-    ListBackgroundCommandOutputResponse,
+use tool_runtime::background_command_output::{
+    background_command_output_capture, BackgroundCommandOutputStatus,
+    ListBackgroundCommandOutputRequest, ListBackgroundCommandOutputResponse,
     ReadBackgroundCommandOutputRequest as CoreReadBackgroundCommandOutputRequest,
     ReadBackgroundCommandOutputResponse,
 };
 use openbitfun_core::service::config::project_permission_store::{
-    deserialize_project_permission_config, project_permission_file_path,
-    project_permission_file_path_for_remote, ProjectPermissionConfig,
+    deserialize_project_permission_config, permission_project_id_for_workspace_identity,
+    project_permission_file_path, project_permission_file_path_for_remote, ProjectPermissionConfig,
 };
 use openbitfun_core::service::session::{
     DialogTurnData, SessionContextUsage, SessionMemoryMode, SessionMetadata, SessionRelationship,
@@ -67,11 +56,40 @@ use openbitfun_core::service::worktree::{
     WorktreeCreateRequest, WorktreeListRequest, WorktreeService,
 };
 use openbitfun_core_types::{
-    SessionExecutionTarget, SessionExecutionTargetKind, SessionExecutionTargetRequest,
+    SessionExecutionTarget, SessionExecutionTargetKind, SessionExecutionTargetRequest, SessionKind,
     WorktreeError, WorktreeErrorCode,
 };
 use openbitfun_product_domains::tool_permissions::PermissionRule;
-use openbitfun_runtime_ports::{PermissionMode, PortErrorKind, SessionTurnWindowRequest};
+use openbitfun_runtime_ports::{
+    DialogSubmissionPolicy, DialogTriggerSource, PermissionMode, PortErrorKind,
+    SessionTurnWindowRequest, SessionViewRestoreTiming, ThreadGoal, ThreadGoalStatus,
+};
+
+enum AssistantBootstrapSkipReason {
+    BootstrapNotRequired,
+    SessionHasExistingTurns,
+    SessionNotIdle,
+}
+
+enum AssistantBootstrapBlockReason {
+    ModelUnavailable,
+}
+
+enum AssistantBootstrapEnsureOutcome {
+    Started {
+        session_id: String,
+        turn_id: String,
+    },
+    Skipped {
+        session_id: String,
+        reason: AssistantBootstrapSkipReason,
+    },
+    Blocked {
+        session_id: String,
+        reason: AssistantBootstrapBlockReason,
+        detail: String,
+    },
+}
 
 const SESSION_VIEW_TOOL_RESULT_TOTAL_CHAR_BUDGET: usize = 512 * 1024;
 const SESSION_VIEW_TOOL_RESULT_STRING_CHAR_LIMIT: usize = 16 * 1024;
@@ -1222,11 +1240,8 @@ async fn permission_project_id_for_workspace(
     let binding = openbitfun_core::service::workspace_binding::WorkspaceBinding::resolve(&workspace.id)
         .await
         .map_err(|error| format!("Workspace identity is unavailable: {workspace_id}: {error}"))?;
-    openbitfun_core::agentic::tools::pipeline::permission_project_id_for_workspace_identity(
-        &binding.session_identity,
-        remote,
-    )
-    .map_err(|error| error.to_string())
+    permission_project_id_for_workspace_identity(&binding.session_identity, remote)
+        .map_err(|error| error.to_string())
 }
 
 async fn project_permission_config_target_for_workspace(
@@ -1629,18 +1644,11 @@ pub struct GenerateSessionTitleRequest {
 
 #[tauri::command]
 pub async fn create_session(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     app_state: State<'_, AppState>,
     runtime: State<'_, DesktopRuntimeContext>,
     request: CreateSessionRequest,
 ) -> Result<CreateSessionResponse, String> {
-    create_desktop_session(
-        coordinator.inner(),
-        app_state.inner(),
-        runtime.inner(),
-        request,
-    )
-    .await
+    create_desktop_session(app_state.inner(), runtime.inner(), request).await
 }
 
 /// Resolved ACP harness launch parameters for an Assistant workspace configured
@@ -1678,7 +1686,6 @@ pub(crate) fn resolve_assistant_acp_harness_route(
 }
 
 pub(crate) async fn create_desktop_session(
-    coordinator: &ConversationCoordinator,
     app_state: &AppState,
     runtime: &DesktopRuntimeContext,
     mut request: CreateSessionRequest,
@@ -2012,22 +2019,22 @@ pub(crate) async fn create_desktop_session(
         log::warn!("Desktop session creation plugin check failed: {}", error);
     }
 
+    let effective_storage_root = desktop_session_storage_root(
+        project_workspace_id.as_deref(),
+        Some(&project_workspace_path),
+        remote_conn.as_deref(),
+        remote_ssh_host.as_deref(),
+    )
+    .await?;
+    let meta_store = session_metadata_store_for_storage_root(&effective_storage_root);
+
     if is_idempotent_managed_create {
         let session_id = request
             .session_id
             .as_deref()
             .ok_or_else(|| "Idempotent worktree session requires a session ID".to_string())?;
-        let effective_path = desktop_session_storage_root(
-            coordinator,
-            project_workspace_id.as_deref(),
-            Some(&project_workspace_path),
-            remote_conn.as_deref(),
-            remote_ssh_host.as_deref(),
-        )
-        .await?;
-        let existing = coordinator
-            .get_session_manager()
-            .load_session_metadata(&effective_path, session_id)
+        let existing = meta_store
+            .load_metadata(session_id)
             .await
             .map_err(|error| format!("Failed to check existing worktree session: {error}"))?;
         if let Some(metadata) = existing {
@@ -2052,17 +2059,8 @@ pub(crate) async fn create_desktop_session(
             .session_id
             .as_deref()
             .ok_or_else(|| "Idempotent Review session requires a session ID".to_string())?;
-        let effective_path = desktop_session_storage_root(
-            coordinator,
-            project_workspace_id.as_deref(),
-            Some(&project_workspace_path),
-            remote_conn.as_deref(),
-            remote_ssh_host.as_deref(),
-        )
-        .await?;
-        let existing = coordinator
-            .get_session_manager()
-            .load_session_metadata(&effective_path, session_id)
+        let existing = meta_store
+            .load_metadata(session_id)
             .await
             .map_err(|error| format!("Failed to check existing session: {error}"))?;
         if let Some(mut metadata) = existing {
@@ -2097,22 +2095,8 @@ pub(crate) async fn create_desktop_session(
                     ))
                     .await
                     .map_err(|error| error.to_string())?;
-                let relationship = request.relationship.clone();
-                let deep_review_run_manifest = request.deep_review_run_manifest.clone();
-                let review_target_evidence = request.review_target_evidence.clone();
-                coordinator
-                    .get_session_manager()
-                    .update_session_metadata(&effective_path, session_id, |current| {
-                        if current.relationship.is_none() {
-                            current.relationship = relationship;
-                        }
-                        if current.deep_review_run_manifest.is_none() {
-                            current.deep_review_run_manifest = deep_review_run_manifest;
-                        }
-                        if current.review_target_evidence.is_none() {
-                            current.review_target_evidence = review_target_evidence;
-                        }
-                    })
+                meta_store
+                    .save_metadata(&metadata)
                     .await
                     .map_err(|error| {
                         format!("Failed to repair Review session metadata: {error}")
@@ -2122,128 +2106,140 @@ pub(crate) async fn create_desktop_session(
         }
     }
 
-    let config = request
-        .config
-        .map(|c| SessionConfig {
-            tool_presentation_mode: Default::default(),
-            max_context_tokens: c.max_context_tokens.unwrap_or(128128),
-            auto_compact: c.auto_compact.unwrap_or(true),
-            enable_tools: c.enable_tools.unwrap_or(true),
-            safe_mode: c.safe_mode.unwrap_or(true),
-            max_turns: c.max_turns.unwrap_or(200),
-            enable_context_compression: c.enable_context_compression.unwrap_or(true),
-            workspace_path: Some(request.workspace_path.clone()),
-            project_workspace_path: Some(project_workspace_path.clone()),
-            execution_target: Some(resolved_execution_target.clone()),
-            workspace_id: request.workspace_id.clone(),
-            remote_connection_id: remote_conn.clone(),
-            remote_ssh_host: remote_ssh_host.clone(),
-            model_id: c.model_name,
-            reasoning_preset: c.reasoning_preset,
-            ..Default::default()
-        })
-        .unwrap_or(SessionConfig {
-            tool_presentation_mode: Default::default(),
-            workspace_path: Some(request.workspace_path.clone()),
-            project_workspace_path: Some(project_workspace_path.clone()),
-            execution_target: Some(resolved_execution_target),
-            workspace_id: request.workspace_id.clone(),
-            remote_connection_id: remote_conn.clone(),
-            remote_ssh_host: remote_ssh_host.clone(),
-            ..Default::default()
-        });
-
     let session_kind = request.session_kind.unwrap_or_default();
     let execution_workspace_path = request.workspace_path.clone();
     let worktree_recovery_path = execution_workspace_path.clone();
-    let create_result = if matches!(session_kind, SessionKind::Subagent) {
-        coordinator
-            .create_hidden_subagent_session_with_workspace(
-                request.session_id,
-                request.session_name.clone(),
-                request.agent_type.clone(),
-                config,
-                execution_workspace_path,
-                None,
-            )
+    let session_id = request
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let cfg = request.config.as_ref();
+    let model_id = cfg.and_then(|c| c.model_name.clone());
+    let reasoning_preset = cfg.and_then(|c| c.reasoning_preset.clone());
+
+    let mut metadata = SessionMetadata::new(
+        session_id.clone(),
+        request.session_name.clone(),
+        request.agent_type.clone(),
+        model_id.clone().unwrap_or_default(),
+    );
+    metadata.session_kind = session_kind;
+    metadata.workspace_path = Some(execution_workspace_path.clone());
+    metadata.project_workspace_path = Some(project_workspace_path.clone());
+    metadata.execution_target = Some(resolved_execution_target.clone());
+    metadata.workspace_id = request.workspace_id.clone();
+    metadata.project_workspace_id = project_workspace_id.clone();
+    metadata.workspace_hostname = Some(
+        remote_ssh_host
+            .clone()
+            .unwrap_or_else(|| "localhost".to_string()),
+    );
+    metadata.relationship = request.relationship.clone();
+    metadata.deep_review_run_manifest = request.deep_review_run_manifest.clone();
+    metadata.review_target_evidence = request.review_target_evidence.clone();
+
+    let state_json = serde_json::json!({
+        "schema_version": openbitfun_core::service::session::SESSION_STORAGE_SCHEMA_VERSION,
+        "config": {
+            "max_context_tokens": cfg.and_then(|c| c.max_context_tokens).unwrap_or(128128),
+            "auto_compact": cfg.and_then(|c| c.auto_compact).unwrap_or(true),
+            "enable_tools": cfg.and_then(|c| c.enable_tools).unwrap_or(true),
+            "safe_mode": cfg.and_then(|c| c.safe_mode).unwrap_or(true),
+            "max_turns": cfg.and_then(|c| c.max_turns).unwrap_or(200),
+            "enable_context_compression": cfg.and_then(|c| c.enable_context_compression).unwrap_or(true),
+            "workspace_path": execution_workspace_path,
+            "project_workspace_path": project_workspace_path,
+            "execution_target": resolved_execution_target,
+            "workspace_id": request.workspace_id,
+            "project_workspace_id": project_workspace_id,
+            "remote_connection_id": remote_conn,
+            "remote_ssh_host": remote_ssh_host,
+            "model_id": model_id,
+            "reasoning_preset": reasoning_preset,
+        },
+        "snapshot_session_id": null,
+        "compression_state": {
+            "last_compression_at": null,
+            "compression_count": 0
+        },
+        "runtime_state": "Idle"
+    });
+
+    let persist_result: Result<(), String> = async {
+        meta_store
+            .save_metadata(&metadata)
             .await
-    } else {
-        coordinator
-            .create_session_with_workspace(
-                request.session_id,
-                request.session_name.clone(),
-                request.agent_type.clone(),
-                config,
-                execution_workspace_path,
-            )
+            .map_err(|e| e.to_string())?;
+        let sessions_dir =
+            openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+                .context_for_local_workspace(&effective_storage_root)
+                .sessions_dir;
+        let layout = openbitfun_core::service::session::SessionStorageLayout::new(sessions_dir);
+        layout
+            .ensure_session_dir(&session_id)
             .await
-    };
-    let session = match create_result {
-        Ok(session) => session,
-        Err(create_error) => {
-            let mut rollback_issues = Vec::new();
-            if let Some(workspace_id) = tracked_worktree_workspace_id.as_deref() {
-                if let Err(remove_error) = app_state
-                    .workspace_service
-                    .remove_workspace(workspace_id)
-                    .await
-                {
-                    warn!(
-                        "Failed to remove rolled back worktree workspace registration: {}",
-                        remove_error
-                    );
-                    rollback_issues.push(format!(
-                        "workspace registration could not be removed: {remove_error}"
-                    ));
-                }
-            }
-            if let Some(worktree_id) = created_worktree_id.as_deref() {
-                if let Err(rollback_error) =
-                    WorktreeService::rollback_created(&project_workspace_path, worktree_id).await
-                {
-                    rollback_issues
-                        .push(format!("worktree could not be removed: {rollback_error}"));
-                }
-            }
-            if !rollback_issues.is_empty() {
-                return Err(worktree_error(
-                    WorktreeErrorCode::RollbackIncomplete,
-                    format!(
-                        "Failed to create session: {create_error}; {}",
-                        rollback_issues.join("; ")
-                    ),
-                    Some(worktree_recovery_path),
+            .map_err(|e| format!("Failed to create session dir: {e}"))?;
+        let state_path = layout.state_path(&session_id);
+        openbitfun_services_core::json_store::JsonFileStore
+            .write_atomic_strict(&state_path, &state_json)
+            .await
+            .map_err(|e| format!("Failed to persist session state: {e}"))?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(create_error) = persist_result {
+        let mut rollback_issues = Vec::new();
+        if let Some(workspace_id) = tracked_worktree_workspace_id.as_deref() {
+            if let Err(remove_error) = app_state
+                .workspace_service
+                .remove_workspace(workspace_id)
+                .await
+            {
+                warn!(
+                    "Failed to remove rolled back worktree workspace registration: {}",
+                    remove_error
+                );
+                rollback_issues.push(format!(
+                    "workspace registration could not be removed: {remove_error}"
                 ));
             }
-            return Err(format!("Failed to create session: {create_error}"));
         }
-    };
-
-    if let Some(relationship) = request.relationship {
-        coordinator
-            .get_session_manager()
-            .merge_session_relationship(&session.session_id, relationship)
-            .await
-            .map_err(|e| format!("Failed to persist session relationship: {}", e))?;
+        if let Some(worktree_id) = created_worktree_id.as_deref() {
+            if let Err(rollback_error) =
+                WorktreeService::rollback_created(&project_workspace_path, worktree_id).await
+            {
+                rollback_issues.push(format!("worktree could not be removed: {rollback_error}"));
+            }
+        }
+        if !rollback_issues.is_empty() {
+            return Err(worktree_error(
+                WorktreeErrorCode::RollbackIncomplete,
+                format!(
+                    "Failed to create session: {create_error}; {}",
+                    rollback_issues.join("; ")
+                ),
+                Some(worktree_recovery_path),
+            ));
+        }
+        return Err(format!("Failed to create session: {create_error}"));
     }
 
-    if let Some(run_manifest) = request.deep_review_run_manifest {
-        coordinator
-            .get_session_manager()
-            .set_session_deep_review_run_manifest(&session.session_id, Some(run_manifest))
-            .await
-            .map_err(|e| format!("Failed to persist Deep Review run manifest: {}", e))?;
-    }
-
-    if let Some(target_evidence) = request.review_target_evidence {
-        coordinator
-            .get_session_manager()
-            .set_session_review_target_evidence(&session.session_id, Some(target_evidence))
-            .await
-            .map_err(|e| format!("Failed to persist Review target evidence: {}", e))?;
-    }
-
-    Ok(session.into())
+    let mut response = AgentSessionCreateResult::new(
+        metadata.session_id.clone(),
+        metadata.session_name.clone(),
+        metadata.agent_type.clone(),
+    );
+    response.workspace_path = metadata.workspace_path.clone();
+    response.model_id =
+        (!metadata.model_name.trim().is_empty()).then(|| metadata.model_name.clone());
+    response.workspace_id = request.workspace_id.clone();
+    response.project_workspace_path = metadata.project_workspace_path.clone();
+    response.execution_target = metadata.execution_target.clone();
+    Ok(response)
 }
 
 #[tauri::command]
@@ -2418,6 +2414,131 @@ fn map_session_permission_mode_to_acp(
     })
 }
 
+async fn resolve_session_state_json_path(
+    session_id: &str,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+) -> Option<PathBuf> {
+    let has_ws_id = workspace_id.map(str::trim).is_some_and(|s| !s.is_empty());
+    let has_ws_path = workspace_path.map(str::trim).is_some_and(|s| !s.is_empty());
+    if !has_ws_id && !has_ws_path {
+        return None;
+    }
+    let storage_root = desktop_session_storage_root(
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    )
+    .await
+    .ok()?;
+    let sessions_dir = openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+        .context_for_local_workspace(&storage_root)
+        .sessions_dir;
+    Some(openbitfun_core::service::session::SessionStorageLayout::new(sessions_dir).state_path(session_id))
+}
+
+async fn read_persisted_session_permission_mode(
+    session_id: &str,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+) -> Option<PermissionMode> {
+    let state_path = resolve_session_state_json_path(
+        session_id,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    )
+    .await?;
+    let raw = tokio::fs::read_to_string(&state_path).await.ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let raw_mode = value.pointer("/config/permission_mode")?;
+    serde_json::from_value::<PermissionMode>(raw_mode.clone())
+        .ok()
+        .or_else(|| raw_mode.as_str().and_then(PermissionMode::parse))
+}
+
+async fn persist_session_permission_mode(
+    session_id: &str,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+    mode: Option<PermissionMode>,
+) -> Result<(), String> {
+    let Some(state_path) = resolve_session_state_json_path(
+        session_id,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    )
+    .await
+    else {
+        return Ok(());
+    };
+
+    let mut root = match tokio::fs::read_to_string(&state_path).await {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .unwrap_or_else(|_| serde_json::json!({ "schema_version": 1, "config": {} })),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if mode.is_none() {
+                return Ok(());
+            }
+            serde_json::json!({ "schema_version": 1, "config": {} })
+        }
+        Err(err) => {
+            return Err(format!(
+                "Failed to read session state for permission mode update: {err}"
+            ))
+        }
+    };
+
+    if !root.is_object() {
+        root = serde_json::json!({ "schema_version": 1, "config": {} });
+    }
+    let root_obj = root.as_object_mut().expect("root is object");
+    let config_entry = root_obj
+        .entry("config".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if !config_entry.is_object() {
+        *config_entry = serde_json::json!({});
+    }
+    let config_obj = config_entry.as_object_mut().expect("config is object");
+    match mode {
+        Some(value) => {
+            let serialized = serde_json::to_value(value)
+                .map_err(|err| format!("Failed to serialize permission mode: {err}"))?;
+            config_obj.insert("permission_mode".to_string(), serialized);
+        }
+        None => {
+            config_obj.remove("permission_mode");
+        }
+    }
+
+    if let Some(parent) = state_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|err| format!("Failed to create session state dir: {err}"))?;
+    }
+    let encoded = serde_json::to_vec_pretty(&root)
+        .map_err(|err| format!("Failed to encode session state: {err}"))?;
+    let tmp_path = state_path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&tmp_path, encoded)
+        .await
+        .map_err(|err| format!("Failed to write temp session state: {err}"))?;
+    if let Err(err) = tokio::fs::rename(&tmp_path, &state_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(format!("Failed to commit session state: {err}"));
+    }
+    Ok(())
+}
+
 /// Sets the tool permission mode this session runs with.
 ///
 /// The mode is a per-session selector, so switching it in one conversation
@@ -2425,9 +2546,8 @@ fn map_session_permission_mode_to_acp(
 /// the override and returns the session to the user-level default.
 #[tauri::command]
 pub async fn update_session_permission_mode(
-    runtime: State<'_, DesktopRuntimeContext>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateSessionPermissionModeRequest,
 ) -> Result<SessionPermissionModeResponse, String> {
     let session_id = request.session_id.trim().to_string();
@@ -2445,48 +2565,36 @@ pub async fn update_session_permission_mode(
     if let Some(acp_service) = app_state.acp_client_service.as_ref() {
         acp_service.set_session_permission_mode(&session_id, map_session_permission_mode_to_acp(mode));
     }
+    kernel_manager.set_session_permission_mode(&session_id, mode);
 
-    ensure_session_loaded_for_selector_update(
-        runtime.inner(),
+    persist_session_permission_mode(
         &session_id,
-        request.workspace_id,
-        request.workspace_path,
-        request.remote_connection_id,
-        request.remote_ssh_host,
-        request.include_internal,
+        request.workspace_id.as_deref(),
+        request.workspace_path.as_deref(),
+        request.remote_connection_id.as_deref(),
+        request.remote_ssh_host.as_deref(),
+        mode,
     )
     .await?;
-    let session_manager = coordinator.get_session_manager();
+
     let requested_turn_id = request
         .turn_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    session_manager
-        .update_session_permission_mode(&session_id, mode)
-        .await
-        .map_err(|error| format!("Failed to update session permission mode: {error}"))?;
     if let Some(turn_id) = requested_turn_id {
-        session_manager.clear_active_turn_permission_mode(&session_id, turn_id);
+        kernel_manager.clear_active_turn_permission_mode(&session_id, Some(turn_id));
     }
 
-    let active_turn_id = requested_turn_id.and_then(|turn_id| {
-        session_manager
-            .get_session(&session_id)
-            .filter(|session| {
-                matches!(
-                    &session.state,
-                    SessionState::Processing { current_turn_id, .. } if current_turn_id == turn_id
-                )
-            })
-            .map(|_| turn_id.to_string())
-    });
+    let active_turn_id = requested_turn_id
+        .filter(|_| kernel_manager.is_session_busy(&session_id))
+        .map(str::to_string);
     Ok(SessionPermissionModeResponse {
-        mode: session_manager.session_permission_mode(&session_id),
+        mode: kernel_manager.session_permission_mode(&session_id),
         turn_mode: active_turn_id
             .as_deref()
-            .and_then(|turn_id| session_manager.active_turn_permission_mode(&session_id, turn_id)),
+            .and_then(|turn_id| kernel_manager.active_turn_permission_mode(&session_id, turn_id)),
         active_turn_id,
     })
 }
@@ -2498,8 +2606,7 @@ pub async fn update_session_permission_mode(
 /// unknown scope field ignored and accidentally persisting a one-off choice.
 #[tauri::command]
 pub async fn update_active_turn_permission_mode(
-    runtime: State<'_, DesktopRuntimeContext>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateActiveTurnPermissionModeRequest,
 ) -> Result<SessionPermissionModeResponse, String> {
     let session_id = request.session_id.trim().to_string();
@@ -2518,47 +2625,16 @@ pub async fn update_active_turn_permission_mode(
         ),
     };
 
-    ensure_session_loaded_for_selector_update(
-        runtime.inner(),
-        &session_id,
-        request.workspace_id,
-        request.workspace_path,
-        request.remote_connection_id,
-        request.remote_ssh_host,
-        request.include_internal,
-    )
-    .await?;
-
-    let session_manager = coordinator.get_session_manager();
-    let is_active = match mode {
-        Some(turn_mode) => {
-            session_manager.set_active_turn_permission_mode(&session_id, &turn_id, turn_mode)
-        }
-        None => {
-            let is_active = session_manager
-                .get_session(&session_id)
-                .is_some_and(|session| {
-                    matches!(
-                        &session.state,
-                        SessionState::Processing { current_turn_id, .. }
-                            if current_turn_id == &turn_id
-                    )
-                });
-            if is_active {
-                session_manager.clear_active_turn_permission_mode(&session_id, &turn_id);
-            }
-            is_active
-        }
-    };
-    if !is_active {
+    if !kernel_manager.is_session_busy(&session_id) {
         return Err(format!(
             "Turn is no longer active for this session: session_id={session_id}, turn_id={turn_id}"
         ));
     }
 
+    kernel_manager.set_active_turn_permission_mode(&session_id, &turn_id, mode);
     Ok(SessionPermissionModeResponse {
-        mode: session_manager.session_permission_mode(&session_id),
-        turn_mode: session_manager.active_turn_permission_mode(&session_id, &turn_id),
+        mode: kernel_manager.session_permission_mode(&session_id),
+        turn_mode: kernel_manager.active_turn_permission_mode(&session_id, &turn_id),
         active_turn_id: Some(turn_id),
     })
 }
@@ -2568,54 +2644,52 @@ pub async fn update_active_turn_permission_mode(
 /// `null` means the session never chose one and follows the user-level default.
 #[tauri::command]
 pub async fn get_session_permission_mode(
-    runtime: State<'_, DesktopRuntimeContext>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateSessionPermissionModeRequest,
 ) -> Result<SessionPermissionModeResponse, String> {
     let session_id = request.session_id.trim().to_string();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
     }
-    let session = read_session_header_for_selector(
-        runtime.inner(),
-        &session_id,
-        request.workspace_id,
-        request.workspace_path,
-        request.remote_connection_id,
-        request.remote_ssh_host,
-        request.include_internal,
-    )
-    .await?;
+
+    let effective_mode = match kernel_manager.session_permission_mode(&session_id) {
+        Some(mode) => Some(mode),
+        None => {
+            let persisted = read_persisted_session_permission_mode(
+                &session_id,
+                request.workspace_id.as_deref(),
+                request.workspace_path.as_deref(),
+                request.remote_connection_id.as_deref(),
+                request.remote_ssh_host.as_deref(),
+            )
+            .await;
+            if let Some(mode) = persisted {
+                kernel_manager.set_session_permission_mode(&session_id, Some(mode));
+            }
+            persisted
+        }
+    };
 
     if let Some(acp_service) = app_state.acp_client_service.as_ref() {
-        if let Some(acp_mode) = map_session_permission_mode_to_acp(session.config.permission_mode) {
+        if let Some(acp_mode) = map_session_permission_mode_to_acp(effective_mode) {
             acp_service.set_session_permission_mode(&session_id, Some(acp_mode));
         }
     }
 
-    let session_manager = coordinator.get_session_manager();
     let requested_turn_id = request
         .turn_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let active_turn_id = requested_turn_id.and_then(|turn_id| {
-        session_manager
-            .get_session(&session_id)
-            .filter(|session| {
-                matches!(
-                    &session.state,
-                    SessionState::Processing { current_turn_id, .. } if current_turn_id == turn_id
-                )
-            })
-            .map(|_| turn_id.to_string())
-    });
+    let active_turn_id = requested_turn_id
+        .filter(|_| kernel_manager.is_session_busy(&session_id))
+        .map(str::to_string);
     Ok(SessionPermissionModeResponse {
-        mode: session.config.permission_mode,
+        mode: effective_mode,
         turn_mode: active_turn_id
             .as_deref()
-            .and_then(|turn_id| session_manager.active_turn_permission_mode(&session_id, turn_id)),
+            .and_then(|turn_id| kernel_manager.active_turn_permission_mode(&session_id, turn_id)),
         active_turn_id,
     })
 }
@@ -2628,7 +2702,7 @@ pub(crate) async fn read_session_header_for_selector(
     remote_connection_id: Option<String>,
     remote_ssh_host: Option<String>,
     include_internal: bool,
-) -> Result<openbitfun_core::agentic::core::Session, String> {
+) -> Result<DesktopSessionHeader, String> {
     let workspace_id = workspace_id
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty());
@@ -2806,7 +2880,6 @@ pub async fn start_dialog_turn(
     app: AppHandle,
     runtime: State<'_, DesktopRuntimeContext>,
     app_state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: StartDialogTurnRequest,
 ) -> Result<StartDialogTurnResponse, String> {
@@ -2821,10 +2894,9 @@ pub async fn start_dialog_turn(
         .as_ref()
         .and_then(|v| v.get("kernelPreset").or_else(|| v.get("kernel_preset")))
         .and_then(|v| v.as_str());
-    let active_legacy_turn = coordinator
-        .get_session_manager()
-        .get_session(&request.session_id)
-        .is_some_and(|session| matches!(&session.state, SessionState::Processing { .. }));
+    let active_legacy_turn = runtime
+        .session_application()
+        .is_legacy_session_processing(&request.session_id);
     let config_use_flint_kernel = kernel_manager.is_config_enabled().await;
     let route = SessionEngineRouter::resolve(&RouteDecisionInput {
         agent_type: &request.agent_type,
@@ -2839,7 +2911,6 @@ pub async fn start_dialog_turn(
     if let EngineRoute::FlintKernel { preset_id } = route {
         if let Some(ws_path) = effective_workspace_path {
             let legacy_session_dir = desktop_session_storage_root(
-                &coordinator,
                 request.workspace_id.as_deref(),
                 Some(ws_path),
                 request.remote_connection_id.as_deref(),
@@ -3020,7 +3091,9 @@ pub(super) fn desktop_image_attachment(image: ImageContextData) -> AgentInputAtt
 
 #[tauri::command]
 pub async fn compact_session(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: CompactSessionRequest,
 ) -> Result<CompactSessionResponse, String> {
     let session_id = request.session_id.trim();
@@ -3028,157 +3101,232 @@ pub async fn compact_session(
         return Err("session_id is required".to_string());
     }
 
-    if coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .is_none()
-    {
-        let effective = desktop_session_storage_root(
-            &coordinator,
+    if !kernel_manager.has_session(session_id) {
+        let workspace_path = if let Some(id) = request
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            app_state
+                .workspace_service
+                .require_workspace(id)
+                .await
+                .ok()
+                .map(|ws| ws.root_path.to_string_lossy().into_owned())
+                .or_else(|| {
+                    request
+                        .workspace_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                })
+        } else {
+            request
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        }
+        .ok_or_else(|| "workspace_path or workspace_id is required to compact a closed session".to_string())?;
+
+        let legacy_session_dir = desktop_session_storage_root(
             request.workspace_id.as_deref(),
-            request.workspace_path.as_deref(),
+            Some(&workspace_path),
             request.remote_connection_id.as_deref(),
             request.remote_ssh_host.as_deref(),
         )
-        .await?;
-        coordinator
-            .restore_session_from_storage_path(&effective, session_id)
+        .await
+        .ok()
+        .map(|root| root.join(session_id).to_string_lossy().into_owned());
+
+        let ssh_manager = app_state.ssh_manager.read().await.clone();
+        let remote_file_service = app_state.remote_file_service.read().await.clone();
+        kernel_manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: session_id.to_string(),
+                    workspace_path,
+                    workspace_id: request.workspace_id.clone(),
+                    remote_connection_id: request.remote_connection_id.clone(),
+                    preset_id: None,
+                    model_id: None,
+                    permission_policy: None,
+                    assistant_id: None,
+                    is_assistant_workspace: None,
+                    inject_chief_context: None,
+                    legacy_session_dir,
+                },
+                app,
+                ssh_manager,
+                remote_file_service,
+            )
             .await
-            .map_err(|e| format!("Failed to restore session before compacting: {}", e))?;
+            .map_err(|e| format!("Failed to open session for compaction: {e}"))?;
     }
 
-    let turn_id = coordinator
-        .start_manual_compaction_detached(session_id.to_string(), request.turn_id)
-        .await
-        .map_err(|e| format!("Failed to compact session: {}", e))?;
-
+    let turn_id = kernel_manager.compact_session(session_id, request.turn_id)?;
     Ok(CompactSessionResponse {
         success: true,
-        message: "Session compaction accepted".to_string(),
+        message: "Session compaction accepted (flint-kernel)".to_string(),
         turn_id,
     })
 }
 
+fn now_epoch_seconds_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn emit_thread_goal_updated_event(app: &AppHandle, session_id: &str, goal: Option<ThreadGoal>) {
+    let payload_goal = openbitfun_agent_runtime::thread_goal::thread_goal_event_payload(goal);
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        app,
+        "agentic://thread-goal-updated",
+        &serde_json::json!({
+            "sessionId": session_id,
+            "goal": payload_goal,
+        }),
+    );
+}
+
+fn session_metadata_store_for_storage_root(
+    storage_root: &Path,
+) -> openbitfun_core::service::session::SessionMetadataStore {
+    let sessions_dir = openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+        .context_for_local_workspace(storage_root)
+        .sessions_dir;
+    openbitfun_core::service::session::SessionMetadataStore::new(sessions_dir)
+}
+
+async fn load_session_thread_goal_from_disk(
+    storage_root: &Path,
+    session_id: &str,
+) -> Result<Option<ThreadGoal>, String> {
+    let store = session_metadata_store_for_storage_root(storage_root);
+    let metadata = store
+        .load_metadata(session_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(metadata.and_then(|meta| {
+        openbitfun_agent_runtime::thread_goal::thread_goal_from_custom_metadata(
+            meta.custom_metadata.as_ref(),
+            uuid::Uuid::new_v4().to_string(),
+            now_epoch_seconds_i64(),
+        )
+    }))
+}
+
+async fn persist_session_thread_goal_to_disk(
+    storage_root: &Path,
+    session_id: &str,
+    goal: Option<&ThreadGoal>,
+) -> Result<(), String> {
+    let store = session_metadata_store_for_storage_root(storage_root);
+    let mut metadata = store
+        .load_metadata(session_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
+
+    let patch = match goal {
+        Some(goal) => openbitfun_agent_runtime::thread_goal::thread_goal_patch(goal),
+        None => openbitfun_agent_runtime::thread_goal::clear_thread_goal_patch(),
+    };
+    let mut map = match metadata.custom_metadata.take() {
+        Some(serde_json::Value::Object(existing)) => existing,
+        _ => serde_json::Map::new(),
+    };
+    if let serde_json::Value::Object(patch_map) = patch {
+        for (k, v) in patch_map {
+            if v.is_null() {
+                map.remove(&k);
+            } else {
+                map.insert(k, v);
+            }
+        }
+    }
+    if goal.is_none() {
+        map.remove(openbitfun_runtime_ports::GOAL_MODE_METADATA_KEY);
+    }
+    metadata.custom_metadata = if map.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(map))
+    };
+    store
+        .save_metadata(&metadata)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn activate_session_goal(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: ActivateSessionGoalRequest,
 ) -> Result<ActivateSessionGoalResponse, String> {
     let session_id = request.session_id.trim();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
     }
-
-    if coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .is_none()
-    {
-        let effective = desktop_session_storage_root(
-            &coordinator,
-            request.workspace_id.as_deref(),
-            request.workspace_path.as_deref(),
-            request.remote_connection_id.as_deref(),
-            request.remote_ssh_host.as_deref(),
-        )
-        .await?;
-        coordinator
-            .restore_session_from_storage_path(&effective, session_id)
-            .await
-            .map_err(|e| format!("Failed to restore session before activating goal mode: {e}"))?;
-    }
-
-    let user_hint = request
+    let objective = request
         .user_hint
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string);
+        .map(str::to_string)
+        .ok_or_else(|| "Goal objective is required. Use /goal <objective>.".to_string())?;
 
-    let activation = coordinator
-        .activate_session_goal(session_id.to_string(), user_hint)
-        .await
-        .map_err(|error| error.to_string())?;
+    let storage_root = desktop_session_storage_root(
+        request.workspace_id.as_deref(),
+        request.workspace_path.as_deref(),
+        request.remote_connection_id.as_deref(),
+        request.remote_ssh_host.as_deref(),
+    )
+    .await?;
+
+    let existing = load_session_thread_goal_from_disk(&storage_root, session_id).await?;
+    let replace_existing = existing.is_some();
+    let result = openbitfun_agent_runtime::thread_goal::build_set_thread_goal_result(
+        openbitfun_agent_runtime::thread_goal::SetThreadGoalRequest {
+            session_id: session_id.to_string(),
+            existing,
+            objective: Some(objective),
+            status: Some(ThreadGoalStatus::Active),
+            token_budget: None,
+            replace_existing,
+            now_epoch_seconds: now_epoch_seconds_i64(),
+            new_goal_id: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    persist_session_thread_goal_to_disk(&storage_root, session_id, Some(&result.goal)).await?;
+    emit_thread_goal_updated_event(&app, session_id, Some(result.goal.clone()));
+
+    if kernel_manager.has_session(session_id) {
+        let prompt =
+            openbitfun_agent_runtime::thread_goal::objective_updated_prompt(&result.goal);
+        if kernel_manager.is_session_busy(session_id) {
+            let _ = kernel_manager.steer_turn(session_id, prompt, Vec::new());
+        } else {
+            let _ = kernel_manager.submit_turn(session_id, prompt, Vec::new());
+        }
+    }
 
     Ok(ActivateSessionGoalResponse {
         success: true,
-        goal: activation,
+        goal: result.goal,
     })
-}
-
-async fn ensure_session_for_thread_goal(
-    coordinator: &Arc<ConversationCoordinator>,
-    session_id: &str,
-    workspace_id: Option<&str>,
-    workspace_path: Option<&str>,
-    remote_connection_id: Option<&str>,
-    remote_ssh_host: Option<&str>,
-) -> Result<PathBuf, String> {
-    if coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .is_none()
-    {
-        let effective = desktop_session_storage_root(
-            coordinator,
-            workspace_id,
-            workspace_path,
-            remote_connection_id,
-            remote_ssh_host,
-        )
-        .await?;
-        coordinator
-            .restore_session_from_storage_path(&effective, session_id)
-            .await
-            .map_err(|e| format!("Failed to restore session before thread goal access: {e}"))?;
-    }
-
-    coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .and_then(|session| session.config.workspace_path.clone())
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("Session workspace_path is missing: {session_id}"))
-}
-
-async fn resolve_thread_goal_storage_path(
-    coordinator: &Arc<ConversationCoordinator>,
-    session_id: &str,
-    workspace_id: Option<&str>,
-    workspace_path: Option<&str>,
-    remote_connection_id: Option<&str>,
-    remote_ssh_host: Option<&str>,
-) -> Result<PathBuf, String> {
-    if let Some(storage_path) = coordinator
-        .get_session_manager()
-        .resolve_session_workspace_binding(session_id)
-        .await
-        .map(|binding| binding.session_storage_dir())
-    {
-        return Ok(storage_path);
-    }
-
-    if let Some(workspace_path) = coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .and_then(|session| session.config.workspace_path.clone())
-    {
-        return Ok(PathBuf::from(workspace_path));
-    }
-
-    desktop_session_storage_root(
-        coordinator,
-        workspace_id,
-        workspace_path,
-        remote_connection_id,
-        remote_ssh_host,
-    )
-    .await
 }
 
 #[tauri::command]
 pub async fn get_session_thread_goal(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     startup_trace: State<'_, DesktopStartupTrace>,
     request: GetSessionThreadGoalRequest,
 ) -> Result<GetSessionThreadGoalResponse, String> {
@@ -3188,19 +3336,14 @@ pub async fn get_session_thread_goal(
         if session_id.is_empty() {
             return Err("session_id is required".to_string());
         }
-        let storage_path = resolve_thread_goal_storage_path(
-            coordinator.inner(),
-            session_id,
+        let storage_root = desktop_session_storage_root(
             request.workspace_id.as_deref(),
             request.workspace_path.as_deref(),
             request.remote_connection_id.as_deref(),
             request.remote_ssh_host.as_deref(),
         )
         .await?;
-        let goal = coordinator
-            .get_thread_goal(session_id, storage_path.as_path())
-            .await
-            .map_err(|error| error.to_string())?;
+        let goal = load_session_thread_goal_from_disk(&storage_root, session_id).await?;
         Ok(GetSessionThreadGoalResponse { goal })
     }
     .await;
@@ -3242,7 +3385,6 @@ pub async fn get_memory_paths(state: State<'_, AppState>) -> Result<MemoryPathsR
 
 #[tauri::command]
 pub async fn set_session_memory_mode(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     request: SetSessionMemoryModeRequest,
 ) -> Result<SetSessionMemoryModeResponse, String> {
     let session_id = request.session_id.trim();
@@ -3257,20 +3399,7 @@ pub async fn set_session_memory_mode(
         }
         other => return Err(format!("unsupported memory mode: {other}")),
     };
-    if coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .is_some()
-    {
-        coordinator
-            .ensure_session_runtime_ownership(session_id, None)
-            .map_err(|error| error.to_string())?;
-    }
-    // For an unloaded session the storage root resolution below also takes
-    // runtime ownership of the owning workspace.
-    let storage_path = resolve_thread_goal_storage_path(
-        coordinator.inner(),
-        session_id,
+    let storage_path = desktop_session_storage_root(
         request.workspace_id.as_deref(),
         request.workspace_path.as_deref(),
         request.remote_connection_id.as_deref(),
@@ -3278,9 +3407,18 @@ pub async fn set_session_memory_mode(
     )
     .await?;
 
-    coordinator
-        .get_session_manager()
-        .set_session_memory_mode(&storage_path, session_id, mode)
+    let sessions_dir = openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+        .context_for_local_workspace(&storage_path)
+        .sessions_dir;
+    let store = openbitfun_core::service::session::SessionMetadataStore::new(sessions_dir);
+    let mut metadata = store
+        .load_metadata(session_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
+    metadata.memory_mode = mode;
+    store
+        .save_metadata(&metadata)
         .await
         .map_err(|error| error.to_string())?;
 
@@ -3292,31 +3430,33 @@ pub async fn set_session_memory_mode(
 
 #[tauri::command]
 pub async fn clear_session_thread_goal(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: ClearSessionThreadGoalRequest,
 ) -> Result<(), String> {
     let session_id = request.session_id.trim();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
     }
-    let workspace_path = ensure_session_for_thread_goal(
-        coordinator.inner(),
-        session_id,
+    let storage_root = desktop_session_storage_root(
         request.workspace_id.as_deref(),
         request.workspace_path.as_deref(),
         request.remote_connection_id.as_deref(),
         request.remote_ssh_host.as_deref(),
     )
     .await?;
-    coordinator
-        .clear_thread_goal(session_id, workspace_path.as_path())
-        .await
-        .map_err(|error| error.to_string())
+    persist_session_thread_goal_to_disk(&storage_root, session_id, None).await?;
+    emit_thread_goal_updated_event(&app, session_id, None);
+    if kernel_manager.is_session_busy(session_id) {
+        let _ = kernel_manager.cancel_turn(session_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn set_session_thread_goal_status(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: SetSessionThreadGoalStatusRequest,
 ) -> Result<ThreadGoal, String> {
     let session_id = request.session_id.trim();
@@ -3332,24 +3472,49 @@ pub async fn set_session_thread_goal_status(
         "complete" => ThreadGoalStatus::Complete,
         other => return Err(format!("unsupported thread goal status: {other}")),
     };
-    let workspace_path = ensure_session_for_thread_goal(
-        coordinator.inner(),
-        session_id,
+    let storage_root = desktop_session_storage_root(
         request.workspace_id.as_deref(),
         request.workspace_path.as_deref(),
         request.remote_connection_id.as_deref(),
         request.remote_ssh_host.as_deref(),
     )
     .await?;
-    coordinator
-        .set_thread_goal_status(session_id, workspace_path.as_path(), status)
-        .await
-        .map_err(|error| error.to_string())
+    let existing = load_session_thread_goal_from_disk(&storage_root, session_id).await?;
+    let resuming = status == ThreadGoalStatus::Active
+        && existing
+            .as_ref()
+            .is_some_and(|goal| openbitfun_agent_runtime::thread_goal::thread_goal_status_is_resumable(goal.status));
+    let result = openbitfun_agent_runtime::thread_goal::build_set_thread_goal_result(
+        openbitfun_agent_runtime::thread_goal::SetThreadGoalRequest {
+            session_id: session_id.to_string(),
+            existing,
+            objective: None,
+            status: Some(status),
+            token_budget: None,
+            replace_existing: false,
+            now_epoch_seconds: now_epoch_seconds_i64(),
+            new_goal_id: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    persist_session_thread_goal_to_disk(&storage_root, session_id, Some(&result.goal)).await?;
+    emit_thread_goal_updated_event(&app, session_id, Some(result.goal.clone()));
+
+    if status == ThreadGoalStatus::Paused && kernel_manager.is_session_busy(session_id) {
+        let _ = kernel_manager.cancel_turn(session_id);
+    } else if resuming && result.goal.is_active() && kernel_manager.has_session(session_id) && !kernel_manager.is_session_busy(session_id) {
+        let prompt = openbitfun_agent_runtime::thread_goal::continuation_prompt(&result.goal);
+        let _ = kernel_manager.submit_turn(session_id, prompt, Vec::new());
+    }
+
+    Ok(result.goal)
 }
 
 #[tauri::command]
 pub async fn update_session_thread_goal_objective(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateSessionThreadGoalObjectiveRequest,
 ) -> Result<ThreadGoal, String> {
     let session_id = request.session_id.trim();
@@ -3360,25 +3525,52 @@ pub async fn update_session_thread_goal_objective(
     if objective.is_empty() {
         return Err("objective is required".to_string());
     }
-    let workspace_path = ensure_session_for_thread_goal(
-        coordinator.inner(),
-        session_id,
+    let storage_root = desktop_session_storage_root(
         request.workspace_id.as_deref(),
         request.workspace_path.as_deref(),
         request.remote_connection_id.as_deref(),
         request.remote_ssh_host.as_deref(),
     )
     .await?;
-    coordinator
-        .update_thread_goal_objective(session_id, workspace_path.as_path(), objective.to_string())
-        .await
-        .map_err(|error| error.to_string())
+    let existing = load_session_thread_goal_from_disk(&storage_root, session_id)
+        .await?
+        .ok_or_else(|| format!("cannot edit goal for session {session_id}: no goal exists"))?;
+    let result = openbitfun_agent_runtime::thread_goal::build_set_thread_goal_result(
+        openbitfun_agent_runtime::thread_goal::SetThreadGoalRequest {
+            session_id: session_id.to_string(),
+            existing: Some(existing),
+            objective: Some(objective.to_string()),
+            status: Some(ThreadGoalStatus::Active),
+            token_budget: None,
+            replace_existing: false,
+            now_epoch_seconds: now_epoch_seconds_i64(),
+            new_goal_id: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    persist_session_thread_goal_to_disk(&storage_root, session_id, Some(&result.goal)).await?;
+    emit_thread_goal_updated_event(&app, session_id, Some(result.goal.clone()));
+
+    if kernel_manager.has_session(session_id) {
+        let prompt =
+            openbitfun_agent_runtime::thread_goal::objective_updated_prompt(&result.goal);
+        if kernel_manager.is_session_busy(session_id) {
+            let _ = kernel_manager.steer_turn(session_id, prompt, Vec::new());
+        } else {
+            let _ = kernel_manager.submit_turn(session_id, prompt, Vec::new());
+        }
+    }
+
+    Ok(result.goal)
 }
 
 #[tauri::command]
 pub async fn ensure_assistant_bootstrap(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
+    runtime: State<'_, DesktopRuntimeContext>,
     app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: EnsureAssistantBootstrapRequest,
 ) -> Result<EnsureAssistantBootstrapResponse, String> {
     // The assistant workspace is selected by ID; its root is only the IO
@@ -3408,21 +3600,145 @@ pub async fn ensure_assistant_bootstrap(
             workspace.id
         ));
     }
-    let outcome = coordinator
-        .ensure_assistant_bootstrap(
-            request.session_id,
-            workspace.root_path.to_string_lossy().into_owned(),
-        )
-        .await
-        .map_err(|e| format!("Failed to ensure assistant bootstrap: {}", e))?;
 
-    Ok(assistant_bootstrap_outcome_to_response(outcome))
+    let workspace_root = workspace.root_path.clone();
+    let workspace_path_str = workspace_root.to_string_lossy().into_owned();
+    openbitfun_core::service::ensure_workspace_persona_files_for_prompt(&workspace_root)
+        .await
+        .map_err(|e| format!("Failed to ensure assistant bootstrap persona files: {e}"))?;
+    if !openbitfun_core::service::is_workspace_bootstrap_pending(&workspace_root) {
+        return Ok(assistant_bootstrap_outcome_to_response(
+            AssistantBootstrapEnsureOutcome::Skipped {
+                session_id: request.session_id,
+                reason: AssistantBootstrapSkipReason::BootstrapNotRequired,
+            },
+        ));
+    }
+
+    if kernel_manager.is_session_busy(&request.session_id) {
+        return Ok(assistant_bootstrap_outcome_to_response(
+            AssistantBootstrapEnsureOutcome::Skipped {
+                session_id: request.session_id,
+                reason: AssistantBootstrapSkipReason::SessionNotIdle,
+            },
+        ));
+    }
+
+    let existing_turns = runtime
+        .session_application()
+        .list_persisted_sessions(desktop_session_scope(
+            Some(workspace.id.clone()),
+            workspace_path_str.clone(),
+            None,
+            None,
+        ))
+        .await
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .find(|meta| meta.session_id == request.session_id)
+                .map(|meta| meta.turn_count)
+        })
+        .unwrap_or(0);
+    if existing_turns > 0 {
+        return Ok(assistant_bootstrap_outcome_to_response(
+            AssistantBootstrapEnsureOutcome::Skipped {
+                session_id: request.session_id,
+                reason: AssistantBootstrapSkipReason::SessionHasExistingTurns,
+            },
+        ));
+    }
+
+    let legacy_session_dir = desktop_session_storage_root(
+        Some(&workspace.id),
+        Some(&workspace_path_str),
+        None,
+        None,
+    )
+    .await
+    .ok()
+    .map(|root| root.join(&request.session_id).to_string_lossy().into_owned());
+
+    let ssh_manager = app_state.ssh_manager.read().await.clone();
+    let remote_file_service = app_state.remote_file_service.read().await.clone();
+    let open_req = OpenKernelSessionRequest {
+        session_id: request.session_id.clone(),
+        workspace_path: workspace_path_str.clone(),
+        workspace_id: Some(workspace.id.clone()),
+        remote_connection_id: None,
+        preset_id: Some("standard".to_string()),
+        model_id: None,
+        permission_policy: None,
+        assistant_id: Some(workspace.id.clone()),
+        is_assistant_workspace: Some(true),
+        inject_chief_context: None,
+        legacy_session_dir,
+    };
+
+    if let Err(detail) = kernel_manager
+        .open_session(open_req, app, ssh_manager, remote_file_service)
+        .await
+    {
+        return Ok(assistant_bootstrap_outcome_to_response(
+            AssistantBootstrapEnsureOutcome::Blocked {
+                session_id: request.session_id,
+                reason: AssistantBootstrapBlockReason::ModelUnavailable,
+                detail,
+            },
+        ));
+    }
+
+    let is_chinese = openbitfun_core::service::config::get_app_language_code()
+        .await
+        .starts_with("zh");
+    let kickoff_query = if is_chinese {
+        "请开始初始化"
+    } else {
+        "Please start bootstrap"
+    };
+    let expected_reply_language = if is_chinese { "Chinese" } else { "English" };
+    let kickoff_reminder = format!(
+        "This is an automatic bootstrap kickoff generated by the system because this assistant workspace still contains BOOTSTRAP.md. \
+Treat the user message `{kickoff_query}` only as a start signal, begin bootstrap immediately, and finish it in this session. \
+Use {expected_reply_language} for all user-facing replies during bootstrap unless the user later asks to switch languages. \
+Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complete."
+    );
+    let turn_id = format!("assistant-bootstrap-{}", uuid::Uuid::new_v4());
+    let metadata = serde_json::json!({
+        "assistant_bootstrap": {
+            "trigger": "lazy_auto",
+            "system_generated": true,
+            "workspace_path": workspace_path_str,
+        }
+    });
+    kernel_manager.prepare_turn_context(
+        &request.session_id,
+        TurnStartMetadata {
+            user_input: kickoff_query.to_string(),
+            original_user_input: Some(kickoff_query.to_string()),
+            user_message_metadata: Some(metadata),
+            workspace_path: Some(workspace_path_str),
+            workspace_id: Some(workspace.id.clone()),
+            remote_connection_id: None,
+        },
+    );
+    let combined_input = format!("{kickoff_reminder}\n\n{kickoff_query}");
+    kernel_manager.submit_turn(&request.session_id, combined_input, Vec::new())?;
+
+    Ok(assistant_bootstrap_outcome_to_response(
+        AssistantBootstrapEnsureOutcome::Started {
+            session_id: request.session_id,
+            turn_id,
+        },
+    ))
 }
 
 #[tauri::command]
 pub async fn run_init_agents_md(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    scheduler: State<'_, Arc<DialogScheduler>>,
+    app: AppHandle,
+    runtime: State<'_, DesktopRuntimeContext>,
+    app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: RunInitAgentsMdRequest,
 ) -> Result<StartDialogTurnResponse, String> {
     let session_id = request.session_id.trim();
@@ -3430,27 +3746,132 @@ pub async fn run_init_agents_md(
         return Err("session_id is required".to_string());
     }
 
-    if coordinator
-        .get_session_manager()
-        .get_session(session_id)
-        .is_none()
+    let is_chinese = openbitfun_core::service::config::get_app_language_code()
+        .await
+        .starts_with("zh");
+    let (user_query, init_prompt) = flint_harness::build_init_agents_md_prompt(is_chinese);
+    let init_prompt = init_prompt.to_string();
+
+    let effective_workspace_path = if let Some(id) = request
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
-        let effective = desktop_session_storage_root(
-            &coordinator,
-            request.workspace_id.as_deref(),
-            request.workspace_path.as_deref(),
-            request.remote_connection_id.as_deref(),
-            request.remote_ssh_host.as_deref(),
-        )
-        .await?;
-        coordinator
-            .restore_session_from_storage_path(&effective, session_id)
+        app_state
+            .workspace_service
+            .require_workspace(id)
             .await
-            .map_err(|e| format!("Failed to restore session before running /init: {e}"))?;
+            .ok()
+            .map(|ws| ws.root_path.to_string_lossy().into_owned())
+            .or_else(|| {
+                request
+                    .workspace_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
+    } else {
+        request
+            .workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+
+    let active_legacy_turn = runtime
+        .session_application()
+        .is_legacy_session_processing(session_id);
+    let config_use_flint_kernel = kernel_manager.is_config_enabled().await;
+    let route = SessionEngineRouter::resolve(&RouteDecisionInput {
+        agent_type: "standard",
+        workspace_path: effective_workspace_path.as_deref(),
+        config_use_flint_kernel,
+        env_override: EnvEngineOverride::from_process_env(),
+        already_open_in_kernel: kernel_manager.has_session(session_id),
+        active_legacy_turn,
+        requested_preset_override: None,
+    });
+
+    if let EngineRoute::FlintKernel { preset_id } = route {
+        if let Some(ws_path) = effective_workspace_path.as_deref() {
+            let legacy_session_dir = desktop_session_storage_root(
+                request.workspace_id.as_deref(),
+                Some(ws_path),
+                request.remote_connection_id.as_deref(),
+                request.remote_ssh_host.as_deref(),
+            )
+            .await
+            .ok()
+            .map(|root| root.join(session_id).to_string_lossy().into_owned());
+
+            let ssh_manager = app_state.ssh_manager.read().await.clone();
+            let remote_file_service = app_state.remote_file_service.read().await.clone();
+            let open_req = OpenKernelSessionRequest {
+                session_id: session_id.to_string(),
+                workspace_path: ws_path.to_string(),
+                workspace_id: request.workspace_id.clone(),
+                remote_connection_id: request.remote_connection_id.clone(),
+                preset_id: Some(preset_id),
+                model_id: None,
+                permission_policy: None,
+                assistant_id: None,
+                is_assistant_workspace: None,
+                inject_chief_context: None,
+                legacy_session_dir,
+            };
+
+            if kernel_manager
+                .open_session(open_req, app, ssh_manager, remote_file_service)
+                .await
+                .is_ok()
+            {
+                let combined_input = format!("{init_prompt}\n\n{user_query}");
+                kernel_manager.prepare_turn_context(
+                    session_id,
+                    TurnStartMetadata {
+                        user_input: user_query.clone(),
+                        original_user_input: Some(user_query),
+                        user_message_metadata: None,
+                        workspace_path: Some(ws_path.to_string()),
+                        workspace_id: request.workspace_id.clone(),
+                        remote_connection_id: request.remote_connection_id.clone(),
+                    },
+                );
+                kernel_manager.submit_turn(session_id, combined_input, Vec::new())?;
+                return Ok(StartDialogTurnResponse {
+                    success: true,
+                    message: "Init dialog turn started (flint-kernel)".to_string(),
+                });
+            }
+        }
     }
 
-    // The session is loaded and bound by ID above; an omitted path locator makes
-    // the scheduler reuse that binding. Only pre-ID clients still pass a path.
+    let agent_type = match desktop_session_storage_root(
+        request.workspace_id.as_deref(),
+        request.workspace_path.as_deref(),
+        request.remote_connection_id.as_deref(),
+        request.remote_ssh_host.as_deref(),
+    )
+    .await
+    {
+        Ok(storage_root) => {
+            let sessions_dir =
+                openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+                    .context_for_local_workspace(&storage_root)
+                    .sessions_dir;
+            openbitfun_core::service::session::SessionMetadataStore::new(sessions_dir)
+                .load_metadata(session_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|meta| meta.agent_type)
+                .unwrap_or_else(|| "agentic".to_string())
+        }
+        Err(_) => "agentic".to_string(),
+    };
     let workspace_path = if request.workspace_id.is_some() {
         None
     } else {
@@ -3462,16 +3883,36 @@ pub async fn run_init_agents_md(
             .map(str::to_string)
     };
 
-    scheduler
-        .submit_init_agents_md(
-            session_id.to_string(),
+    runtime
+        .agent_runtime()
+        .submit_dialog_turn(AgentDialogTurnRequest {
+            session_id: session_id.to_string(),
+            message: user_query.clone(),
+            output_schema: None,
+            original_message: Some(user_query),
+            turn_id: None,
+            execution: AgentDialogTurnExecution::default(),
+            agent_type,
             workspace_path,
-            request.remote_connection_id.clone(),
-            request.remote_ssh_host.clone(),
-            DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi),
-        )
+            workspace_id: request
+                .workspace_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            remote_connection_id: request.remote_connection_id.clone(),
+            remote_ssh_host: request.remote_ssh_host.clone(),
+            policy: DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi),
+            reply_route: None,
+            prepended_reminders: vec![openbitfun_runtime_ports::AgentDialogPrependedReminder {
+                kind: "init_agents_md".to_string(),
+                text: init_prompt,
+            }],
+            attachments: Vec::new(),
+            metadata: serde_json::Map::new(),
+        })
         .await
-        .map_err(|e| format!("Failed to run /init: {e}"))?;
+        .map_err(|e| format!("Failed to run /init: {}", e.into_message()))?;
 
     Ok(StartDialogTurnResponse {
         success: true,
@@ -3839,26 +4280,23 @@ pub enum SetSubagentTimeoutActionDTO {
     Extend { seconds: u64 },
 }
 
-impl From<SetSubagentTimeoutActionDTO> for SubagentTimeoutAction {
-    fn from(dto: SetSubagentTimeoutActionDTO) -> Self {
-        match dto {
-            SetSubagentTimeoutActionDTO::Disable => SubagentTimeoutAction::Disable,
-            SetSubagentTimeoutActionDTO::Restore => SubagentTimeoutAction::Restore,
-            SetSubagentTimeoutActionDTO::Extend { seconds } => {
-                SubagentTimeoutAction::Extend { seconds }
-            }
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn set_subagent_timeout(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: SetSubagentTimeoutRequest,
 ) -> Result<(), String> {
-    let action: SubagentTimeoutAction = request.action.into();
-    coordinator
-        .set_subagent_timeout(&request.session_id, action)
+    if kernel_manager.has_session(&request.session_id) {
+        return Ok(());
+    }
+    let (action_kind, extend_seconds) = match request.action {
+        SetSubagentTimeoutActionDTO::Disable => ("disable", None),
+        SetSubagentTimeoutActionDTO::Restore => ("restore", None),
+        SetSubagentTimeoutActionDTO::Extend { seconds } => ("extend", Some(seconds)),
+    };
+    runtime
+        .session_application()
+        .set_legacy_subagent_timeout(&request.session_id, action_kind, extend_seconds)
         .await
         .map_err(|e| {
             log::error!(
@@ -3885,77 +4323,111 @@ pub enum BackgroundCommandControlActionDTO {
     Kill,
 }
 
-impl From<BackgroundCommandControlActionDTO> for ExecCommandControlAction {
-    fn from(action: BackgroundCommandControlActionDTO) -> Self {
-        match action {
-            BackgroundCommandControlActionDTO::Interrupt => ExecCommandControlAction::Interrupt,
-            BackgroundCommandControlActionDTO::Kill => ExecCommandControlAction::Kill,
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn control_background_command(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     request: ControlBackgroundCommandRequest,
 ) -> Result<(), String> {
     let session_id = request.exec_session_id;
     let remote = request.remote;
-    let action: ExecCommandControlAction = request.action.into();
-    let terminal_port = if remote {
-        None
+    let finished: Result<Option<(BackgroundCommandOutputStatus, Option<i32>)>, String> = if remote
+    {
+        let remote_exec_port = openbitfun_core::service::remote_ssh::remote_exec_runtime_port();
+        let action = match request.action {
+            BackgroundCommandControlActionDTO::Interrupt => {
+                openbitfun_runtime_ports::RemoteExecControlAction::Interrupt
+            }
+            BackgroundCommandControlActionDTO::Kill => {
+                openbitfun_runtime_ports::RemoteExecControlAction::Kill
+            }
+        };
+        remote_exec_port
+            .control_session(openbitfun_runtime_ports::RemoteExecControlRequest {
+                session_id,
+                action,
+                origin: openbitfun_runtime_ports::RemoteExecControlOrigin::OutOfBand,
+                yield_time_ms: Some(250),
+                max_output_chars: None,
+            })
+            .await
+            .map(|response| {
+                response.session_id.is_none().then(|| {
+                    let status = match response.completion.map(|c| c.status) {
+                        Some(
+                            openbitfun_runtime_ports::RemoteExecSessionCompletionStatus::Interrupted,
+                        ) => BackgroundCommandOutputStatus::Interrupted,
+                        Some(openbitfun_runtime_ports::RemoteExecSessionCompletionStatus::Killed) => {
+                            BackgroundCommandOutputStatus::Killed
+                        }
+                        Some(openbitfun_runtime_ports::RemoteExecSessionCompletionStatus::Pruned) => {
+                            BackgroundCommandOutputStatus::Pruned
+                        }
+                        _ => BackgroundCommandOutputStatus::Exited,
+                    };
+                    (status, response.exit_code)
+                })
+            })
+            .map_err(|e| e.message)
     } else {
-        coordinator.inner().terminal_port()
-    };
-    let remote_exec_port = if remote {
-        coordinator.inner().remote_exec_port()
-    } else {
-        None
+        let terminal_port: Arc<dyn openbitfun_runtime_ports::TerminalPort> =
+            Arc::new(openbitfun_core::service::terminal::TerminalRuntimePort::default());
+        let action = match request.action {
+            BackgroundCommandControlActionDTO::Interrupt => {
+                openbitfun_runtime_ports::TerminalExecControlAction::Interrupt
+            }
+            BackgroundCommandControlActionDTO::Kill => {
+                openbitfun_runtime_ports::TerminalExecControlAction::Kill
+            }
+        };
+        terminal_port
+            .control_session(openbitfun_runtime_ports::TerminalExecControlRequest {
+                session_id,
+                action,
+                origin: openbitfun_runtime_ports::TerminalExecControlOrigin::OutOfBand,
+                yield_time_ms: Some(250),
+                max_output_chars: None,
+            })
+            .await
+            .map(|response| {
+                response.session_id.is_none().then(|| {
+                    let status = match response.completion.map(|c| c.status) {
+                        Some(
+                            openbitfun_runtime_ports::TerminalExecSessionCompletionStatus::Interrupted,
+                        ) => BackgroundCommandOutputStatus::Interrupted,
+                        Some(
+                            openbitfun_runtime_ports::TerminalExecSessionCompletionStatus::Killed,
+                        ) => BackgroundCommandOutputStatus::Killed,
+                        Some(
+                            openbitfun_runtime_ports::TerminalExecSessionCompletionStatus::Pruned,
+                        ) => BackgroundCommandOutputStatus::Pruned,
+                        _ => BackgroundCommandOutputStatus::Exited,
+                    };
+                    (status, response.exit_code)
+                })
+            })
+            .map_err(|e| e.message)
     };
 
-    control_exec_command_session(
-        ExecCommandControlRequest {
-            session_id,
-            action,
-            origin: ExecCommandControlOrigin::OutOfBand,
-            remote,
-            yield_time_ms: Some(250),
-        },
-        terminal_port.as_ref(),
-        remote_exec_port.as_ref(),
-    )
-    .await
-    .map(|response| {
-        if response.session_id.is_none() {
-            let status = match response.completion.map(|completion| completion.status) {
-                Some(openbitfun_core::agentic::tools::implementations::exec_command::ExecCommandCompletionStatus::Interrupted) => {
-                    openbitfun_core::agentic::tools::implementations::exec_command::BackgroundCommandOutputStatus::Interrupted
-                }
-                Some(openbitfun_core::agentic::tools::implementations::exec_command::ExecCommandCompletionStatus::Killed) => {
-                    openbitfun_core::agentic::tools::implementations::exec_command::BackgroundCommandOutputStatus::Killed
-                }
-                Some(openbitfun_core::agentic::tools::implementations::exec_command::ExecCommandCompletionStatus::Pruned) => {
-                    openbitfun_core::agentic::tools::implementations::exec_command::BackgroundCommandOutputStatus::Pruned
-                }
-                _ => openbitfun_core::agentic::tools::implementations::exec_command::BackgroundCommandOutputStatus::Exited,
-            };
+    match finished {
+        Ok(Some((status, exit_code))) => {
             let capture = background_command_output_capture();
             tauri::async_runtime::spawn(async move {
                 capture
-                    .finish_by_session(remote, session_id, status, response.exit_code)
+                    .finish_by_session(remote, session_id, status, exit_code)
                     .await;
             });
+            Ok(())
         }
-    })
-    .map_err(|e| {
-        log::error!(
-            "Failed to control background command: exec_session_id={}, remote={}, error={}",
-            session_id,
-            remote,
-            e
-        );
-        format!("Failed to control background command: {}", e)
-    })
+        Ok(None) => Ok(()),
+        Err(e) => {
+            log::error!(
+                "Failed to control background command: exec_session_id={}, remote={}, error={}",
+                session_id,
+                remote,
+                e
+            );
+            Err(format!("Failed to control background command: {}", e))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -3969,7 +4441,6 @@ pub struct SendBackgroundCommandInputRequest {
 
 #[tauri::command]
 pub async fn send_background_command_input(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     request: SendBackgroundCommandInputRequest,
 ) -> Result<(), String> {
     if request.chars.is_empty() && !request.append_enter {
@@ -3980,28 +4451,29 @@ pub async fn send_background_command_input(
     let remote = request.remote;
     let chars = request.chars;
     let append_enter = request.append_enter;
-    let terminal_port = if remote {
-        None
+    let res = if remote {
+        openbitfun_core::service::remote_ssh::remote_exec_runtime_port()
+            .send_stdin(openbitfun_runtime_ports::RemoteSendStdinRequest {
+                session_id,
+                chars,
+                append_enter,
+            })
+            .await
+            .map_err(|e| e.message)
     } else {
-        coordinator.inner().terminal_port()
+        let terminal_port: Arc<dyn openbitfun_runtime_ports::TerminalPort> =
+            Arc::new(openbitfun_core::service::terminal::TerminalRuntimePort::default());
+        terminal_port
+            .send_stdin(openbitfun_runtime_ports::TerminalSendStdinRequest {
+                session_id,
+                chars,
+                append_enter,
+            })
+            .await
+            .map_err(|e| e.message)
     };
-    let remote_exec_port = if remote {
-        coordinator.inner().remote_exec_port()
-    } else {
-        None
-    };
-    send_exec_command_input(
-        ExecCommandInputRequest {
-            session_id,
-            chars,
-            append_enter,
-            remote,
-        },
-        terminal_port.as_ref(),
-        remote_exec_port.as_ref(),
-    )
-    .await
-    .map_err(|e| {
+
+    res.map_err(|e| {
         log::error!(
             "Failed to send input to background command: exec_session_id={}, remote={}, error={}",
             session_id,
@@ -4061,15 +4533,21 @@ pub async fn list_background_command_activities(
 
 #[tauri::command]
 pub async fn cancel_tool(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: CancelToolRequest,
 ) -> Result<(), String> {
     let reason = request
         .reason
         .unwrap_or_else(|| "User cancelled".to_string());
 
-    coordinator
-        .cancel_tool(&request.tool_use_id, reason)
+    if kernel_manager.resolve_permission(&request.tool_use_id, false, Some(reason.clone())) {
+        return Ok(());
+    }
+
+    runtime
+        .session_application()
+        .cancel_legacy_tool(&request.tool_use_id, reason)
         .await
         .map_err(|e| {
             log::error!(
@@ -4498,44 +4976,48 @@ pub async fn restore_session_with_turns(
 
 #[tauri::command]
 pub async fn list_sessions(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    app_state: State<'_, AppState>,
+    runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: ListSessionsRequest,
 ) -> Result<Vec<SessionResponse>, String> {
-    let effective_path = if let Some(id) = request.workspace_id.as_deref() {
-        use openbitfun_runtime_ports::SessionStorePort;
-        openbitfun_core::service::session::CoreSessionStorePort::default()
-            .resolve_workspace_storage(id)
-            .await
-            .map_err(|error| error.to_string())?
-            .effective_storage_path
-    } else {
-        desktop_effective_session_storage_path(
-            &app_state,
-            &request.workspace_path,
-            request.remote_connection_id.as_deref(),
-            request.remote_ssh_host.as_deref(),
-        )
-        .await?
-    };
-    let summaries = coordinator
-        .list_sessions(&effective_path)
+    let sessions = runtime
+        .session_application()
+        .list_persisted_sessions(desktop_session_scope(
+            request.workspace_id,
+            request.workspace_path,
+            request.remote_connection_id,
+            request.remote_ssh_host,
+        ))
         .await
         .map_err(|e| format!("Failed to list sessions: {}", e))?;
 
-    let responses = summaries
+    let responses = sessions
         .into_iter()
-        .map(|summary| SessionResponse {
-            session_id: summary.session_id,
-            session_name: summary.session_name,
-            agent_type: summary.agent_type,
-            model_name: None,
-            reasoning_preset: None,
-            last_user_dialog_agent_type: summary.last_user_dialog_agent_type,
-            last_submitted_agent_type: summary.last_submitted_agent_type,
-            state: format!("{:?}", summary.state),
-            turn_count: summary.turn_count,
-            created_at: system_time_to_unix_secs(summary.created_at),
+        .filter(|meta| {
+            !matches!(
+                meta.session_kind,
+                openbitfun_core::service::session::SessionKind::Subagent
+                    | openbitfun_core::service::session::SessionKind::EphemeralChild
+            )
+        })
+        .map(|meta| {
+            let state = if kernel_manager.is_session_busy(&meta.session_id) {
+                "Processing".to_string()
+            } else {
+                "Idle".to_string()
+            };
+            SessionResponse {
+                session_id: meta.session_id,
+                session_name: meta.session_name,
+                agent_type: meta.agent_type,
+                model_name: None,
+                reasoning_preset: None,
+                last_user_dialog_agent_type: meta.last_user_dialog_agent_type,
+                last_submitted_agent_type: meta.last_submitted_agent_type,
+                state,
+                turn_count: meta.turn_count,
+                created_at: meta.created_at / 1000,
+            }
         })
         .collect();
 
@@ -4544,31 +5026,21 @@ pub async fn list_sessions(
 
 #[tauri::command]
 pub async fn generate_session_title(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    app: AppHandle,
     runtime: State<'_, DesktopRuntimeContext>,
     request: GenerateSessionTitleRequest,
 ) -> Result<String, String> {
+    use openbitfun_core::service::session::title_generator::{
+        is_ai_session_title_generation_enabled, resolve_session_title_text,
+    };
+
     let session_id = request.session_id.trim();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
     }
 
     let force_ai = request.force_ai.unwrap_or(false);
-    if coordinator.get_session_manager().get_session(session_id).is_some() {
-        return coordinator
-            .generate_session_title_with_context(
-                session_id,
-                &request.user_message,
-                request.assistant_reply.as_deref(),
-                request.max_length,
-                force_ai,
-            )
-            .await
-            .map_err(|e| format!("Failed to generate session title: {}", e));
-    }
-
-    // External/ACP or unloaded historical session: resolve title via project/global AI config,
-    // then persist through the unified session rename path so disk metadata & index stay in sync.
+    let allow_ai = force_ai || is_ai_session_title_generation_enabled().await;
     let workspace_id = request
         .workspace_id
         .map(|id| id.trim().to_string())
@@ -4577,16 +5049,33 @@ pub async fn generate_session_title(
         .workspace_path
         .map(|path| path.trim().to_string())
         .filter(|path| !path.is_empty());
-    let (title, _method) = coordinator
-        .generate_title_text_for_external_session(
+
+    let preferred_model_id = if workspace_id.is_some() || workspace_path.is_some() {
+        read_session_header_for_selector(
+            runtime.inner(),
             session_id,
-            &request.user_message,
-            request.assistant_reply.as_deref(),
-            request.max_length,
-            workspace_id.as_deref(),
-            force_ai,
+            workspace_id.clone(),
+            workspace_path.clone(),
+            request.remote_connection_id.clone(),
+            request.remote_ssh_host.clone(),
+            false,
         )
-        .await;
+        .await
+        .ok()
+        .and_then(|session| session.model_id)
+    } else {
+        None
+    };
+
+    let resolved = resolve_session_title_text(
+        &request.user_message,
+        request.assistant_reply.as_deref(),
+        request.max_length,
+        allow_ai,
+        workspace_id.as_deref(),
+        preferred_model_id.as_deref(),
+    )
+    .await;
 
     let scope = (workspace_id.is_some() || workspace_path.is_some()).then(|| {
         desktop_session_scope(
@@ -4598,17 +5087,32 @@ pub async fn generate_session_title(
     });
     if let Err(error) = runtime
         .session_application()
-        .persist_generated_session_title(scope, session_id.to_string(), title.clone())
+        .persist_generated_session_title(scope, session_id.to_string(), resolved.title.clone())
         .await
     {
         log::warn!(
-            "Failed to persist generated title for external/historical session {}: {}",
+            "Failed to persist generated title for session {}: {}",
             session_id,
             error
         );
     }
 
-    Ok(title)
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        &app,
+        "session_title_generated",
+        &serde_json::json!({
+            "sessionId": session_id,
+            "title": resolved.title,
+            "method": resolved.method.as_str(),
+            "timestamp": now_ms,
+        }),
+    );
+
+    Ok(resolved.title)
 }
 
 #[tauri::command]
@@ -4650,7 +5154,7 @@ pub async fn get_available_modes(
         }
     }
     let mode_infos = state
-        .agent_registry
+        .agent_catalog
         .get_modes_info_for_workspace(
             workspace.as_ref().map(|record| record.id.as_str()),
             external_sources_supported,
@@ -4660,7 +5164,7 @@ pub async fn get_available_modes(
     let counts = if request.include_subagent_counts == Some(true) {
         Some(
             state
-                .agent_registry
+                .agent_catalog
                 .mode_manageable_subagent_counts(
                     &mode_infos,
                     workspace.as_ref().map(|record| record.id.as_str()),
@@ -4808,33 +5312,26 @@ fn assistant_bootstrap_block_reason_to_str(reason: AssistantBootstrapBlockReason
     }
 }
 
-fn session_to_response(session: Session) -> SessionResponse {
-    let turn_count = session.dialog_turn_ids.len();
+fn session_to_response(session: DesktopSessionHeader) -> SessionResponse {
+    let turn_count = session.turn_count;
     session_to_response_with_turn_count(session, turn_count)
 }
 
-fn session_to_response_with_turn_count(session: Session, turn_count: usize) -> SessionResponse {
+fn session_to_response_with_turn_count(
+    session: DesktopSessionHeader,
+    turn_count: usize,
+) -> SessionResponse {
     SessionResponse {
         session_id: session.session_id,
         session_name: session.session_name,
         agent_type: session.agent_type,
-        model_name: session.config.model_id,
-        reasoning_preset: session.config.reasoning_preset,
+        model_name: session.model_id,
+        reasoning_preset: session.reasoning_preset,
         last_user_dialog_agent_type: session.last_user_dialog_agent_type,
         last_submitted_agent_type: session.last_submitted_agent_type,
-        state: format!("{:?}", session.state),
+        state: session.state_debug,
         turn_count,
-        created_at: system_time_to_unix_secs(session.created_at),
-    }
-}
-
-fn system_time_to_unix_secs(time: std::time::SystemTime) -> u64 {
-    match time.duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs(),
-        Err(err) => {
-            warn!("Failed to convert SystemTime to unix timestamp: {}", err);
-            0
-        }
+        created_at: session.created_at_secs,
     }
 }
 
@@ -5554,13 +6051,20 @@ mod tests {
 
     #[test]
     fn session_view_response_can_report_total_turn_count_for_tail_view() {
-        let mut session = Session::new_with_id(
-            "session-1".to_string(),
-            "Tail view".to_string(),
-            "Standard".to_string(),
-            SessionConfig::default(),
-        );
-        session.dialog_turn_ids = vec!["turn-49".to_string(), "turn-50".to_string()];
+        let session = DesktopSessionHeader {
+            session_id: "session-1".to_string(),
+            session_name: "Tail view".to_string(),
+            agent_type: "Standard".to_string(),
+            model_id: None,
+            model_pool_id: None,
+            reasoning_preset: None,
+            model_pool_binding: None,
+            last_user_dialog_agent_type: None,
+            last_submitted_agent_type: None,
+            state_debug: "Idle".to_string(),
+            turn_count: 2,
+            created_at_secs: 0,
+        };
 
         let response = session_to_response_with_turn_count(session, 50);
 
@@ -5769,34 +6273,299 @@ mod tests {
     }
 }
 
+const CONTROL_CONVERSATION_DEFAULT_SESSION_ID: &str = "openbitfun-control";
+static CONTROL_CONVERSATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn default_control_session_id() -> String {
+    CONTROL_CONVERSATION_DEFAULT_SESSION_ID.to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopControlConversationState {
+    #[serde(default = "default_control_session_id")]
+    session_id: String,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for DesktopControlConversationState {
+    fn default() -> Self {
+        Self {
+            session_id: default_control_session_id(),
+            extra: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateControlConversationRequest {
+    pub expected_session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlConversation {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub workspace_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceExchangeRequest {
+    pub session_id: String,
+    pub exchange_id: String,
+    pub user_text: String,
+    #[serde(default)]
+    pub assistant_text: String,
+}
+
+async fn select_desktop_control_conversation(
+    app_state: &AppState,
+    expected_session_id: Option<&str>,
+) -> Result<ControlConversation, String> {
+    let _guard = CONTROL_CONVERSATION_LOCK.lock().await;
+    let workspace = app_state
+        .workspace_service
+        .path_manager()
+        .user_data_dir()
+        .join("control-conversation");
+    tokio::fs::create_dir_all(&workspace)
+        .await
+        .map_err(|e| format!("Failed to prepare control conversation directory: {e}"))?;
+
+    let workspace_record = app_state
+        .workspace_service
+        .track_workspace_activity(
+            workspace.clone(),
+            WorkspaceCreateOptions {
+                add_to_recent: false,
+                auto_set_current: false,
+                ..Default::default()
+            },
+            WorkspaceActivityMode::TouchOnly,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let state_path = workspace.join("active.json");
+    let json_store = openbitfun_services_core::json_store::JsonFileStore;
+    let _file_guard = json_store
+        .acquire_cross_process_lock(&state_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut state: DesktopControlConversationState = json_store
+        .read_optional(&state_path)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+
+    let create_new = expected_session_id.is_some_and(|id| id == state.session_id);
+    let session_id = if create_new {
+        format!("openbitfun-control-{}", uuid::Uuid::new_v4())
+    } else {
+        state.session_id.clone()
+    };
+    let workspace_path = workspace.to_string_lossy().into_owned();
+    let meta_store = session_metadata_store_for_storage_root(&workspace);
+
+    if meta_store
+        .load_metadata(&session_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        if create_new || session_id == CONTROL_CONVERSATION_DEFAULT_SESSION_ID {
+            let mut metadata = SessionMetadata::new(
+                session_id.clone(),
+                "OpenBitFun".to_string(),
+                "OpenBitFun".to_string(),
+                String::new(),
+            );
+            metadata.workspace_id = Some(workspace_record.id.clone());
+            metadata.workspace_path = Some(workspace_path.clone());
+            meta_store
+                .save_metadata(&metadata)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            return Err("The saved control conversation is unavailable".to_string());
+        }
+    }
+
+    if create_new {
+        state.session_id = session_id.clone();
+        json_store
+            .write_atomic_strict(&state_path, &state)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(ControlConversation {
+        session_id,
+        workspace_id: workspace_record.id,
+        workspace_path,
+    })
+}
+
 #[tauri::command]
 pub async fn ensure_control_conversation(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
-    coordinator
-        .ensure_control_conversation()
-        .await
-        .map_err(|error| error.to_string())
+    app_state: State<'_, AppState>,
+) -> Result<ControlConversation, String> {
+    select_desktop_control_conversation(app_state.inner(), None).await
 }
 
 #[tauri::command]
 pub async fn create_control_conversation(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    request: openbitfun_core::agentic::coordination::CreateControlConversationRequest,
-) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
-    coordinator
-        .create_control_conversation(request)
-        .await
-        .map_err(|error| error.to_string())
+    app_state: State<'_, AppState>,
+    request: CreateControlConversationRequest,
+) -> Result<ControlConversation, String> {
+    if request.expected_session_id.trim().is_empty() {
+        return Err("The current control conversation is required".to_string());
+    }
+    select_desktop_control_conversation(app_state.inner(), Some(&request.expected_session_id)).await
 }
 
 #[tauri::command]
 pub async fn record_voice_exchange(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    request: openbitfun_core::agentic::coordination::VoiceExchangeRequest,
+    app_state: State<'_, AppState>,
+    runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
+    request: VoiceExchangeRequest,
 ) -> Result<(), String> {
-    coordinator
-        .record_voice_exchange(request)
+    let session_id = request.session_id.trim();
+    let exchange_id = request.exchange_id.trim();
+    if session_id.is_empty() || exchange_id.is_empty() {
+        return Err("session_id and exchange_id are required".to_string());
+    }
+    if kernel_manager.is_session_busy(session_id)
+        || runtime
+            .session_application()
+            .is_legacy_session_processing(session_id)
+    {
+        return Err("Voice exchange is waiting for the active Agent turn".to_string());
+    }
+
+    let workspace = app_state
+        .workspace_service
+        .path_manager()
+        .user_data_dir()
+        .join("control-conversation");
+    let sessions_dir =
+        openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
+            .context_for_local_workspace(&workspace)
+            .sessions_dir;
+    let layout = openbitfun_core::service::session::SessionStorageLayout::new(sessions_dir.clone());
+    let meta_store = openbitfun_core::service::session::SessionMetadataStore::new(sessions_dir);
+    let mut metadata = meta_store
+        .load_metadata(session_id)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Session not found: {session_id}"))?;
+
+    let existing_turn_paths = layout
+        .list_indexed_turn_paths(session_id)
+        .await
+        .unwrap_or_default();
+    let json_store = openbitfun_services_core::json_store::JsonFileStore;
+    for (_, path) in &existing_turn_paths {
+        if let Ok(Some(stored)) = json_store
+            .read_optional::<openbitfun_core::service::session::StoredDialogTurnFile>(path)
+            .await
+        {
+            if stored.turn.turn_id == exchange_id {
+                return Ok(());
+            }
+        }
+    }
+
+    let index = existing_turn_paths.len();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut turn = DialogTurnData::new_with_kind(
+        openbitfun_core::service::session::DialogTurnKind::UserDialog,
+        exchange_id.to_string(),
+        index,
+        session_id.to_string(),
+        Some(metadata.agent_type.clone()),
+        openbitfun_core::service::session::UserMessageData {
+            id: format!("{exchange_id}-user"),
+            content: request.user_text,
+            timestamp,
+            metadata: Some(serde_json::json!({
+                "source": "realtime_voice",
+                "nativeExchange": true,
+            })),
+        },
+    );
+    turn.timestamp = timestamp;
+    turn.start_time = timestamp;
+    turn.end_time = Some(timestamp);
+    turn.duration_ms = Some(0);
+    turn.status = openbitfun_core::service::session::TurnStatus::Completed;
+    if !request.assistant_text.trim().is_empty() {
+        turn.model_rounds.push(openbitfun_core::service::session::ModelRoundData {
+            id: format!("{exchange_id}-round-0"),
+            turn_id: exchange_id.to_string(),
+            round_index: 0,
+            round_group_id: None,
+            timestamp,
+            text_items: vec![openbitfun_core::service::session::TextItemData {
+                id: format!("{exchange_id}-text-0"),
+                content: request.assistant_text,
+                is_streaming: false,
+                timestamp,
+                is_markdown: true,
+                order_index: Some(0),
+                is_subagent_item: None,
+                parent_task_tool_id: None,
+                subagent_session_id: None,
+                status: Some("completed".to_string()),
+                attempt_id: None,
+                attempt_index: None,
+            }],
+            tool_items: Vec::new(),
+            thinking_items: Vec::new(),
+            start_time: timestamp,
+            end_time: Some(timestamp),
+            duration_ms: Some(0),
+            provider_id: None,
+            model_config_id: None,
+            effective_model_name: None,
+            routing: None,
+            first_chunk_ms: None,
+            first_visible_output_ms: None,
+            stream_duration_ms: None,
+            ttft_ms: None,
+            attempt_count: None,
+            attempt_diagnostics: Vec::new(),
+            failure_category: None,
+            token_details: None,
+            status: "completed".to_string(),
+        });
+    }
+
+    layout
+        .ensure_turns_dir(session_id)
+        .await
+        .map_err(|e| format!("Failed to create turns dir: {e}"))?;
+    let turn_path = layout.turn_path(session_id, index);
+    let stored = openbitfun_core::service::session::StoredDialogTurnFile::new(turn);
+    json_store
+        .write_atomic_strict(&turn_path, &stored)
+        .await
+        .map_err(|e| format!("Failed to persist voice exchange turn: {e}"))?;
+
+    metadata.increment_turn();
+    metadata.add_messages(2);
+    metadata.last_finished_at = Some(timestamp);
+    meta_store
+        .save_metadata(&metadata)
+        .await
+        .map_err(|e| format!("Failed to update control conversation metadata: {e}"))?;
+    Ok(())
 }

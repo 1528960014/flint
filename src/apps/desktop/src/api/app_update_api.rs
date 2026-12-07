@@ -16,7 +16,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::Mutex;
 
 const DEFAULT_GITHUB_REPO: &str = "YunMengXue42/flint";
@@ -708,7 +708,7 @@ fn build_status_snapshot(
 }
 
 fn emit_progress(app: &AppHandle, progress: &DownloadProgressState) {
-    let _ = app.emit(PROGRESS_EVENT_NAME, progress);
+    let _ = crate::host_events::emit_host_event_or_tauri(app, PROGRESS_EVENT_NAME, progress);
 }
 
 fn build_http_client() -> Result<reqwest::Client, String> {

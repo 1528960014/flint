@@ -435,4 +435,29 @@ describe('SceneViewport transitions', () => {
     expect(container.querySelector('[data-testid="agents-scene-content"]')).toBeNull();
   });
 
+  it('keeps the underlying workspace scene visible without duplicating SettingsScene when Settings is presented as a modal', () => {
+    sceneHarness.state = {
+      openTabs: [
+        { id: 'session', lastUsed: 0 },
+        { id: 'settings', lastUsed: 1 },
+      ],
+      activeTabId: 'settings',
+      navigationMotion: 'instant',
+      navigationSequence: 1,
+      paneSelections: { primary: sceneSelection('settings'), secondary: { kind: 'canvas' } },
+    };
+
+    act(() => root.render(
+      <SceneViewport
+        paned
+        settingsPresentedAsModal
+        settingsModalBackdropTabId="session"
+      />,
+    ));
+
+    expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toEqual(['session']);
+    expect(container.querySelector('[data-testid="session-scene-content"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="settings-scene-content"]')).toBeNull();
+  });
+
 });

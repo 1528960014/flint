@@ -1,6 +1,7 @@
 
 
 import { ITransportAdapter } from './base';
+import { ElectronTransportAdapter } from './electron-adapter';
 import { TauriTransportAdapter } from './tauri-adapter';
 import { WebSocketTransportAdapter } from './websocket-adapter';
 import { PeerDeviceTransportAdapter } from './peer-device-adapter';
@@ -10,14 +11,19 @@ import {
   getActiveSurfaceScope,
   type DeviceSurfaceId,
 } from '@/infrastructure/peer-device/deviceSurface';
+import { isElectronDesktopHost } from '@/infrastructure/desktop-host';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 export * from './base';
+export * from './electron-adapter';
 export * from './tauri-adapter';
 export * from './websocket-adapter';
 export * from './peer-device-adapter';
 
 
-export function detectEnvironment(): 'tauri' | 'web' {
+export function detectEnvironment(): 'electron' | 'tauri' | 'web' {
+  if (isElectronDesktopHost()) {
+    return 'electron';
+  }
 
   if (isTauriRuntime()) {
     return 'tauri';
@@ -27,8 +33,16 @@ export function detectEnvironment(): 'tauri' | 'web' {
 }
 
 
-export function createTransportAdapter(forceEnv?: 'tauri' | 'web'): ITransportAdapter {
-  const env = forceEnv || detectEnvironment();
+export function createTransportAdapter(
+  forceEnv?: 'electron' | 'tauri' | 'web' | 'desktop',
+): ITransportAdapter {
+  const env = forceEnv === 'desktop'
+    ? (isElectronDesktopHost() ? 'electron' : 'tauri')
+    : (forceEnv || detectEnvironment());
+
+  if (env === 'electron') {
+    return new ElectronTransportAdapter();
+  }
 
   if (env === 'tauri') {
     return new TauriTransportAdapter();

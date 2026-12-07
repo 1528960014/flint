@@ -1062,7 +1062,7 @@ impl ExecutionEngine {
             round_model_router: None,
             generation_messages: DashMap::new(),
             prompt_suggestions: PromptSuggestionRuntime::new(),
-            model_pools: Arc::new(super::model_pool::ModelPoolRuntime::default()),
+            model_pools: crate::service::model_pool::get_global_model_pool_runtime(),
         }
     }
 

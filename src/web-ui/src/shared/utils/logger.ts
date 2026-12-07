@@ -237,15 +237,40 @@ export async function initLogger(): Promise<void> {
   return initPromise;
 }
 
+const MAX_LOG_STRING_VALUE_CHARS = 1024;
+const MAX_DEBUG_LOG_DATA_CHARS = 4096;
+const MAX_LOG_DATA_CHARS = 16384;
+
+function truncateLogString(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit)}…[+${text.length - limit} chars]`;
+}
+
+function safeStringifyForLog(value: unknown, maxTotalChars: number): string {
+  const seen = new WeakSet<object>();
+  const serialized = JSON.stringify(value, (_key, fieldValue) => {
+    if (typeof fieldValue === 'string' && fieldValue.length > MAX_LOG_STRING_VALUE_CHARS) {
+      return truncateLogString(fieldValue, MAX_LOG_STRING_VALUE_CHARS);
+    }
+    if (typeof fieldValue === 'object' && fieldValue !== null) {
+      if (seen.has(fieldValue)) return '[Circular]';
+      seen.add(fieldValue);
+    }
+    return fieldValue;
+  });
+  return serialized ? truncateLogString(serialized, maxTotalChars) : '';
+}
+
 /**
  * Format data for logging
  * Separates Error objects from data: JSON for regular data, stack trace appended separately
  */
-function formatData(data: unknown): string {
+function formatData(data: unknown, level: LogLevel = LogLevel.INFO): string {
   if (data === undefined || data === null) return '';
   if (data instanceof Error) {
     return formatError(data);
   }
+  const maxChars = level <= LogLevel.DEBUG ? MAX_DEBUG_LOG_DATA_CHARS : MAX_LOG_DATA_CHARS;
   if (typeof data === 'object') {
     try {
       // Separate Error objects from regular data
@@ -263,7 +288,7 @@ function formatData(data: unknown): string {
 
       const parts: string[] = [];
       if (Object.keys(regularData).length > 0) {
-        parts.push(JSON.stringify(regularData));
+        parts.push(safeStringifyForLog(regularData, maxChars));
       }
       if (errors.length > 0) {
         parts.push(errors.join('\n'));
@@ -271,10 +296,10 @@ function formatData(data: unknown): string {
 
       return parts.join(', ');
     } catch {
-      return String(data);
+      return truncateLogString(String(data), maxChars);
     }
   }
-  return String(data);
+  return truncateLogString(String(data), maxChars);
 }
 
 export class Logger {
@@ -342,13 +367,43 @@ export class Logger {
   private output(entry: LogEntry): void {
     const { level, message, context, data } = entry;
     const contextStr = context ? `[${context}] ` : '';
-    const dataStr = formatData(data);
+    const dataStr = formatData(data, level);
     const fullMessage = dataStr ? `${contextStr}${message} ${dataStr}` : `${contextStr}${message}`;
 
-    if (isTauri) {
+    const electronLog = typeof window !== 'undefined'
+      ? window.__FLINT_DESKTOP_HOST__?.log
+      : undefined;
+
+    if (electronLog) {
+      this.outputElectron(electronLog, level, fullMessage);
+    } else if (isTauri) {
       this.outputTauri(level, fullMessage);
     } else {
       this.outputConsole(level, fullMessage, data);
+    }
+  }
+
+  private outputElectron(
+    electronLog: NonNullable<NonNullable<Window['__FLINT_DESKTOP_HOST__']>['log']>,
+    level: LogLevel,
+    message: string,
+  ): void {
+    switch (level) {
+      case LogLevel.TRACE:
+        electronLog.trace?.(message);
+        break;
+      case LogLevel.DEBUG:
+        electronLog.debug?.(message);
+        break;
+      case LogLevel.INFO:
+        electronLog.info?.(message);
+        break;
+      case LogLevel.WARN:
+        electronLog.warn?.(message);
+        break;
+      case LogLevel.ERROR:
+        electronLog.error?.(message);
+        break;
     }
   }
 

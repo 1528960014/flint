@@ -1824,6 +1824,65 @@ fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
     assert_eq!(cancelled["status"], json!("cancelled"));
 }
 
+#[test]
+fn fingerprint_browser_tools_validate_and_dispatch_through_mcp_surface() {
+    struct FakeFingerprintBrowser;
+    impl crate::FingerprintBrowserBackend for FakeFingerprintBrowser {
+        fn fingerprint_browser_status(&self, _arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "installed": true, "enabled": true, "slipwingInjected": true }))
+        }
+        fn fingerprint_browser_list_profiles(
+            &self,
+            _arguments: Value,
+        ) -> Result<Value, McpToolError> {
+            Ok(json!([{ "id": "agent-default", "seed": 42019 }]))
+        }
+        fn fingerprint_browser_launch(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({
+                "profileId": arguments.get("profileId").and_then(Value::as_str).unwrap_or("agent-default"),
+                "mode": arguments.get("mode").and_then(Value::as_str).unwrap_or("cdp"),
+                "cdpUrl": "http://127.0.0.1:9333",
+            }))
+        }
+        fn fingerprint_browser_stop(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "profileId": arguments["profileId"], "stopped": true }))
+        }
+    }
+
+    let tools = tools().with_fingerprint_browser(Arc::new(FakeFingerprintBrowser));
+    let names: Vec<String> = tools.list_tools().into_iter().map(|t| t.name).collect();
+    for expected in [
+        "fingerprint_browser_status",
+        "fingerprint_browser_list_profiles",
+        "fingerprint_browser_launch",
+        "fingerprint_browser_stop",
+    ] {
+        assert!(names.iter().any(|n| n == expected), "missing {expected}");
+    }
+
+    let bad_mode = call_error(
+        &tools,
+        "fingerprint_browser_launch",
+        json!({ "mode": "invalid" }),
+    );
+    assert_eq!(bad_mode.code, error_code::INVALID_PARAMS);
+
+    let launched = call(
+        &tools,
+        "fingerprint_browser_launch",
+        json!({ "profileId": "acct-a", "mode": "cdp", "headed": false }),
+    );
+    assert_eq!(launched["profileId"], json!("acct-a"));
+    assert_eq!(launched["cdpUrl"], json!("http://127.0.0.1:9333"));
+
+    let stopped = call(
+        &tools,
+        "fingerprint_browser_stop",
+        json!({ "profileId": "acct-a" }),
+    );
+    assert_eq!(stopped["stopped"], json!(true));
+}
+
 #[cfg(feature = "flint-memory2")]
 #[test]
 fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update() {

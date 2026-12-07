@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{Emitter, State};
+use tauri::State;
 
 use crate::api::app_state::SSHServiceError;
 use crate::startup_trace::DesktopStartupTrace;
@@ -463,7 +463,7 @@ fn emit_transfer_progress(
         return;
     }
     *last_emit = now;
-    let _ = app_handle.emit(event, payload);
+    let _ = crate::host_events::emit_host_event_or_tauri(app_handle, event, &payload);
 }
 
 fn emit_download_progress(

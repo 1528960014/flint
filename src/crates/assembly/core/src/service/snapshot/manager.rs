@@ -1,6 +1,8 @@
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::tools::framework::{
     DynamicToolInfo, Tool, ToolExposure, ToolResult, ToolUseContext,
 };
+#[cfg(feature = "agent-runtime")]
 use crate::agentic::tools::registry::ToolRegistry;
 use crate::service::snapshot::service::SnapshotService;
 use crate::service::snapshot::snapshot_core::SessionStats;
@@ -10,10 +12,14 @@ use crate::service::snapshot::types::{
 use crate::service::workspace_runtime::{
     get_workspace_runtime_service_arc, WorkspaceRuntimeContext, WorkspaceRuntimeTarget,
 };
+#[cfg(feature = "agent-runtime")]
 use async_trait::async_trait;
 use log::{debug, info, warn};
-use openbitfun_runtime_ports::{WorkspaceFileSystem, WorkspacePathKind};
+#[cfg(feature = "agent-runtime")]
+use openbitfun_runtime_ports::WorkspacePathKind;
+use openbitfun_runtime_ports::WorkspaceFileSystem;
 use openbitfun_services_core::workspace_identity::WorkspaceSessionIdentity;
+#[cfg(feature = "agent-runtime")]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -131,7 +137,7 @@ impl SnapshotManager {
     pub(crate) async fn prepare_workspace_revert(
         &self,
         session_id: &str,
-        state: &mut crate::agentic::session::revert::SessionRevertState,
+        state: &mut crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.snapshot_service
             .read()
@@ -143,7 +149,7 @@ impl SnapshotManager {
     pub(crate) async fn apply_workspace_revert(
         &self,
         session_id: &str,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<Vec<PathBuf>> {
         self.snapshot_service
             .read()
@@ -155,7 +161,7 @@ impl SnapshotManager {
     pub(crate) async fn commit_workspace_revert(
         &self,
         session_id: &str,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.snapshot_service
             .read()
@@ -166,7 +172,7 @@ impl SnapshotManager {
 
     pub(crate) async fn delete_workspace_revert_checkpoint(
         &self,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.snapshot_service
             .read()
@@ -708,7 +714,7 @@ pub async fn open_snapshot_manager_for_workspace_view(
 pub async fn open_snapshot_history_for_workspace(
     workspace_id: &str,
 ) -> SnapshotResult<Arc<SnapshotManager>> {
-    let binding = crate::agentic::WorkspaceBinding::resolve(workspace_id)
+    let binding = crate::service::workspace_binding::WorkspaceBinding::resolve(workspace_id)
         .await
         .map_err(|error| SnapshotError::ConfigError(error.to_string()))?;
     let identity = &binding.session_identity;
@@ -731,7 +737,7 @@ async fn open_bound_snapshot_manager(
     config: Option<SnapshotConfig>,
     read_only: bool,
 ) -> SnapshotResult<Arc<SnapshotManager>> {
-    let binding = crate::agentic::WorkspaceBinding::resolve(workspace_id)
+    let binding = crate::service::workspace_binding::WorkspaceBinding::resolve(workspace_id)
         .await
         .map_err(|error| SnapshotError::ConfigError(error.to_string()))?;
     let identity = &binding.session_identity;
@@ -894,6 +900,7 @@ pub(crate) fn clear_snapshot_manager_for_test(workspace_id: &str) {
 /// Ensures the registry always exposes the same tool implementation that will be
 /// executed at runtime. File-modifying tools are wrapped once at registration time
 /// so tool definitions, permission checks, and execution all share one source of truth.
+#[cfg(feature = "agent-runtime")]
 pub fn wrap_tool_for_snapshot_tracking(tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
     if WrappedTool::is_file_modification_tool_name(tool.name()) {
         Arc::new(WrappedTool::new(tool))
@@ -903,6 +910,7 @@ pub fn wrap_tool_for_snapshot_tracking(tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
 }
 
 /// Compatibility helper that returns a fresh snapshot-aware tool list.
+#[cfg(feature = "agent-runtime")]
 pub fn get_snapshot_wrapped_tools() -> Vec<Arc<dyn Tool>> {
     ToolRegistry::new().get_all_tools()
 }
@@ -910,11 +918,13 @@ pub fn get_snapshot_wrapped_tools() -> Vec<Arc<dyn Tool>> {
 /// Wrapped tool
 ///
 /// Wraps file-modification tools with snapshot functionality.
+#[cfg(feature = "agent-runtime")]
 struct WrappedTool {
     original_tool: Arc<dyn Tool>,
 }
 
 /// Prepared tracking state, held across the single underlying tool invocation.
+#[cfg(feature = "agent-runtime")]
 struct PreparedFileModification {
     snapshot_service: tokio::sync::OwnedRwLockReadGuard<SnapshotService>,
     session_id: String,
@@ -923,6 +933,7 @@ struct PreparedFileModification {
     intercept_ms: u64,
 }
 
+#[cfg(feature = "agent-runtime")]
 impl WrappedTool {
     fn new(original_tool: Arc<dyn Tool>) -> Self {
         Self { original_tool }
@@ -945,6 +956,7 @@ impl WrappedTool {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 #[async_trait]
 impl Tool for WrappedTool {
     fn name(&self) -> &str {
@@ -1181,6 +1193,7 @@ impl Tool for WrappedTool {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 impl WrappedTool {
     /// Snapshot storage currently preserves file bytes, not link objects. A
     /// tracked Delete must therefore stop before removing a link instead of
@@ -1538,21 +1551,30 @@ mod tests {
         get_snapshot_manager_for_workspace, observe_snapshot_manager_new_for_test,
         open_snapshot_manager_for_view, set_snapshot_manager_new_delay_for_test,
         snapshot_manager_new_count_for_test, snapshot_manager_test_serial_lock,
-        wrap_tool_for_snapshot_tracking,
     };
+    #[cfg(feature = "agent-runtime")]
+    use super::wrap_tool_for_snapshot_tracking;
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::tools::framework::{Tool, ToolResult, ToolUseContext};
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::tools::implementations::delete_file_tool::DeleteFileTool;
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::tools::implementations::file_write_tool::FileWriteTool;
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::tools::ToolRuntimeRestrictions;
+    #[cfg(feature = "agent-runtime")]
     use crate::agentic::WorkspaceBinding;
     use crate::infrastructure::PathManager;
     use crate::service::snapshot::types::OperationType;
     use crate::service::workspace_runtime::{
         set_workspace_runtime_service_for_current_test, WorkspaceRuntimeService,
     };
+    #[cfg(feature = "agent-runtime")]
     use std::collections::HashMap;
+    #[cfg(feature = "agent-runtime")]
     use std::io::Write;
     use std::path::{Path, PathBuf};
+    #[cfg(feature = "agent-runtime")]
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1589,6 +1611,10 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
+
+    #[cfg(feature = "agent-runtime")]
+    mod tool_wrapper_tests {
+        use super::*;
 
     async fn tool_context(workspace: PathBuf, session_id: &str) -> ToolUseContext {
         let record =
@@ -2005,6 +2031,7 @@ mod tests {
             .await
             .expect("rollback created file");
         assert!(!file.exists());
+    }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

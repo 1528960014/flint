@@ -13,8 +13,8 @@
 //!   later explicit retry.
 
 pub mod git_snapshot;
-#[cfg(feature = "agent-runtime")]
-mod rewind;
+#[cfg(feature = "workspace-runtime")]
+pub mod rewind;
 pub mod service;
 pub mod store;
 pub mod types;
@@ -23,6 +23,8 @@ pub mod types;
 mod tests;
 
 pub use git_snapshot::{GitSnapshotEngine, GitSnapshotLimits, RestoreOutcome};
+#[cfg(feature = "workspace-runtime")]
+pub use rewind::{RewindMaintenancePermit, SessionRewindHost};
 pub use service::{mode_from_scope, TurnCheckpointService};
 pub use store::{CheckpointIndex, CheckpointStore};
 pub use types::{

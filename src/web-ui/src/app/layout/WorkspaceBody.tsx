@@ -11,16 +11,24 @@ import { VisualSkinSurfacePaint } from '@/infrastructure/visual-skin/VisualSkinS
  *     SceneViewport (flex:1 — active scene content)
  */
 
-import React, { useId, useRef, useState } from 'react';
+import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useCurrentWorkspace } from '../../infrastructure/contexts/WorkspaceContext';
 import { NavBar } from '../components/NavBar';
 import NavPanel from '../components/NavPanel/NavPanel';
 import { SceneChromeProvider } from '../components/SceneTopBar';
 import WorkbenchLayout from '../workbench/WorkbenchLayout';
 import { SceneViewport } from '../scenes';
+import SettingsModalOverlay from '../scenes/settings/SettingsModalOverlay';
 import TerminalActionBridge from '../scenes/terminal/TerminalActionBridge';
 import { useApp } from '../hooks/useApp';
-import { selectActiveSceneId, useSceneStore } from '../stores/sceneStore';
+import {
+  dismissSettingsModal,
+  resolveSettingsModalBackdropTabId,
+  selectActiveSceneId,
+  useSceneStore,
+} from '../stores/sceneStore';
+import { selectedScene } from '../workbench/scenePaneModel';
+import { getSceneViewId } from '../components/SceneBar/types';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNavResize } from './useNavResize';
 import { PANEL_COMMON_CONFIG } from './panelConfig';
@@ -59,6 +67,33 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
   const { workspace: currentWorkspace } = useCurrentWorkspace();
   const { state, toggleLeftPanel } = useApp();
   const activeSceneId = useSceneStore(selectActiveSceneId);
+  const paneSelections = useSceneStore(state => state.paneSelections);
+  const openTabs = useSceneStore(state => state.openTabs);
+  const navHistory = useSceneStore(state => state.navHistory);
+  const navCursor = useSceneStore(state => state.navCursor);
+  const lastWorkbenchTabId = useSceneStore(state => state.lastWorkbenchTabId);
+  const isSettingsSplitWithScene = (
+    selectedScene(paneSelections.primary) === 'settings'
+    && paneSelections.secondary.kind === 'scene'
+    && paneSelections.secondary.tabId !== 'settings'
+  ) || (
+    selectedScene(paneSelections.secondary) === 'settings'
+    && paneSelections.primary.kind === 'scene'
+    && paneSelections.primary.tabId !== 'settings'
+  );
+  const isSettingsModalOpen = activeSceneId === 'settings' && !isSettingsSplitWithScene;
+  const settingsModalBackdropTabId = useMemo(
+    () => (isSettingsModalOpen
+      ? resolveSettingsModalBackdropTabId({ openTabs, navHistory, navCursor, lastWorkbenchTabId })
+      : null),
+    [isSettingsModalOpen, lastWorkbenchTabId, navCursor, navHistory, openTabs],
+  );
+  const visibleWorkspaceSceneId = isSettingsModalOpen
+    ? (settingsModalBackdropTabId ? getSceneViewId(settingsModalBackdropTabId) : null)
+    : activeSceneId;
+  const handleCloseSettingsModal = useCallback(() => {
+    dismissSettingsModal();
+  }, []);
   const isNavCollapsed = state.layout.leftPanelCollapsed;
   const [navWidth, setNavWidth] = useState(NAV_DEFAULT_WIDTH);
   const [navResizing, setNavResizing] = useState(false);
@@ -115,6 +150,8 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         data-openbitfun-part="navArea"
         data-openbitfun-theme-scope="chrome"
         data-openbitfun-state={isNavCollapsed ? 'collapsed' : undefined}
+        aria-hidden={isSettingsModalOpen || undefined}
+        {...(isSettingsModalOpen ? { inert: '' } : {})}
       >
         <VisualSkinSurfacePaint />
         <NavBar onExpandNav={toggleLeftPanel} onMaximize={onMaximize} />
@@ -145,7 +182,13 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
       )}
 
       {/* Right: visual scene surface + any shell-level overlay */}
-      <div className="openbitfun-workspace-body__scene-area" data-openbitfun-scene="workbench" data-openbitfun-part="sceneArea">
+      <div
+        className="openbitfun-workspace-body__scene-area"
+        data-openbitfun-scene="workbench"
+        data-openbitfun-part="sceneArea"
+        aria-hidden={isSettingsModalOpen || undefined}
+        {...(isSettingsModalOpen ? { inert: '' } : {})}
+      >
         <div
           className="openbitfun-workspace-body__corner-underlay"
           data-openbitfun-surface-underlay="navigation"
@@ -159,22 +202,27 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
           data-openbitfun-surface="workbench-content"
           data-openbitfun-skin-slot="workbench-content-background"
           data-openbitfun-part="sceneSurface"
-          data-openbitfun-state={activeSceneId === null ? 'empty' : undefined}
+          data-openbitfun-state={visibleWorkspaceSceneId === null ? 'empty' : undefined}
         >
           <VisualSkinSurfacePaint />
-          <SceneChromeProvider activeSceneId={activeSceneId}>
+          <SceneChromeProvider activeSceneId={visibleWorkspaceSceneId}>
             <div data-openbitfun-creation-slot="scene-header" />
             <WorkbenchLayout
               navigationResizing={navResizing}
               workspacePath={currentWorkspace?.rootPath}
+              settingsPresentedAsModal={isSettingsModalOpen}
+              settingsModalBackdropTabId={settingsModalBackdropTabId}
               onMinimize={onMinimize}
               onMaximize={onMaximize}
               onClose={onClose}
               isMaximized={isMaximized}
             >
-              <SceneViewport paned
+              <SceneViewport
+                paned
                 workspacePath={currentWorkspace?.rootPath}
                 isEntering={isEntering}
+                settingsPresentedAsModal={isSettingsModalOpen}
+                settingsModalBackdropTabId={settingsModalBackdropTabId}
               />
             </WorkbenchLayout>
             <div data-openbitfun-creation-slot="scene-footer" />
@@ -182,6 +230,11 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         </div>
         {sceneOverlay}
       </div>
+
+      <SettingsModalOverlay
+        isOpen={isSettingsModalOpen}
+        onClose={handleCloseSettingsModal}
+      />
     </div>
   );
 };

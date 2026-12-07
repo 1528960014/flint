@@ -3,8 +3,8 @@
 use crate::api::workspace_activation::{
     spawn_restored_workspace_auto_index, spawn_workspace_background_warmup,
 };
+use crate::kernel_host::DesktopAgentCatalog;
 use openbitfun_core::service::host_bridges::side_question::SideQuestionRuntime;
-use openbitfun_core::agentic::{agents, tools};
 use openbitfun_core::infrastructure::ai::{AIClient, AIClientFactory};
 use openbitfun_core::spark::{
     initialize_global_spark_manager, new_core_spark_worker_pool, seed_builtin_sparks, SparkManager,
@@ -65,14 +65,13 @@ pub struct AppState {
     pub ai_client: Arc<RwLock<Option<AIClient>>>,
     pub ai_client_factory: Arc<AIClientFactory>,
     pub side_question_runtime: Arc<SideQuestionRuntime>,
-    pub tool_registry: Arc<Vec<Arc<dyn tools::framework::Tool>>>,
     pub workspace_service: Arc<workspace::WorkspaceService>,
     pub workspace_identity_watch_service: Arc<workspace::WorkspaceIdentityWatchService>,
     pub workspace_id: Arc<RwLock<Option<String>>>,
     pub config_service: Arc<config::ConfigService>,
     pub filesystem_service: Arc<filesystem::FileSystemService>,
     pub workspace_search_service: Arc<search::WorkspaceSearchService>,
-    pub agent_registry: Arc<agents::AgentRegistry>,
+    pub agent_catalog: Arc<DesktopAgentCatalog>,
     pub mcp_service: Option<Arc<mcp::MCPService>>,
     pub acp_client_service: Option<Arc<openbitfun_acp::AcpClientService>>,
     pub token_usage_service: Arc<token_usage::TokenUsageService>,
@@ -111,12 +110,6 @@ impl AppState {
         })?;
         let side_question_runtime = Arc::new(SideQuestionRuntime::new());
 
-        let tool_registry = {
-            let registry = tools::registry::get_global_tool_registry();
-            let lock = registry.read().await;
-            Arc::new(lock.get_all_tools())
-        };
-
         let workspace_service = Arc::new(workspace::WorkspaceService::new().await?);
         let workspace_identity_watch_service = Arc::new(
             workspace::WorkspaceIdentityWatchService::new(workspace_service.clone()),
@@ -126,7 +119,10 @@ impl AppState {
         let workspace_search_service = Arc::new(search::WorkspaceSearchService::new());
         search::set_global_workspace_search_service(workspace_search_service.clone());
 
-        let agent_registry = agents::get_agent_registry();
+        let agent_catalog = Arc::new(DesktopAgentCatalog::new(
+            config_service.clone(),
+            workspace_service.clone(),
+        ));
 
         let mcp_service = match mcp::MCPService::new(config_service.clone()) {
             Ok(service) => {
@@ -317,14 +313,13 @@ impl AppState {
             ai_client,
             ai_client_factory,
             side_question_runtime,
-            tool_registry,
             workspace_service,
             workspace_identity_watch_service,
             workspace_id: Arc::new(RwLock::new(initial_workspace_id)),
             config_service,
             filesystem_service,
             workspace_search_service,
-            agent_registry,
+            agent_catalog,
             mcp_service,
             acp_client_service,
             token_usage_service,
@@ -388,10 +383,17 @@ impl AppState {
     }
 
     pub fn get_tool_names(&self) -> Vec<String> {
-        self.tool_registry
-            .iter()
-            .map(|tool| tool.name().to_string())
-            .collect()
+        flint_harness::builtin_tool_names()
+    }
+
+    pub fn spawn_custom_agent_warmup(
+        &self,
+        workspace_id: String,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let agent_catalog = self.agent_catalog.clone();
+        async move {
+            agent_catalog.load_custom_agents(Some(&workspace_id)).await;
+        }
     }
 
     // SSH Remote connection methods

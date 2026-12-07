@@ -4,7 +4,7 @@ import { Icon, IconButton, SplitView, SplitViewSurface, ToolbarGroup, Tooltip, t
 import { useI18n } from '@/infrastructure/i18n';
 import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import SceneBar from '../components/SceneBar/SceneBar';
-import { getSceneViewId } from '../components/SceneBar/types';
+import { getSceneViewId, type SceneTabId } from '../components/SceneBar/types';
 import { SceneChromeHost } from '../components/SceneTopBar/SceneChrome';
 import { useSceneStore } from '../stores/sceneStore';
 import { getSceneDef, isGlobalOverlaySceneId } from '../scenes/registry';
@@ -12,7 +12,7 @@ import { useContentResourceStore } from './contentResourceStore';
 import { consumeSceneTabDrag, dropSceneTab, isSceneTabDrag, readSceneTabDrag } from './sceneTabTransfer';
 import { dropSessionTabOnWorkbench, isSessionTabDrag } from './canvasTabTransfer';
 import { observeTabDragLifecycle } from './tabDragLifecycle';
-import { selectedScene, standaloneSettingsPane, type WorkbenchPane } from './scenePaneModel';
+import { sceneSelection, selectedScene, standaloneSettingsPane, type WorkbenchPane } from './scenePaneModel';
 import { SceneTopBar } from '../components/SceneTopBar';
 import { CanvasToolbarHost, CanvasToolbarProvider } from '../components/panels/content-canvas/CanvasToolbar';
 import AuxPane from '../scenes/session/AuxPane';
@@ -51,6 +51,8 @@ import './WorkbenchLayout.scss';
 type WorkbenchLayoutProps = React.ComponentProps<typeof SceneTopBar> & {
   workspacePath?: string;
   navigationResizing?: boolean;
+  settingsPresentedAsModal?: boolean;
+  settingsModalBackdropTabId?: SceneTabId | null;
   children: React.ReactNode;
 };
 
@@ -63,7 +65,14 @@ interface PickerState {
 }
 
 /** The shell owns both content regions and their chrome, independently of scenes. */
-export default function WorkbenchLayout({ workspacePath, navigationResizing = false, children, ...windowProps }: WorkbenchLayoutProps) {
+export default function WorkbenchLayout({
+  workspacePath,
+  navigationResizing = false,
+  settingsPresentedAsModal = false,
+  settingsModalBackdropTabId = null,
+  children,
+  ...windowProps
+}: WorkbenchLayoutProps) {
   const pane = useWorkbenchPaneLayout();
   const { t, currentLanguage } = useI18n('components');
   const { t: tCommon } = useI18n('common');
@@ -80,7 +89,17 @@ export default function WorkbenchLayout({ workspacePath, navigationResizing = fa
   const [offeredTab, setOfferedTab] = useState(false);
   const [dropTarget, setDropTarget] = useState<'leading' | 'trailing' | null>(null);
 
-  const selections = useSceneStore(state => state.paneSelections);
+  const rawSelections = useSceneStore(state => state.paneSelections);
+  const selections = useMemo(() => {
+    if (!settingsPresentedAsModal) return rawSelections;
+    const backdropSelection = settingsModalBackdropTabId
+      ? sceneSelection(settingsModalBackdropTabId)
+      : ({ kind: 'empty' } as const);
+    return {
+      primary: selectedScene(rawSelections.primary) === 'settings' ? backdropSelection : rawSelections.primary,
+      secondary: selectedScene(rawSelections.secondary) === 'settings' ? backdropSelection : rawSelections.secondary,
+    };
+  }, [rawSelections, settingsModalBackdropTabId, settingsPresentedAsModal]);
   const openTabs = useSceneStore(state => state.openTabs);
   const pendingTabId = useSceneStore(state => state.pendingTabId);
   const lastWorkbenchTabId = useSceneStore(state => state.lastWorkbenchTabId);

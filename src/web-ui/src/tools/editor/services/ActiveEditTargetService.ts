@@ -332,11 +332,11 @@ export class ActiveEditTargetService {
 
     this.menuBridgePromise = (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
+        const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
 
         await Promise.all(
           MENU_EVENT_ACTIONS.map(async ({ eventName, action }) =>
-            listen(eventName, () => {
+            listenDesktopEvent(eventName, () => {
               this.executeAction(action);
             }),
           ),

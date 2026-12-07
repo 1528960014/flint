@@ -304,8 +304,8 @@ function App() {
     let unlisten: (() => void) | null = null;
     let disposed = false;
 
-    void import('@tauri-apps/api/event')
-      .then(({ listen }) => listen('openbitfun_main_window_close_requested', () => {
+    void import('@/infrastructure/desktop-host')
+      .then(({ listenDesktopEvent }) => listenDesktopEvent('openbitfun_main_window_close_requested', () => {
         userCloseRequestedRef.current = true;
         startupTrace.markPhase('main_window_user_close_requested', { reason: 'user-close-requested' });
       }))
@@ -343,10 +343,9 @@ function App() {
       log.error('Failed to show main window', error);
 
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const mainWindow = getCurrentWindow();
-        await mainWindow.show();
-        await mainWindow.setFocus();
+        const { focusDesktopWindow, showDesktopWindow } = await import('@/infrastructure/desktop-host');
+        await showDesktopWindow();
+        await focusDesktopWindow();
         log.debug('Main window shown via fallback', { reason });
         startupTrace.markPhase('main_window_shown_fallback', { reason });
         window.dispatchEvent(new CustomEvent('openbitfun:main-window-shown', { detail: { reason } }));
@@ -372,9 +371,8 @@ function App() {
     }
 
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      const mainWindow = getCurrentWindow();
-      if (await mainWindow.isVisible()) {
+      const { isDesktopWindowVisible } = await import('@/infrastructure/desktop-host');
+      if (await isDesktopWindowVisible()) {
         return;
       }
 

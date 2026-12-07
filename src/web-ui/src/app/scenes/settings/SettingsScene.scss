@@ -10,13 +10,14 @@
   --settings-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --settings-ease-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
   --settings-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --settings-hairline: 1px;
 
-  // Tactile switch geometry scoped to Settings
-  --openbitfun-control-switch-track-width: 36px;
+  // Tactile soft-square switch geometry scoped to Settings (32x20 track, 16x16 thumb, 12px travel)
+  --openbitfun-control-switch-track-width: 32px;
   --openbitfun-control-switch-track-height: 20px;
   --openbitfun-control-switch-thumb-size: 16px;
-  --openbitfun-control-switch-thumb-travel: 16px;
-  --openbitfun-control-switch-thumb-travel-reverse: -16px;
+  --openbitfun-control-switch-thumb-travel: 12px;
+  --openbitfun-control-switch-thumb-travel-reverse: -12px;
   --openbitfun-control-switch-thumb-inset: 2px;
 
   display: flex;
@@ -30,6 +31,7 @@
   font-variant-numeric: tabular-nums;
 
   &__content-wrapper {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -46,7 +48,7 @@
       height: 100%;
       min-width: 0;
       min-height: 0;
-      animation: openbitfun-settings-page-enter 145ms var(--settings-ease-spring) backwards;
+      animation: openbitfun-settings-page-enter 200ms var(--settings-ease-spring) backwards;
     }
   }
 
@@ -121,27 +123,53 @@
     line-height: var(--openbitfun-type-body-xs-line-height);
   }
 
-  // ── 3. Elevated card surfaces & inset row dividers ─────────
+  // ── 3. Elevated card surfaces & inset hairline row dividers ──
+
+  .openbitfun-config-page-section {
+    position: relative;
+  }
+
+  .openbitfun-config-page-section[data-settings-flash='true'] {
+    .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush),
+    &::after {
+      animation: openbitfun-settings-section-flash 1200ms var(--settings-ease-snappy) both;
+    }
+
+    &:not(:has(.openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush)))::after {
+      content: '';
+      position: absolute;
+      inset: -6px -8px;
+      border-radius: var(--openbitfun-radius-lg);
+      pointer-events: none;
+    }
+  }
 
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
-    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-default) 66%, transparent);
+    border: var(--settings-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-default) 56%, transparent);
     border-radius: var(--openbitfun-radius-lg);
     box-shadow:
-      0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
-      0 4px 14px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
+      0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 3%, transparent),
+      0 1px 1px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 9%, transparent),
+      0 2px 6px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
     transition:
       border-color 180ms var(--settings-ease-snappy),
       box-shadow 180ms var(--settings-ease-snappy);
 
     &:hover,
     &:focus-within {
-      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 86%, transparent);
+      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent);
+      box-shadow:
+        0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, transparent),
+        0 1px 2px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
+        0 4px 12px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
     }
   }
 
   .openbitfun-config-page-row {
-    padding: 14px var(--openbitfun-space-5);
+    min-height: 54px;
+    padding: 13px var(--openbitfun-space-5);
     transition: background-color 140ms var(--settings-ease-snappy);
   }
 
@@ -154,8 +182,8 @@
       position: absolute;
       inset-block-start: 0;
       inset-inline: var(--openbitfun-space-5);
-      height: 1px;
-      background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
+      height: var(--settings-hairline);
+      background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent);
       pointer-events: none;
     }
   }
@@ -182,24 +210,28 @@
     }
   }
 
-  // ── 4. Switch micro-motion: spring slide + active pill stretch ──
+  // ── 4. Switch micro-motion: soft-square track + spring slide + active pill stretch ──
 
   [data-openbitfun-component='switch'] {
     [data-openbitfun-part='track'] {
+      border-radius: 6px;
       box-shadow:
-        inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
+        inset 0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
+        inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent),
         0 0 0 0 transparent;
       transition:
-        background-color 200ms var(--settings-ease-spring),
+        background-color 200ms var(--settings-ease-snappy),
         box-shadow 180ms var(--settings-ease-snappy);
     }
 
     [data-openbitfun-part='thumb'] {
+      border-radius: 4.5px;
       box-shadow:
-        0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent),
-        0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+        0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 8%, transparent),
+        0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
+        0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent);
       transition:
-        transform 220ms var(--settings-ease-bounce),
+        transform 240ms var(--settings-ease-spring),
         inline-size 160ms var(--settings-ease-spring),
         box-shadow 160ms var(--settings-ease-snappy);
     }
@@ -347,32 +379,47 @@
     }
   }
 
-  // ── 7. SegmentedControl smooth tactile transitions ─────────
+  // ── 7. SegmentedControl smooth sliding capsule & tactile transitions ──
 
   [data-openbitfun-component='segmented-control'] {
     &:not([data-variant='pills']) {
-      border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
-      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent);
+      border: var(--settings-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent);
+      box-shadow: inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent);
+    }
+
+    [data-openbitfun-part='thumb'] {
+      box-shadow:
+        0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 8%, transparent),
+        0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 9%, transparent),
+        0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
     }
 
     [data-openbitfun-part='segment'] {
       transform-origin: center;
       transition:
-        background-color 180ms var(--settings-ease-spring),
-        color 150ms var(--settings-ease-snappy),
-        box-shadow 180ms var(--settings-ease-spring),
+        background-color 140ms var(--settings-ease-snappy),
+        color 140ms var(--settings-ease-snappy),
+        box-shadow 160ms var(--settings-ease-spring),
         transform 120ms var(--settings-ease-snappy);
 
       &:active:not(:disabled) {
-        transform: scale(0.96);
+        transform: scale(0.97);
       }
+    }
 
-      &:is([aria-checked='true'], [aria-pressed='true']) {
-        box-shadow:
-          0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
-          inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
-        animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
-      }
+    &[data-variant='pills'] [data-openbitfun-part='segment']:is([aria-checked='true'], [aria-pressed='true']) {
+      box-shadow:
+        0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
+      animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
+    }
+
+    &:not([data-variant='pills']):not([data-has-thumb='true']) [data-openbitfun-part='segment']:is([aria-checked='true'], [aria-pressed='true']) {
+      box-shadow:
+        0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
+      animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
     }
   }
 
@@ -452,10 +499,51 @@
     }
   }
 
+  [data-openbitfun-component='segmented-control'] [data-openbitfun-part='thumb'],
   [data-openbitfun-component='segmented-control'] [data-openbitfun-part='segment']:is([aria-checked='true'], [aria-pressed='true']) {
     box-shadow:
+      0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, transparent),
       0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
       inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 9%, transparent);
+  }
+}
+
+@media (min-resolution: 2dppx) {
+  .openbitfun-settings-scene {
+    --settings-hairline: 0.5px;
+  }
+}
+
+// Compositor-only top scroll fade over the settings viewport (no scroller mask repaint).
+@supports (animation-timeline: scroll()) {
+  .openbitfun-settings-scene__content-wrapper {
+    timeline-scope: --settings-scroll-y;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-inline: 0;
+      inset-block-start: 0;
+      z-index: 2;
+      height: 22px;
+      pointer-events: none;
+      background: linear-gradient(
+        to bottom,
+        var(--openbitfun-color-surface-scene),
+        transparent
+      );
+      opacity: 0;
+      animation-name: openbitfun-settings-scroll-fade-top;
+      animation-duration: 1ms;
+      animation-timing-function: ease-in-out;
+      animation-fill-mode: both;
+      animation-timeline: --settings-scroll-y;
+      animation-range: 0 36px;
+    }
+
+    .openbitfun-config-page-layout {
+      scroll-timeline: --settings-scroll-y y;
+    }
   }
 }
 
@@ -491,11 +579,38 @@ body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitf
 @keyframes openbitfun-settings-page-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes openbitfun-settings-scroll-fade-top {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes openbitfun-settings-section-flash {
+  0% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 46%, transparent),
+      0 0 0 6px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+  }
+  28% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent),
+      0 0 0 5px color-mix(in srgb, var(--openbitfun-color-accent-default) 11%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
   }
 }
 
@@ -552,7 +667,9 @@ body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitf
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-settings-scene {
-    &__content-wrapper > [data-testid='settings-scene-content'] {
+    &__content-wrapper > [data-testid='settings-scene-content'],
+    .openbitfun-config-page-section[data-settings-flash='true'] .openbitfun-config-page-section__body,
+    .openbitfun-config-page-section[data-settings-flash='true']::after {
       animation: none;
     }
 

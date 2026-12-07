@@ -243,12 +243,12 @@ export const sshApi = {
     let unlisten: (() => void) | null = null;
 
     if (onProgress) {
-      const { listen } = await import('@tauri-apps/api/event');
-      unlisten = await listen<{ transferId: string; downloaded: number; total: number }>(
+      const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
+      unlisten = await listenDesktopEvent<{ transferId: string; downloaded: number; total: number }>(
         'download_progress',
-        (event) => {
-          if (event.payload.transferId === tid) {
-            onProgress(event.payload.downloaded, event.payload.total);
+        (payload) => {
+          if (payload.transferId === tid) {
+            onProgress(payload.downloaded, payload.total);
           }
         },
       );
@@ -295,12 +295,12 @@ export const sshApi = {
     let unlisten: (() => void) | null = null;
 
     if (onProgress) {
-      const { listen } = await import('@tauri-apps/api/event');
-      unlisten = await listen<{ transferId: string; uploaded: number; total: number }>(
+      const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
+      unlisten = await listenDesktopEvent<{ transferId: string; uploaded: number; total: number }>(
         'upload_progress',
-        (event) => {
-          if (event.payload.transferId === tid) {
-            onProgress(event.payload.uploaded, event.payload.total);
+        (payload) => {
+          if (payload.transferId === tid) {
+            onProgress(payload.uploaded, payload.total);
           }
         },
       );

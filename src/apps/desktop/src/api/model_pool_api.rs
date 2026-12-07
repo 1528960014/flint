@@ -1,14 +1,15 @@
 //! Desktop transport for execution-host-owned model pools.
 
 use crate::runtime::DesktopRuntimeContext;
-use openbitfun_core::agentic::coordination::ConversationCoordinator;
 use openbitfun_core::service::config::get_global_config_service;
 use openbitfun_core::service::config::model_pool_store::{ModelPoolDefinition, ModelPoolDocument};
+use openbitfun_core::service::model_pool::{
+    get_global_model_pool_runtime, session_model_target_from_config,
+};
 use openbitfun_core_types::model_pool::{
     ModelPoolMemberStatus, ModelSelection, SessionModelTarget,
 };
 use serde::Deserialize;
-use std::sync::Arc;
 use tauri::State;
 
 #[derive(Deserialize)]
@@ -82,11 +83,10 @@ pub async fn delete_model_pool(request: ModelPoolRequest) -> Result<ModelPoolDoc
 
 #[tauri::command]
 pub async fn get_model_pool_status(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     request: ModelPoolRequest,
 ) -> Result<Vec<ModelPoolMemberStatus>, String> {
-    coordinator
-        .model_pool_statuses(&request.pool_id)
+    get_global_model_pool_runtime()
+        .statuses(&request.pool_id)
         .await
         .map_err(|error| error.to_string())
 }
@@ -123,8 +123,12 @@ pub async fn get_session_model_target(
         request.include_internal,
     )
     .await?;
-    Ok(openbitfun_core::agentic::session::session_model_target(
-        session,
+    Ok(session_model_target_from_config(
+        session.session_id,
+        session.model_id,
+        session.model_pool_id,
+        session.reasoning_preset,
+        session.model_pool_binding,
     ))
 }
 
@@ -151,12 +155,9 @@ pub struct RetryModelPoolMemberRequest {
 }
 
 #[tauri::command]
-pub async fn retry_model_pool_member(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    request: RetryModelPoolMemberRequest,
-) -> Result<(), String> {
-    coordinator
-        .retry_model_pool_member(&request.model_id)
+pub async fn retry_model_pool_member(request: RetryModelPoolMemberRequest) -> Result<(), String> {
+    get_global_model_pool_runtime()
+        .retry_member(&request.model_id)
         .await
         .map_err(|error| error.to_string())
 }

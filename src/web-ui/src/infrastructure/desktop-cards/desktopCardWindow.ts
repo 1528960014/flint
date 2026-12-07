@@ -1,5 +1,9 @@
-import { emit } from '@tauri-apps/api/event';
-import { getCurrentWindow, type Window as TauriWindow } from '@tauri-apps/api/window';
+import {
+  emitDesktopEvent,
+  startDesktopWindowDrag,
+  startDesktopWindowResizeDrag,
+  type DesktopWindowResizeDirection,
+} from '@/infrastructure/desktop-host';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 
 export function readDesktopCardIdFromLocation(search: string = window.location.search): string | null {
@@ -9,10 +13,10 @@ export function readDesktopCardIdFromLocation(search: string = window.location.s
 
 /** Moves the borderless card window with the OS drag loop. */
 export async function startDesktopCardWindowDrag(): Promise<void> {
-  await getCurrentWindow().startDragging();
+  await startDesktopWindowDrag();
 }
 
-export type DesktopCardResizeDirection = Parameters<TauriWindow['startResizeDragging']>[0];
+export type DesktopCardResizeDirection = DesktopWindowResizeDirection;
 
 export const DESKTOP_CARD_RESIZE_DIRECTIONS: readonly DesktopCardResizeDirection[] = [
   'North',
@@ -27,11 +31,11 @@ export const DESKTOP_CARD_RESIZE_DIRECTIONS: readonly DesktopCardResizeDirection
 
 /** Resizes the borderless card window with the OS resize loop from one of its edges. */
 export async function startDesktopCardWindowResize(direction: DesktopCardResizeDirection): Promise<void> {
-  await getCurrentWindow().startResizeDragging(direction);
+  await startDesktopWindowResizeDrag(direction);
 }
 
 /** Opens the session that created a card in the main window. */
 export async function openDesktopCardSourceSession(sessionId: string): Promise<void> {
-  await emit('agent-companion://open-session', { sessionId });
+  await emitDesktopEvent('agent-companion://open-session', { sessionId });
   await api.invoke('show_main_window');
 }

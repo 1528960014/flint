@@ -6,6 +6,9 @@ import { SETTINGS_PAGE_MANIFESTS } from './settingsRegistry';
 
 const navScssPath = resolve(__dirname, 'SettingsNav.scss');
 const sceneScssPath = resolve(__dirname, 'SettingsScene.scss');
+const modalScssPath = resolve(__dirname, 'SettingsModalOverlay.scss');
+const harmonyFontProfilePath = resolve(__dirname, '../../../font-profiles/harmony-bundled.css');
+const appleFontProfilePath = resolve(__dirname, '../../../font-profiles/apple-system.css');
 
 function readText(path: string): string {
   return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
@@ -61,8 +64,13 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
     // Select popover & chevron animation scoped to active Settings
     expect(sceneSource).toContain("body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitfun-component='select-popup']");
     expect(sceneSource).toContain('@keyframes openbitfun-settings-chevron-flip');
-    // SegmentedControl spring transition
+    // SegmentedControl spring transition & sliding thumb calibration
     expect(sceneSource).toContain('@keyframes openbitfun-settings-segment-pop');
+    expect(sceneSource).toContain("[data-openbitfun-part='thumb']");
+    // Retina 0.5px hairline, compositor scroll fade, and deep-link flash highlight
+    expect(sceneSource).toContain('--settings-hairline: 0.5px;');
+    expect(sceneSource).toContain('@keyframes openbitfun-settings-section-flash');
+    expect(sceneSource).toContain('animation-timeline: --settings-scroll-y;');
   });
 
   it('has non-empty localized page subtitles across all three languages for every settings page', () => {
@@ -74,6 +82,35 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
         expect(typeof value, `${locale}:${page.descriptionKey}`).toBe('string');
         expect((value as string).trim().length, `${locale}:${page.descriptionKey}`).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('compiles SettingsModalOverlay.scss cleanly with Kettu modal geometry, hairline, motion, and zero raw colors', () => {
+    const modalSource = readText(modalScssPath);
+
+    expect(compile(modalScssPath).css.length).toBeGreaterThan(0);
+    expect(modalSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(modalSource).not.toMatch(/\brgba?\(/i);
+    expect(modalSource).toContain('width: min(1060px, calc(100% - 64px));');
+    expect(modalSource).toContain('height: calc(100% - 96px);');
+    expect(modalSource).toContain('border-radius: 16px;');
+    expect(modalSource).toContain('flex: 0 0 236px;');
+    expect(modalSource).toContain('--settings-modal-hairline: 0.5px;');
+    expect(modalSource).toContain('260ms var(--settings-modal-ease-spring)');
+    expect(modalSource).toContain('transform: translate3d(0, -6px, 0) scale(0.98);');
+    expect(modalSource).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(modalSource).toContain('@media (forced-colors: active)');
+  });
+
+  it('defines weight-locked Flint Platform Chinese @font-face bands across both font profiles', () => {
+    for (const profilePath of [harmonyFontProfilePath, appleFontProfilePath]) {
+      const css = readText(profilePath);
+      expect(css).toContain('font-family: "Flint Platform Chinese";');
+      expect(css).toContain('font-weight: 100 399;');
+      expect(css).toContain('font-weight: 400 549;');
+      expect(css).toContain('font-weight: 550 900;');
+      expect(css).toContain('unicode-range:');
+      expect(css).toMatch(/--openbitfun-font-family-sans:[^;]*"Flint Platform Chinese"/);
     }
   });
 });

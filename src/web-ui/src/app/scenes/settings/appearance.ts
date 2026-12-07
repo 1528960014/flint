@@ -6,6 +6,11 @@ export const settingsAppearanceDescriptor: AppearanceSurfaceDescriptor = {
     { id: 'root', propertyProfile: 'layout', visualRole: 'workspace', continuityGroup: 'settings-workspace' },
     { id: 'content', propertyProfile: 'layout', visualRole: 'continuous-surface', continuityGroup: 'settings-workspace' },
     { id: 'loading', propertyProfile: 'overlay', visualRole: 'content' },
+    { id: 'modalOverlay', propertyProfile: 'overlay', visualRole: 'decoration' },
+    { id: 'modalSurface', propertyProfile: 'overlay', visualRole: 'workspace', continuityGroup: 'settings-workspace' },
+    { id: 'modalSidebar', propertyProfile: 'layout', visualRole: 'panel', continuityGroup: 'settings-workspace' },
+    { id: 'modalBody', propertyProfile: 'layout', visualRole: 'continuous-surface', continuityGroup: 'settings-workspace' },
+    { id: 'modalClose', propertyProfile: 'control', visualRole: 'control' },
   ],
   facets: [{
     id: 'page',

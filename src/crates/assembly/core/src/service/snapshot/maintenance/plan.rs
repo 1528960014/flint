@@ -285,10 +285,10 @@ impl Plan {
             {
                 continue;
             }
-            match json::<crate::agentic::session::revert::SessionRevertState>(&path) {
+            match json::<crate::service::session::revert::SessionRevertState>(&path) {
                 Ok(state)
                     if state.schema_version
-                        == crate::agentic::session::revert::SESSION_REVERT_SCHEMA_VERSION =>
+                        == crate::service::session::revert::SESSION_REVERT_SCHEMA_VERSION =>
                 {
                     checkpoints.extend(
                         state

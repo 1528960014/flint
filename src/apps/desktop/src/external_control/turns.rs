@@ -8,18 +8,13 @@ use crate::{
         agentic_api::{create_desktop_session, CreateSessionRequest},
         app_state::AppState,
     },
+    kernel_host::DesktopKernelManager,
     runtime::{DesktopRuntimeContext, DesktopSessionScopeRequest},
 };
 use axum::http::StatusCode;
-use openbitfun_core::{
-    agentic::{
-        coordination::{ConversationCoordinator, DialogScheduler},
-        core::SessionState,
-    },
-    service::{
-        session::{DialogTurnData, SessionTurnWindowResponse, TurnStatus},
-        workspace::WorkspaceInfo,
-    },
+use openbitfun_core::service::{
+    session::{DialogTurnData, SessionTurnWindowResponse, TurnStatus},
+    workspace::WorkspaceInfo,
 };
 use openbitfun_runtime_ports::{
     AgentDialogTurnRequest, AgentSubmissionSource, AgentTurnCancellationRequest,
@@ -136,10 +131,17 @@ pub(super) async fn submit(
                 "Session not found in this workspace".into(),
             ));
         }
-        if host
+        let session_str = session.to_string();
+        let kernel_busy = host
             .app
-            .state::<Arc<DialogScheduler>>()
-            .is_session_busy_or_queued(&session.to_string())
+            .state::<Arc<DesktopKernelManager>>()
+            .is_session_busy(&session_str);
+        if kernel_busy
+            || host
+                .app
+                .state::<DesktopRuntimeContext>()
+                .session_application()
+                .is_session_busy_or_queued(&session_str)
         {
             return Err(Error(StatusCode::CONFLICT, "Session is busy".into()));
         }
@@ -201,7 +203,6 @@ async fn start(
                 .collect()
         });
         create_desktop_session(
-            app.state::<Arc<ConversationCoordinator>>().inner(),
             app.state::<AppState>().inner(),
             &context,
             CreateSessionRequest {
@@ -225,29 +226,27 @@ async fn start(
         .await
         .map_err(|message| PortError::new(PortErrorKind::Backend, message))?;
     }
-    openbitfun_core::product_runtime::idle_session_dialog_port(
-        app.state::<Arc<ConversationCoordinator>>().inner().clone(),
-        app.state::<Arc<DialogScheduler>>().inner().clone(),
-    )
-    .submit_dialog_turn(AgentDialogTurnRequest {
-        session_id,
-        message: request.prompt.clone(),
-        original_message: None,
-        output_schema: None,
-        turn_id: Some(r.turn_id.to_string()),
-        execution: Default::default(),
-        agent_type: "Standard".into(),
-        workspace_path: Some(path),
-        workspace_id: Some(workspace.id.clone()),
-        remote_connection_id: None,
-        remote_ssh_host: None,
-        policy: DialogSubmissionPolicy::for_source(AgentSubmissionSource::DesktopApi),
-        reply_route: None,
-        prepended_reminders: Vec::new(),
-        attachments: Vec::new(),
-        metadata: Default::default(),
-    })
-    .await
+    context
+        .session_application()
+        .submit_idle_dialog_turn(AgentDialogTurnRequest {
+            session_id,
+            message: request.prompt.clone(),
+            original_message: None,
+            output_schema: None,
+            turn_id: Some(r.turn_id.to_string()),
+            execution: Default::default(),
+            agent_type: "Standard".into(),
+            workspace_path: Some(path),
+            workspace_id: Some(workspace.id.clone()),
+            remote_connection_id: None,
+            remote_ssh_host: None,
+            policy: DialogSubmissionPolicy::for_source(AgentSubmissionSource::DesktopApi),
+            reply_route: None,
+            prepended_reminders: Vec::new(),
+            attachments: Vec::new(),
+            metadata: Default::default(),
+        })
+        .await
 }
 
 async fn persisted_turn(
@@ -301,27 +300,29 @@ pub(super) async fn snapshot(host: &Host, r: &Receipt) -> Result<Value, Error> {
     let session = r.session_id.to_string();
     let id = r.turn_id.to_string();
     let ctx = app.state::<DesktopRuntimeContext>();
-    let manager = app.state::<Arc<ConversationCoordinator>>();
+    let kernel_manager = app.state::<Arc<DesktopKernelManager>>();
     let mut value = json!({"sessionId":session,"turnId":id,"workspaceId":r.workspace_id});
-    if let Some(SessionState::Processing {
-        current_turn_id,
-        phase,
-    }) = manager.get_session_manager().get_session_state(&session)
-    {
-        if current_turn_id == id {
-            let mailbox = ctx
-                .session_application()
-                .session_interaction_snapshot(&session);
-            value["status"] = json!(if !mailbox.permissions.requests.is_empty() {
-                "awaiting_approval"
-            } else if !mailbox.user_questions.questions.is_empty() {
-                "awaiting_input"
-            } else {
-                "running"
-            });
-            value["phase"] = json!(phase);
-            return Ok(value);
-        }
+    let active_phase = if kernel_manager.active_turn_id(&session).as_deref() == Some(id.as_str()) {
+        Some(json!("streaming"))
+    } else {
+        ctx.session_application()
+            .active_legacy_processing_turn(&session)
+            .filter(|(current_turn_id, _)| current_turn_id == &id)
+            .map(|(_, phase)| phase)
+    };
+    if let Some(phase) = active_phase {
+        let mailbox = ctx
+            .session_application()
+            .session_interaction_snapshot(&session);
+        value["status"] = json!(if !mailbox.permissions.requests.is_empty() {
+            "awaiting_approval"
+        } else if !mailbox.user_questions.questions.is_empty() {
+            "awaiting_input"
+        } else {
+            "running"
+        });
+        value["phase"] = phase;
+        return Ok(value);
     }
     if r.admission == "failed" {
         value["status"] = json!("failed");

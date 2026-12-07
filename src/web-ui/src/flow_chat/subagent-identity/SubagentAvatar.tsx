@@ -106,7 +106,7 @@ export const SubagentAvatar: React.FC<SubagentAvatarProps> = ({
           characterIndex={character.characterIndex}
           state={characterState}
           animate={shouldAnimate}
-          fps={20}
+          fps={12}
           aria-hidden
         />
       </span>

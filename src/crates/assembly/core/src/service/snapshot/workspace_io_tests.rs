@@ -1,17 +1,20 @@
 use super::file_lock_manager::FileLockManager;
 use super::manager::{
     clear_bound_snapshot_manager_for_test, get_or_create_snapshot_manager_with_workspace,
-    open_snapshot_manager_for_workspace_view, wrap_tool_for_snapshot_tracking,
+    open_snapshot_manager_for_workspace_view,
 };
+#[cfg(feature = "agent-runtime")]
+use super::manager::wrap_tool_for_snapshot_tracking;
 use super::service::SnapshotService;
 use super::snapshot_core::SnapshotCore;
 use super::snapshot_system::FileSnapshotSystem;
 use super::types::{FileOperation, OperationType};
-use crate::agentic::session::revert::{SessionRevertPhase, SessionRevertState};
+use crate::service::session::revert::{SessionRevertPhase, SessionRevertState};
 use crate::service::workspace_runtime::{WorkspaceRuntimeContext, WorkspaceRuntimeTarget};
+#[cfg(feature = "agent-runtime")]
+use openbitfun_runtime_ports::{WorkspaceCommandOptions, WorkspaceCommandResult, WorkspaceShell};
 use openbitfun_runtime_ports::{
-    WorkspaceCommandOptions, WorkspaceCommandResult, WorkspaceDirEntry, WorkspaceFileSystem,
-    WorkspaceMetadata, WorkspacePathKind, WorkspaceShell,
+    WorkspaceDirEntry, WorkspaceFileSystem, WorkspaceMetadata, WorkspacePathKind,
 };
 use openbitfun_services_core::workspace::LocalWorkspaceFs;
 use openbitfun_services_core::workspace_identity::WorkspaceSessionIdentity;
@@ -627,8 +630,10 @@ async fn remote_scope_rejects_parent_escape_and_unbound_local_fallback() {
         .contains("not explicitly bound"));
 }
 
+#[cfg(feature = "agent-runtime")]
 struct NoShell;
 
+#[cfg(feature = "agent-runtime")]
 #[async_trait::async_trait]
 impl WorkspaceShell for NoShell {
     async fn exec_with_options(
@@ -640,6 +645,7 @@ impl WorkspaceShell for NoShell {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 #[tokio::test]
 async fn wrapped_remote_write_and_delete_produce_recorded_history_without_a_remote_runtime() {
     use crate::agentic::tools::framework::ToolUseContext;

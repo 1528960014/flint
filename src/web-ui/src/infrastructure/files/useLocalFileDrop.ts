@@ -106,8 +106,8 @@ export function useLocalFileDrop({
 
   useEffect(() => {
     const hasWindow = typeof window !== 'undefined';
-    const hasGlobalTauri = hasWindow && '__TAURI__' in window;
-    if (!hasWindow || !hasGlobalTauri) return;
+    const hasDesktopHost = hasWindow && ('__TAURI__' in window || '__FLINT_DESKTOP_HOST__' in window);
+    if (!hasWindow || !hasDesktopHost) return;
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
@@ -115,23 +115,27 @@ export function useLocalFileDrop({
 
     const setup = async () => {
       try {
-        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-        const webview = getCurrentWebview();
+        const { subscribeDesktopFileDrop } = await import('@/infrastructure/desktop-host');
         if (cancelled) return;
+
+        let getScaleFactor: () => Promise<number> = async () =>
+          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
         controller = createLocalFileDropController({
           getTarget: () => targetRef.current,
-          getScaleFactor: () => webview.window.scaleFactor(),
+          getScaleFactor: () => getScaleFactor(),
           isEnabled: () => enabledRef.current,
           onDragOver: (isOver) => onDragOverRef.current?.(isOver),
           onDropPaths: (paths) => onDropPathsRef.current(paths),
         });
-        unlisten = await webview.onDragDropEvent((event) => {
+        const subscription = await subscribeDesktopFileDrop((payload) => {
           if (!controller) return;
-          void controller.handle(event.payload).catch((error) => {
+          void controller.handle(payload).catch((error) => {
             log.warn('Failed to handle local file drag-drop event', error);
           });
         });
+        getScaleFactor = subscription.getScaleFactor;
+        unlisten = subscription.unlisten;
         if (cancelled) unlisten();
       } catch (error) {
         log.warn('Local file drag-drop listener not available', error);

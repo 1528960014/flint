@@ -18,6 +18,24 @@ required-features = ["agent-runtime"]
 [features]
 default = []
 account-routing = ["dep:openbitfun-core-types"]
+model-pool = ["dep:openbitfun-core-types", "dep:serde", "dep:serde_json"]
+scheduled-job = ["dep:serde"]
+session-event-journal = [
+    "dep:openbitfun-core-types",
+    "dep:openbitfun-events",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:uuid",
+]
+thread-goal = ["dep:openbitfun-runtime-ports", "dep:serde_json"]
+deep-review = [
+    "dep:dashmap",
+    "dep:hex",
+    "dep:openbitfun-events",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+]
 definition-contracts = [
     "native-hook-settings",
     "dep:openbitfun-core-types",
@@ -46,6 +64,11 @@ native-hook-runtime = [
 ]
 agent-runtime = [
     "account-routing",
+    "model-pool",
+    "scheduled-job",
+    "session-event-journal",
+    "thread-goal",
+    "deep-review",
     "definition-contracts",
     "native-hook-runtime",
     "dep:async-trait",

@@ -4,7 +4,7 @@ import {
   ConfirmDialog,
   type ConfirmationAnchor,
 } from '@openbitfun/ui';
-import { save } from '@tauri-apps/plugin-dialog';
+import { saveDesktopDialog } from '@/infrastructure/desktop-host';
 import { Camera, Download, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
@@ -106,7 +106,7 @@ export function SparkRuntimePanel({ app, className }: SparkRuntimePanelProps) {
     if (!canExport) return;
     let archivePath: string | null;
     try {
-      archivePath = await save({
+      archivePath = await saveDesktopDialog({
         title: t('runtime.exportTitle'),
         defaultPath: `${app.id}.spark`,
         filters: [{ name: t('runtime.bundleFilter'), extensions: ['spark'] }],

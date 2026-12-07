@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
 import { useOverlayLayerActions } from '@openbitfun/ui';
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
+import {
+  getDesktopWindowController,
+  type DesktopWindowController,
+} from '@/infrastructure/desktop-host/window';
 import { useWorkspaceContext } from '../../infrastructure/contexts/WorkspaceContext';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
@@ -22,13 +24,13 @@ const formatErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 const createWindowKeyboardFocusTarget = (
-  appWindow: ReturnType<typeof getCurrentWindow> | null
+  appWindow: DesktopWindowController | null
 ): WindowKeyboardFocusTarget => {
   if (!appWindow) return null;
 
   return {
     setFocus: () => appWindow.setFocus(),
-    setWebviewFocus: () => getCurrentWebview().setFocus(),
+    setWebviewFocus: () => appWindow.setWebviewFocus(),
   };
 };
 
@@ -68,7 +70,7 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
 
     const syncFrameShape = async () => {
       try {
-        const appWindow = getCurrentWindow();
+        const appWindow = getDesktopWindowController();
         const [maximized, fullscreen] = await Promise.all([
           appWindow.isMaximized(),
           appWindow.isFullscreen(),
@@ -91,7 +93,7 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     };
 
     void syncFrameShape();
-    void getCurrentWindow().onResized(scheduleSync).then((stop) => {
+    void getDesktopWindowController().onResized(scheduleSync).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
     });
@@ -161,7 +163,7 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
           }
         );
         try {
-          const appWindow = getCurrentWindow();
+          const appWindow = getDesktopWindowController();
           // Delay update until window fully restores
           setTimeout(async () => {
             const startedAt = nowMs();
@@ -201,7 +203,7 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     
     const setupListener = async () => {
       try {
-        const appWindow = getCurrentWindow();
+        const appWindow = getDesktopWindowController();
 
         // Get initial state (skip visibility check so we still sync
         // when the window is maximized before it becomes visible)
@@ -264,14 +266,14 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     const focusSnapshot = captureFocusedEditable();
     
     try {
-      const appWindow = getCurrentWindow();
+      const appWindow = getDesktopWindowController();
       await appWindow.minimize();
       
       // Ensure input is usable after restore
       // Listen for restore
       const handleWindowRestore = async () => {
         restoreWindowKeyboardFocus(
-          createWindowKeyboardFocusTarget(getCurrentWindow()),
+          createWindowKeyboardFocusTarget(getDesktopWindowController()),
           focusSnapshot,
           100
         );
@@ -298,14 +300,14 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     
     // Save active element to restore focus after window change
     const focusSnapshot = captureFocusedEditable();
-    let appWindow: ReturnType<typeof getCurrentWindow> | null = null;
+    let appWindow: DesktopWindowController | null = null;
     
     try {
       isMaximizeInProgress.current = true;
       // Skip auto updates to avoid duplicate state changes
       shouldSkipStateUpdate.current = true;
       
-      appWindow = getCurrentWindow();
+      appWindow = getDesktopWindowController();
       
       // Optimization: skip isVisible check; query maximized directly.
       // If minimized, user restores via taskbar instead of double-clicking header.
@@ -364,13 +366,13 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     }
 
     const focusSnapshot = captureFocusedEditable();
-    let appWindow: ReturnType<typeof getCurrentWindow> | null = null;
+    let appWindow: DesktopWindowController | null = null;
 
     try {
       isFullscreenInProgress.current = true;
       shouldSkipStateUpdate.current = true;
 
-      appWindow = getCurrentWindow();
+      appWindow = getDesktopWindowController();
 
       // OS fullscreen is intentionally separate from maximize/restore.
       // The desktop host owns the native maximize/fullscreen transition so the
@@ -407,7 +409,7 @@ export const useWindowControls = (options?: { isToolbarMode?: boolean }) => {
     if (!canUseNativeWindowControls) return;
 
     try {
-      const appWindow = getCurrentWindow();
+      const appWindow = getDesktopWindowController();
       await appWindow.close();
     } catch (error) {
       log.error('Failed to close window', error);

@@ -7,7 +7,6 @@ pub mod app_language;
 pub mod factory;
 pub mod global;
 pub mod manager;
-#[cfg(feature = "agent-runtime")]
 pub mod mode_config_canonicalizer;
 pub mod model_pool_store;
 pub mod model_projection;
@@ -26,7 +25,6 @@ pub use global::{
     subscribe_config_updates, ConfigUpdateEvent, GlobalConfigManager,
 };
 pub use manager::{ConfigManager, ConfigManagerSettings, ConfigStatistics};
-#[cfg(feature = "agent-runtime")]
 pub use mode_config_canonicalizer::{
     canonicalize_agent_profile_configs, AgentProfileConfigCanonicalizationReport,
     AgentProfileConfigUpdateInfo,

@@ -29,7 +29,9 @@ use dashmap::DashMap;
 use futures::io::{AsyncRead as FuturesAsyncRead, AsyncWrite as FuturesAsyncWrite};
 use futures::FutureExt;
 use log::{debug, info, warn};
+#[cfg(feature = "legacy-tool-registry")]
 use openbitfun_agent_tools::ACP_TOOL_PREFIX;
+#[cfg(feature = "legacy-tool-registry")]
 use openbitfun_core::agentic::tools::registry::get_global_tool_registry;
 use openbitfun_core::infrastructure::events::{emit_global_event, BackendEvent};
 use openbitfun_core::infrastructure::PathManager;
@@ -4379,24 +4381,28 @@ impl AcpClientService {
 
     async fn register_configured_tools(
         self: &Arc<Self>,
+        #[cfg_attr(not(feature = "legacy-tool-registry"), allow(unused_variables))]
         configs: &HashMap<String, AcpClientConfig>,
     ) {
-        let registry = get_global_tool_registry();
-        let mut registry = registry.write().await;
-        registry.unregister_tools_by_prefix(ACP_TOOL_PREFIX);
+        #[cfg(feature = "legacy-tool-registry")]
+        {
+            let registry = get_global_tool_registry();
+            let mut registry = registry.write().await;
+            registry.unregister_tools_by_prefix(ACP_TOOL_PREFIX);
 
-        let tools = configs
-            .iter()
-            .filter(|(_, config)| config.enabled && config.subagent.enabled)
-            .map(|(id, config)| {
-                Arc::new(AcpAgentTool::new(id.clone(), config.clone(), self.clone()))
-                    as Arc<dyn openbitfun_core::agentic::tools::framework::Tool>
-            })
-            .collect::<Vec<_>>();
+            let tools = configs
+                .iter()
+                .filter(|(_, config)| config.enabled && config.subagent.enabled)
+                .map(|(id, config)| {
+                    Arc::new(AcpAgentTool::new(id.clone(), config.clone(), self.clone()))
+                        as Arc<dyn openbitfun_core::agentic::tools::framework::Tool>
+                })
+                .collect::<Vec<_>>();
 
-        for tool in tools {
-            debug!("Registering ACP client tool: name={}", tool.name());
-            registry.register_tool(tool);
+            for tool in tools {
+                debug!("Registering ACP client tool: name={}", tool.name());
+                registry.register_tool(tool);
+            }
         }
     }
 

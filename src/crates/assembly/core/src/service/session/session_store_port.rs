@@ -215,6 +215,10 @@ impl CoreSessionStorePort {
         }
     }
 
+    pub fn is_resolved_sessions_dir(path_manager: &PathManager, path: &Path) -> bool {
+        Self::resolved_sessions_dir_kind(path_manager, path).is_some()
+    }
+
     pub(crate) fn resolved_sessions_dir_kind(
         path_manager: &PathManager,
         path: &Path,

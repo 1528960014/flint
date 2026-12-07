@@ -1,7 +1,6 @@
 //! Target-side assembly for output queries; does not initialize a live session.
 
-use crate::agentic::WorkspaceBinding;
-use crate::service_agent_runtime::CoreServiceAgentRuntime;
+use crate::service::workspace_binding::WorkspaceBinding;
 use base64::Engine as _;
 use openbitfun_services_core::dispatch_contract::{
     DispatchFileChunk, DispatchFileChunkRequest, DISPATCH_FILE_CHUNK_MAX_BYTES,
@@ -22,7 +21,7 @@ pub async fn read_dispatch_output_chunk(
     if request.offset > 0 && request.expected_revision.is_none() {
         return Err("A file revision is required to resume this download".into());
     }
-    let target = CoreServiceAgentRuntime::file_target_for_binding(
+    let target = crate::service::remote_connect::resolve_file_target_for_binding(
         reference,
         Some(session_id),
         WorkspaceBinding::new(None, workspace.to_path_buf()),

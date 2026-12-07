@@ -150,12 +150,16 @@ fn build_slipwing_mcp_config(
     node_cmd: &PathBuf,
     workflow_js: &PathBuf,
     data_dir: &PathBuf,
+    extra_browser_env: &[(String, String)],
 ) -> MCPServerConfig {
     let mut env = HashMap::new();
     env.insert(
         "AGENT_DESKTOP_HOME".to_string(),
         data_dir.to_string_lossy().to_string(),
     );
+    for (key, value) in extra_browser_env {
+        env.insert(key.clone(), value.clone());
+    }
 
     MCPServerConfig {
         id: SLIPWING_MCP_SERVER_ID.to_string(),
@@ -264,9 +268,17 @@ pub async fn sync_slipwing_runtime(
         return get_slipwing_status(config_service, mcp_service).await;
     }
 
+    let extra_browser_env =
+        crate::fingerprint_browser_runtime::resolve_slipwing_env_for_config(&ai);
+
     // Sync ACP extra MCP servers first so new ACP sessions see Slipwing immediately.
     if let Some(acp) = acp_client_service {
         if ai.slipwing_share_with_acp {
+            let mut acp_env = vec![(
+                "AGENT_DESKTOP_HOME".to_string(),
+                data_dir.to_string_lossy().to_string(),
+            )];
+            acp_env.extend(extra_browser_env.iter().cloned());
             acp.set_extra_stdio_mcp_servers(vec![AcpExtraStdioMcpServer {
                 name: SLIPWING_MCP_SERVER_NAME.to_string(),
                 command: node.command.clone(),
@@ -274,10 +286,7 @@ pub async fn sync_slipwing_runtime(
                     workflow_js.to_string_lossy().to_string(),
                     "mcp".to_string(),
                 ],
-                env: vec![(
-                    "AGENT_DESKTOP_HOME".to_string(),
-                    data_dir.to_string_lossy().to_string(),
-                )],
+                env: acp_env,
             }])
             .await;
         } else {
@@ -298,7 +307,12 @@ pub async fn sync_slipwing_runtime(
         }
 
         if restart || !already_healthy {
-            let cfg = build_slipwing_mcp_config(&node.command, &workflow_js, &data_dir);
+            let cfg = build_slipwing_mcp_config(
+                &node.command,
+                &workflow_js,
+                &data_dir,
+                &extra_browser_env,
+            );
             if let Err(err) = manager.add_ephemeral_server(cfg).await {
                 warn!("Failed to start managed Slipwing MCP server: {}", err);
                 let mut status = get_slipwing_status(config_service, mcp_service).await?;

@@ -12,7 +12,7 @@
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscribeOverlayInteraction, createOverlayPortal, IconButton, OverflowText, Menu, MenuItem } from '@openbitfun/ui';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { startDesktopWindowDrag } from '@/infrastructure/desktop-host';
 import { Square, Maximize2, MoreVertical, PanelTopOpen, PanelTopClose } from 'lucide-react';
 import { useToolbarModeContext } from './ToolbarModeContext';
 import { type FlowToolItem } from '../../types/flow-chat';
@@ -171,8 +171,7 @@ export const ToolbarMode: React.FC = () => {
     setIsDraggingWindow(true);
     root?.setAttribute('data-ag-cs-resizing', '1');
     try {
-      const win = getCurrentWindow();
-      await win.startDragging();
+      await startDesktopWindowDrag();
     } catch (error) {
       log.error('Failed to start dragging', error);
     } finally {

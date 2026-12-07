@@ -23,7 +23,8 @@ use openbitfun_core::flint_items::{
 use openbitfun_core::flint_mcp_orchestration::{
     authenticate_loopback_token, build_injection, generate_session_token,
     loopback_server_for_workspace, register_loopback_base, AcpHarness, AcpInjection,
-    BackgroundJobBackend, BoardPostRequest, BoardPostResponse, FlintMcpTransport,
+    BackgroundJobBackend, BoardPostRequest, BoardPostResponse, FingerprintBrowserBackend,
+    FlintMcpTransport,
     FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
     ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey, ItemListFilter, ItemSetRequest,
     ItemSummary, ItemView, McpServer, McpToolError, Memory2McpBackend, NewChatRequest,
@@ -883,11 +884,13 @@ impl FlintMcpServerState {
             app: app.clone(),
             workspace_root: PathBuf::from(&workspace),
         });
+        let fingerprint_browser = Arc::new(DesktopFingerprintBrowserBackend { app: app.clone() });
         let provider = Arc::new(
             FlintOrchestrationTools::new(backend)
                 .with_memory(memory)
                 .with_super_agent(super_agent)
                 .with_background_jobs(background_jobs)
+                .with_fingerprint_browser(fingerprint_browser)
                 .with_default_workspace_root(workspace.clone()),
         );
         let server = Arc::new(
@@ -1098,6 +1101,85 @@ impl BackgroundJobBackend for DesktopBackgroundJobBackend {
                 .map_err(McpToolError::not_found)
         })??;
         serde_json::to_value(&view).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+}
+
+struct DesktopFingerprintBrowserBackend {
+    app: AppHandle,
+}
+
+impl FingerprintBrowserBackend for DesktopFingerprintBrowserBackend {
+    fn fingerprint_browser_status(
+        &self,
+        _arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpToolError> {
+        let app = self.app.clone();
+        let status = block_on_tauri(async move {
+            let state = app.state::<AppState>();
+            crate::fingerprint_browser_runtime::get_status(&state.config_service)
+                .await
+                .map_err(McpToolError::internal)
+        })??;
+        serde_json::to_value(&status).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn fingerprint_browser_list_profiles(
+        &self,
+        _arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpToolError> {
+        let app = self.app.clone();
+        let status = block_on_tauri(async move {
+            let state = app.state::<AppState>();
+            crate::fingerprint_browser_runtime::get_status(&state.config_service)
+                .await
+                .map_err(McpToolError::internal)
+        })??;
+        serde_json::to_value(serde_json::json!({
+            "defaultProfileId": status.default_profile_id,
+            "installed": status.installed,
+            "profiles": status.profiles,
+            "runningInstances": status.running_instances,
+        }))
+        .map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn fingerprint_browser_launch(
+        &self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpToolError> {
+        let req: crate::api::fingerprint_browser_api::FingerprintBrowserLaunchProfileRequest =
+            serde_json::from_value(arguments)
+                .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let app = self.app.clone();
+        let instance = block_on_tauri(async move {
+            let state = app.state::<AppState>();
+            crate::fingerprint_browser_runtime::launch_profile(
+                &state.config_service,
+                req.profile_id.as_deref(),
+                req.mode,
+                req.headed,
+                req.url.as_deref(),
+            )
+            .await
+            .map_err(McpToolError::internal)
+        })??;
+        serde_json::to_value(&instance).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+
+    fn fingerprint_browser_stop(
+        &self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpToolError> {
+        let req: crate::api::fingerprint_browser_api::FingerprintBrowserStopProfileRequest =
+            serde_json::from_value(arguments)
+                .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let stopped = crate::fingerprint_browser_runtime::global_fingerprint_browser_runtime()
+            .stop_profile(&req.profile_id)
+            .map_err(McpToolError::internal)?;
+        Ok(serde_json::json!({
+            "profileId": req.profile_id,
+            "stopped": stopped,
+        }))
     }
 }
 

@@ -2,7 +2,11 @@
  * Upload / download between workspace (local or remote SFTP) and local disk.
  */
 
-import { PhysicalPosition } from "@tauri-apps/api/dpi";
+import {
+  mkdirDesktopPath,
+  openDesktopDialog,
+  saveDesktopDialog,
+} from "@/infrastructure/desktop-host";
 import { sshApi } from "@/features/ssh-remote/sshApi";
 import { workspaceAPI } from "@/infrastructure/api";
 import { createTransportAdapter, getTransportAdapter } from "@/infrastructure/api/adapters";
@@ -254,14 +258,13 @@ async function collectPeerDirectoryEntries(
   remoteConnectionId?: string,
   transferId?: string,
 ): Promise<PeerDownloadEntry[]> {
-  const { mkdir } = await import("@tauri-apps/plugin-fs");
   const pending = [{ source: sourceDirectory, destination: destinationDirectory }];
   const files: PeerDownloadEntry[] = [];
 
   while (pending.length > 0) {
     throwIfCancelled(transferId);
     const current = pending.shift()!;
-    await mkdir(current.destination, { recursive: true });
+    await mkdirDesktopPath(current.destination, { recursive: true });
     const children = await workspaceAPI.getDirectoryChildren(current.source, remoteConnectionId ?? '');
     throwIfCancelled(transferId);
     for (const child of children) {
@@ -538,13 +541,14 @@ function dragPositionToLogicalCandidates(
   position: { x: number; y: number },
   scaleFactor: number,
 ): { x: number; y: number }[] {
-  const logical = new PhysicalPosition(position.x, position.y).toLogical(
-    scaleFactor,
-  );
+  const safeScale = scaleFactor > 0 ? scaleFactor : 1;
+  const logical = {
+    x: position.x / safeScale,
+    y: position.y / safeScale,
+  };
   return [
-    { x: logical.x, y: logical.y },
+    logical,
     { x: position.x, y: position.y },
-    { x: position.x / scaleFactor, y: position.y / scaleFactor },
   ];
 }
 
@@ -631,19 +635,17 @@ export async function downloadWorkspaceFileToDisk(
   if (isDirectory) {
     // For directory downloads, ask the user to pick a destination folder,
     // then append the folder name so the tree is recreated under it.
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const picked = await open({
+    const picked = await openDesktopDialog({
       title: i18nService.t("common:file.downloadSaveTitle"),
       directory: true,
       recursive: true,
     });
-    if (picked === null) {
+    if (picked === null || Array.isArray(picked)) {
       return;
     }
     dest = joinWorkspaceTargetPath(picked, baseName, false);
   } else {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    dest = await save({
+    dest = await saveDesktopDialog({
       title: i18nService.t("common:file.downloadSaveTitle"),
       defaultPath: baseName,
     });

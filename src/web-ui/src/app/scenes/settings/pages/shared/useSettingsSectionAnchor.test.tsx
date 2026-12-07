@@ -39,6 +39,7 @@ it('aligns a deep link after sibling loads and yields scroll control on user int
     expect(disconnect).toHaveBeenCalled();
     act(() => useSettingsStore.getState().openDestination({ pageId: 'application.input', sectionId: 'shortcuts' }));
     expect(scroll).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('#settings-section-shortcuts')?.getAttribute('data-settings-flash')).toBe('true');
   } finally {
     act(() => root.unmount());
     container.remove();

@@ -148,6 +148,7 @@ product-full = [
     "subscription-auth",
     "i18n-runtime",
     "model-catalog",
+    "model-pool",
     "mcp-runtime",
     "remote-connect",
     "workspace-search",
@@ -175,6 +176,7 @@ product-full = [
     "remote-workspace",
     "skills",
     "terminal",
+    "token-usage",
     "workspace-runtime",
     "product-capabilities",
     "runtime-services",
@@ -183,6 +185,18 @@ product-full = [
     "flint-channel-sync",
     "flint-checkpoint",
     "flint-spark-runtime",
+    "flint-orchestration",
+    "snapshot",
+    "session-projection",
+]
+flint-automations = [
+    "scheduled-jobs",
+    "dep:rusqlite",
+]
+flint-orchestration = [
+    "dep:flint-items",
+    "dep:flint-mcp-orchestration",
+    "flint-automations",
 ]
 flint-memory2 = [
     "dep:flint-memory2",
@@ -212,8 +226,9 @@ test-support = []
 # owns the existing agent/session/tool lifecycle, not app presentation or
 # external ecosystem discovery.
 agent-runtime = [
-    "dep:flint-items",
-    "dep:flint-mcp-orchestration",
+    "flint-orchestration",
+    "snapshot",
+    "session-projection",
     "dep:openbitfun-product-domains",
     "openbitfun-services-core/coordination-store",
     "openbitfun-services-core/session-event-format",
@@ -257,9 +272,11 @@ agent-runtime = [
     "openbitfun-services-core/token-usage-statistics",
     "filesystem",
     "local-storage",
+    "model-pool",
     "process-runtime",
     "skills",
     "terminal",
+    "token-usage",
     "workspace-runtime",
     "product-capabilities",
     "openbitfun-product-domains/external-sources",
@@ -275,7 +292,6 @@ agent-runtime = [
 decision-model-credentials = ["openbitfun-services-core/credential-vault"]
 product-search = [
     "dep:openbitfun-product-domains",
-    "agent-runtime",
     "openbitfun-runtime-ports/product-search",
     "openbitfun-services-core/session-search",
 ]
@@ -290,19 +306,31 @@ model-catalog = [
     "openbitfun-services-integrations/models-dev",
     "runtime-services",
 ]
+model-pool = [
+    "ai-adapter-runtime",
+    "dep:openbitfun-agent-runtime",
+    "openbitfun-agent-runtime/model-pool",
+    "tokio/rt",
+    "tokio/time",
+]
+token-usage = [
+    "openbitfun-services-core/token-usage-statistics",
+]
 mcp-runtime = [
-    "agent-runtime",
-    "openbitfun-agent-tools/mcp-bridge",
     "dep:axum",
     "dep:reqwest",
     "openbitfun-services-integrations/mcp",
+    "runtime-services",
     "tokio/rt-multi-thread",
+    "workspace-runtime",
 ]
 remote-connect = [
+    "dep:base64",
+    "dep:openbitfun-product-domains",
     "openbitfun-services-core/workspace-transfer",
-    "agent-runtime",
     "git",
     "model-catalog",
+    "workspace-runtime",
     "openbitfun-services-integrations/remote-connect",
 ]
 workspace-search = [
@@ -328,6 +356,12 @@ ptc-runtime = [
 scheduled-jobs = [
     "dep:chrono-tz",
     "dep:cron",
+    "dep:openbitfun-agent-runtime",
+    "openbitfun-agent-runtime/scheduled-job",
+    "workspace-runtime",
+    "tokio/fs",
+    "tokio/rt",
+    "tokio/time",
 ]
 # Additive dependency modifiers. Weak dependency feature references preserve
 # the owning runtime boundary instead of activating that runtime by themselves.
@@ -345,6 +379,8 @@ tools-git = [
     "git",
 ]
 tools-mcp = [
+    "agent-runtime",
+    "openbitfun-agent-tools/mcp-bridge",
     "openbitfun-tool-packs/mcp",
     "mcp-runtime",
 ]
@@ -382,7 +418,10 @@ ai-adapter-runtime = [
     "openbitfun-agent-runtime/account-routing",
     "openbitfun-services-core/routing-state",
 ]
-product-capabilities = ["dep:openbitfun-product-capabilities"]
+product-capabilities = [
+    "dep:openbitfun-product-capabilities",
+    "dep:openbitfun-product-domains",
+]
 plugin-source = [
     "dep:openbitfun-product-domains",
     "openbitfun-product-domains/plugin-source",
@@ -394,9 +433,22 @@ git = ["openbitfun-services-integrations/git"]
 service-integrations = ["file-watch", "git"]
 diagnostics = ["openbitfun-services-core/diagnostics"]
 diff = ["openbitfun-services-core/diff"]
-dispatch-store = ["dep:base64", "local-storage", "openbitfun-services-core/dispatch-workspace"]
+dispatch-store = ["dep:base64", "local-storage", "openbitfun-services-core/dispatch-workspace", "tokio/io-util"]
 filesystem = ["openbitfun-services-core/filesystem"]
 local-storage = ["dep:openbitfun-agent-tools", "openbitfun-services-core/local-storage"]
+session-projection = [
+    "dep:openbitfun-agent-runtime",
+    "openbitfun-agent-runtime/session-event-journal",
+    "openbitfun-services-core/session-event-format",
+]
+snapshot = [
+    "workspace-runtime",
+    "dep:flate2",
+    "dep:md5",
+    "dep:similar",
+    "tokio/io-util",
+    "tokio/rt",
+]
 skills = [
     "workspace-runtime",
     "openbitfun-services-core/workspace-text-runtime",
@@ -420,6 +472,7 @@ workspace-runtime = [
     "local-storage",
     "process-runtime",
     "openbitfun-services-core/markdown",
+    "openbitfun-services-core/runtime-ownership",
     "openbitfun-services-core/workspace-identity",
     "openbitfun-services-core/workspace-instructions",
     "openbitfun-services-core/workspace-runtime",
@@ -436,6 +489,7 @@ tool-packs = ["dep:openbitfun-tool-packs"]
 tauri-support = []
 ssh-remote = [
     "remote-workspace",
+    "openbitfun-runtime-ports/remote-exec-port",
     "openbitfun-services-integrations/remote-ssh-concrete",
 ]
 

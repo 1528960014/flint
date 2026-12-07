@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 // ============== Shared DTOs ==============
 
@@ -1398,7 +1398,7 @@ pub async fn flint_spark_ai(
                                     chunk.text,
                                     chunk.reasoning_content,
                                 );
-                                let _ = app_handle.emit("spark://ai-stream", &payload);
+                                let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &payload);
                             }
                             if let Some(u) = chunk.usage {
                                 last_usage = Some(MiniAppAiUsage {
@@ -1416,7 +1416,7 @@ pub async fn flint_spark_ai(
                         Err(e) => {
                             let payload =
                                 ai_stream_error_payload(&spark_id, &stream_id, e.to_string());
-                            let _ = app_handle.emit("spark://ai-stream", &payload);
+                            let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &payload);
                             ai_stream_registry()
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
@@ -1427,7 +1427,7 @@ pub async fn flint_spark_ai(
                 }
                 let done_payload =
                     ai_stream_done_payload(&spark_id, &stream_id, full_text, last_usage);
-                let _ = app_handle.emit("spark://ai-stream", &done_payload);
+                let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &done_payload);
                 ai_stream_registry()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())

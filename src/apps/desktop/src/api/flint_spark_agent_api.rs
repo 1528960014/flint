@@ -13,27 +13,18 @@
 
 use log::warn;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 use crate::api::app_state::AppState;
-use crate::kernel_host::{
-    DesktopKernelManager, EnvEngineOverride, OpenKernelSessionRequest, TurnStartMetadata,
-};
-use openbitfun_core::agentic::coordination::{
-    ConversationCoordinator, DialogScheduler, DialogSubmissionPolicy, DialogTriggerSource,
-};
-use openbitfun_core::agentic::core::{MessageContent, MessageRole, Session, SessionConfig};
+use crate::kernel_host::{DesktopKernelManager, OpenKernelSessionRequest, TurnStartMetadata};
 use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::spark::agent_bridge::{
     agent_prompt_with_context_paths, agent_run_id_from_request, build_agent_submission_plan,
-    extract_agent_turn_text, require_agent_prompt, require_enabled_agent_permissions,
-    validate_reused_session, MiniAppAgentRateLimiter, MiniAppAgentRunRecord,
-    MiniAppAgentRunRegistry, MiniAppAgentSubmissionPlan, MiniAppAgentTurnMessage,
-    MiniAppAgentTurnMessageRole, MINIAPP_AGENT_KIND, UNKNOWN_AGENT_RUN_MESSAGE,
+    require_agent_prompt, require_enabled_agent_permissions, MiniAppAgentRateLimiter,
+    MiniAppAgentRunRecord, MiniAppAgentRunRegistry, UNKNOWN_AGENT_RUN_MESSAGE,
     UNKNOWN_AGENT_SESSION_MESSAGE,
 };
 use openbitfun_core::spark::agent_context::{
@@ -41,7 +32,6 @@ use openbitfun_core::spark::agent_context::{
     SparkAgentContextSnapshot,
 };
 use openbitfun_core::spark::agent_workspace::prepare_agent_workspace;
-use openbitfun_core::OpenBitFunError;
 
 // ============== Run registry ==============
 
@@ -330,94 +320,15 @@ pub struct MiniAppAgentCancelStaleRunsResponse {
 
 // ============== Commands ==============
 
-/// Creates the hidden MiniApp agent session and returns the created session.
-/// Callers read `session_id` and the owning `config.workspace_id` from it.
-async fn create_miniapp_agent_session(
-    coordinator: &ConversationCoordinator,
-    submission_plan: &MiniAppAgentSubmissionPlan,
-    requested_model: Option<String>,
-) -> Result<Session, String> {
-    let config = SessionConfig {
-        tool_presentation_mode: Default::default(),
-        enable_tools: submission_plan.enable_tools,
-        safe_mode: true,
-        auto_compact: true,
-        enable_context_compression: true,
-        model_id: requested_model,
-        ..Default::default()
-    };
-    let session = coordinator
-        .create_hidden_subagent_session_with_workspace(
-            None,
-            submission_plan.session_name.clone(),
-            MINIAPP_AGENT_KIND.to_string(),
-            config,
-            submission_plan.workspace_path.clone(),
-            Some(submission_plan.owner.clone()),
-        )
-        .await
-        .map_err(|e| format!("Failed to create MiniApp agent session: {}", e))?;
-    Ok(session)
-}
-
-async fn load_and_validate_miniapp_agent_session(
-    coordinator: &ConversationCoordinator,
-    session_id: &str,
-    app_id: &str,
-    workspace_path: &str,
-) -> Result<Option<Session>, String> {
-    let session = if let Some(session) = coordinator.get_session_manager().get_session(session_id) {
-        session
-    } else {
-        match coordinator
-            .restore_internal_session(Path::new(workspace_path), session_id)
-            .await
-        {
-            Ok(session) => session,
-            Err(OpenBitFunError::NotFound(_)) => return Ok(None),
-            Err(error) => {
-                return Err(format!(
-                    "Failed to restore MiniApp agent session: {}",
-                    error
-                ));
-            }
-        }
-    };
-
-    validate_reused_session(
-        session.created_by.as_deref(),
-        session.config.workspace_path.as_deref(),
-        app_id,
-        workspace_path,
-    )?;
-    Ok(Some(session))
-}
-
-/// Align a reused hidden session with the tool policy of the current run.
-///
-/// `enable_tools` is baked into the session config at creation time, so sessions
-/// created by older builds (which disabled tools for marketplace MiniApps) would
-/// stay tool-less forever. Marketplace runs are now constrained by the backend
-/// research allowlist instead, so the session config is repaired on reuse.
-async fn sync_agent_session_tool_enablement(
-    coordinator: &ConversationCoordinator,
-    session_id: &str,
-    submission_plan: &MiniAppAgentSubmissionPlan,
-) -> Result<(), String> {
-    coordinator
-        .update_session_tool_enablement(session_id, submission_plan.enable_tools)
-        .await
-        .map_err(|e| format!("Failed to update MiniApp agent session tools: {}", e))
-}
-
 /// Ensure that one MiniApp topic has a dedicated hidden Agent session before
 /// the user opens its floating chat surface. This command intentionally accepts
 /// only an appdata-relative workspace, so it remains a local-host capability
 /// even while the product is viewing a remote workspace.
 #[tauri::command]
 pub async fn flint_spark_agent_ensure_session(
+    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentEnsureSessionRequest,
 ) -> Result<MiniAppAgentEnsureSessionResponse, String> {
     let (agent_perms, market_strict) = require_agent_access(&state, &request.app_id).await?;
@@ -447,39 +358,49 @@ pub async fn flint_spark_agent_ensure_session(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    let preset_id = if market_strict || request.enable_tools == Some(false) {
+        "research".to_string()
+    } else {
+        "standard".to_string()
+    };
+    let permission_policy = if market_strict {
+        Some("readonly".to_string())
+    } else {
+        Some("auto".to_string())
+    };
 
-    let (session_id, workspace_id, created) = if let Some(existing_session_id) =
+    let (session_id, created) = if let Some(existing_session_id) =
         submission_plan.requested_session_id.clone()
     {
-        if let Some(existing_session) = load_and_validate_miniapp_agent_session(
-            coordinator.inner().as_ref(),
-            &existing_session_id,
-            &request.app_id,
-            &submission_plan.workspace_path,
-        )
-        .await?
+        if kernel_manager.has_session(&existing_session_id)
+            || kernel_manager.has_session_on_disk(&existing_session_id)
         {
-            if let Some(model_id) = requested_model.as_deref() {
-                coordinator
-                    .update_session_model(&existing_session_id, model_id)
-                    .await
-                    .map_err(|e| format!("Failed to update MiniApp agent session model: {}", e))?;
+            if !kernel_manager.has_session(&existing_session_id) {
+                kernel_manager
+                    .open_session(
+                        OpenKernelSessionRequest {
+                            session_id: existing_session_id.clone(),
+                            workspace_path: submission_plan.workspace_path.clone(),
+                            workspace_id: None,
+                            remote_connection_id: None,
+                            preset_id: Some(preset_id),
+                            model_id: requested_model.clone(),
+                            permission_policy,
+                            assistant_id: None,
+                            is_assistant_workspace: Some(false),
+                            inject_chief_context: Some(false),
+                            legacy_session_dir: None,
+                        },
+                        app_handle,
+                        None,
+                        None,
+                    )
+                    .await?;
+            } else if let Some(model_id) = requested_model.as_deref() {
+                let _ = kernel_manager.switch_model(&existing_session_id, model_id).await;
             }
-            sync_agent_session_tool_enablement(
-                coordinator.inner().as_ref(),
-                &existing_session_id,
-                &submission_plan,
-            )
-            .await?;
-            (
-                existing_session_id,
-                existing_session.config.workspace_id.clone(),
-                false,
-            )
+            (existing_session_id, false)
         } else {
-            // A restore is not permission to replace the topic with an empty
-            // session. Keep the caller's persisted history pointer intact;
-            // fresh conversations explicitly omit sessionId.
             return Err(UNKNOWN_AGENT_SESSION_MESSAGE.to_string());
         }
     } else {
@@ -487,30 +408,43 @@ pub async fn flint_spark_agent_ensure_session(
             &request.app_id,
             agent_perms.rate_limit_per_minute.unwrap_or(0),
         )?;
-        let session = create_miniapp_agent_session(
-            coordinator.inner().as_ref(),
-            &submission_plan,
-            requested_model,
-        )
-        .await?;
-        (session.session_id, session.config.workspace_id, true)
+        let session_id = format!("spark-{}-{}", request.app_id, uuid::Uuid::new_v4());
+        kernel_manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: session_id.clone(),
+                    workspace_path: submission_plan.workspace_path.clone(),
+                    workspace_id: None,
+                    remote_connection_id: None,
+                    preset_id: Some(preset_id),
+                    model_id: requested_model,
+                    permission_policy,
+                    assistant_id: None,
+                    is_assistant_workspace: Some(false),
+                    inject_chief_context: Some(false),
+                    legacy_session_dir: None,
+                },
+                app_handle,
+                None,
+                None,
+            )
+            .await?;
+        (session_id, true)
     };
 
     Ok(MiniAppAgentEnsureSessionResponse {
         session_id,
-        workspace_id,
+        workspace_id: None,
         workspace_path: workspace_plan.workspace_path,
         created,
     })
 }
 
-/// Start a full agent turn for a MiniApp inside a hidden subagent session.
+/// Start a full agent turn for a MiniApp inside a hidden `flint-kernel` session.
 #[tauri::command]
 pub async fn flint_spark_agent_run(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    scheduler: State<'_, Arc<DialogScheduler>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: SparkAgentRunRequest,
 ) -> Result<MiniAppAgentRunResponse, String> {
@@ -545,7 +479,7 @@ pub async fn flint_spark_agent_run(
     };
     let run_id =
         agent_run_id_from_request(&request.app_id, request.run_id.as_deref(), run_sequence);
-    let mut submission_plan = build_agent_submission_plan(
+    let submission_plan = build_agent_submission_plan(
         &request.app_id,
         &run_id,
         request.session_name.as_deref(),
@@ -554,32 +488,14 @@ pub async fn flint_spark_agent_run(
         request.enable_tools,
         market_strict,
     );
-    if request.peer_device_control {
-        submission_plan.metadata[
-            openbitfun_agent_runtime::remote_file_delivery::TOOL_CONTEXT_PEER_DEVICE_CONTROL_KEY
-        ] = serde_json::Value::Bool(true);
-    }
 
-    let validated_existing_session =
-        if let Some(existing_session_id) = submission_plan.requested_session_id.clone() {
-            if kernel_manager.has_session(&existing_session_id)
-                || kernel_manager.has_session_on_disk(&existing_session_id)
-            {
-                Some(existing_session_id)
-            } else {
-                load_and_validate_miniapp_agent_session(
-                    coordinator.inner().as_ref(),
-                    &existing_session_id,
-                    &request.app_id,
-                    &submission_plan.workspace_path,
-                )
-                .await?
-                .ok_or_else(|| UNKNOWN_AGENT_SESSION_MESSAGE.to_string())?;
-                Some(existing_session_id)
-            }
-        } else {
-            None
-        };
+    if let Some(existing_session_id) = submission_plan.requested_session_id.as_deref() {
+        if !kernel_manager.has_session(existing_session_id)
+            && !kernel_manager.has_session_on_disk(existing_session_id)
+        {
+            return Err(UNKNOWN_AGENT_SESSION_MESSAGE.to_string());
+        }
+    }
 
     let context_files = std::mem::take(&mut request.context_files)
         .into_iter()
@@ -590,10 +506,6 @@ pub async fn flint_spark_agent_run(
         .collect::<Vec<_>>();
     let context_lease =
         reserve_agent_context_snapshot(&request.app_id, &submission_plan.run_id, context_files)?;
-    if let Some(snapshot) = context_lease.as_ref().map(|lease| lease.snapshot()) {
-        submission_plan.metadata[MINIAPP_AGENT_CONTEXT_SCOPE_METADATA_KEY] =
-            serde_json::Value::String(snapshot.scope.clone());
-    }
     let submitted_prompt = agent_prompt_with_context(
         &request.prompt,
         context_lease.as_ref().map(|lease| lease.snapshot()),
@@ -606,157 +518,69 @@ pub async fn flint_spark_agent_run(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
 
-    // Phase 5B-2: Route Spark agent turns natively through `flint-kernel` when enabled
-    // (preserving `agentic://*` iframe streaming, market-strict read-only presets, and
-    // run-registry ownership tracking).
-    let use_kernel = !matches!(
-        EnvEngineOverride::from_process_env(),
-        Some(EnvEngineOverride::ForceLegacy)
-    ) && kernel_manager.is_config_enabled().await;
-    if use_kernel {
-        let session_id = submission_plan
-            .requested_session_id
-            .clone()
-            .unwrap_or_else(|| format!("spark-{}-{}", request.app_id, uuid::Uuid::new_v4()));
-        if let Some(lease) = context_lease.as_ref() {
-            lease.bind_session(&session_id)?;
-        }
-        let preset_id = if market_strict || request.enable_tools == Some(false) {
-            "research".to_string()
-        } else {
-            "standard".to_string()
-        };
-        let permission_policy = if market_strict {
-            Some("readonly".to_string())
-        } else {
-            Some("auto".to_string())
-        };
-        if !kernel_manager.has_session(&session_id) {
-            kernel_manager
-                .open_session(
-                    OpenKernelSessionRequest {
-                        session_id: session_id.clone(),
-                        workspace_path: submission_plan.workspace_path.clone(),
-                        workspace_id: None,
-                        remote_connection_id: None,
-                        preset_id: Some(preset_id),
-                        model_id: requested_model.clone(),
-                        permission_policy,
-                        assistant_id: None,
-                        is_assistant_workspace: Some(false),
-                        inject_chief_context: Some(false),
-                        legacy_session_dir: None,
-                    },
-                    app_handle,
-                    None,
-                    None,
-                )
-                .await?;
-        } else if let Some(model_id) = requested_model.as_deref() {
-            let _ = kernel_manager.switch_model(&session_id, model_id).await;
-        }
-        kernel_manager.prepare_turn_context(
-            &session_id,
-            TurnStartMetadata {
-                user_input: resolve_agent_display_text(request.display_text.as_deref()),
-                workspace_path: Some(submission_plan.workspace_path.clone()),
-                ..Default::default()
-            },
-        );
-        kernel_manager.submit_turn(&session_id, submitted_prompt, Vec::new())?;
-        if let Some(lease) = context_lease {
-            lease.retain();
-        }
-        agent_run_registry().register(MiniAppAgentRunRecord {
-            app_id: request.app_id.clone(),
-            session_id: session_id.clone(),
-            turn_id: submission_plan.run_id.clone(),
-        });
-        return Ok(MiniAppAgentRunResponse {
-            session_id,
-            turn_id: submission_plan.run_id.clone(),
-            action_run_id: submission_plan.run_id,
-            status: "started".to_string(),
-        });
+    let session_id = submission_plan
+        .requested_session_id
+        .clone()
+        .unwrap_or_else(|| format!("spark-{}-{}", request.app_id, uuid::Uuid::new_v4()));
+    if let Some(lease) = context_lease.as_ref() {
+        lease.bind_session(&session_id)?;
     }
-
-    let policy = DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopApi);
-    let display_text = resolve_agent_display_text(request.display_text.as_deref());
-    let session_id = if let Some(existing_session_id) = validated_existing_session {
-        if let Some(lease) = context_lease.as_ref() {
-            lease.bind_session(&existing_session_id)?;
-        }
-        if let Some(model_id) = requested_model.as_deref() {
-            coordinator
-                .update_session_model(&existing_session_id, model_id)
-                .await
-                .map_err(|e| format!("Failed to update MiniApp agent session model: {}", e))?;
-        }
-        sync_agent_session_tool_enablement(
-            coordinator.inner().as_ref(),
-            &existing_session_id,
-            &submission_plan,
-        )
-        .await?;
-        existing_session_id
+    let preset_id = if market_strict || request.enable_tools == Some(false) {
+        "research".to_string()
     } else {
-        // One hidden session per task keeps MiniApp work isolated and out of
-        // the visible session list. Follow-up turns may reuse it.
-        let session_id = create_miniapp_agent_session(
-            coordinator.inner().as_ref(),
-            &submission_plan,
-            requested_model.clone(),
-        )
-        .await?
-        .session_id;
-        if let Some(lease) = context_lease.as_ref() {
-            lease.bind_session(&session_id)?;
-        }
-        session_id
+        "standard".to_string()
     };
-
-    let outcome = match scheduler
-        .submit(
-            session_id.clone(),
-            submitted_prompt,
-            Some(display_text),
-            Some(submission_plan.run_id.clone()),
-            MINIAPP_AGENT_KIND.to_string(),
-            Some(submission_plan.workspace_path.clone()),
-            None,
-            None,
-            policy,
-            None,
-            Some(submission_plan.metadata.clone()),
-            request.image_contexts,
-        )
-        .await
-    {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            return Err(format!("Failed to start MiniApp agent turn: {}", error));
-        }
+    let permission_policy = if market_strict {
+        Some("readonly".to_string())
+    } else {
+        Some("auto".to_string())
     };
+    if !kernel_manager.has_session(&session_id) {
+        kernel_manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: session_id.clone(),
+                    workspace_path: submission_plan.workspace_path.clone(),
+                    workspace_id: None,
+                    remote_connection_id: None,
+                    preset_id: Some(preset_id),
+                    model_id: requested_model.clone(),
+                    permission_policy,
+                    assistant_id: None,
+                    is_assistant_workspace: Some(false),
+                    inject_chief_context: Some(false),
+                    legacy_session_dir: None,
+                },
+                app_handle,
+                None,
+                None,
+            )
+            .await?;
+    } else if let Some(model_id) = requested_model.as_deref() {
+        let _ = kernel_manager.switch_model(&session_id, model_id).await;
+    }
+    kernel_manager.prepare_turn_context(
+        &session_id,
+        TurnStartMetadata {
+            user_input: resolve_agent_display_text(request.display_text.as_deref()),
+            workspace_path: Some(submission_plan.workspace_path.clone()),
+            ..Default::default()
+        },
+    );
+    kernel_manager.submit_turn(&session_id, submitted_prompt, Vec::new())?;
     if let Some(lease) = context_lease {
         lease.retain();
     }
-
-    let status = match outcome {
-        openbitfun_core::agentic::coordination::DialogSubmitOutcome::Started { .. } => "started",
-        openbitfun_core::agentic::coordination::DialogSubmitOutcome::Queued { .. } => "queued",
-    };
-
     agent_run_registry().register(MiniAppAgentRunRecord {
         app_id: request.app_id.clone(),
         session_id: session_id.clone(),
         turn_id: submission_plan.run_id.clone(),
     });
-
     Ok(MiniAppAgentRunResponse {
         session_id,
         turn_id: submission_plan.run_id.clone(),
         action_run_id: submission_plan.run_id,
-        status: status.to_string(),
+        status: "started".to_string(),
     })
 }
 
@@ -764,7 +588,6 @@ pub async fn flint_spark_agent_run(
 #[tauri::command]
 pub async fn flint_spark_agent_cancel(
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentCancelRequest,
 ) -> Result<(), String> {
@@ -775,24 +598,17 @@ pub async fn flint_spark_agent_cancel(
     {
         return Err(UNKNOWN_AGENT_RUN_MESSAGE.to_string());
     }
-    if kernel_manager.cancel_turn(&request.session_id).is_err() {
-        coordinator
-            .cancel_dialog_turn(&request.session_id, &request.turn_id)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    let _ = kernel_manager.cancel_turn(&request.session_id);
     remove_agent_context_snapshot(&request.session_id, &request.turn_id);
     agent_run_registry().remove(&request.turn_id);
     Ok(())
 }
 
 /// Read the assistant text of a (completed) MiniApp agent turn from the live
-/// in-memory session. Used by MiniApps as a fallback when streaming was
-/// interrupted (for example a webview reload during generation).
+/// `flint-kernel` session.
 #[tauri::command]
 pub async fn flint_spark_agent_turn_text(
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentTurnTextRequest,
 ) -> Result<MiniAppAgentTurnTextResponse, String> {
@@ -804,43 +620,10 @@ pub async fn flint_spark_agent_turn_text(
         return Err(UNKNOWN_AGENT_RUN_MESSAGE.to_string());
     }
 
-    if let Some(text) = kernel_manager
+    let text = kernel_manager
         .last_assistant_text(&request.session_id)
         .await
-    {
-        return Ok(MiniAppAgentTurnTextResponse { text });
-    }
-
-    let messages = coordinator
-        .get_session_manager()
-        .get_context_messages(&request.session_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let turn_messages: Vec<MiniAppAgentTurnMessage> = messages
-        .iter()
-        .map(|message| {
-            let role = if message.role == MessageRole::Assistant {
-                MiniAppAgentTurnMessageRole::Assistant
-            } else if message.role == MessageRole::Tool {
-                MiniAppAgentTurnMessageRole::Tool
-            } else {
-                MiniAppAgentTurnMessageRole::Other
-            };
-            let text = match &message.content {
-                MessageContent::Text(text) => text.clone(),
-                MessageContent::Multimodal { text, .. } => text.clone(),
-                MessageContent::Mixed { text, .. } => text.clone(),
-                MessageContent::ToolResult { .. } => String::new(),
-            };
-            MiniAppAgentTurnMessage {
-                turn_id: message.metadata.turn_id.clone(),
-                role,
-                is_tool_result: matches!(message.content, MessageContent::ToolResult { .. }),
-                text,
-            }
-        })
-        .collect();
-    let text = extract_agent_turn_text(&turn_messages, &request.turn_id);
+        .unwrap_or_default();
 
     Ok(MiniAppAgentTurnTextResponse { text })
 }
@@ -850,7 +633,6 @@ pub async fn flint_spark_agent_turn_text(
 #[tauri::command]
 pub async fn flint_spark_agent_cancel_stale_runs(
     state: State<'_, AppState>,
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
     kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentCancelStaleRunsRequest,
 ) -> Result<MiniAppAgentCancelStaleRunsResponse, String> {
@@ -859,14 +641,7 @@ pub async fn flint_spark_agent_cancel_stale_runs(
     let runs = agent_run_registry().take_for_app(&request.app_id);
     let mut cancelled = 0u32;
     for run in runs {
-        let cancel_result = if kernel_manager.cancel_turn(&run.session_id).is_ok() {
-            Ok(())
-        } else {
-            coordinator
-                .cancel_dialog_turn(&run.session_id, &run.turn_id)
-                .await
-                .map_err(|e| e.to_string())
-        };
+        let cancel_result = kernel_manager.cancel_turn(&run.session_id);
         remove_agent_context_snapshot(&run.session_id, &run.turn_id);
         match cancel_result {
             Ok(()) => cancelled += 1,

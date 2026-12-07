@@ -8,8 +8,21 @@ import { ConversationExcerptSourceContext } from './conversationExcerptSourceCon
 
 const inventory = createConversationExcerptInventory();
 
+function buildSessionIdListKey(sessions: ReadonlyMap<string, unknown>): string {
+  if (sessions.size === 0) return '';
+  let key = String(sessions.size);
+  for (const id of sessions.keys()) {
+    key += `|${id}`;
+  }
+  return key;
+}
+
 function subscribe(notify: () => void) {
-  const stopSession = flowChatStore.subscribe(notify);
+  // Excerpt inventory only needs the set of session IDs from FlowChatStore;
+  // avoid firing on every 60Hz streaming text chunk.
+  const stopSession = typeof flowChatStore.subscribeSelector === 'function'
+    ? flowChatStore.subscribeSelector(state => buildSessionIdListKey(state.sessions), notify)
+    : flowChatStore.subscribe(notify);
   const stopDraft = sessionComposerStore.subscribe(notify);
   const stopQueue = pendingQueueManager.subscribe(notify);
   return () => { stopSession(); stopDraft(); stopQueue(); };

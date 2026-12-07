@@ -3,7 +3,7 @@ use openbitfun_product_domains::account::{
     GitHubAuthPollRequest, GitHubAuthPollResponse, GitHubAuthStart,
 };
 use openbitfun_services_integrations::account_identity::{self, AccountIdentityClient, MarketMe};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 #[tauri::command]
 pub async fn account_github_start() -> Result<GitHubAuthStart, String> {
@@ -45,9 +45,10 @@ pub async fn account_github_info() -> Result<Option<MarketMe>, String> {
 }
 
 pub(crate) fn emit_identity_changed(app: &AppHandle, status: &'static str) {
-    let _ = app.emit(
+    let _ = crate::host_events::emit_host_event_or_tauri(
+        app,
         "account-identity-changed",
-        serde_json::json!({ "status": status }),
+        &serde_json::json!({ "status": status }),
     );
 }
 

@@ -63,6 +63,11 @@
     transition:
       border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
       box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:focus-within {
+      box-shadow:
+        0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+    }
   }
 
   &__search-results {
@@ -71,6 +76,7 @@
     // Keep neighboring rounded interaction surfaces visually distinct using
     // the same compact item rhythm as the shared NavigationPanel.
     gap: calc(var(--openbitfun-space-1) / 2);
+    animation: openbitfun-settings-nav-results-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   &__search-result-item {
@@ -271,8 +277,23 @@
   }
 }
 
+@keyframes openbitfun-settings-nav-results-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-settings-nav {
+    &__search-results {
+      animation: none;
+    }
+
     &__search-field,
     [data-openbitfun-component='action-item'],
     [data-openbitfun-component='action-item'] [data-openbitfun-part='leading'] {

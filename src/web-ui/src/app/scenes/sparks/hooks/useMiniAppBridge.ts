@@ -9,7 +9,12 @@
  */
 import { useLayoutEffect, useRef, useEffect, useState, RefObject } from 'react';
 import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
-import { open as dialogOpen, save as dialogSave, message as dialogMessage } from '@tauri-apps/plugin-dialog';
+import {
+  getDownloadDir,
+  openDesktopDialog as dialogOpen,
+  saveDesktopDialog as dialogSave,
+  showDesktopMessage as dialogMessage,
+} from '@/infrastructure/desktop-host';
 import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useAppearance } from '@/infrastructure/appearance';
@@ -638,8 +643,7 @@ export function useMiniAppBridge(
           // When `path` is omitted, open the system Downloads folder.
           let targetPath = String(params.path ?? '');
           if (!targetPath) {
-            const { downloadDir } = await import('@tauri-apps/api/path');
-            targetPath = await downloadDir();
+            targetPath = await getDownloadDir();
           }
           if (!targetPath) {
             replyError('Could not determine the folder to open.');

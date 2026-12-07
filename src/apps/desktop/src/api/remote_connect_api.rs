@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::RwLock;
 
 mod relay_routes;
@@ -179,21 +179,8 @@ async fn begin_account_transition_if_current(
     })
 }
 
-/// Global handle to the DialogScheduler, set during app startup. Used by the
-/// device-routing background task to execute commands received from peer
-/// devices (ExecuteOnDevice).
-static DIALOG_SCHEDULER: OnceLock<Arc<openbitfun_core::agentic::coordination::DialogScheduler>> =
-    OnceLock::new();
-
 /// Global handle to `DesktopKernelManager` so `ExecuteOnDevice` routes natively to `flint-kernel`.
 static KERNEL_MANAGER: OnceLock<Arc<crate::kernel_host::DesktopKernelManager>> = OnceLock::new();
-
-/// Set the global scheduler handle. Called once during app startup.
-pub fn set_dialog_scheduler(
-    scheduler: Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
-) {
-    let _ = DIALOG_SCHEDULER.set(scheduler);
-}
 
 /// Set the global `DesktopKernelManager` handle. Called once during app startup.
 pub fn set_kernel_manager(manager: Arc<crate::kernel_host::DesktopKernelManager>) {
@@ -221,9 +208,11 @@ pub fn current_device_id_for_peer() -> Result<String, String> {
 
 fn emit_account_event(event: &str, payload: serde_json::Value) {
     if let Some(app) = ACCOUNT_APP_HANDLE.get() {
-        if let Err(e) = app.emit(event, payload) {
+        if let Err(e) = crate::host_events::emit_host_event_or_tauri(app, event, &payload) {
             log::warn!("Failed to emit {event}: {e}");
         }
+    } else {
+        let _ = crate::host_events::emit_host_event(event, &payload);
     }
 }
 
@@ -2669,44 +2658,16 @@ async fn connect_route_devices_for_generation(
                                                     }
                                                 }
                                                 Err(e) => {
-                                                    log::warn!("ExecuteOnDevice flint-kernel open failed, falling back: {e}");
+                                                    log::warn!("ExecuteOnDevice flint-kernel open failed: {e}");
                                                 }
                                             }
                                         }
                                     }
 
                                     if !handled_by_kernel {
-                                        if let Some(scheduler) = DIALOG_SCHEDULER.get() {
-                                            use openbitfun_core::agentic::coordination::{
-                                                DialogSubmissionPolicy, DialogTriggerSource,
-                                            };
-                                            let policy = DialogSubmissionPolicy::for_source(
-                                                DialogTriggerSource::RemoteRelay,
-                                            );
-                                            if let Err(e) = scheduler
-                                                .submit(
-                                                    session_id,
-                                                    content,
-                                                    None,
-                                                    None,
-                                                    agent,
-                                                    Some(wp),
-                                                    None,
-                                                    None,
-                                                    policy,
-                                                    None,
-                                                    None,
-                                                    None,
-                                                )
-                                                .await
-                                            {
-                                                log::warn!("ExecuteOnDevice failed: {e}");
-                                            }
-                                        } else {
-                                            log::warn!(
-                                                "DialogScheduler not available for ExecuteOnDevice"
-                                            );
-                                        }
+                                        log::warn!(
+                                            "ExecuteOnDevice skipped: DesktopKernelManager or AppHandle unavailable (session_id={session_id})"
+                                        );
                                     }
                                     if !device_routing_owner_is_current(&event_owner).await {
                                         break 'routing_events;

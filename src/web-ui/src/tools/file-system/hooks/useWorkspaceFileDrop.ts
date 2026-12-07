@@ -44,7 +44,7 @@ export function useWorkspaceFileDrop({
   useEffect(() => {
     if (
       typeof window === 'undefined'
-      || !('__TAURI__' in window)
+      || (!('__TAURI__' in window) && !('__FLINT_DESKTOP_HOST__' in window))
       || !workspacePath
       || !enabled
     ) {
@@ -56,19 +56,19 @@ export function useWorkspaceFileDrop({
 
     const setup = async () => {
       try {
-        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-        const webview = getCurrentWebview();
+        const { subscribeDesktopFileDrop } = await import('@/infrastructure/desktop-host');
 
         if (cancelled) {
           return;
         }
 
-        unlisten = await webview.onDragDropEvent(async (event) => {
+        let getScaleFactor: () => Promise<number> = async () =>
+          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
+        const subscription = await subscribeDesktopFileDrop(async (payload) => {
           if (cancelled) {
             return;
           }
-
-          const payload = event.payload;
 
           if (payload.type === 'leave') {
             isDragOverPanelRef.current = false;
@@ -82,7 +82,7 @@ export function useWorkspaceFileDrop({
           }
 
           if (payload.type === 'over') {
-            const factor = await webview.window.scaleFactor();
+            const factor = await getScaleFactor();
             const panelEl = panelRef.current;
             const overPanel = isDragPositionOverElement(payload.position, factor, panelEl);
             isDragOverPanelRef.current = overPanel;
@@ -103,7 +103,7 @@ export function useWorkspaceFileDrop({
             return;
           }
 
-          const factor = await webview.window.scaleFactor();
+          const factor = await getScaleFactor();
           const panelEl = panelRef.current;
           const overPanel = isDragPositionOverElement(payload.position, factor, panelEl)
             || isDragOverPanelRef.current;
@@ -174,6 +174,11 @@ export function useWorkspaceFileDrop({
             dropProcessingRef.current = false;
           }
         });
+        getScaleFactor = subscription.getScaleFactor;
+        unlisten = subscription.unlisten;
+        if (cancelled) {
+          unlisten();
+        }
       } catch (error) {
         log.warn('File drag-drop listener not available', error);
       }

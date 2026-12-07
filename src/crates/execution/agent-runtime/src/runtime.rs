@@ -51,9 +51,7 @@ use crate::post_call_hooks::RuntimeHookRegistry;
 use crate::user_questions::{get_user_input_manager, PendingUserQuestionSnapshot};
 use openbitfun_runtime_ports::{PermissionReply, PermissionReplySource, PermissionRequest};
 
-#[path = "session_event_journal.rs"]
-mod session_event_journal;
-pub use session_event_journal::{
+pub use crate::session_event_journal::{
     attach_session_event_cursor, SessionEventBackfill, SessionEventCursor, SessionEventJournal,
     SessionEventProjectionSnapshot, SessionEventProjectionStore, StoredSessionEvents,
     RUNTIME_EVENT_CURSOR_KEY, RUNTIME_EVENT_STREAM_ID_KEY,

@@ -48,9 +48,8 @@ pub async fn workspace_file_upload(
     account_id: String,
     request: WorkspaceUploadRequest,
 ) -> Result<UploadStatus, String> {
-    use crate::service_agent_runtime::CoreServiceAgentRuntime;
     use base64::Engine;
-    let (target, target_id) = CoreServiceAgentRuntime::scoped_remote_file_target_with_identity(
+    let (target, target_id) = crate::service::remote_connect::resolve_scoped_file_target_with_identity(
         &request.path,
         request.session_id.as_deref(),
         request.workspace_id.as_deref(),
@@ -129,7 +128,7 @@ const RUNTIME_ATTACHMENTS_DIR: &str = "attachments";
 /// A controller that does not share this host's filesystem (Peer Device Mode)
 /// stages its local files there; agent tools resolve the same URI on this host.
 fn is_runtime_attachment_uri(path: &str) -> bool {
-    use crate::agentic::tools::workspace_paths::{
+    use crate::service::host_bridges::runtime_uri::{
         is_openbitfun_runtime_uri, parse_openbitfun_runtime_uri,
     };
     if !is_openbitfun_runtime_uri(path) {

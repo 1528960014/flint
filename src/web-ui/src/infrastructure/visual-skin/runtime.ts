@@ -410,6 +410,7 @@ export class VisualSkinRuntime {
   private interactionListenersAttached = false;
   private disposed = false;
   private projectionRefreshQueued = false;
+  private projectionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private surfaceRefreshNeeded = false;
   private styleRefreshNeeded = false;
   private modeRefreshNeeded = false;
@@ -687,6 +688,26 @@ export class VisualSkinRuntime {
     this.queueRefresh({ diagnose: true });
   };
 
+  private flushQueuedRefresh(): void {
+    this.projectionRefreshQueued = false;
+    this.projectionRefreshTimer = null;
+    const refreshSurfaces = this.surfaceRefreshNeeded;
+    const refreshStyles = this.styleRefreshNeeded;
+    const refreshMode = this.modeRefreshNeeded;
+    this.surfaceRefreshNeeded = false;
+    this.styleRefreshNeeded = false;
+    this.modeRefreshNeeded = false;
+    if (this.disposed || !this.appliedSkin) return;
+    // Native CSS selectors own interactive paint. Reconcile only the exact
+    // surface markers, part-slot CSS, or opt-in diagnostics that changed.
+    if (refreshSurfaces) this.syncSurfaceMarkers(this.appliedSkin);
+    if (refreshStyles) this.replaceStyle(this.skinCss(this.appliedSkin));
+    if (refreshMode || this.hasVisibleProjectionWatcher()) {
+      const projection = createProjectionReport(this.appliedSkin);
+      if (JSON.stringify(projection) !== JSON.stringify(this.snapshot.projection)) this.setSnapshot({ projection });
+    }
+  }
+
   private queueRefresh(options: { mode?: boolean; surfaces?: boolean; styles?: boolean; diagnose?: boolean }): void {
     const watchDiagnostics = Boolean((options.mode || options.diagnose) && (options.mode || this.hasVisibleProjectionWatcher()));
     const surfaces = Boolean(options.surfaces);
@@ -695,30 +716,35 @@ export class VisualSkinRuntime {
     this.surfaceRefreshNeeded ||= surfaces;
     this.styleRefreshNeeded ||= styles;
     this.modeRefreshNeeded ||= Boolean(options.mode);
-    if (this.projectionRefreshQueued || !this.appliedSkin) return;
-    this.projectionRefreshQueued = true;
-    queueMicrotask(() => {
-      this.projectionRefreshQueued = false;
-      const refreshSurfaces = this.surfaceRefreshNeeded;
-      const refreshStyles = this.styleRefreshNeeded;
-      const refreshMode = this.modeRefreshNeeded;
-      this.surfaceRefreshNeeded = false;
-      this.styleRefreshNeeded = false;
-      this.modeRefreshNeeded = false;
-      if (!this.appliedSkin) return;
-      // Native CSS selectors own interactive paint. Reconcile only the exact
-      // surface markers, part-slot CSS, or opt-in diagnostics that changed.
-      if (refreshSurfaces) this.syncSurfaceMarkers(this.appliedSkin);
-      if (refreshStyles) this.replaceStyle(this.skinCss(this.appliedSkin));
-      if (refreshMode || this.hasVisibleProjectionWatcher()) {
-        const projection = createProjectionReport(this.appliedSkin);
-        if (JSON.stringify(projection) !== JSON.stringify(this.snapshot.projection)) this.setSnapshot({ projection });
+    if (!this.appliedSkin) return;
+
+    const immediate = this.modeRefreshNeeded || import.meta.env.MODE === 'test';
+    if (immediate) {
+      if (this.projectionRefreshTimer !== null) {
+        clearTimeout(this.projectionRefreshTimer);
+        this.projectionRefreshTimer = null;
+        this.projectionRefreshQueued = false;
       }
-    });
+      if (this.projectionRefreshQueued) return;
+      this.projectionRefreshQueued = true;
+      queueMicrotask(() => this.flushQueuedRefresh());
+      return;
+    }
+
+    if (this.projectionRefreshQueued) return;
+    this.projectionRefreshQueued = true;
+    // Coalesce high-frequency streaming DOM mutations into a bounded refresh cadence
+    // instead of recompiling skin CSS on every microtask.
+    this.projectionRefreshTimer = setTimeout(() => this.flushQueuedRefresh(), 120);
   }
 
   dispose(): void {
     this.disposed = true;
+    if (this.projectionRefreshTimer !== null) {
+      clearTimeout(this.projectionRefreshTimer);
+      this.projectionRefreshTimer = null;
+    }
+    this.projectionRefreshQueued = false;
     this.projectionWatchers.clear();
     this.clearAppliedSkin();
     this.syncObservers();

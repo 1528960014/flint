@@ -162,13 +162,24 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
 
   const shouldRunLoop = animate && inView && styleVisible && pageVisible && windowFocused && !reducedMotion;
 
+  const sceneStateRef = useRef<{
+    built: ReturnType<typeof buildSceneSvg>;
+    compiled: ReturnType<typeof compileSceneGraph>;
+    resolveHref: (raw: string) => string;
+    phase: number;
+    finishedOnce: boolean;
+  } | null>(null);
+  const [sceneReadyVersion, setSceneReadyVersion] = useState(0);
+
+  // Effect 1: Load & build the SVG scene graph ONLY when character identity/state changes.
+  // Keeping `shouldRunLoop` out of this effect prevents tearing down and recreating
+  // 200+ SVG DOM nodes on every window blur/focus or scroll visibility toggle.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
     let cancelled = false;
-    let rafId = 0;
-    let timerId: number | null = null;
+    sceneStateRef.current = null;
 
     void (async () => {
       try {
@@ -190,60 +201,15 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
         applySceneFrame(built, startPhase, resolveHref, true);
 
         host.replaceChildren(built.svg);
+        sceneStateRef.current = {
+          built,
+          compiled,
+          resolveHref,
+          phase: startPhase,
+          finishedOnce: false,
+        };
+        setSceneReadyVersion(v => v + 1);
         onSvgReadyRef.current?.(built.svg, compiled.vb);
-
-        if (!shouldRunLoop) return;
-
-        const playOnce = once ?? compiled.once;
-        const durationSec = compiled.duration;
-        const frameIntervalMs = 1000 / Math.max(1, fps);
-        let phase = startPhase;
-        let lastTs = performance.now();
-        let lastRenderTs = lastTs;
-        let finishedOnce = false;
-
-        const scheduleNext = () => {
-          if (cancelled) return;
-          if (frameIntervalMs >= 32) {
-            timerId = window.setTimeout(() => {
-              timerId = null;
-              if (!cancelled) {
-                rafId = window.requestAnimationFrame(tick);
-              }
-            }, frameIntervalMs);
-          } else {
-            rafId = window.requestAnimationFrame(tick);
-          }
-        };
-
-        const tick = (now: number) => {
-          rafId = 0;
-          if (cancelled) return;
-          const dtSec = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
-          lastTs = now;
-
-          if (now - lastRenderTs >= frameIntervalMs - 2) {
-            lastRenderTs = now;
-            phase += dtSec / durationSec;
-            if (playOnce) {
-              if (phase >= 1) {
-                phase = 1;
-                applySceneFrame(built, 1, resolveHref, false);
-                if (!finishedOnce) {
-                  finishedOnce = true;
-                  onOnceCompleteRef.current?.();
-                }
-                return;
-              }
-            } else {
-              phase %= 1;
-            }
-            applySceneFrame(built, phase, resolveHref, false);
-          }
-          scheduleNext();
-        };
-
-        scheduleNext();
       } catch (error) {
         if (!cancelled) {
           log.warn(`Failed to render character ${packId}#${characterIndex} (${state})`, error);
@@ -253,10 +219,77 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
 
     return () => {
       cancelled = true;
+      sceneStateRef.current = null;
+    };
+  }, [packId, characterIndex, state, variant, initialPhase]);
+
+  // Effect 2: Lightweight play/pause animation loop that preserves phase and SVG DOM.
+  useEffect(() => {
+    if (!shouldRunLoop) return;
+    const current = sceneStateRef.current;
+    if (!current) return;
+
+    const { built, compiled, resolveHref } = current;
+    const playOnce = once ?? compiled.once;
+    if (playOnce && current.finishedOnce) return;
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId: number | null = null;
+    const durationSec = compiled.duration;
+    const frameIntervalMs = 1000 / Math.max(1, fps);
+    let lastTs = performance.now();
+    let lastRenderTs = lastTs;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (frameIntervalMs >= 32) {
+        timerId = window.setTimeout(() => {
+          timerId = null;
+          if (!cancelled) {
+            rafId = window.requestAnimationFrame(tick);
+          }
+        }, frameIntervalMs);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (cancelled) return;
+      const dtSec = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+
+      if (now - lastRenderTs >= frameIntervalMs - 2) {
+        lastRenderTs = now;
+        current.phase += dtSec / durationSec;
+        if (playOnce) {
+          if (current.phase >= 1) {
+            current.phase = 1;
+            applySceneFrame(built, 1, resolveHref, false);
+            if (!current.finishedOnce) {
+              current.finishedOnce = true;
+              onOnceCompleteRef.current?.();
+            }
+            return;
+          }
+        } else {
+          current.phase %= 1;
+        }
+        applySceneFrame(built, current.phase, resolveHref, false);
+      }
+      scheduleNext();
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [packId, characterIndex, state, variant, shouldRunLoop, fps, initialPhase, once]);
+  }, [shouldRunLoop, fps, once, sceneReadyVersion]);
 
   const style: React.CSSProperties | undefined = size !== undefined
     ? {

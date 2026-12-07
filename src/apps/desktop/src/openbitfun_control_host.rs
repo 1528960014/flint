@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use openbitfun_core::agentic::tools::openbitfun_control_config::{
+use openbitfun_core::service::product_control::openbitfun_control_config::{
     apply_legacy_config_mutation, apply_legacy_config_mutation_with_model_snapshot,
     config_handler_path, configure_config_backed_option, exact_config_binding,
     read_config_backed_option, ProductConfigBinding,
 };
-use openbitfun_core::agentic::tools::openbitfun_control_host::{
+use openbitfun_core::service::product_control::openbitfun_control_host::{
     set_openbitfun_control_port, OpenBitFunControlHostRequest, ProductControlAction,
     ProductControlPort, ProductControlSource,
 };
@@ -933,7 +933,7 @@ async fn configure_desktop_provider_option(
 enum DesktopProviderOperation {
     MiniApp(miniapps::Operation),
     Mcp(openbitfun_core::service::mcp::control::MCPControlOperation),
-    Models(openbitfun_core::agentic::tools::openbitfun_control_models::ModelControlOperation),
+    Models(openbitfun_core::service::product_control::openbitfun_control_models::ModelControlOperation),
     RemoteConnect(&'static str),
     DetachedDispatch(&'static str),
 }
@@ -963,7 +963,7 @@ fn desktop_provider_operation(
         ("mcp", id) => {
             openbitfun_core::service::mcp::control::operation(id).map(DesktopProviderOperation::Mcp)
         }
-        ("models", id) => openbitfun_core::agentic::tools::openbitfun_control_models::operation(id)
+        ("models", id) => openbitfun_core::service::product_control::openbitfun_control_models::operation(id)
             .map(DesktopProviderOperation::Models),
         _ => None,
     }
@@ -1013,7 +1013,7 @@ async fn execute_desktop_provider_operation(
             Ok(result)
         }
         DesktopProviderOperation::Models(operation) => {
-            use openbitfun_core::agentic::tools::openbitfun_control_models::{
+            use openbitfun_core::service::product_control::openbitfun_control_models::{
                 execute_model_control, ModelControlOperation,
             };
             let mut result =

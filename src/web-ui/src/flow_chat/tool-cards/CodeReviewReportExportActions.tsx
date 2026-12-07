@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { Tooltip, Icon } from '@openbitfun/ui';
 import { notificationService } from '@/shared/notification-system';
 import { createMarkdownEditorTab } from '@/shared/utils/tabUtils';
+import { saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
+import { writeDesktopFile } from '@/infrastructure/desktop-host/fs';
 import { downloadMarkdownInBrowser } from '@/shared/utils/browserDownload';
 import {
   formatCodeReviewReportMarkdown,
@@ -149,11 +151,7 @@ export const CodeReviewReportExportActions: React.FC<CodeReviewReportExportActio
     setSaving(true);
     try {
       if (isTauriDesktop()) {
-        const [{ save }, { writeFile }] = await Promise.all([
-          import('@tauri-apps/plugin-dialog'),
-          import('@tauri-apps/plugin-fs'),
-        ]);
-        const filePath = await save({
+        const filePath = await saveDesktopDialog({
           title: t('toolCards.codeReview.export.saveDialogTitle'),
           defaultPath: fileName,
           filters: [{
@@ -164,7 +162,7 @@ export const CodeReviewReportExportActions: React.FC<CodeReviewReportExportActio
         if (!filePath) {
           return;
         }
-        await writeFile(filePath, new TextEncoder().encode(markdown));
+        await writeDesktopFile(filePath, new TextEncoder().encode(markdown));
       } else {
         downloadMarkdownInBrowser(fileName, markdown);
       }

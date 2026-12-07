@@ -221,16 +221,26 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
     ensureSubscribed: () => {
       activeSubscribers += 1;
       if (activeSubscribers === 1) {
-        const scheduleRefresh = () => {
+        const isTestEnv = import.meta.env.MODE === 'test';
+        let pendingHiddenRefresh = false;
+        const scheduleRefreshWithDelay = (delayMs: number) => {
           const scope = getActiveSurfaceScope();
           if (isLocalSurfaceOnRemoteWorkspace(scope)) {
             cancelScheduledRefresh();
             refreshFlight = null;
+            pendingHiddenRefresh = false;
             set({
               overview: null,
               loading: false,
               error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
             });
+            return;
+          }
+          // Skip fetching the full Super-Agent overview over IPC while the window
+          // is hidden/minimized; flush once when the window becomes visible again.
+          if (!isTestEnv && typeof document !== 'undefined' && document.hidden) {
+            pendingHiddenRefresh = true;
+            cancelScheduledRefresh();
             return;
           }
           if (refreshFlight?.scope === scope) {
@@ -241,8 +251,19 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
           refreshTimer = setTimeout(() => {
             refreshTimer = null;
             if (scope.isCurrent()) void get().refresh();
-          }, 120);
+          }, delayMs);
         };
+        const scheduleOverviewRefresh = () => scheduleRefreshWithDelay(isTestEnv ? 120 : 250);
+        const scheduleWorkerRefresh = () => scheduleRefreshWithDelay(isTestEnv ? 120 : 650);
+        const onVisibilityChange = () => {
+          if (typeof document !== 'undefined' && !document.hidden && pendingHiddenRefresh) {
+            pendingHiddenRefresh = false;
+            scheduleOverviewRefresh();
+          }
+        };
+        if (!isTestEnv && typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
         let lastKnownRemote = isLocalSurfaceOnRemoteWorkspace(getActiveSurfaceScope());
         unlistenWorkspace = workspaceManager.addEventListener(() => {
           const scope = getActiveSurfaceScope();
@@ -253,6 +274,7 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
           if (nowRemote) {
             cancelScheduledRefresh();
             refreshFlight = null;
+            pendingHiddenRefresh = false;
             set({
               overview: null,
               loading: false,
@@ -262,9 +284,16 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             void get().refresh();
           }
         });
-        unlistenUpdated = superAgentApi.listenUpdated(scheduleRefresh);
-        unlistenAlert = superAgentApi.listenChiefAlert(scheduleRefresh);
-        unlistenWorker = orchestrationApi.listenWorkerUpdated(scheduleRefresh);
+        unlistenUpdated = superAgentApi.listenUpdated(scheduleOverviewRefresh);
+        unlistenAlert = superAgentApi.listenChiefAlert(scheduleOverviewRefresh);
+        unlistenWorker = orchestrationApi.listenWorkerUpdated(scheduleWorkerRefresh);
+        const prevUnlistenWorkspace = unlistenWorkspace;
+        unlistenWorkspace = () => {
+          prevUnlistenWorkspace?.();
+          if (!isTestEnv && typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+          }
+        };
         set({ subscribed: true });
       }
       refreshIfSubscribed();

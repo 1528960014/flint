@@ -1087,10 +1087,12 @@
 @keyframes sa2-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
+    transform: scale(1);
+    opacity: 1;
   }
   50% {
-    box-shadow: 0 0 0 5px transparent;
+    transform: scale(1.22);
+    opacity: 0.62;
   }
 }
 
@@ -2791,6 +2793,13 @@
 @keyframes sa2-mc-flow {
   to {
     stroke-dashoffset: -24;
+  }
+}
+
+.openbitfun-scene-viewport__scene:not(.openbitfun-scene-viewport__scene--visible) {
+  .sa2-dot--running,
+  .sa2-mc-edge.is-animated {
+    animation-play-state: paused;
   }
 }
 

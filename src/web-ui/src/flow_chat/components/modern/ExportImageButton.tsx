@@ -18,8 +18,12 @@ import { workspaceAPI } from '@/infrastructure/api';
 import { createLogger } from '@/shared/utils/logger';
 import { getBuiltinAppearanceThemeToken } from '@/infrastructure/appearance/builtins/catalog';
 import { withTimeout } from '@/shared/utils/timing';
-import { downloadDir, join } from '@tauri-apps/api/path';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import {
+  getDownloadDir,
+  isDesktopHostRuntime,
+  joinDesktopPath,
+  writeDesktopFile,
+} from '@/infrastructure/desktop-host';
 import { ModelThinkingDisplay } from '../../tool-cards/ModelThinkingDisplay';
 import { hasComposerPresentationReferences, parseComposerPresentation } from '../../utils/composerPresentation';
 import { UserMessagePresentationContent, UserMessageTextContent } from './UserMessagePresentationContent';
@@ -438,17 +442,17 @@ export const ExportImageButton: React.FC<ExportImageButtonProps> = ({
         .substring(0, 80);
       const namePrefix = safeTitle || i18nService.t('flow-chat:exportImage.fileNamePrefix');
       const fileName = `${namePrefix}_${timestampStr}.png`;
-      const downloadsPath = await downloadDir();
-      const filePath = await join(downloadsPath, fileName);
+      const downloadsPath = await getDownloadDir();
+      const filePath = await joinDesktopPath(downloadsPath, fileName);
 
       const arrayBuffer = await blob.arrayBuffer();
-      await writeFile(filePath, new Uint8Array(arrayBuffer));
+      await writeDesktopFile(filePath, new Uint8Array(arrayBuffer));
 
       const plainSuccessMessage = i18nService.t('flow-chat:exportImage.exportSuccess', { filePath });
       const successPrefix = i18nService.t('flow-chat:exportImage.exportSuccessPrefix');
 
       const revealExportedFile = async () => {
-        if (typeof window === 'undefined' || !('__TAURI__' in window)) {
+        if (typeof window === 'undefined' || (!('__TAURI__' in window) && !isDesktopHostRuntime())) {
           return;
         }
         try {

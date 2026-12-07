@@ -13,7 +13,7 @@ fn init_agents_md_user_query(is_chinese: bool) -> &'static str {
     }
 }
 
-pub(crate) async fn build_init_agents_md_user_input() -> OpenBitFunResult<(String, Vec<Message>)> {
+pub async fn build_init_agents_md_prompt() -> OpenBitFunResult<(String, String)> {
     let prompt = get_embedded_prompt(INIT_AGENTS_MD_PROMPT_NAME).ok_or_else(|| {
         OpenBitFunError::Agent(format!(
             "{} not found in embedded files",
@@ -22,11 +22,16 @@ pub(crate) async fn build_init_agents_md_user_input() -> OpenBitFunResult<(Strin
     })?;
     let is_chinese = get_app_language_code().await.starts_with("zh");
     let user_query = init_agents_md_user_query(is_chinese).to_string();
+    Ok((user_query, prompt.to_string()))
+}
+
+pub(crate) async fn build_init_agents_md_user_input() -> OpenBitFunResult<(String, Vec<Message>)> {
+    let (user_query, prompt) = build_init_agents_md_prompt().await?;
     Ok((
         user_query,
         vec![Message::internal_reminder(
             InternalReminderKind::InitAgentsMd,
-            prompt.to_string(),
+            prompt,
         )],
     ))
 }

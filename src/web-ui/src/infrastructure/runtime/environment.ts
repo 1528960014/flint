@@ -1,3 +1,5 @@
+import { getDesktopHostBridge } from '@/infrastructure/desktop-host';
+
 type TauriInternals = {
   invoke?: unknown;
   metadata?: {
@@ -12,12 +14,20 @@ const getTauriInternals = (): TauriInternals | undefined => {
   return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
 };
 
+export const isElectronRuntime = (): boolean => getDesktopHostBridge() !== undefined;
+
 export const isTauriRuntime = (): boolean => {
   const internals = getTauriInternals();
   return typeof internals?.invoke === 'function';
 };
 
+export const isDesktopRuntime = (): boolean => isElectronRuntime() || isTauriRuntime();
+
 export const supportsNativeWindowControls = (): boolean => {
+  const electronBridge = getDesktopHostBridge();
+  if (electronBridge) {
+    return electronBridge.window?.supportsNativeControls !== false;
+  }
   // Tauri window APIs read metadata.currentWindow; browser builds must not call them without it.
   const currentWindow = getTauriInternals()?.metadata?.currentWindow;
   return isTauriRuntime() && typeof currentWindow?.label === 'string';

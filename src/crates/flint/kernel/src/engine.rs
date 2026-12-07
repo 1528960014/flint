@@ -319,6 +319,33 @@ impl KernelSession {
         Ok(new_leaf)
     }
 
+    /// Trigger an explicit rolling compaction on the active branch (e.g. `/compact`).
+    ///
+    /// Returns `(turn_id, compacted)` where `compacted == false` means the active
+    /// history did not have enough safe-cuttable items to compact.
+    pub async fn compact_now(
+        &mut self,
+        turn_id: Option<String>,
+        reason: &str,
+    ) -> Result<(String, bool), KernelError> {
+        let turn_id = turn_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("compact_{}", uuid::Uuid::new_v4().simple()));
+        let wire_items = self.tree.active_wire_items(self.config.provider);
+        let est = estimate_context_tokens(
+            &self.config,
+            &self.effective_system_prompt(),
+            &self.tools.wire_tool_specs(),
+            &wire_items,
+            self.meta.compaction_usage.as_ref(),
+        );
+        let compacted = self.run_compaction(&turn_id, reason, &wire_items, est).await;
+        if compacted {
+            self.save_meta();
+        }
+        Ok((turn_id, compacted))
+    }
+
     fn save_meta(&self) {
         let path = self.session_dir.join(".state").join("meta.json");
         let _ = write_json_atomic(&path, &self.meta);
@@ -1442,5 +1469,23 @@ mod tests {
         assert_eq!(outcome, KernelTurnOutcome::Completed("verified 42".into()));
         assert_eq!(step.load(Ordering::SeqCst), 3);
         assert_eq!(session.meta().tool_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn compact_now_on_tiny_session_returns_false_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ports = HostPorts::local_default(dir.path());
+        let mut session =
+            KernelSession::open(dir.path().join("sess"), "test", "You are helpful.", cfg, ports)
+                .unwrap();
+
+        let (turn_id, compacted) = session
+            .compact_now(Some("manual-compact-1".into()), "manual")
+            .await
+            .unwrap();
+        assert_eq!(turn_id, "manual-compact-1");
+        assert!(!compacted);
     }
 }

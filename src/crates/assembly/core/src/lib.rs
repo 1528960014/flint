@@ -7,21 +7,21 @@
 
 #[cfg(feature = "agent-runtime")]
 pub mod agentic; // Agent system, tool system, and product runtime orchestration
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "flint-automations")]
 pub mod flint_automations;
 #[cfg(feature = "flint-channel-sync")]
 pub use flint_channel_sync;
 #[cfg(feature = "flint-checkpoint")]
 pub mod flint_checkpoint;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "flint-orchestration")]
 pub use flint_items;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "flint-orchestration")]
 pub use flint_mcp_orchestration;
 #[cfg(feature = "flint-memory2")]
 pub use flint_memory2;
 #[cfg(feature = "flint-memory2")]
 pub use flint_super_agent;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "flint-orchestration")]
 pub use flint_mcp_orchestration::orchestration as flint_orchestration;
 #[cfg(any(feature = "flint-spark-runtime", feature = "tools-miniapp"))]
 pub use flint_spark_runtime;
@@ -41,9 +41,9 @@ pub mod product_assembly;
 mod product_assembly_tests;
 #[cfg(feature = "agent-runtime")]
 pub mod product_runtime;
-#[cfg(feature = "agent-runtime")]
+#[cfg(feature = "workspace-runtime")]
 pub mod runtime_ownership;
-#[cfg(all(test, feature = "agent-runtime"))]
+#[cfg(all(test, feature = "workspace-runtime"))]
 mod runtime_ownership_tests;
 pub mod service; // Workspace, Config, FileSystem, Terminal, Git
 #[cfg(feature = "agent-runtime")]
@@ -72,7 +72,7 @@ pub fn get_builtin_ai_provider_catalog() -> openbitfun_core_types::ProviderCatal
 /// instead, or a peer would ship a multi-MiB copy of the public catalog.
 #[cfg(feature = "remote-connect")]
 pub async fn get_ai_model_catalog() -> Result<AIModelCatalog, String> {
-    service_agent_runtime::CoreServiceAgentRuntime::load_local_model_catalog(None).await
+    service::remote_connect::load_host_model_catalog(true).await
 }
 
 /// Model catalog for a caller on another machine: configured models, defaults
@@ -83,14 +83,14 @@ pub async fn get_ai_model_catalog() -> Result<AIModelCatalog, String> {
 /// [`get_local_models_dev_catalogs`] instead of pulling the peer's copy.
 #[cfg(feature = "remote-connect")]
 pub async fn get_remote_model_catalog() -> Result<AIModelCatalog, String> {
-    service_agent_runtime::CoreServiceAgentRuntime::load_remote_model_catalog(None).await
+    service::remote_connect::load_host_model_catalog(false).await
 }
 
 /// This machine's own models.dev projections, for a controller that renders
 /// Model Settings while a peer is selected.
 #[cfg(feature = "remote-connect")]
 pub async fn get_local_models_dev_catalogs() -> Result<LocalModelsDevCatalogs, String> {
-    service_agent_runtime::CoreServiceAgentRuntime::load_local_models_dev_catalogs().await
+    service::remote_connect::load_local_models_dev_catalogs().await
 }
 
 #[cfg(feature = "model-catalog")]

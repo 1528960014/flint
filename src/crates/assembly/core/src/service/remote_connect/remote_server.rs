@@ -8,6 +8,7 @@
 //! for state changes using the `PollSession` command, receiving only
 //! incremental updates (new messages + current active turn snapshot).
 
+#[cfg(feature = "agent-runtime")]
 use crate::service_agent_runtime::{CoreRemoteSessionTrackerHost, CoreServiceAgentRuntime};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -35,13 +36,13 @@ pub type EncryptedPayload = (String, String);
 /// Convert legacy `ImageAttachment` to unified `ImageContextData`.
 pub fn images_to_contexts(
     images: Option<&Vec<ImageAttachment>>,
-) -> Vec<crate::agentic::image_analysis::ImageContextData> {
+) -> Vec<crate::service::host_bridges::ImageContextData> {
     build_core_image_contexts(images.map(Vec::as_slice))
 }
 
 fn build_core_image_contexts(
     images: Option<&[ImageAttachment]>,
-) -> Vec<crate::agentic::image_analysis::ImageContextData> {
+) -> Vec<crate::service::host_bridges::ImageContextData> {
     build_remote_image_contexts(images)
         .into_iter()
         .map(remote_image_context_to_core)
@@ -50,8 +51,14 @@ fn build_core_image_contexts(
 
 fn remote_image_context_to_core(
     context: RemoteImageContext,
-) -> crate::agentic::image_analysis::ImageContextData {
-    CoreServiceAgentRuntime::remote_image_context(context)
+) -> crate::service::host_bridges::ImageContextData {
+    crate::service::host_bridges::ImageContextData {
+        id: context.id,
+        image_path: context.image_path,
+        data_url: context.data_url,
+        mime_type: context.mime_type,
+        metadata: context.metadata,
+    }
 }
 
 // ── RemoteExecutionDispatcher (global singleton) ────────────────────
@@ -90,8 +97,17 @@ impl RemoteExecutionDispatcher {
     /// `DialogTurnStarted` event and the mobile would see no active-turn
     /// overlay until the turn completes.
     pub fn ensure_tracker(&self, session_id: &str) -> Arc<RemoteSessionStateTracker> {
-        self.tracker_registry
-            .ensure_tracker_with_host(session_id, &CoreRemoteSessionTrackerHost)
+        #[cfg(feature = "agent-runtime")]
+        {
+            self.tracker_registry
+                .ensure_tracker_with_host(session_id, &CoreRemoteSessionTrackerHost)
+        }
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            self.tracker_registry
+                .get_tracker(session_id)
+                .unwrap_or_else(|| Arc::new(RemoteSessionStateTracker::new(session_id.to_string())))
+        }
     }
 
     pub fn get_tracker(&self, session_id: &str) -> Option<Arc<RemoteSessionStateTracker>> {
@@ -99,8 +115,13 @@ impl RemoteExecutionDispatcher {
     }
 
     pub fn remove_tracker(&self, session_id: &str) {
+        #[cfg(feature = "agent-runtime")]
         self.tracker_registry
             .remove_tracker_with_host(session_id, &CoreRemoteSessionTrackerHost);
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            let _ = session_id;
+        }
     }
 
     /// Dispatch a SendMessage command through the remote-connect runtime owner.
@@ -118,25 +139,33 @@ impl RemoteExecutionDispatcher {
         session_id: &str,
         content: String,
         agent_type: Option<&str>,
-        image_contexts: Vec<crate::agentic::image_analysis::ImageContextData>,
+        image_contexts: Vec<crate::service::host_bridges::ImageContextData>,
         source: RemoteConnectSubmissionSource,
         turn_id: Option<String>,
     ) -> std::result::Result<RemoteDialogSubmitOutcome, String> {
-        let host = CoreServiceAgentRuntime::remote_dialog_host(self)?;
+        #[cfg(feature = "agent-runtime")]
+        {
+            let host = CoreServiceAgentRuntime::remote_dialog_host(self)?;
 
-        submit_remote_dialog(
-            &host,
-            RemoteDialogSubmissionRequest {
-                session_id: session_id.to_string(),
-                content,
-                display_content: None,
-                agent_type: agent_type.map(ToOwned::to_owned),
-                image_contexts,
-                policy: RemoteDialogSubmissionPolicy::for_source(source),
-                turn_id,
-            },
-        )
-        .await
+            submit_remote_dialog(
+                &host,
+                RemoteDialogSubmissionRequest {
+                    session_id: session_id.to_string(),
+                    content,
+                    display_content: None,
+                    agent_type: agent_type.map(ToOwned::to_owned),
+                    image_contexts,
+                    policy: RemoteDialogSubmissionPolicy::for_source(source),
+                    turn_id,
+                },
+            )
+            .await
+        }
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            let _ = (session_id, content, agent_type, image_contexts, source, turn_id);
+            Err("Legacy agent-runtime relay dialog dispatch is disabled in this build".to_string())
+        }
     }
 
     /// Cancel a running dialog turn.
@@ -145,31 +174,42 @@ impl RemoteExecutionDispatcher {
         session_id: &str,
         requested_turn_id: Option<&str>,
     ) -> std::result::Result<(), String> {
-        let host = CoreServiceAgentRuntime::remote_cancel_host()?;
-        cancel_remote_task(
-            &host,
-            RemoteCancelTaskRequest {
-                session_id: session_id.to_string(),
-                requested_turn_id: requested_turn_id.map(ToOwned::to_owned),
-            },
-        )
-        .await
+        #[cfg(feature = "agent-runtime")]
+        {
+            let host = CoreServiceAgentRuntime::remote_cancel_host()?;
+            cancel_remote_task(
+                &host,
+                RemoteCancelTaskRequest {
+                    session_id: session_id.to_string(),
+                    requested_turn_id: requested_turn_id.map(ToOwned::to_owned),
+                },
+            )
+            .await
+        }
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            let _ = (session_id, requested_turn_id);
+            Err("Legacy agent-runtime relay cancel is disabled in this build".to_string())
+        }
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 struct CoreRemoteCommandRuntimeHost<'a> {
     dispatcher: &'a RemoteExecutionDispatcher,
 }
 
+#[cfg(feature = "agent-runtime")]
 impl<'a> CoreRemoteCommandRuntimeHost<'a> {
     fn new(dispatcher: &'a RemoteExecutionDispatcher) -> Self {
         Self { dispatcher }
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 #[async_trait::async_trait]
 impl RemoteCommandRuntimeHost for CoreRemoteCommandRuntimeHost<'_> {
-    type ImageContext = crate::agentic::image_analysis::ImageContextData;
+    type ImageContext = crate::service::host_bridges::ImageContextData;
 
     async fn plan_build_language(&self) -> Option<String> {
         let locale = crate::service::config::get_app_language().await;
@@ -376,17 +416,65 @@ impl RemoteServer {
     }
 
     pub async fn dispatch(&self, cmd: &RemoteCommand) -> RemoteResponse {
-        let dispatcher = get_or_init_global_dispatcher();
-        let host = CoreRemoteCommandRuntimeHost::new(dispatcher.as_ref());
-        handle_remote_command(&host, cmd, RemoteConnectSubmissionSource::Relay).await
+        #[cfg(feature = "agent-runtime")]
+        {
+            let dispatcher = get_or_init_global_dispatcher();
+            let host = CoreRemoteCommandRuntimeHost::new(dispatcher.as_ref());
+            handle_remote_command(&host, cmd, RemoteConnectSubmissionSource::Relay).await
+        }
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            match cmd {
+                RemoteCommand::AnswerQuestion { tool_id, answers } => {
+                    let manager =
+                        crate::service::host_bridges::user_input_manager::get_user_input_manager();
+                    match manager.send_answer(tool_id, answers.clone()) {
+                        Ok(()) => RemoteResponse::AnswerAccepted,
+                        Err(error) => RemoteResponse::Error {
+                            message: error.to_string(),
+                        },
+                    }
+                }
+                RemoteCommand::StartQuestionInteraction {
+                    session_id,
+                    tool_id,
+                } => {
+                    let manager =
+                        crate::service::host_bridges::user_input_manager::get_user_input_manager();
+                    match manager.start_interaction(session_id, tool_id) {
+                        Ok(()) => RemoteResponse::InteractionAccepted {
+                            action: "start_question_interaction".to_string(),
+                            target_id: tool_id.clone(),
+                        },
+                        Err(error) => RemoteResponse::Error {
+                            message: error.to_string(),
+                        },
+                    }
+                }
+                _ => RemoteResponse::Error {
+                    message: "Legacy agent-runtime relay dispatch is disabled in this build"
+                        .to_string(),
+                },
+            }
+        }
     }
 
     pub async fn generate_initial_sync(
         &self,
         authenticated_user_id: Option<String>,
     ) -> RemoteResponse {
-        let host = CoreServiceAgentRuntime::remote_initial_sync_host();
-        generate_remote_initial_sync(&host, authenticated_user_id).await
+        #[cfg(feature = "agent-runtime")]
+        {
+            let host = CoreServiceAgentRuntime::remote_initial_sync_host();
+            generate_remote_initial_sync(&host, authenticated_user_id).await
+        }
+        #[cfg(not(feature = "agent-runtime"))]
+        {
+            let _ = authenticated_user_id;
+            RemoteResponse::Error {
+                message: "Legacy agent-runtime initial sync is disabled in this build".to_string(),
+            }
+        }
     }
 }
 
@@ -530,6 +618,7 @@ mod tests {
         assert!(matches!(wait.await, UserQuestionWaitOutcome::Answered(_)));
     }
 
+    #[cfg(feature = "agent-runtime")]
     #[test]
     fn core_service_agent_runtime_owner_maps_remote_image_context() {
         let metadata = serde_json::json!({ "source": "relay" });
@@ -555,7 +644,7 @@ mod tests {
 
     #[test]
     fn remote_execution_prefers_unified_image_contexts_over_legacy_images() {
-        let explicit_context = crate::agentic::image_analysis::ImageContextData {
+        let explicit_context = crate::service::host_bridges::ImageContextData {
             id: "ctx-1".to_string(),
             image_path: Some("/workspace/project/screenshot.png".to_string()),
             data_url: None,

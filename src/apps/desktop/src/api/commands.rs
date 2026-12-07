@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 struct WorkspaceStateSnapshot {
     current_workspace: Option<WorkspaceInfoDto>,
@@ -270,9 +270,10 @@ fn emit_search_progress(
         return;
     }
 
-    if let Err(error) = app_handle.emit(
+    if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+        app_handle,
         FILE_SEARCH_PROGRESS_EVENT,
-        SearchProgressEvent {
+        &SearchProgressEvent {
             search_id: search_id.to_string(),
             search_kind: search_kind.as_str(),
             results: serialize_search_result_groups(results),
@@ -296,9 +297,10 @@ fn emit_search_complete(
     total_results: usize,
     search_metadata: Option<SearchMetadataResponse>,
 ) {
-    if let Err(error) = app_handle.emit(
+    if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+        app_handle,
         FILE_SEARCH_COMPLETE_EVENT,
-        SearchCompleteEvent {
+        &SearchCompleteEvent {
             search_id: search_id.to_string(),
             search_kind: search_kind.as_str(),
             limit,
@@ -322,9 +324,10 @@ fn emit_search_error(
     search_kind: SearchStreamKind,
     error_message: &str,
 ) {
-    if let Err(error) = app_handle.emit(
+    if let Err(error) = crate::host_events::emit_host_event_or_tauri(
+        app_handle,
         FILE_SEARCH_ERROR_EVENT,
-        SearchErrorEvent {
+        &SearchErrorEvent {
             search_id: search_id.to_string(),
             search_kind: search_kind.as_str(),
             error: error_message.to_string(),
@@ -857,7 +860,7 @@ async fn clear_active_workspace_context(
     }
 
     let step_started = Instant::now();
-    state.agent_registry.clear_custom_subagents();
+    state.agent_catalog.clear_custom_subagents();
     if let Some(trace) = startup_trace {
         trace.record_elapsed_step(
             "tauri_command",

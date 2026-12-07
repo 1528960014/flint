@@ -3158,6 +3158,7 @@ fn agent_dialog_turn_prepended_messages(
             let kind = match reminder.kind.as_str() {
                 "session_message_request" => InternalReminderKind::SessionMessageRequest,
                 "scheduled_job" => InternalReminderKind::ScheduledJob,
+                "init_agents_md" => InternalReminderKind::InitAgentsMd,
                 other => {
                     return Err(PortError::new(
                         PortErrorKind::InvalidRequest,

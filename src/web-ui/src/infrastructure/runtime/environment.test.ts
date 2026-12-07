@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  isDesktopRuntime,
+  isElectronRuntime,
   isTauriRuntime,
   isWindowsDesktopRuntime,
   supportsNativeWindowControls,
@@ -54,6 +56,28 @@ describe('runtime environment', () => {
       invoke: vi.fn(),
       metadata: { currentWindow: { label: 'main' } },
     });
+    expect(isWindowsDesktopRuntime()).toBe(true);
+  });
+
+  it('recognizes Electron desktop host bridge and native window controls', () => {
+    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows' });
+    vi.stubGlobal('window', {
+      __FLINT_DESKTOP_HOST__: {
+        host: 'electron',
+        transport: {
+          invoke: vi.fn(),
+          listen: vi.fn(),
+        },
+        window: {
+          supportsNativeControls: true,
+        },
+      },
+    });
+
+    expect(isElectronRuntime()).toBe(true);
+    expect(isTauriRuntime()).toBe(false);
+    expect(isDesktopRuntime()).toBe(true);
+    expect(supportsNativeWindowControls()).toBe(true);
     expect(isWindowsDesktopRuntime()).toBe(true);
   });
 });

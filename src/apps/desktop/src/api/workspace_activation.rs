@@ -11,13 +11,13 @@ use tokio::sync::RwLock;
 
 pub fn spawn_workspace_background_warmup(state: &AppState, workspace_info: WorkspaceInfo) {
     let workspace_id = state.workspace_id.clone();
-    let agent_registry = state.agent_registry.clone();
+    let custom_agent_warmup = state.spawn_custom_agent_warmup(workspace_info.id.clone());
     let workspace_search_service = state.workspace_search_service.clone();
 
     tokio::spawn(async move {
         warm_workspace_background_services(
             workspace_id,
-            agent_registry,
+            custom_agent_warmup,
             workspace_search_service,
             workspace_info,
         )
@@ -82,7 +82,7 @@ pub fn spawn_restored_workspace_auto_index(
 
 async fn warm_workspace_background_services(
     workspace_id: Arc<RwLock<Option<String>>>,
-    agent_registry: Arc<openbitfun_core::agentic::agents::AgentRegistry>,
+    custom_agent_warmup: impl std::future::Future<Output = ()>,
     workspace_search_service: Arc<openbitfun_core::service::search::WorkspaceSearchService>,
     workspace_info: WorkspaceInfo,
 ) {
@@ -91,9 +91,7 @@ async fn warm_workspace_background_services(
 
     if is_workspace_active(&workspace_id, &workspace_info.id).await {
         let subagents_started_at = Instant::now();
-        agent_registry
-            .load_custom_agents(Some(&workspace_info.id))
-            .await;
+        custom_agent_warmup.await;
         debug!(
             "Workspace custom agent warmup completed: path={}, elapsed_ms={}",
             target_path.display(),

@@ -568,6 +568,7 @@ async fn test_model_connection(
         ));
     };
 
+    #[cfg(feature = "agent-runtime")]
     if let Some(result) =
         crate::agentic::execution::round_model_routing::configuration::test_configured_router_connection(
             &model_config,

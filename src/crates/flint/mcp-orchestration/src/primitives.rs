@@ -523,6 +523,15 @@ pub trait BackgroundJobBackend: Send + Sync {
     fn job_cancel(&self, arguments: Value) -> Result<Value, McpToolError>;
 }
 
+/// Optional host-managed fingerprint Chromium kernel & multi-profile CDP adapter
+/// (`fingerprint_browser_*`).
+pub trait FingerprintBrowserBackend: Send + Sync {
+    fn fingerprint_browser_status(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn fingerprint_browser_list_profiles(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn fingerprint_browser_launch(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn fingerprint_browser_stop(&self, arguments: Value) -> Result<Value, McpToolError>;
+}
+
 // ---------------------------------------------------------------------------
 // Backend contract
 // ---------------------------------------------------------------------------
@@ -560,6 +569,7 @@ pub struct FlintOrchestrationTools<B: OrchestrationBackend> {
     memory: Option<Arc<dyn MemoryBackend>>,
     super_agent: Option<Arc<dyn SuperAgentBackend>>,
     background_jobs: Option<Arc<dyn BackgroundJobBackend>>,
+    fingerprint_browser: Option<Arc<dyn FingerprintBrowserBackend>>,
     default_workspace_root: Option<String>,
 }
 
@@ -570,6 +580,7 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             memory: None,
             super_agent: None,
             background_jobs: None,
+            fingerprint_browser: None,
             default_workspace_root: None,
         }
     }
@@ -586,6 +597,14 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
 
     pub fn with_background_jobs(mut self, background_jobs: Arc<dyn BackgroundJobBackend>) -> Self {
         self.background_jobs = Some(background_jobs);
+        self
+    }
+
+    pub fn with_fingerprint_browser(
+        mut self,
+        fingerprint_browser: Arc<dyn FingerprintBrowserBackend>,
+    ) -> Self {
+        self.fingerprint_browser = Some(fingerprint_browser);
         self
     }
 
@@ -902,6 +921,33 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown background job tool: {other}"
+            ))),
+        }
+    }
+
+    fn call_fingerprint_browser(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<McpToolCallResult, McpToolError> {
+        let fb = self.fingerprint_browser.as_ref().ok_or_else(|| {
+            McpToolError::unavailable("Flint fingerprint browser is not enabled on this host")
+        })?;
+        match name {
+            "fingerprint_browser_status" => Ok(McpToolCallResult::read(
+                fb.fingerprint_browser_status(arguments.clone())?,
+            )),
+            "fingerprint_browser_list_profiles" => Ok(McpToolCallResult::read(
+                fb.fingerprint_browser_list_profiles(arguments.clone())?,
+            )),
+            "fingerprint_browser_launch" => Ok(McpToolCallResult::write(
+                fb.fingerprint_browser_launch(arguments.clone())?,
+            )),
+            "fingerprint_browser_stop" => Ok(McpToolCallResult::write(
+                fb.fingerprint_browser_stop(arguments.clone())?,
+            )),
+            other => Err(McpToolError::not_found(format!(
+                "Unknown fingerprint browser tool: {other}"
             ))),
         }
     }
@@ -1468,6 +1514,44 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             ));
         }
 
+        if self.fingerprint_browser.is_some() {
+            tools.push(McpToolDefinition::new(
+                "fingerprint_browser_status",
+                "Inspect Flint's managed open-source fingerprint Chromium kernel status, \
+                 Slipwing integration state, and currently running isolated browser profiles.",
+                super::protocol::object_schema(props(vec![]), &[]),
+            ));
+            tools.push(McpToolDefinition::new(
+                "fingerprint_browser_list_profiles",
+                "List isolated fingerprint browser profiles (id, name, seed, platform, brand, \
+                 proxy, and running CDP status) so an agent can select an isolated identity.",
+                super::protocol::object_schema(props(vec![]), &[]),
+            ));
+            tools.push(McpToolDefinition::new(
+                "fingerprint_browser_launch",
+                "Launch an isolated fingerprint Chromium profile in CDP automation mode (returns \
+                 cdpUrl and wsEndpoint for Slipwing workflow_connect(cdp=...) or Playwright) or \
+                 headed login mode so the user can sign in once with the exact same fingerprint.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("profileId", schema::string()),
+                        ("mode", json!({ "type": "string", "enum": ["cdp", "login"] })),
+                        ("headed", schema::boolean()),
+                        ("url", schema::string()),
+                    ]),
+                    &[],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "fingerprint_browser_stop",
+                "Stop a running managed fingerprint browser profile instance by profileId.",
+                super::protocol::object_schema(
+                    props(vec![("profileId", schema::non_empty_string())]),
+                    &["profileId"],
+                ),
+            ));
+        }
+
         tools
     }
 
@@ -1514,6 +1598,10 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             "job_start" | "job_status" | "job_list" | "job_cancel" => {
                 self.call_background_job(name, arguments)
             }
+            "fingerprint_browser_status"
+            | "fingerprint_browser_list_profiles"
+            | "fingerprint_browser_launch"
+            | "fingerprint_browser_stop" => self.call_fingerprint_browser(name, arguments),
             other => Err(McpToolError::not_found(format!("Unknown tool: {other}"))),
         }
     }

@@ -109,18 +109,29 @@ const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
 
   useLayoutEffect(() => {
     if (!isActive) {
-      // While hidden, stay paused on normal streaming updates, but release the
-      // retained projection immediately if FlowChatStore's memory budget evicts
-      // this session's history so evicted transcripts are not pinned in memory.
+      // While hidden, stay paused on normal streaming updates, but release
+      // retained projections immediately if FlowChatStore evicts this session
+      // (either full stage-2 eviction to metadata-only OR stage-1 tail trim
+      // that drops older turns while keeping `historyState === 'ready'`).
       if (typeof flowChatStore.subscribeSelector !== 'function') return;
       return flowChatStore.subscribeSelector(
         state => {
           const s = getActiveSurfaceId() === surfaceId ? state.sessions.get(sessionId) : undefined;
-          return Boolean(s && s.historyState === 'metadata-only' && s.dialogTurns.length === 0);
+          if (!s) return 'missing';
+          return `${s.historyState}:${s.dialogTurns.length}:${s.isPartial ? 1 : 0}`;
         },
-        (evicted) => {
-          if (evicted && projection.getState().activeSession) {
+        () => {
+          const current = selectSession();
+          const projected = projection.getState().activeSession;
+          if (!projected) return;
+          if (!current || (current.historyState === 'metadata-only' && current.dialogTurns.length === 0)) {
             projection.getState().clear();
+            return;
+          }
+          if (current.dialogTurns.length < projected.dialogTurns.length) {
+            // Stage-1 eviction trimmed older turns; drop the pre-eviction
+            // Session/VirtualItems snapshot so evicted turns can be GC'd.
+            projection.getState().setActiveSession(current);
           }
         },
       );

@@ -493,7 +493,7 @@ impl SnapshotService {
     pub(crate) async fn prepare_workspace_revert(
         &self,
         session_id: &str,
-        state: &mut crate::agentic::session::revert::SessionRevertState,
+        state: &mut crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.ensure_writable().await?;
         self.snapshot_core
@@ -506,7 +506,7 @@ impl SnapshotService {
     pub(crate) async fn apply_workspace_revert(
         &self,
         session_id: &str,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<Vec<PathBuf>> {
         self.ensure_writable().await?;
         self.snapshot_core
@@ -519,7 +519,7 @@ impl SnapshotService {
     pub(crate) async fn commit_workspace_revert(
         &self,
         session_id: &str,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.ensure_writable().await?;
         self.snapshot_core
@@ -531,7 +531,7 @@ impl SnapshotService {
 
     pub(crate) async fn delete_workspace_revert_checkpoint(
         &self,
-        state: &crate::agentic::session::revert::SessionRevertState,
+        state: &crate::service::session::revert::SessionRevertState,
     ) -> SnapshotResult<()> {
         self.ensure_writable().await?;
         self.snapshot_core

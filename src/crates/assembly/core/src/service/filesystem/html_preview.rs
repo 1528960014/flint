@@ -14,7 +14,7 @@ pub async fn resolve_html_preview_source(
             "HTML preview workspace ID is required",
         ));
     }
-    let (target, provider) = crate::service_agent_runtime::CoreServiceAgentRuntime::scoped_remote_file_target_with_identity(
+    let (target, provider) = crate::service::remote_connect::resolve_scoped_file_target_with_identity(
         file_path, None, Some(workspace_id), None, None,
     ).await.map_err(HtmlPreviewError::unavailable)?;
     HtmlPreviewSource::new(target, &format!("{workspace_id}:{provider}")).await

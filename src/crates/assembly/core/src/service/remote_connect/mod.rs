@@ -643,8 +643,16 @@ pub async fn handle_host_stream_command(
                 });
             };
             if is_session_stream(&request.stream_id) {
+                #[cfg(feature = "agent-runtime")]
                 let page = hub.read_history(source_device_id, request, |before| {
                     crate::service_agent_runtime::CoreServiceAgentRuntime::load_relay_history_batch(&request.stream_id, before)
+                }).await;
+                #[cfg(not(feature = "agent-runtime"))]
+                let page = hub.read_history(source_device_id, request, |_before| async {
+                    Ok(host_stream::HistoryBatch {
+                        records: Vec::new(),
+                        before: None,
+                    })
                 }).await;
                 return Some(match page {
                     Ok(page) => RemoteResponse::StreamPage {
@@ -692,10 +700,18 @@ pub async fn synchronize_session_records(
     hub: &host_stream::HostStreamHub,
     session_id: &str,
 ) -> Result<(), String> {
-    crate::service_agent_runtime::CoreServiceAgentRuntime::synchronize_relay_session(
-        hub, session_id, None,
-    )
-    .await
+    #[cfg(feature = "agent-runtime")]
+    {
+        crate::service_agent_runtime::CoreServiceAgentRuntime::synchronize_relay_session(
+            hub, session_id, None,
+        )
+        .await
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        let _ = (hub, session_id);
+        Ok(())
+    }
 }
 
 /// Publish only a dirty turn at a semantic message boundary.
@@ -704,12 +720,20 @@ pub async fn synchronize_session_record_turn(
     session_id: &str,
     turn_id: &str,
 ) -> Result<(), String> {
-    crate::service_agent_runtime::CoreServiceAgentRuntime::synchronize_relay_session(
-        hub,
-        session_id,
-        Some(turn_id),
-    )
-    .await
+    #[cfg(feature = "agent-runtime")]
+    {
+        crate::service_agent_runtime::CoreServiceAgentRuntime::synchronize_relay_session(
+            hub,
+            session_id,
+            Some(turn_id),
+        )
+        .await
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        let _ = (hub, session_id, turn_id);
+        Ok(())
+    }
 }
 
 /// Bridge the runtime-owned question mailbox to the host streams. Only revisions
@@ -816,5 +840,248 @@ pub fn notify_session_catalog_event(event: &openbitfun_events::AgenticEvent) {
             | AgenticEvent::DialogTurnCancelled { .. }
     ) {
         crate::service::session::SessionMetadataStore::notify_catalog_changed();
+    }
+}
+
+/// Zero-`agent-runtime` host model catalog builder used by `openbitfun_core::{get_ai_model_catalog, get_remote_model_catalog}`.
+pub(crate) async fn load_host_model_catalog(
+    include_host_catalogs: bool,
+) -> Result<remote_server::RemoteModelCatalog, String> {
+    use crate::infrastructure::ai::provider_catalog::{
+        builtin_provider_catalog_identity, resolve_builtin_provider_catalog,
+    };
+    use crate::infrastructure::ai::reasoning_catalog::{
+        load_models_dev_reasoning_catalog, project_model_reasoning_catalog,
+    };
+    use crate::service::config::types::{AIConfig, DefaultModelsConfig, GlobalConfig, ModelCapability};
+    use openbitfun_services_integrations::models_dev::ModelsDevSnapshotSource;
+    use openbitfun_services_integrations::remote_connect::{
+        build_remote_model_catalog, RemoteDefaultModelsConfig, RemoteModelCapabilityFact,
+        RemoteModelCatalogFacts, RemoteModelFacts,
+    };
+
+    let config_service = crate::service::config::get_global_config_service()
+        .await
+        .map_err(|e| format!("Config service not available: {e}"))?;
+    let global_config: GlobalConfig = config_service
+        .get_config(None)
+        .await
+        .map_err(|e| format!("Failed to load global config: {e}"))?;
+    let ai_config: AIConfig = global_config.ai;
+    let models_dev = load_models_dev_reasoning_catalog().await;
+
+    let provider_source = match models_dev.source {
+        ModelsDevSnapshotSource::Cache => openbitfun_core_types::ProviderCatalogSource::Cache,
+        ModelsDevSnapshotSource::Bundled => openbitfun_core_types::ProviderCatalogSource::Bundle,
+        ModelsDevSnapshotSource::Empty => openbitfun_core_types::ProviderCatalogSource::OpenBitFun,
+    };
+    let reasoning_source = match models_dev.source {
+        ModelsDevSnapshotSource::Cache => openbitfun_core_types::ModelsDevCatalogSource::Cache,
+        ModelsDevSnapshotSource::Bundled => openbitfun_core_types::ModelsDevCatalogSource::Bundle,
+        ModelsDevSnapshotSource::Empty => openbitfun_core_types::ModelsDevCatalogSource::Empty,
+    };
+    let provider_catalog = if include_host_catalogs {
+        resolve_builtin_provider_catalog(
+            models_dev.catalog.as_deref(),
+            models_dev.sha256.clone(),
+            provider_source,
+        )
+    } else {
+        builtin_provider_catalog_identity(
+            models_dev.catalog.as_deref(),
+            models_dev.sha256.clone(),
+            provider_source,
+        )
+    };
+    let models_dev_reasoning_catalog = if include_host_catalogs {
+        models_dev.catalog.as_deref().map(|catalog| {
+            catalog.reasoning_binding_catalog(models_dev.sha256.clone(), reasoning_source)
+        })
+    } else {
+        None
+    };
+
+    let models: Vec<RemoteModelFacts> = ai_config
+        .models
+        .into_iter()
+        .map(|model| {
+            let reasoning = project_model_reasoning_catalog(&model, models_dev.catalog.as_deref());
+            RemoteModelFacts {
+                id: model.id,
+                name: model.name,
+                provider: model.provider,
+                base_url: model.base_url,
+                model_name: model.model_name,
+                context_window: model.context_window,
+                enabled: model.enabled,
+                capabilities: model
+                    .capabilities
+                    .into_iter()
+                    .map(|cap| match cap {
+                        ModelCapability::TextChat => RemoteModelCapabilityFact::TextChat,
+                        ModelCapability::ImageUnderstanding => {
+                            RemoteModelCapabilityFact::ImageUnderstanding
+                        }
+                        ModelCapability::ImageGeneration => {
+                            RemoteModelCapabilityFact::ImageGeneration
+                        }
+                        ModelCapability::Embedding => RemoteModelCapabilityFact::Embedding,
+                        ModelCapability::Search => RemoteModelCapabilityFact::Search,
+                        ModelCapability::CodeSpecialized => {
+                            RemoteModelCapabilityFact::CodeSpecialized
+                        }
+                        ModelCapability::FunctionCalling => {
+                            RemoteModelCapabilityFact::FunctionCalling
+                        }
+                        ModelCapability::SpeechRecognition => {
+                            RemoteModelCapabilityFact::SpeechRecognition
+                        }
+                    })
+                    .collect(),
+                reasoning: Some(reasoning),
+            }
+        })
+        .collect();
+
+    let defaults: &DefaultModelsConfig = &ai_config.default_models;
+    let default_models = RemoteDefaultModelsConfig {
+        primary: defaults.primary.clone(),
+        fast: defaults.fast.clone(),
+        search: defaults.search.clone(),
+        image_understanding: defaults.image_understanding.clone(),
+        image_generation: defaults.image_generation.clone(),
+        speech_recognition: defaults.speech_recognition.clone(),
+    };
+
+    Ok(build_remote_model_catalog(RemoteModelCatalogFacts {
+        last_modified_ms: global_config.last_modified.timestamp_millis(),
+        source_version: Some(models_dev.version),
+        models,
+        provider_catalog,
+        models_dev_reasoning_catalog,
+        default_models,
+        session_model_id: None,
+        session_reasoning_preset: None,
+    }))
+}
+
+/// Zero-`agent-runtime` projection of this machine's models.dev catalogs.
+pub(crate) async fn load_local_models_dev_catalogs() -> Result<crate::LocalModelsDevCatalogs, String> {
+    use crate::infrastructure::ai::provider_catalog::resolve_builtin_provider_catalog;
+    use crate::infrastructure::ai::reasoning_catalog::load_models_dev_reasoning_catalog;
+    use openbitfun_services_integrations::models_dev::ModelsDevSnapshotSource;
+
+    let models_dev = load_models_dev_reasoning_catalog().await;
+    let provider_source = match models_dev.source {
+        ModelsDevSnapshotSource::Cache => openbitfun_core_types::ProviderCatalogSource::Cache,
+        ModelsDevSnapshotSource::Bundled => openbitfun_core_types::ProviderCatalogSource::Bundle,
+        ModelsDevSnapshotSource::Empty => openbitfun_core_types::ProviderCatalogSource::OpenBitFun,
+    };
+    let reasoning_source = match models_dev.source {
+        ModelsDevSnapshotSource::Cache => openbitfun_core_types::ModelsDevCatalogSource::Cache,
+        ModelsDevSnapshotSource::Bundled => openbitfun_core_types::ModelsDevCatalogSource::Bundle,
+        ModelsDevSnapshotSource::Empty => openbitfun_core_types::ModelsDevCatalogSource::Empty,
+    };
+    Ok(crate::LocalModelsDevCatalogs {
+        provider_catalog: resolve_builtin_provider_catalog(
+            models_dev.catalog.as_deref(),
+            models_dev.sha256.clone(),
+            provider_source,
+        ),
+        models_dev_reasoning_catalog: models_dev.catalog.as_deref().map(|catalog| {
+            catalog.reasoning_binding_catalog(models_dev.sha256.clone(), reasoning_source)
+        }),
+    })
+}
+
+/// Resolve a file target for a workspace/session without requiring `agent-runtime`.
+pub(crate) async fn resolve_scoped_file_target_with_identity(
+    path: &str,
+    session_id: Option<&str>,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+) -> Result<
+    (
+        openbitfun_services_integrations::remote_connect::file_projection::SessionFileTarget,
+        String,
+    ),
+    String,
+> {
+    #[cfg(feature = "agent-runtime")]
+    {
+        crate::service_agent_runtime::CoreServiceAgentRuntime::scoped_remote_file_target_with_identity(
+            path,
+            session_id,
+            workspace_id,
+            workspace_path,
+            remote_connection_id,
+        )
+        .await
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        let _ = remote_connection_id;
+        let binding = if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+            crate::service::workspace_binding::WorkspaceBinding::resolve(ws_id)
+                .await
+                .map_err(|e| format!("File workspace {ws_id} cannot be resolved: {e}"))?
+        } else if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+            crate::service::workspace_binding::WorkspaceBinding::new(
+                None,
+                std::path::PathBuf::from(ws_path),
+            )
+        } else {
+            return Err("File workspace identity is required".to_string());
+        };
+        let target_id = binding
+            .connection_id()
+            .map(str::to_string)
+            .unwrap_or_else(|| "local".to_string());
+        let target = resolve_file_target_for_binding(path, session_id, binding).await?;
+        Ok((target, target_id))
+    }
+}
+
+/// Resolve a `SessionFileTarget` from a `WorkspaceBinding` without requiring `agent-runtime`.
+pub(crate) async fn resolve_file_target_for_binding(
+    path: &str,
+    session_id: Option<&str>,
+    binding: crate::service::workspace_binding::WorkspaceBinding,
+) -> Result<
+    openbitfun_services_integrations::remote_connect::file_projection::SessionFileTarget,
+    String,
+> {
+    #[cfg(feature = "agent-runtime")]
+    {
+        crate::service_agent_runtime::CoreServiceAgentRuntime::file_target_for_binding(
+            path, session_id, binding,
+        )
+        .await
+    }
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        use openbitfun_services_integrations::remote_connect::file_projection::{
+            normalize_file_reference, SessionFileTarget,
+        };
+        let _ = session_id;
+        let normalized = normalize_file_reference(path)?;
+        let root_path = binding.root_path_string();
+        let resolved_path = if std::path::Path::new(&normalized).is_absolute() {
+            normalized
+        } else {
+            std::path::Path::new(&root_path)
+                .join(&normalized)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let fs: std::sync::Arc<dyn openbitfun_runtime_ports::WorkspaceFileSystem> =
+            std::sync::Arc::new(openbitfun_services_core::workspace::LocalWorkspaceFs);
+        Ok(SessionFileTarget {
+            fs,
+            path: resolved_path,
+            root: root_path,
+            remote: binding.is_remote(),
+        })
     }
 }

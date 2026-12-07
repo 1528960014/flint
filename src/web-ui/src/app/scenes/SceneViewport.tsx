@@ -27,7 +27,7 @@ import { useSceneManager } from '../hooks/useSceneManager';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { useDialogCompletionNotify } from '../hooks/useDialogCompletionNotify';
 import { Spinner, SplitViewSurface } from '@openbitfun/ui';
-import { selectedScene, standaloneSettingsPane, tabPane } from '../workbench/scenePaneModel';
+import { sceneSelection, selectedScene, standaloneSettingsPane, tabPane } from '../workbench/scenePaneModel';
 import { useWorkbenchPaneLayout, workbenchSplitMode } from '../workbench/workbenchPaneLayoutStore';
 import {
   findSnapCellForView,
@@ -143,6 +143,8 @@ interface SceneViewportProps {
   workspacePath?: string;
   isEntering?: boolean;
   paned?: boolean;
+  settingsPresentedAsModal?: boolean;
+  settingsModalBackdropTabId?: SceneTabId | null;
 }
 
 interface SceneContentProps {
@@ -271,21 +273,40 @@ const SceneHostSurface: React.FC<SceneHostSurfaceProps> = ({
   );
 };
 
-const SceneViewport: React.FC<SceneViewportProps> = ({ workspacePath, isEntering = false, paned = false }) => {
+const SceneViewport: React.FC<SceneViewportProps> = ({
+  workspacePath,
+  isEntering = false,
+  paned = false,
+  settingsPresentedAsModal = false,
+  settingsModalBackdropTabId = null,
+}) => {
   const {
     openTabs,
     activeTabId,
     navigationMotion,
     navigationSequence,
-    paneSelections,
+    paneSelections: rawPaneSelections,
   } = useSceneManager();
+  const paneSelections = useMemo(() => {
+    if (!settingsPresentedAsModal) return rawPaneSelections;
+    const backdropSelection = settingsModalBackdropTabId
+      ? sceneSelection(settingsModalBackdropTabId)
+      : ({ kind: 'empty' } as const);
+    return {
+      primary: selectedScene(rawPaneSelections.primary) === 'settings' ? backdropSelection : rawPaneSelections.primary,
+      secondary: selectedScene(rawPaneSelections.secondary) === 'settings' ? backdropSelection : rawPaneSelections.secondary,
+    };
+  }, [rawPaneSelections, settingsModalBackdropTabId, settingsPresentedAsModal]);
+  const effectiveActiveTabId = settingsPresentedAsModal && activeTabId === 'settings'
+    ? settingsModalBackdropTabId
+    : activeTabId;
   const { t } = useI18n('common');
   const resources = useContentResourceStore(state => state.resources);
   const { mode, hasSession } = useWorkbenchPaneLayout();
   const snap = useSnapDeck();
   const snapActive = Boolean(paned && snap?.active);
   const splitMode = paned ? workbenchSplitMode(mode, standaloneSettingsPane(paneSelections, hasSession)) : 'split';
-  const primaryTabId = paned ? selectedScene(paneSelections.primary) : activeTabId;
+  const primaryTabId = paned ? selectedScene(paneSelections.primary) : effectiveActiveTabId;
   const secondaryTabId = paned ? selectedScene(paneSelections.secondary) : null;
   const activeRenderedSceneId: RenderedSceneId | null = primaryTabId ? getSceneViewId(primaryTabId)
     : paned && paneSelections.primary.kind === 'canvas' ? null : EMPTY_SCENE_ID;
@@ -311,7 +332,13 @@ const SceneViewport: React.FC<SceneViewportProps> = ({ workspacePath, isEntering
   }
   const primarySnapSessionId = snapActive ? primarySnapSessionRef.current : null;
 
-  const renderedTabIds: RenderedSceneId[] = [...new Set(openTabs.map(tab => getSceneViewId(tab.id)))];
+  const renderedTabIds: RenderedSceneId[] = [
+    ...new Set(
+      openTabs
+        .filter(tab => !(settingsPresentedAsModal && tab.id === 'settings'))
+        .map(tab => getSceneViewId(tab.id)),
+    ),
+  ];
   if (snapActive && snap) {
     for (const memberId of Object.values(snap.members)) {
       if (memberId === 'canvas') continue;
@@ -330,7 +357,13 @@ const SceneViewport: React.FC<SceneViewportProps> = ({ workspacePath, isEntering
   }
   if (!snapActive && activeRenderedSceneId === EMPTY_SCENE_ID) renderedTabIds.push(EMPTY_SCENE_ID);
   for (const transition of [primaryTransition, secondaryTransition]) {
-    if (transition.outgoingTabId && !renderedTabIds.includes(transition.outgoingTabId)) renderedTabIds.push(transition.outgoingTabId);
+    if (
+      transition.outgoingTabId
+      && !(settingsPresentedAsModal && transition.outgoingTabId === 'settings')
+      && !renderedTabIds.includes(transition.outgoingTabId)
+    ) {
+      renderedTabIds.push(transition.outgoingTabId);
+    }
   }
 
   return (

@@ -6,7 +6,7 @@ use crate::client::prompt::tests::Harness;
 use agent_client_protocol::schema::{
     AgentCapabilities, SessionCapabilities, SessionResumeCapabilities,
 };
-use openbitfun_core::agentic::persistence::PersistenceManager;
+use crate::client::session_persistence::AcpSessionStore;
 use openbitfun_core::service::session::{SessionStorageLayout, TurnStatus};
 use openbitfun_core::service::{config::ConfigManagerSettings, session::SessionMetadata};
 
@@ -14,7 +14,7 @@ const CHAT: &str = "acp_chat";
 
 struct TestSession {
     service: Arc<AcpClientService>,
-    storage: PersistenceManager,
+    storage: AcpSessionStore,
     journal: Arc<Journal>,
     root: tempfile::TempDir,
 }
@@ -30,7 +30,7 @@ impl TestSession {
             ..Default::default()
         })
         .await?;
-        let storage = PersistenceManager::new(paths.clone())?;
+        let storage = AcpSessionStore::new(paths.clone())?;
         let service = AcpClientService::new(Arc::new(config), paths)?;
         let journal = Arc::new(Journal::default());
         service
