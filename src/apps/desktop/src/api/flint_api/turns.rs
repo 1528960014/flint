@@ -389,6 +389,35 @@ pub(super) fn persisted_acp_agent(
     Ok(Some(format!("acp:{client}")))
 }
 
+pub(crate) fn is_remote_workspace_binding(binding: &AgentSessionWorkspaceBinding) -> bool {
+    if binding.workspace_kind == Some(openbitfun_core_types::WorkspaceKind::Remote)
+        || binding
+            .remote_connection_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+    {
+        return true;
+    }
+    match binding.workspace_kind {
+        Some(openbitfun_core_types::WorkspaceKind::Normal)
+        | Some(openbitfun_core_types::WorkspaceKind::Assistant) => binding
+            .remote_ssh_host
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|host| {
+                !host.is_empty()
+                    && !host.eq_ignore_ascii_case(
+                        openbitfun_services_core::workspace_identity::LOCAL_WORKSPACE_SSH_HOST,
+                    )
+            }),
+        _ => binding
+            .remote_ssh_host
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|host| !host.is_empty()),
+    }
+}
+
 pub(super) async fn session_route(
     app: &AppHandle,
     session: &str,
@@ -401,10 +430,7 @@ pub(super) async fn session_route(
         .await
         .map_err(|e| e.into_message())?
         .ok_or("Session workspace is unavailable")?;
-    if binding.workspace_kind == Some(openbitfun_core_types::WorkspaceKind::Remote)
-        || binding.remote_connection_id.is_some()
-        || binding.remote_ssh_host.is_some()
-    {
+    if is_remote_workspace_binding(&binding) {
         return Err("Flint orchestration is unsupported for remote workspaces".into());
     }
     // Resolve ACP before asking the native runtime to restore anything. A
@@ -873,8 +899,13 @@ pub(super) async fn advance_acp(app: &AppHandle, session: &str) -> Option<Prompt
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_composer_draft, persisted_acp_agent, Mode, Prompt, Status};
+    use super::{
+        is_remote_workspace_binding, normalize_composer_draft, persisted_acp_agent, Mode, Prompt,
+        Status,
+    };
+    use openbitfun_agent_runtime::sdk::AgentSessionWorkspaceBinding;
     use openbitfun_core::service::session::SessionMetadata;
+    use openbitfun_core_types::WorkspaceKind;
     use serde_json::json;
 
     #[test]
@@ -955,5 +986,71 @@ mod tests {
 
         assert!(normalize_composer_draft(Some(json!(null))).is_none());
         assert!(normalize_composer_draft(None).is_none());
+    }
+
+    #[test]
+    fn is_remote_workspace_binding_allows_local_and_assistant_even_with_localhost_hostname() {
+        let local_assistant = AgentSessionWorkspaceBinding {
+            workspace_kind: Some(WorkspaceKind::Assistant),
+            project_workspace_id: Some("local_ws".into()),
+            workspace_id: Some("local_ws".into()),
+            workspace_path: "C:/Users/demo/.flint/personal_assistant/workspace-7dfb0544".into(),
+            project_workspace_path: Some(
+                "C:/Users/demo/.flint/personal_assistant/workspace-7dfb0544".into(),
+            ),
+            execution_target: None,
+            remote_connection_id: None,
+            remote_ssh_host: None,
+        };
+        assert!(!is_remote_workspace_binding(&local_assistant));
+
+        let legacy_localhost_assistant = AgentSessionWorkspaceBinding {
+            remote_ssh_host: Some("localhost".into()),
+            ..local_assistant.clone()
+        };
+        assert!(!is_remote_workspace_binding(&legacy_localhost_assistant));
+
+        let legacy_localhost_normal = AgentSessionWorkspaceBinding {
+            workspace_kind: Some(WorkspaceKind::Normal),
+            remote_ssh_host: Some("LOCALHOST".into()),
+            ..local_assistant.clone()
+        };
+        assert!(!is_remote_workspace_binding(&legacy_localhost_normal));
+
+        let remote_ssh_tunnel_localhost = AgentSessionWorkspaceBinding {
+            workspace_kind: Some(WorkspaceKind::Remote),
+            remote_connection_id: Some("ssh-localhost-2222".into()),
+            remote_ssh_host: Some("localhost".into()),
+            ..local_assistant.clone()
+        };
+        assert!(is_remote_workspace_binding(&remote_ssh_tunnel_localhost));
+
+        let remote_connection_only = AgentSessionWorkspaceBinding {
+            workspace_kind: Some(WorkspaceKind::Normal),
+            remote_connection_id: Some("ssh-seoul".into()),
+            remote_ssh_host: None,
+            ..local_assistant.clone()
+        };
+        assert!(is_remote_workspace_binding(&remote_connection_only));
+
+        let unknown_kind_with_host_fails_closed = AgentSessionWorkspaceBinding {
+            workspace_kind: None,
+            remote_connection_id: None,
+            remote_ssh_host: Some("localhost".into()),
+            ..local_assistant.clone()
+        };
+        assert!(is_remote_workspace_binding(
+            &unknown_kind_with_host_fails_closed
+        ));
+
+        let local_kind_with_non_localhost_host_fails_closed = AgentSessionWorkspaceBinding {
+            workspace_kind: Some(WorkspaceKind::Normal),
+            remote_connection_id: None,
+            remote_ssh_host: Some("40.82.153.145".into()),
+            ..local_assistant
+        };
+        assert!(is_remote_workspace_binding(
+            &local_kind_with_non_localhost_host_fails_closed
+        ));
     }
 }

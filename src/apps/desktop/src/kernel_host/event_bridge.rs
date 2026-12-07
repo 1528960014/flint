@@ -33,6 +33,7 @@ struct StreamState {
     round_started_at: Option<Instant>,
     round_ttft_ms: Option<u64>,
     pending_turn_meta: Option<TurnStartMetadata>,
+    pending_turn_id_override: Option<String>,
 }
 
 /// Translates `flint-kernel` stream events into Desktop's `agentic://*` event contract.
@@ -64,6 +65,14 @@ impl DesktopEventBridge {
         }
     }
 
+    pub fn set_next_turn_id_override(&self, turn_id: Option<String>) {
+        if let Ok(mut st) = self.state.lock() {
+            st.pending_turn_id_override = turn_id
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty());
+        }
+    }
+
     pub fn active_turn_id(&self) -> Option<String> {
         let st = self.state.lock().ok()?;
         let id = st.active_turn_id.trim();
@@ -87,7 +96,12 @@ impl EventSinkPort for DesktopEventBridge {
                 turn_id,
                 turn_index,
             } => {
-                st.active_turn_id = turn_id.clone();
+                let effective_turn_id = st
+                    .pending_turn_id_override
+                    .take()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(turn_id);
+                st.active_turn_id = effective_turn_id.clone();
                 st.active_round_id.clear();
                 st.active_round_has_tools = false;
                 st.turn_started_at = Some(Instant::now());
@@ -98,7 +112,7 @@ impl EventSinkPort for DesktopEventBridge {
                     "agentic://dialog-turn-started",
                     json!({
                         "sessionId": session_id,
-                        "turnId": turn_id,
+                        "turnId": effective_turn_id,
                         "turnIndex": turn_index,
                         "userInput": meta.user_input,
                         "originalUserInput": meta.original_user_input,
@@ -134,8 +148,13 @@ impl EventSinkPort for DesktopEventBridge {
                         }),
                     );
                 }
-                let round_id = format!("{turn_id}_r{round_index}");
-                st.active_turn_id = turn_id.clone();
+                let effective_turn_id = if !st.active_turn_id.trim().is_empty() {
+                    st.active_turn_id.clone()
+                } else {
+                    turn_id
+                };
+                let round_id = format!("{effective_turn_id}_r{round_index}");
+                st.active_turn_id = effective_turn_id.clone();
                 st.active_round_id = round_id.clone();
                 st.active_round_has_tools = false;
                 st.model_name = model.clone();
@@ -145,7 +164,7 @@ impl EventSinkPort for DesktopEventBridge {
                     "agentic://model-round-started",
                     json!({
                         "sessionId": self.session_id,
-                        "turnId": turn_id,
+                        "turnId": effective_turn_id,
                         "roundId": round_id,
                         "roundIndex": round_index,
                         "effectiveModelName": model,
@@ -425,6 +444,11 @@ impl EventSinkPort for DesktopEventBridge {
                 status,
                 summary,
             } => {
+                let effective_turn_id = if !st.active_turn_id.trim().is_empty() {
+                    st.active_turn_id.clone()
+                } else {
+                    turn_id
+                };
                 if !st.active_round_id.is_empty() {
                     let round_duration_ms = st
                         .round_started_at
@@ -433,7 +457,7 @@ impl EventSinkPort for DesktopEventBridge {
                         "agentic://model-round-completed",
                         json!({
                             "sessionId": session_id,
-                            "turnId": turn_id,
+                            "turnId": effective_turn_id,
                             "roundId": st.active_round_id,
                             "hasToolCalls": st.active_round_has_tools,
                             "effectiveModelName": st.model_name,
@@ -448,11 +472,12 @@ impl EventSinkPort for DesktopEventBridge {
                     .turn_started_at
                     .take()
                     .map(|t| t.elapsed().as_millis() as u64);
+                st.active_turn_id.clear();
                 match status.as_str() {
                     "cancelled" => {
                         self.emit_raw(
                             "agentic://dialog-turn-cancelled",
-                            json!({ "sessionId": session_id, "turnId": turn_id }),
+                            json!({ "sessionId": session_id, "turnId": effective_turn_id }),
                         );
                     }
                     "error" | "aborted" | "context_full" => {
@@ -460,23 +485,24 @@ impl EventSinkPort for DesktopEventBridge {
                             "agentic://dialog-turn-failed",
                             json!({
                                 "sessionId": session_id,
-                                "turnId": turn_id,
+                                "turnId": effective_turn_id,
                                 "error": summary,
                             }),
                         );
                     }
                     _ => {
-                        self.emit_raw(
-                            "agentic://dialog-turn-completed",
-                            json!({
-                                "sessionId": session_id,
-                                "turnId": turn_id,
-                                "success": true,
-                                "finishReason": status,
-                                "hasFinalResponse": !summary.is_empty(),
-                                "durationMs": turn_duration_ms,
-                            }),
-                        );
+                        let mut payload = json!({
+                            "sessionId": session_id,
+                            "turnId": effective_turn_id,
+                            "success": true,
+                            "finishReason": status,
+                            "hasFinalResponse": !summary.is_empty(),
+                            "durationMs": turn_duration_ms,
+                        });
+                        if !summary.is_empty() {
+                            payload["finalText"] = json!(summary);
+                        }
+                        self.emit_raw("agentic://dialog-turn-completed", payload);
                     }
                 }
             }
@@ -568,5 +594,45 @@ mod tests {
                 "agentic://dialog-turn-completed",
             ]
         );
+    }
+
+    #[test]
+    fn preserves_turn_id_override_and_emits_final_text_on_completion() {
+        let log = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let log_c = Arc::clone(&log);
+        let bridge = DesktopEventBridge::with_publisher(
+            "sess_2",
+            Arc::new(move |name, val| {
+                log_c.lock().unwrap().push((name.to_string(), val));
+            }),
+        );
+        bridge.set_next_turn_id_override(Some("dlg-turn-123".into()));
+
+        bridge.emit(KernelEvent::TurnStarted {
+            session_id: "sess_2".into(),
+            turn_id: "kernel-t1".into(),
+            turn_index: 1,
+        });
+        bridge.emit(KernelEvent::ModelRoundStarted {
+            turn_id: "kernel-t1".into(),
+            round_index: 1,
+            model: "glm-5.3-flash".into(),
+            provider: flint_kernel::ProviderKind::OpenAiChat,
+        });
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: "sess_2".into(),
+            turn_id: "kernel-t1".into(),
+            status: "completed".into(),
+            summary: "SEO push done".into(),
+        });
+
+        let events = log.lock().unwrap();
+        assert_eq!(events[0].1["turnId"], "dlg-turn-123");
+        assert_eq!(events[1].1["turnId"], "dlg-turn-123");
+        let completed = events.last().unwrap();
+        assert_eq!(completed.0, "agentic://dialog-turn-completed");
+        assert_eq!(completed.1["turnId"], "dlg-turn-123");
+        assert_eq!(completed.1["finalText"], "SEO push done");
+        assert_eq!(bridge.active_turn_id(), None);
     }
 }

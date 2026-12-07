@@ -42,17 +42,20 @@ use openbitfun_core::service::session::{
 };
 use openbitfun_core::service::session_usage::SessionUsageReport;
 use openbitfun_core::service::token_usage::TokenUsageService;
-use openbitfun_core::service::workspace::WorkspaceService;
+use openbitfun_core::service::workspace::{WorkspaceInfo, WorkspaceKind, WorkspaceService};
 use openbitfun_core::service::workspace_binding::WorkspaceBinding;
 use openbitfun_runtime_ports::{
-    AgentSessionComposerUpdate, ClockPort, DialogTriggerSource,
-    PermissionAuditStorePort, PermissionGrantStorePort, PermissionReplyStorePort,
-    RuntimeServiceCapability, RuntimeServicePort, SessionStorePort, SessionTranscript,
+    AgentSessionComposerUpdate, ClockPort, DialogQueueAction, DialogQueueItem, DialogQueueRequest,
+    DialogQueueSnapshot, DialogQueueStatus, DialogTriggerSource, PermissionAuditStorePort,
+    PermissionGrantStorePort, PermissionReplyStorePort, RuntimeServiceCapability,
+    RuntimeServicePort, SessionStorePort, SessionTranscript,
 };
 use openbitfun_services_core::json_store::JsonFileStore;
 use openbitfun_services_core::permission_store::ProjectPermissionSqliteStore;
 
-use crate::kernel_host::{DesktopKernelManager, OpenKernelSessionRequest, SessionEngineRouter};
+use crate::kernel_host::{
+    DesktopKernelManager, OpenKernelSessionRequest, SessionEngineRouter, TurnStartMetadata,
+};
 
 static DESKTOP_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static DESKTOP_PERMISSION_REQUEST_MANAGER: OnceLock<Arc<PermissionRequestManager>> =
@@ -130,6 +133,109 @@ pub(crate) struct DesktopAgentRuntimePorts {
     workspace_service: Arc<WorkspaceService>,
     _token_usage_service: Arc<TokenUsageService>,
     session_locks: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    queue_epoch: String,
+    queue_receipts: Arc<DashMap<(String, String), DialogQueueItem>>,
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn resolved_remote_ssh_host(
+    is_remote: bool,
+    binding_host: Option<&str>,
+    workspace_host: Option<&str>,
+    metadata_host: Option<&str>,
+) -> Option<String> {
+    if !is_remote {
+        return None;
+    }
+    non_empty_trimmed(binding_host)
+        .or_else(|| non_empty_trimmed(workspace_host))
+        .or_else(|| {
+            non_empty_trimmed(metadata_host).filter(|host| {
+                !host.eq_ignore_ascii_case("_unresolved")
+                    && !host.eq_ignore_ascii_case(
+                        openbitfun_services_core::workspace_identity::LOCAL_WORKSPACE_SSH_HOST,
+                    )
+            })
+        })
+}
+
+fn build_agent_session_workspace_binding(
+    workspace: &WorkspaceInfo,
+    binding: Option<&WorkspaceBinding>,
+    meta: SessionMetadata,
+) -> AgentSessionWorkspaceBinding {
+    let is_remote = binding
+        .map(WorkspaceBinding::is_remote)
+        .unwrap_or(workspace.workspace_kind == WorkspaceKind::Remote);
+    let workspace_kind = Some(
+        binding
+            .map(|b| b.session_identity.workspace_kind.clone())
+            .unwrap_or_else(|| workspace.workspace_kind.clone()),
+    );
+    let project_workspace_id = binding
+        .and_then(|b| b.project_workspace_id.clone())
+        .or_else(|| workspace.project_workspace_id().ok().map(str::to_owned))
+        .or(meta.project_workspace_id);
+    let workspace_path = binding
+        .map(WorkspaceBinding::root_path_string)
+        .unwrap_or_else(|| workspace.root_path.to_string_lossy().into_owned());
+    let project_workspace_path = binding
+        .map(WorkspaceBinding::project_root_path_string)
+        .or(meta.project_workspace_path);
+    let remote_connection_id = if is_remote {
+        non_empty_trimmed(
+            binding
+                .and_then(WorkspaceBinding::connection_id)
+                .or_else(|| workspace.remote_ssh_connection_id()),
+        )
+    } else {
+        None
+    };
+    let workspace_ssh_host = workspace.metadata.get("sshHost").and_then(|v| v.as_str());
+    let remote_ssh_host = resolved_remote_ssh_host(
+        is_remote,
+        binding.map(|b| b.session_identity.hostname.as_str()),
+        workspace_ssh_host,
+        meta.workspace_hostname.as_deref(),
+    );
+    AgentSessionWorkspaceBinding {
+        workspace_kind,
+        project_workspace_id,
+        workspace_id: Some(workspace.id.clone()),
+        workspace_path,
+        project_workspace_path,
+        execution_target: meta.execution_target,
+        remote_connection_id,
+        remote_ssh_host,
+    }
+}
+
+fn lineage_remote_fields(
+    workspace: &WorkspaceInfo,
+    request_connection_id: Option<&str>,
+    request_ssh_host: Option<&str>,
+    metadata_hostname: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let is_remote = workspace.workspace_kind == WorkspaceKind::Remote;
+    if !is_remote {
+        return (None, None);
+    }
+    let remote_connection_id = non_empty_trimmed(workspace.remote_ssh_connection_id())
+        .or_else(|| non_empty_trimmed(request_connection_id));
+    let workspace_ssh_host = workspace.metadata.get("sshHost").and_then(|v| v.as_str());
+    let remote_ssh_host = resolved_remote_ssh_host(
+        true,
+        workspace_ssh_host,
+        request_ssh_host,
+        metadata_hostname,
+    );
+    (remote_connection_id, remote_ssh_host)
 }
 
 impl DesktopAgentRuntimePorts {
@@ -141,13 +247,58 @@ impl DesktopAgentRuntimePorts {
             .clone()
     }
 
-    async fn resolve_storage_dir(
+    async fn resolve_workspace_storage_path(&self, workspace: &WorkspaceInfo) -> Option<PathBuf> {
+        if let Ok(storage) = CoreSessionStorePort::default()
+            .resolve_workspace_storage(&workspace.id)
+            .await
+        {
+            return Some(storage.effective_storage_path);
+        }
+        let runtime = self.workspace_service.runtime_service();
+        match workspace.workspace_kind {
+            WorkspaceKind::Normal | WorkspaceKind::Assistant => {
+                let project_root = match workspace.project_workspace_id() {
+                    Ok(project_id) if project_id != workspace.id => self
+                        .workspace_service
+                        .require_workspace(project_id)
+                        .await
+                        .map(|project| project.root_path)
+                        .unwrap_or_else(|_| workspace.root_path.clone()),
+                    _ => workspace.root_path.clone(),
+                };
+                Some(runtime.context_for_local_workspace(&project_root).sessions_dir)
+            }
+            WorkspaceKind::Remote => {
+                let connection_id = workspace.remote_ssh_connection_id()?;
+                let host = workspace
+                    .metadata
+                    .get("sshHost")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|host| !host.is_empty())?;
+                let root = workspace.root_path.to_string_lossy();
+                let identity_host =
+                    openbitfun_services_core::workspace_identity::ssh_workspace_identity_host(
+                        host,
+                        Some(connection_id),
+                        &root,
+                    );
+                Some(
+                    runtime
+                        .context_for_remote_workspace(&identity_host, &root)
+                        .sessions_dir,
+                )
+            }
+        }
+    }
+
+    async fn resolve_workspace_and_storage(
         &self,
         workspace_id: Option<&str>,
         workspace_path: &str,
         remote_connection_id: Option<&str>,
         remote_ssh_host: Option<&str>,
-    ) -> PortResult<(String, String, PathBuf)> {
+    ) -> PortResult<(WorkspaceInfo, PathBuf)> {
         let workspace = if let Some(id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
             self.workspace_service
                 .require_workspace(id)
@@ -165,40 +316,84 @@ impl DesktopAgentRuntimePorts {
                 .map_err(|error| backend_err(error.to_string()))?
                 .ok_or_else(|| validation_err("Workspace ID is unavailable"))?
         };
-        let storage = CoreSessionStorePort::default()
-            .resolve_workspace_storage(&workspace.id)
+        let storage_path = self
+            .resolve_workspace_storage_path(&workspace)
             .await
-            .map_err(|error| backend_err(error.to_string()))?;
+            .ok_or_else(|| backend_err(format!("Failed to resolve storage for workspace {}", workspace.id)))?;
+        Ok((workspace, storage_path))
+    }
+
+    async fn resolve_storage_dir(
+        &self,
+        workspace_id: Option<&str>,
+        workspace_path: &str,
+        remote_connection_id: Option<&str>,
+        remote_ssh_host: Option<&str>,
+    ) -> PortResult<(String, String, PathBuf)> {
+        let (workspace, storage_path) = self
+            .resolve_workspace_and_storage(
+                workspace_id,
+                workspace_path,
+                remote_connection_id,
+                remote_ssh_host,
+            )
+            .await?;
         Ok((
             workspace.id,
             workspace.root_path.to_string_lossy().into_owned(),
-            storage.effective_storage_path,
+            storage_path,
         ))
+    }
+
+    async fn find_session_storage_with_workspace(
+        &self,
+        session_id: &str,
+    ) -> Option<(WorkspaceInfo, PathBuf, SessionMetadata)> {
+        let workspaces = self.workspace_service.list_workspace_infos().await;
+        for ws in workspaces {
+            let Some(storage_path) = self.resolve_workspace_storage_path(&ws).await else {
+                continue;
+            };
+            let store = SessionMetadataStore::new(&storage_path);
+            if let Ok(Some(metadata)) = store.load_metadata(session_id).await {
+                let owner_ws = if let Some(meta_ws_id) = metadata
+                    .workspace_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && *id != ws.id)
+                {
+                    match self.workspace_service.require_workspace(meta_ws_id).await {
+                        Ok(owner)
+                            if self
+                                .resolve_workspace_storage_path(&owner)
+                                .await
+                                .as_deref()
+                                == Some(storage_path.as_path()) =>
+                        {
+                            owner
+                        }
+                        _ => ws,
+                    }
+                } else {
+                    ws
+                };
+                return Some((owner_ws, storage_path, metadata));
+            }
+        }
+        None
     }
 
     async fn find_session_storage(
         &self,
         session_id: &str,
     ) -> Option<(String, String, PathBuf, SessionMetadata)> {
-        let workspaces = self.workspace_service.list_workspace_infos().await;
-        for ws in workspaces {
-            let Ok(storage) = CoreSessionStorePort::default()
-                .resolve_workspace_storage(&ws.id)
-                .await
-            else {
-                continue;
-            };
-            let store = SessionMetadataStore::new(&storage.effective_storage_path);
-            if let Ok(Some(metadata)) = store.load_metadata(session_id).await {
-                return Some((
-                    ws.id,
-                    ws.root_path.to_string_lossy().into_owned(),
-                    storage.effective_storage_path,
-                    metadata,
-                ));
-            }
-        }
-        None
+        let (ws, storage_path, metadata) = self.find_session_storage_with_workspace(session_id).await?;
+        Some((
+            ws.id,
+            ws.root_path.to_string_lossy().into_owned(),
+            storage_path,
+            metadata,
+        ))
     }
 
     async fn load_turns(storage_path: &Path, session_id: &str) -> PortResult<Vec<DialogTurnData>> {
@@ -352,6 +547,125 @@ impl AgentSubmissionPort for DesktopAgentRuntimePorts {
 
 #[async_trait]
 impl AgentDialogTurnPort for DesktopAgentRuntimePorts {
+    async fn manage_dialog_queue(
+        &self,
+        request: DialogQueueRequest,
+    ) -> PortResult<DialogQueueSnapshot> {
+        let session_id = request.session_id.clone();
+        let active_turn_id = self.kernel_manager.active_turn_id(&session_id);
+        let build_snapshot = |receipt: Option<DialogQueueItem>| {
+            let items: Vec<DialogQueueItem> = self
+                .queue_receipts
+                .iter()
+                .filter(|entry| entry.key().0 == session_id && entry.value().status.is_pending())
+                .map(|entry| entry.value().clone())
+                .collect();
+            let used = items.len();
+            DialogQueueSnapshot {
+                session_id: session_id.clone(),
+                queue_epoch: self.queue_epoch.clone(),
+                revision: 0,
+                active_turn_id: active_turn_id.clone(),
+                items,
+                supports_reorder: Some(false),
+                capacity: 32,
+                used,
+                receipt,
+            }
+        };
+
+        match request.action {
+            DialogQueueAction::List => Ok(build_snapshot(None)),
+            DialogQueueAction::Get { turn_id } => {
+                let receipt = self
+                    .queue_receipts
+                    .get(&(session_id.clone(), turn_id))
+                    .map(|entry| entry.value().clone());
+                Ok(build_snapshot(receipt))
+            }
+            DialogQueueAction::Submit { message } => {
+                let turn_id = message.turn_id.clone();
+                let display_content = message
+                    .display_content
+                    .clone()
+                    .unwrap_or_else(|| message.content.clone());
+                let origin = message
+                    .metadata
+                    .get("origin")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                let outcome = self
+                    .submit_dialog_turn(AgentDialogTurnRequest {
+                        session_id: session_id.clone(),
+                        message: message.content.clone(),
+                        output_schema: None,
+                        original_message: Some(display_content.clone()),
+                        turn_id: Some(turn_id.clone()),
+                        execution: Default::default(),
+                        agent_type: message.agent_type.clone(),
+                        workspace_path: None,
+                        workspace_id: None,
+                        remote_connection_id: None,
+                        remote_ssh_host: None,
+                        policy: DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi),
+                        reply_route: None,
+                        prepended_reminders: Vec::new(),
+                        attachments: message.attachments.clone(),
+                        metadata: message.metadata.clone(),
+                    })
+                    .await?;
+                let status = match outcome {
+                    DialogSubmitOutcome::Started { .. } => DialogQueueStatus::Started,
+                    DialogSubmitOutcome::Queued { .. } => DialogQueueStatus::Queued,
+                };
+                let receipt = DialogQueueItem {
+                    turn_id: turn_id.clone(),
+                    display_content,
+                    preview_truncated: false,
+                    attachment_count: message.attachments.len(),
+                    agent_type: message.agent_type,
+                    created_at_ms: now_millis_u64(),
+                    status,
+                    reason: None,
+                    target_turn_id: None,
+                    steering_id: None,
+                    origin,
+                    steering_display: None,
+                };
+                self.queue_receipts
+                    .insert((session_id.clone(), turn_id), receipt.clone());
+                Ok(build_snapshot(Some(receipt)))
+            }
+            DialogQueueAction::Cancel { turn_id, .. } => {
+                let receipt = self
+                    .queue_receipts
+                    .get_mut(&(session_id.clone(), turn_id))
+                    .map(|mut entry| {
+                        entry.status = DialogQueueStatus::Cancelled;
+                        entry.clone()
+                    });
+                Ok(build_snapshot(receipt))
+            }
+            DialogQueueAction::Promote {
+                turn_id,
+                interrupt_active,
+                ..
+            } => {
+                if interrupt_active && self.kernel_manager.has_session(&session_id) {
+                    let _ = self.kernel_manager.cancel_turn(&session_id);
+                }
+                let receipt = self
+                    .queue_receipts
+                    .get(&(session_id.clone(), turn_id))
+                    .map(|entry| entry.value().clone());
+                Ok(build_snapshot(receipt))
+            }
+            DialogQueueAction::Reorder { .. } => Err(validation_err(
+                "Dialog queue reordering is not supported on flint-kernel sessions",
+            )),
+        }
+    }
+
     async fn submit_dialog_turn(
         &self,
         request: AgentDialogTurnRequest,
@@ -362,6 +676,7 @@ impl AgentDialogTurnPort for DesktopAgentRuntimePorts {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
+        let found = self.find_session_storage_with_workspace(&session_id).await;
         let workspace_path = match request
             .workspace_path
             .as_deref()
@@ -369,14 +684,35 @@ impl AgentDialogTurnPort for DesktopAgentRuntimePorts {
             .filter(|s| !s.is_empty())
         {
             Some(path) => path.to_string(),
-            None => self
-                .find_session_storage(&session_id)
-                .await
-                .map(|(_, path, _, _)| path)
+            None => found
+                .as_ref()
+                .map(|(ws, _, _)| ws.root_path.to_string_lossy().into_owned())
                 .ok_or_else(|| {
                     validation_err(format!("Workspace path unavailable for session {session_id}"))
                 })?,
         };
+        let resolved_workspace_id = request
+            .workspace_id
+            .clone()
+            .or_else(|| found.as_ref().map(|(ws, _, _)| ws.id.clone()));
+        let is_assistant_workspace = found
+            .as_ref()
+            .map(|(ws, _, _)| ws.workspace_kind == WorkspaceKind::Assistant);
+        let assistant_id = found.as_ref().and_then(|(ws, _, _)| {
+            if ws.workspace_kind == WorkspaceKind::Assistant {
+                ws.assistant_id.clone().or_else(|| Some(ws.id.clone()))
+            } else {
+                None
+            }
+        });
+        let model_id = found
+            .as_ref()
+            .map(|(_, _, meta)| meta.model_name.trim())
+            .filter(|m| !m.is_empty() && *m != "primary")
+            .map(str::to_owned);
+        let legacy_session_dir = found
+            .as_ref()
+            .map(|(_, storage_path, _)| storage_path.join(&session_id).to_string_lossy().into_owned());
 
         let app_handle = get_desktop_app_handle()
             .ok_or_else(|| backend_err("Desktop app handle is not initialized"))?;
@@ -389,16 +725,16 @@ impl AgentDialogTurnPort for DesktopAgentRuntimePorts {
             .open_session(
                 OpenKernelSessionRequest {
                     session_id: session_id.clone(),
-                    workspace_path,
-                    workspace_id: request.workspace_id.clone(),
+                    workspace_path: workspace_path.clone(),
+                    workspace_id: resolved_workspace_id.clone(),
                     remote_connection_id: request.remote_connection_id.clone(),
                     preset_id: Some(preset_id),
-                    model_id: None,
+                    model_id,
                     permission_policy: None,
-                    assistant_id: None,
-                    is_assistant_workspace: None,
+                    assistant_id,
+                    is_assistant_workspace,
                     inject_chief_context: None,
-                    legacy_session_dir: None,
+                    legacy_session_dir,
                 },
                 app_handle,
                 None,
@@ -426,6 +762,19 @@ impl AgentDialogTurnPort for DesktopAgentRuntimePorts {
                 turn_id,
             })
         } else {
+            self.kernel_manager.prepare_turn_context_with_turn_id(
+                &session_id,
+                TurnStartMetadata {
+                    user_input: request.message.clone(),
+                    original_user_input: request.original_message.clone(),
+                    user_message_metadata: (!request.metadata.is_empty())
+                        .then(|| serde_json::Value::Object(request.metadata.clone())),
+                    workspace_path: Some(workspace_path),
+                    workspace_id: resolved_workspace_id,
+                    remote_connection_id: request.remote_connection_id.clone(),
+                },
+                Some(turn_id.clone()),
+            );
             self.kernel_manager
                 .submit_turn(&session_id, prompt, Vec::new())
                 .map_err(backend_err)?;
@@ -661,32 +1010,18 @@ impl AgentSessionManagementPort for DesktopAgentRuntimePorts {
         &self,
         request: AgentSessionWorkspaceRequest,
     ) -> PortResult<Option<AgentSessionWorkspaceBinding>> {
-        let Some((ws_id, ws_path, _, meta)) = self.find_session_storage(&request.session_id).await
+        let Some((workspace, _, meta)) = self
+            .find_session_storage_with_workspace(&request.session_id)
+            .await
         else {
             return Ok(None);
         };
-        let binding = WorkspaceBinding::resolve(&ws_id).await.ok();
-        let kind = binding.as_ref().map(|b| {
-            if b.is_remote() {
-                openbitfun_core_types::WorkspaceKind::Remote
-            } else {
-                openbitfun_core_types::WorkspaceKind::Normal
-            }
-        });
-        let remote_connection_id = binding
-            .as_ref()
-            .and_then(|b| b.connection_id())
-            .map(str::to_owned);
-        Ok(Some(AgentSessionWorkspaceBinding {
-            workspace_kind: kind,
-            project_workspace_id: None,
-            workspace_id: Some(ws_id),
-            workspace_path: ws_path,
-            project_workspace_path: meta.project_workspace_path,
-            execution_target: meta.execution_target,
-            remote_connection_id,
-            remote_ssh_host: meta.workspace_hostname,
-        }))
+        let binding = WorkspaceBinding::resolve(&workspace.id).await.ok();
+        Ok(Some(build_agent_session_workspace_binding(
+            &workspace,
+            binding.as_ref(),
+            meta,
+        )))
     }
 }
 
@@ -696,8 +1031,8 @@ impl AgentSessionLineagePort for DesktopAgentRuntimePorts {
         &self,
         request: AgentSessionLineageRequest,
     ) -> PortResult<Option<AgentSessionLineageSnapshot>> {
-        let (_, _, storage_path) = self
-            .resolve_storage_dir(
+        let (workspace, storage_path) = self
+            .resolve_workspace_and_storage(
                 request.workspace_id.as_deref(),
                 &request.workspace_path,
                 request.remote_connection_id.as_deref(),
@@ -717,6 +1052,12 @@ impl AgentSessionLineagePort for DesktopAgentRuntimePorts {
             .into_iter()
             .map(|meta| {
                 let rel = normalized_session_relationship(&meta);
+                let (remote_connection_id, remote_ssh_host) = lineage_remote_fields(
+                    &workspace,
+                    request.remote_connection_id.as_deref(),
+                    request.remote_ssh_host.as_deref(),
+                    meta.workspace_hostname.as_deref(),
+                );
                 AgentSessionLineageEntry {
                     active_turn_id: self.kernel_manager.active_turn_id(&meta.session_id),
                     session_id: meta.session_id,
@@ -734,8 +1075,8 @@ impl AgentSessionLineagePort for DesktopAgentRuntimePorts {
                     agent_id: None,
                     workspace_id: meta.workspace_id,
                     workspace_path: meta.workspace_path,
-                    remote_connection_id: request.remote_connection_id.clone(),
-                    remote_ssh_host: meta.workspace_hostname,
+                    remote_connection_id,
+                    remote_ssh_host,
                     unread_completion: meta.unread_completion,
                     needs_user_attention: meta.needs_user_attention,
                 }
@@ -1265,6 +1606,8 @@ pub(crate) fn build_desktop_agent_runtime(
         workspace_service,
         _token_usage_service: token_usage_service,
         session_locks,
+        queue_epoch: uuid::Uuid::new_v4().to_string(),
+        queue_receipts: Arc::new(DashMap::new()),
     });
 
     AgentRuntimeBuilder::new()
@@ -1283,4 +1626,324 @@ pub(crate) fn build_desktop_agent_runtime(
         .with_session_event_journal(session_event_journal)
         .build()
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbitfun_core::service::config::{ConfigManagerSettings, ConfigService};
+    use openbitfun_core::service::workspace::{WorkspaceInfoRuntimeExt, WorkspaceOpenOptions};
+    use openbitfun_services_core::workspace_identity::{
+        WorkspaceSessionIdentity, LOCAL_WORKSPACE_SSH_HOST,
+    };
+
+    async fn make_local_workspace_info(kind: WorkspaceKind, root: PathBuf) -> WorkspaceInfo {
+        let mut info = WorkspaceInfo::new_without_worktree(root, WorkspaceOpenOptions::default())
+            .await
+            .expect("create workspace info");
+        info.workspace_kind = kind;
+        if info.workspace_kind == WorkspaceKind::Assistant {
+            info.assistant_id = Some("7dfb0544".to_string());
+        }
+        info
+    }
+
+    async fn make_remote_workspace_info(
+        root: &str,
+        connection_id: &str,
+        ssh_host: &str,
+    ) -> WorkspaceInfo {
+        WorkspaceInfo::new_without_worktree(
+            PathBuf::from(root),
+            WorkspaceOpenOptions {
+                workspace_kind: WorkspaceKind::Remote,
+                remote_connection_id: Some(connection_id.to_string()),
+                remote_ssh_host: Some(ssh_host.to_string()),
+                ..WorkspaceOpenOptions::default()
+            },
+        )
+        .await
+        .expect("create remote workspace info")
+    }
+
+    #[tokio::test]
+    async fn local_assistant_metadata_with_localhost_hostname_never_becomes_remote_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = make_local_workspace_info(WorkspaceKind::Assistant, tmp.path().to_path_buf()).await;
+        let mut meta = SessionMetadata::new(
+            "a7c89ca7-e951-4433-b1ac-a1a814ee4506".into(),
+            "kejike网站SEO与必应收录".into(),
+            "Standard".into(),
+            "glm-5.3-flash".into(),
+        );
+        meta.workspace_id = Some(ws.id.clone());
+        meta.project_workspace_id = Some(ws.id.clone());
+        meta.workspace_path = Some(ws.root_path.to_string_lossy().into_owned());
+        meta.project_workspace_path = Some(ws.root_path.to_string_lossy().into_owned());
+        meta.workspace_hostname = Some(LOCAL_WORKSPACE_SSH_HOST.to_string());
+
+        let mut wb = WorkspaceBinding::new(Some(ws.id.clone()), ws.root_path.clone());
+        wb.session_identity.workspace_kind = WorkspaceKind::Assistant;
+
+        let resolved_with_wb = build_agent_session_workspace_binding(&ws, Some(&wb), meta.clone());
+        assert_eq!(resolved_with_wb.workspace_kind, Some(WorkspaceKind::Assistant));
+        assert_eq!(resolved_with_wb.workspace_id.as_deref(), Some(ws.id.as_str()));
+        assert_eq!(
+            resolved_with_wb.project_workspace_id.as_deref(),
+            Some(ws.id.as_str())
+        );
+        assert_eq!(resolved_with_wb.remote_connection_id, None);
+        assert_eq!(resolved_with_wb.remote_ssh_host, None);
+        assert!(!crate::api::flint_api::turns::is_remote_workspace_binding(
+            &resolved_with_wb
+        ));
+
+        let resolved_without_wb = build_agent_session_workspace_binding(&ws, None, meta);
+        assert_eq!(
+            resolved_without_wb.workspace_kind,
+            Some(WorkspaceKind::Assistant)
+        );
+        assert_eq!(resolved_without_wb.remote_connection_id, None);
+        assert_eq!(resolved_without_wb.remote_ssh_host, None);
+        assert!(!crate::api::flint_api::turns::is_remote_workspace_binding(
+            &resolved_without_wb
+        ));
+    }
+
+    #[tokio::test]
+    async fn local_normal_metadata_with_localhost_hostname_never_becomes_remote_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = make_local_workspace_info(WorkspaceKind::Normal, tmp.path().to_path_buf()).await;
+        let mut meta = SessionMetadata::new(
+            "bab25868-e4f1-485a-a500-0d68ca52a916".into(),
+            "acp local chat".into(),
+            "acp:antigravity".into(),
+            "gemini-4-neon".into(),
+        );
+        meta.workspace_hostname = Some(LOCAL_WORKSPACE_SSH_HOST.to_string());
+
+        let resolved = build_agent_session_workspace_binding(&ws, None, meta);
+        assert_eq!(resolved.workspace_kind, Some(WorkspaceKind::Normal));
+        assert_eq!(resolved.remote_connection_id, None);
+        assert_eq!(resolved.remote_ssh_host, None);
+        assert!(!crate::api::flint_api::turns::is_remote_workspace_binding(
+            &resolved
+        ));
+    }
+
+    #[tokio::test]
+    async fn remote_workspace_binding_preserves_ssh_host_including_ssh_tunnel_localhost() {
+        let remote_ip = make_remote_workspace_info(
+            "/www/wwwroot/www.kejike.top",
+            "ssh-seoul",
+            "40.82.153.145",
+        )
+        .await;
+        let identity = WorkspaceSessionIdentity {
+            workspace_kind: WorkspaceKind::Remote,
+            hostname: "40.82.153.145".to_string(),
+            logical_workspace_path: "/www/wwwroot/www.kejike.top".to_string(),
+            remote_connection_id: Some("ssh-seoul".to_string()),
+        };
+        let wb = WorkspaceBinding::new_remote(
+            Some(remote_ip.id.clone()),
+            PathBuf::from("/www/wwwroot/www.kejike.top"),
+            "ssh-seoul".to_string(),
+            "40.82.153.145".to_string(),
+            identity,
+        );
+        let meta = SessionMetadata::new(
+            "remote-sess-1".into(),
+            "remote".into(),
+            "Standard".into(),
+            "primary".into(),
+        );
+        let resolved = build_agent_session_workspace_binding(&remote_ip, Some(&wb), meta.clone());
+        assert_eq!(resolved.workspace_kind, Some(WorkspaceKind::Remote));
+        assert_eq!(resolved.remote_connection_id.as_deref(), Some("ssh-seoul"));
+        assert_eq!(resolved.remote_ssh_host.as_deref(), Some("40.82.153.145"));
+        assert!(crate::api::flint_api::turns::is_remote_workspace_binding(
+            &resolved
+        ));
+
+        let remote_tunnel = make_remote_workspace_info(
+            "/workspace/container",
+            "ssh-localhost-2222",
+            "localhost",
+        )
+        .await;
+        let tunnel_resolved = build_agent_session_workspace_binding(&remote_tunnel, None, meta);
+        assert_eq!(tunnel_resolved.workspace_kind, Some(WorkspaceKind::Remote));
+        assert_eq!(
+            tunnel_resolved.remote_connection_id.as_deref(),
+            Some("ssh-localhost-2222")
+        );
+        assert_eq!(tunnel_resolved.remote_ssh_host.as_deref(), Some("localhost"));
+        assert!(crate::api::flint_api::turns::is_remote_workspace_binding(
+            &tunnel_resolved
+        ));
+    }
+
+    #[tokio::test]
+    async fn lineage_remote_fields_omits_localhost_for_local_workspaces_and_keeps_remote_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local =
+            make_local_workspace_info(WorkspaceKind::Assistant, tmp.path().to_path_buf()).await;
+        assert_eq!(
+            lineage_remote_fields(
+                &local,
+                Some("stale-conn"),
+                Some("stale-host"),
+                Some(LOCAL_WORKSPACE_SSH_HOST),
+            ),
+            (None, None)
+        );
+
+        let remote = make_remote_workspace_info(
+            "/srv/app",
+            "ssh-seoul",
+            "40.82.153.145",
+        )
+        .await;
+        assert_eq!(
+            lineage_remote_fields(&remote, None, None, Some("40.82.153.145")),
+            (Some("ssh-seoul".into()), Some("40.82.153.145".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_session_workspace_binding_reuses_cold_cross_assistant_localhost_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user_root = tmp.path().join("flint-home");
+        std::fs::create_dir_all(&user_root).unwrap();
+
+        let workspace_service = Arc::new(WorkspaceService::new_isolated_for_tests(user_root.clone()).await);
+        let assistant_mo = workspace_service
+            .create_assistant_workspace(Some("7dfb0544".to_string()))
+            .await
+            .expect("create assistant 7dfb0544");
+        let assistant_ha = workspace_service
+            .create_assistant_workspace(Some("aa1c1da7".to_string()))
+            .await
+            .expect("create assistant aa1c1da7");
+
+        let path_manager = Arc::new(PathManager::with_user_root_for_tests(user_root.clone()));
+        let config_service = Arc::new(
+            ConfigService::with_settings(ConfigManagerSettings {
+                path_manager: Some(path_manager.clone()),
+                auto_save: false,
+                backup_count: 0,
+            })
+            .await
+            .expect("config service"),
+        );
+        let token_usage_service = Arc::new(
+            TokenUsageService::new(path_manager.clone())
+                .await
+                .expect("token usage service"),
+        );
+        let kernel_manager = Arc::new(DesktopKernelManager::new(
+            tmp.path().join("kernel-sessions"),
+            config_service,
+            None,
+        ));
+        let ports = DesktopAgentRuntimePorts {
+            kernel_manager,
+            workspace_service: workspace_service.clone(),
+            _token_usage_service: token_usage_service,
+            session_locks: Arc::new(DashMap::new()),
+            queue_epoch: "test-epoch".to_string(),
+            queue_receipts: Arc::new(DashMap::new()),
+        };
+
+        let mo_storage = ports
+            .resolve_workspace_storage_path(&assistant_mo)
+            .await
+            .expect("mo storage");
+        let ha_storage = ports
+            .resolve_workspace_storage_path(&assistant_ha)
+            .await
+            .expect("ha storage");
+
+        let mut mo_meta = SessionMetadata::new(
+            "a7c89ca7-e951-4433-b1ac-a1a814ee4506".into(),
+            "kejike网站SEO与必应收录".into(),
+            "Standard".into(),
+            "glm-5.3-flash".into(),
+        );
+        mo_meta.workspace_id = Some(assistant_mo.id.clone());
+        mo_meta.project_workspace_id = Some(assistant_mo.id.clone());
+        mo_meta.workspace_path = Some(assistant_mo.root_path.to_string_lossy().into_owned());
+        mo_meta.project_workspace_path =
+            Some(assistant_mo.root_path.to_string_lossy().into_owned());
+        mo_meta.workspace_hostname = Some(LOCAL_WORKSPACE_SSH_HOST.to_string());
+        SessionMetadataStore::new(&mo_storage)
+            .save_metadata(&mo_meta)
+            .await
+            .expect("save mo metadata");
+
+        let mut ha_meta = SessionMetadata::new(
+            "bab25868-e4f1-485a-a500-0d68ca52a916".into(),
+            "super agent reuse".into(),
+            "acp:antigravity".into(),
+            "gemini-4-neon".into(),
+        );
+        ha_meta.workspace_id = Some(assistant_ha.id.clone());
+        ha_meta.project_workspace_id = Some(assistant_ha.id.clone());
+        ha_meta.workspace_path = Some(assistant_ha.root_path.to_string_lossy().into_owned());
+        ha_meta.project_workspace_path =
+            Some(assistant_ha.root_path.to_string_lossy().into_owned());
+        ha_meta.workspace_hostname = Some(LOCAL_WORKSPACE_SSH_HOST.to_string());
+        SessionMetadataStore::new(&ha_storage)
+            .save_metadata(&ha_meta)
+            .await
+            .expect("save ha metadata");
+
+        for (sid, expected_ws_id) in [
+            (mo_meta.session_id.as_str(), assistant_mo.id.as_str()),
+            (ha_meta.session_id.as_str(), assistant_ha.id.as_str()),
+        ] {
+            let binding = ports
+                .resolve_session_workspace_binding(AgentSessionWorkspaceRequest {
+                    session_id: sid.to_string(),
+                })
+                .await
+                .expect("resolve binding")
+                .expect("binding present");
+            assert_eq!(binding.workspace_id.as_deref(), Some(expected_ws_id));
+            assert_eq!(binding.workspace_kind, Some(WorkspaceKind::Assistant));
+            assert_eq!(binding.remote_connection_id, None);
+            assert_eq!(binding.remote_ssh_host, None);
+            assert!(!crate::api::flint_api::turns::is_remote_workspace_binding(
+                &binding
+            ));
+        }
+
+        let lineage = ports
+            .get_session_lineage(AgentSessionLineageRequest {
+                workspace_id: Some(assistant_mo.id.clone()),
+                workspace_path: assistant_mo.root_path.to_string_lossy().into_owned(),
+                anchor_session_id: mo_meta.session_id.clone(),
+                remote_connection_id: None,
+                remote_ssh_host: None,
+            })
+            .await
+            .expect("lineage ok")
+            .expect("lineage present");
+        assert_eq!(lineage.sessions.len(), 1);
+        assert_eq!(lineage.sessions[0].remote_connection_id, None);
+        assert_eq!(lineage.sessions[0].remote_ssh_host, None);
+
+        let queue_snapshot = ports
+            .manage_dialog_queue(DialogQueueRequest {
+                session_id: mo_meta.session_id.clone(),
+                queue_epoch: None,
+                action: DialogQueueAction::List,
+            })
+            .await
+            .expect("native dialog queue list must be supported");
+        assert_eq!(queue_snapshot.session_id, mo_meta.session_id);
+        assert_eq!(queue_snapshot.queue_epoch, "test-epoch");
+        assert!(queue_snapshot.items.is_empty());
+    }
 }

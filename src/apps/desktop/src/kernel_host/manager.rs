@@ -155,6 +155,18 @@ impl DesktopKernelManager {
         }
     }
 
+    pub fn prepare_turn_context_with_turn_id(
+        &self,
+        session_id: &str,
+        meta: TurnStartMetadata,
+        turn_id_override: Option<String>,
+    ) {
+        if let Some(bridge) = self.bridges.get(session_id) {
+            bridge.set_next_turn_metadata(meta);
+            bridge.set_next_turn_id_override(turn_id_override);
+        }
+    }
+
     pub fn list_presets(&self) -> Vec<HarnessPresetInfo> {
         self.registry.list()
     }
