@@ -19,6 +19,7 @@ vi.mock('@/app/components/panels/content-canvas', () => ({
 vi.mock('@/flow_chat/store/FlowChatStore', () => ({
   flowChatStore: {
     subscribe: () => () => {},
+    subscribeSelector: () => () => {},
     getState: () => ({ sessions: new Map() }),
   },
 }));

@@ -638,40 +638,21 @@ describe('ModelSettingsPage loading and provider actions', () => {
     expect(dialog.querySelector('[data-openbitfun-part="header"] [data-openbitfun-part="description"]')).toBeNull();
     expect(dialog.querySelector(`button[aria-label="${copy('subscriptionAuth.rescan')}"]`)).not.toBeNull();
     expect(dialog.textContent).toContain('shared@example.invalid');
-    const quota = dialog.querySelector('[data-account-id="codex"] [data-openbitfun-part="subscriptionQuota"]')!;
-    expect(quota.closest('.openbitfun-config-page-row__description')).not.toBeNull();
-    expect(quota.querySelector('[data-openbitfun-component="card"]')).toBeNull();
-    expect(quota.querySelector('[data-testid="subscription-quota-skeleton"]')).not.toBeNull();
-    expect(quota.querySelector('[role="status"]')?.classList.contains('sr-only')).toBe(true);
+    // Subscription quota probing/display is intentionally disabled in SubscriptionQuotaPanel.
+    expect(dialog.querySelector('[data-account-id="codex"] [data-openbitfun-part="subscriptionQuota"]')).toBeNull();
     const heading = dialog.querySelector('[data-account-id="codex"] .openbitfun-config-page-row__label')!;
     expect(heading.querySelector('[aria-hidden="true"]')).not.toBeNull();
-    expect(quotaRead).toHaveBeenCalledTimes(1);
+    expect(quotaRead).not.toHaveBeenCalled();
     expect(dialog.textContent).not.toContain(copy('subscriptionAuth.pool.defaultAccount'));
     const expiry = dialog.querySelector('[data-account-id="codex"] .openbitfun-model-settings__cli-authorization-expiry')!;
-    expect(expiry.parentElement).toBe(quota.parentElement);
     expect(expiry.getAttribute('datetime')).toBe(new Date(account.expires_at * 1000).toISOString());
     expect(expiry.textContent).not.toContain(i18nService.formatDate(new Date(account.expires_at * 1000), { dateStyle: 'medium', timeStyle: 'short' }));
-    expect(quota.querySelector(`button[aria-label="${copy('quota.refresh')}"]`)).toBeNull();
-    const refresh = [...quota.closest('.openbitfun-model-settings__cli-account')!.querySelectorAll<HTMLButtonElement>('button')]
+    const refresh = [...dialog.querySelector('[data-account-id="codex"]')!.querySelectorAll<HTMLButtonElement>('button')]
       .find(element => element.textContent === copy('subscriptionAuth.refresh'))!;
-    expect(refresh.disabled).toBe(true);
-    await act(async () => pendingQuota.resolve(quotaResponse));
-    expect(quota.querySelector('[data-testid="subscription-quota-skeleton"]')).toBeNull();
-    expect(quota.querySelectorAll('[data-filled="true"]')).toHaveLength(18);
-    expect(heading.querySelector('[data-openbitfun-component="status-pill"]')?.textContent).toBe('Pro');
-    expect(quota.querySelector('[data-openbitfun-component="status-pill"]')).toBeNull();
-    expect(expiry.parentElement).toBe(quota.parentElement);
     expect(refresh.disabled).toBe(false);
-    const refreshedQuota = deferred();
-    quotaRead.mockImplementationOnce(() => refreshedQuota.promise as never);
     await act(async () => refresh.click());
     expect(refreshAccount).toHaveBeenCalledExactlyOnceWith('codex');
-    expect(quotaRead).toHaveBeenLastCalledWith('codex', 'codex', true);
-    expect(refresh.disabled).toBe(true);
-    await act(async () => refreshedQuota.resolve({ ...quotaResponse,
-      windows: [{ id: 'weekly', duration_seconds: 604800, used_percent: 50 }],
-    }));
-    expect(quota.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('50');
+    expect(quotaRead).not.toHaveBeenCalled();
     expect(refresh.disabled).toBe(false);
     expect(update).not.toHaveBeenCalled();
   });
@@ -1157,7 +1138,7 @@ describe('ModelSettingsPage loading and provider actions', () => {
   it('shows stable content immediately and releases models without waiting for catalogs or network settings', async () => {
     await act(async () => root.render(<ModelSettingsPage />));
 
-    for (const key of ['sections.acquisition', 'sections.pool', 'sections.more']) {
+    for (const key of ['acquisition.api', 'acquisition.subscriptions', 'sections.pool', 'sections.more']) {
       expect(container.textContent).toContain(copy(key));
     }
     for (const key of ['acquisition.noneConfigured', 'acquisition.noneImported', 'pool.empty']) {

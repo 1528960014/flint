@@ -29,7 +29,6 @@ const PRODUCT_TOOL_REGISTRATION_ORDER: &[&str] = &[
     "Write",
     "Edit",
     "Delete",
-    "GenOfficeFile",
     "ExecCommand",
     "WriteStdin",
     "ExecControl",
@@ -82,13 +81,11 @@ const PRODUCT_TOOL_REGISTRATION_ORDER: &[&str] = &[
     "ListMCPPrompts",
     "GetMCPPrompt",
     "Worktree",
-    "ReviewPlatform",
     "InitSpark",
     "FinalizeSpark",
     "SparkBrowser",
     "FrontendWorkbench",
     "ControlHub",
-    "ComputerUse",
     "Playbook",
 ];
 
@@ -130,8 +127,6 @@ impl StaticToolProviderFactory<dyn Tool> for ProductConcreteToolFactory {
             "Write" => Some(Arc::new(FileWriteTool::new())),
             "Edit" => Some(Arc::new(FileEditTool::new())),
             "Delete" => Some(Arc::new(DeleteFileTool::new())),
-            #[cfg(feature = "tools-office-documents")]
-            "GenOfficeFile" => Some(Arc::new(GenOfficeFileTool::new())),
             "ExecCommand" => Some(Arc::new(ExecCommandTool::new())),
             "WriteStdin" => Some(Arc::new(WriteStdinTool::new())),
             "ExecControl" => Some(Arc::new(ExecControlTool::new())),
@@ -195,8 +190,6 @@ impl StaticToolProviderFactory<dyn Tool> for ProductConcreteToolFactory {
             "GetMCPPrompt" => Some(Arc::new(GetMCPPromptTool::new())),
             #[cfg(feature = "tools-git")]
             "Worktree" => Some(Arc::new(WorktreeTool::new())),
-            #[cfg(feature = "tools-git")]
-            "ReviewPlatform" => Some(Arc::new(ReviewPlatformTool::new())),
             #[cfg(feature = "tools-miniapp")]
             "InitSpark" => Some(Arc::new(InitMiniAppTool::new())),
             #[cfg(feature = "tools-miniapp")]
@@ -207,8 +200,6 @@ impl StaticToolProviderFactory<dyn Tool> for ProductConcreteToolFactory {
             "FrontendWorkbench" => Some(Arc::new(FrontendWorkbenchTool::new())),
             #[cfg(feature = "tools-browser-web")]
             "ControlHub" => Some(Arc::new(ControlHubTool::new())),
-            #[cfg(feature = "tools-computer-use")]
-            "ComputerUse" => Some(Arc::new(ComputerUseTool::new())),
             #[cfg(feature = "tools-miniapp")]
             "Playbook" => Some(Arc::new(PlaybookTool::new())),
             _ => None,
@@ -286,11 +277,6 @@ mod tests {
                 ToolPackFeatureGroup::ImageAnalysis,
                 &["view_image", "analyze_image"][..],
                 cfg!(feature = "tools-image-analysis"),
-            ),
-            (
-                ToolPackFeatureGroup::OfficeDocuments,
-                &["GenOfficeFile"][..],
-                cfg!(feature = "tools-office-documents"),
             ),
         ] {
             let result = create_product_tool_registry_from_plan(

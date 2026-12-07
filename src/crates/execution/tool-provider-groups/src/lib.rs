@@ -16,7 +16,6 @@ pub enum ToolPackFeatureGroup {
     ComputerUse,
     ImageAnalysis,
     ImageGeneration,
-    OfficeDocuments,
     MiniApp,
     Creation,
     AgentControl,
@@ -32,7 +31,6 @@ impl ToolPackFeatureGroup {
             Self::ComputerUse => "computer-use",
             Self::ImageAnalysis => "image-analysis",
             Self::ImageGeneration => "image-generation",
-            Self::OfficeDocuments => "office-documents",
             Self::MiniApp => "miniapp",
             Self::Creation => "creation",
             Self::AgentControl => "agent-control",
@@ -48,7 +46,6 @@ pub const ALL_FEATURE_GROUPS: &[ToolPackFeatureGroup] = &[
     ToolPackFeatureGroup::ComputerUse,
     ToolPackFeatureGroup::ImageAnalysis,
     ToolPackFeatureGroup::ImageGeneration,
-    ToolPackFeatureGroup::OfficeDocuments,
     ToolPackFeatureGroup::MiniApp,
     ToolPackFeatureGroup::Creation,
     ToolPackFeatureGroup::AgentControl,
@@ -79,10 +76,6 @@ pub fn enabled_feature_groups() -> Vec<ToolPackFeatureGroup> {
             cfg!(feature = "image-generation"),
             ToolPackFeatureGroup::ImageGeneration,
         ),
-        (
-            cfg!(feature = "office-documents"),
-            ToolPackFeatureGroup::OfficeDocuments,
-        ),
         (cfg!(feature = "miniapp"), ToolPackFeatureGroup::MiniApp),
         (cfg!(feature = "creation"), ToolPackFeatureGroup::Creation),
         (
@@ -101,7 +94,7 @@ pub fn tool_feature_group(tool_name: &str) -> Option<ToolPackFeatureGroup> {
         | "WriteStdin" | "ExecControl" | "GetTime" | "ListModels" => {
             Some(ToolPackFeatureGroup::Basic)
         }
-        "Worktree" | "ReviewPlatform" | "GetFileDiff" => Some(ToolPackFeatureGroup::Git),
+        "Worktree" | "GetFileDiff" => Some(ToolPackFeatureGroup::Git),
         "ListMCPResources" | "ReadMCPResource" | "ListMCPPrompts" | "GetMCPPrompt" => {
             Some(ToolPackFeatureGroup::Mcp)
         }
@@ -109,7 +102,6 @@ pub fn tool_feature_group(tool_name: &str) -> Option<ToolPackFeatureGroup> {
         "ComputerUse" => Some(ToolPackFeatureGroup::ComputerUse),
         "view_image" | "analyze_image" => Some(ToolPackFeatureGroup::ImageAnalysis),
         "generate_image" => Some(ToolPackFeatureGroup::ImageGeneration),
-        "GenOfficeFile" => Some(ToolPackFeatureGroup::OfficeDocuments),
         "InitSpark" | "FinalizeSpark" | "SparkBrowser" | "InitMiniApp" | "FinalizeMiniApp"
         | "MiniAppBrowser" | "Playbook" => Some(ToolPackFeatureGroup::MiniApp),
         "FrontendWorkbench" => Some(ToolPackFeatureGroup::Creation),
@@ -162,7 +154,6 @@ const CORE_BASIC_FEATURE_GROUPS: &[ToolPackFeatureGroup] = &[
     ToolPackFeatureGroup::Basic,
     ToolPackFeatureGroup::ImageAnalysis,
     ToolPackFeatureGroup::ImageGeneration,
-    ToolPackFeatureGroup::OfficeDocuments,
 ];
 const CORE_AGENT_FEATURE_GROUPS: &[ToolPackFeatureGroup] = &[ToolPackFeatureGroup::AgentControl];
 const CORE_REVIEW_FEATURE_GROUPS: &[ToolPackFeatureGroup] = &[ToolPackFeatureGroup::AgentControl];
@@ -191,7 +182,6 @@ const PRODUCT_TOOL_PROVIDER_GROUP_PLAN: &[ToolProviderGroupPlan] = &[
             "Write",
             "Edit",
             "Delete",
-            "GenOfficeFile",
             "ExecCommand",
             "WriteStdin",
             "ExecControl",
@@ -251,7 +241,7 @@ const PRODUCT_TOOL_PROVIDER_GROUP_PLAN: &[ToolProviderGroupPlan] = &[
     ToolProviderGroupPlan {
         provider_id: "core.git",
         feature_groups: CORE_GIT_FEATURE_GROUPS,
-        tool_names: &["GetFileDiff", "Worktree", "ReviewPlatform"],
+        tool_names: &["GetFileDiff", "Worktree"],
     },
     ToolProviderGroupPlan {
         provider_id: "core.web",
@@ -368,7 +358,6 @@ mod tests {
                 "computer-use",
                 "image-analysis",
                 "image-generation",
-                "office-documents",
                 "miniapp",
                 "creation",
                 "agent-control"
@@ -407,10 +396,6 @@ mod tests {
         assert_eq!(
             groups.contains(&ToolPackFeatureGroup::ImageGeneration),
             cfg!(feature = "image-generation")
-        );
-        assert_eq!(
-            groups.contains(&ToolPackFeatureGroup::OfficeDocuments),
-            cfg!(feature = "office-documents")
         );
         assert_eq!(
             groups.contains(&ToolPackFeatureGroup::MiniApp),
@@ -511,10 +496,6 @@ mod tests {
             ToolPackFeatureGroup::ImageGeneration.id(),
             "image-generation"
         );
-        assert_eq!(
-            ToolPackFeatureGroup::OfficeDocuments.id(),
-            "office-documents"
-        );
         assert_eq!(ToolPackFeatureGroup::MiniApp.id(), "miniapp");
         assert_eq!(ToolPackFeatureGroup::Creation.id(), "creation");
         assert_eq!(ToolPackFeatureGroup::AgentControl.id(), "agent-control");
@@ -565,7 +546,6 @@ mod tests {
                 "Write",
                 "Edit",
                 "Delete",
-                "GenOfficeFile",
                 "ExecCommand",
                 "WriteStdin",
                 "ExecControl",
@@ -610,7 +590,6 @@ mod tests {
                 "DesktopCard",
                 "GetFileDiff",
                 "Worktree",
-                "ReviewPlatform",
                 "WebSearch",
                 "WebFetch",
                 "ControlHub",
@@ -651,12 +630,7 @@ mod tests {
             vec![
                 (
                     "core.basic",
-                    vec![
-                        "basic",
-                        "image-analysis",
-                        "image-generation",
-                        "office-documents"
-                    ]
+                    vec!["basic", "image-analysis", "image-generation"]
                 ),
                 ("core.agent", vec!["agent-control"]),
                 ("core.session", vec!["agent-control"]),
@@ -703,5 +677,6 @@ mod retired_tools {
     #[test]
     fn generative_ui_has_no_generation_provider() {
         assert!(super::tool_feature_group("GenerativeUI").is_none());
+        assert!(super::tool_feature_group("GenOfficeFile").is_none());
     }
 }

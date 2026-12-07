@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SceneTab } from '@/app/components/SceneBar/types';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   getMiniAppIdFromSceneId,
   getMiniAppSceneId,
@@ -8,7 +8,7 @@ import {
   stopMiniAppActivity,
 } from './miniAppActivity';
 
-function app(id: string): MiniAppMeta {
+function app(id: string): SparkMeta {
   return {
     id,
     name: id,
@@ -27,11 +27,11 @@ function tab(id: SceneTab['id'], lastUsed: number): SceneTab {
   return { id, lastUsed };
 }
 
-describe('MiniApp activity projection', () => {
+describe('Spark activity projection', () => {
   it('treats an open Runner scene as active without requiring a worker', () => {
     const result = projectMiniAppActivity(
       [app('scene-only')],
-      [tab('miniapp:scene-only', 1)],
+      [tab('spark:scene-only', 1)],
       [],
     );
 
@@ -45,7 +45,7 @@ describe('MiniApp activity projection', () => {
   it('includes worker-only apps and merges both sources without duplicates', () => {
     const result = projectMiniAppActivity(
       [app('both'), app('worker-only')],
-      [tab('miniapp:both', 1)],
+      [tab('spark:both', 1)],
       ['both', 'worker-only', 'worker-only'],
     );
 
@@ -59,21 +59,21 @@ describe('MiniApp activity projection', () => {
     ]);
   });
 
-  it('ignores non-MiniApp scenes and app ids absent from the catalog', () => {
+  it('ignores non-Spark scenes and app ids absent from the catalog', () => {
     expect(projectMiniAppActivity(
       [app('known')],
-      [tab('settings', 1), tab('miniapp:missing', 2)],
+      [tab('settings', 1), tab('spark:missing', 2)],
       ['missing'],
     )).toEqual([]);
   });
 
-  it('round-trips MiniApp scene ids', () => {
-    expect(getMiniAppSceneId('ppt-live')).toBe('miniapp:ppt-live');
-    expect(getMiniAppIdFromSceneId('miniapp:ppt-live')).toBe('ppt-live');
-    expect(getMiniAppIdFromSceneId('miniapps')).toBeNull();
+  it('round-trips Spark scene ids', () => {
+    expect(getMiniAppSceneId('ppt-live')).toBe('spark:ppt-live');
+    expect(getMiniAppIdFromSceneId('spark:ppt-live')).toBe('ppt-live');
+    expect(getMiniAppIdFromSceneId('sparks')).toBeNull();
   });
 
-  it('closes a scene-only MiniApp without invoking the worker runtime', async () => {
+  it('closes a scene-only Spark without invoking the worker runtime', async () => {
     const stopWorker = vi.fn(() => Promise.resolve());
     const markWorkerStopped = vi.fn();
     const closeScene = vi.fn();
@@ -86,7 +86,7 @@ describe('MiniApp activity projection', () => {
 
     expect(stopWorker).not.toHaveBeenCalled();
     expect(markWorkerStopped).not.toHaveBeenCalled();
-    expect(closeScene).toHaveBeenCalledWith('miniapp:scene-only');
+    expect(closeScene).toHaveBeenCalledWith('spark:scene-only');
   });
 
   it('does not fake success when stopping a worker fails', async () => {

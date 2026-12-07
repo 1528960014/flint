@@ -1,0 +1,743 @@
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { createLogger } from '@/shared/utils/logger';
+import { notificationService } from '@/shared/notification-system';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
+import { isLinuxDesktopRuntime, isTauriRuntime, isWindowsDesktopRuntime } from '@/infrastructure/runtime';
+import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
+import { useLocalFileDrop } from '@/infrastructure/files/useLocalFileDrop';
+import { useWindowsFileDropPreview } from '@/infrastructure/files/useWindowsFileDropPreview';
+import { resolveBrowserDroppedFilePaths } from '@/infrastructure/files/resolveBrowserDroppedFilePaths';
+import { isNonLocalDispatchTarget } from '@/features/dispatch/types';
+import type { ContextItem } from '@/shared/types/context';
+import type { FileDropPosition, FileDropPreview } from '@/shared/types/fileDropPreview';
+import type { Session } from '../../types/flow-chat';
+import type { ClipboardFilePaste, RichTextInputElement } from '../RichTextInput';
+import type { ChatInputRegistration } from '../chatInputRegistration';
+import { CHAT_INPUT_CONFIG } from '../../constants/chatInputConfig';
+import { createImageContextFromClipboard, createImageContextFromFile } from '../../utils/imageUtils';
+import { isLocalWorkspaceSession } from '../../utils/sessionWorkspace';
+import {
+  buildControllerFileContexts,
+  buildExternalFileContexts,
+  partitionExternalDropFiles,
+  resolveExternalFileIntakeAvailability,
+  shouldAttemptNativeClipboardImageRead,
+  type ExternalFileIntakeFailure,
+  type ExternalFileSource,
+} from '../../utils/externalFileIntake';
+import {
+  MAX_CONTROLLER_ATTACHMENT_BYTES,
+  canUploadControllerFiles,
+  getControllerClipboardFiles,
+  getControllerClipboardImage,
+  getControllerFileMetadata,
+  readControllerImageContext,
+  uploadControllerFileToRuntime,
+} from '../../utils/controllerFileTransfer';
+
+const log = createLogger('ChatInputAttachmentIntake');
+
+export interface ExternalFileIntakeRequest {
+  availability: ReturnType<typeof resolveExternalFileIntakeAvailability>;
+  sessionId: string | null;
+  surfaceEpoch: number;
+  targetKey: string;
+  executionWorkspaceId: string;
+}
+
+export interface UseChatInputAttachmentIntakeOptions {
+  surfaceEpoch: number;
+  effectiveTargetSessionId: string | null;
+  effectiveTargetSession: Session | undefined;
+  contextWorkspace: Parameters<typeof isLocalWorkspaceSession>[1];
+  registration: ChatInputRegistration | undefined;
+  sessionBoundWorkspacePath: string;
+  sessionBoundRemoteConnectionId: string | undefined;
+  executionWorkspaceId: string | undefined;
+  isSceneActive: boolean;
+  transferInFlight: boolean;
+  isInterruptedTurnRecoveryInFlight: boolean;
+  maxImageCount: number;
+  currentImageCount: number;
+  contextStore: {
+    getState: () => { contexts: ContextItem[] };
+  };
+  addContext: (context: ContextItem) => void;
+  richTextInputRef: RefObject<RichTextInputElement | null>;
+  fileDropTargetRef: RefObject<HTMLElement | null> | undefined;
+  externalFileDropTargetRef: RefObject<HTMLDivElement | null>;
+  chatInputMountedRef: MutableRefObject<boolean>;
+  effectiveTargetSessionIdRef: MutableRefObject<string | null>;
+  undoImageStackRef: MutableRefObject<string[]>;
+  onFileDragOverChange: ((isDragOver: boolean) => void) | undefined;
+  onFileDragPreviewChange: ((preview: FileDropPreview | null) => void) | undefined;
+  onFileDragPositionChange: ((position: FileDropPosition | null) => void) | undefined;
+  t: (key: string, options?: Record<string, unknown>) => string;
+}
+
+export interface UseChatInputAttachmentIntakeResult {
+  setContextFileDragOver: (isDragOver: boolean) => void;
+  handleClipboardFiles: (paste: ClipboardFilePaste) => Promise<void>;
+  handleHtmlExternalFilesDrop: (files: File[]) => Promise<void>;
+  handleImageInput: () => void;
+}
+
+export function useChatInputAttachmentIntake({
+  surfaceEpoch,
+  effectiveTargetSessionId,
+  effectiveTargetSession,
+  contextWorkspace,
+  registration,
+  sessionBoundWorkspacePath,
+  sessionBoundRemoteConnectionId,
+  executionWorkspaceId,
+  isSceneActive,
+  transferInFlight,
+  isInterruptedTurnRecoveryInFlight,
+  maxImageCount,
+  currentImageCount,
+  contextStore,
+  addContext,
+  richTextInputRef,
+  fileDropTargetRef,
+  externalFileDropTargetRef,
+  chatInputMountedRef,
+  effectiveTargetSessionIdRef,
+  undoImageStackRef,
+  onFileDragOverChange,
+  onFileDragPreviewChange,
+  onFileDragPositionChange,
+  t,
+}: UseChatInputAttachmentIntakeOptions): UseChatInputAttachmentIntakeResult {
+  const [nativeFileDragOver, setNativeFileDragOver] = useState(false);
+  const [contextFileDragOver, setContextFileDragOver] = useState(false);
+  const externalFileIntakeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const externalFileIntakeTargetKeyRef = useRef('');
+
+  const externalFileAvailability = resolveExternalFileIntakeAvailability({
+    desktopRuntime: isTauriRuntime(),
+    remoteWorkspace: !isLocalWorkspaceSession(effectiveTargetSession, contextWorkspace),
+    peerDevice: isPeerDeviceModeActive(),
+    detachedDispatch: Boolean(effectiveTargetSession?.config.dispatchJobId)
+      || isNonLocalDispatchTarget(effectiveTargetSession?.config.dispatchTarget),
+  });
+  const externalFileIntakeTargetKey = JSON.stringify([
+    surfaceEpoch,
+    effectiveTargetSessionId ?? '',
+    registration?.registrationId ?? '',
+    sessionBoundWorkspacePath,
+    sessionBoundRemoteConnectionId ?? '',
+    externalFileAvailability.supported ? 'supported' : externalFileAvailability.reason,
+    effectiveTargetSession?.config.dispatchJobId ?? '',
+    effectiveTargetSession?.config.dispatchTarget ?? null,
+    executionWorkspaceId ?? '',
+  ]);
+  externalFileIntakeTargetKeyRef.current = externalFileIntakeTargetKey;
+
+  const captureExternalFileIntakeRequest = useCallback((): ExternalFileIntakeRequest => ({
+    availability: externalFileAvailability,
+    sessionId: effectiveTargetSessionId,
+    surfaceEpoch,
+    targetKey: externalFileIntakeTargetKey,
+    executionWorkspaceId: executionWorkspaceId ?? '',
+  }), [
+    surfaceEpoch,
+    effectiveTargetSessionId,
+    executionWorkspaceId,
+    externalFileAvailability,
+    externalFileIntakeTargetKey,
+  ]);
+
+  const isExternalFileIntakeRequestCurrent = useCallback((request: ExternalFileIntakeRequest) => (
+    chatInputMountedRef.current
+    && effectiveTargetSessionIdRef.current === request.sessionId
+    && getActiveSurfaceScope().epoch === request.surfaceEpoch
+    && externalFileIntakeTargetKeyRef.current === request.targetKey
+  ), [chatInputMountedRef, effectiveTargetSessionIdRef]);
+
+  const enqueueExternalFileIntake = useCallback((
+    request: ExternalFileIntakeRequest,
+    operation: () => Promise<void>,
+  ): Promise<void> => {
+    const queued = externalFileIntakeQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        if (!isExternalFileIntakeRequestCurrent(request)) return;
+        await operation();
+      })
+      .catch((error) => {
+        log.error('External file intake failed', error);
+      });
+    externalFileIntakeQueueRef.current = queued;
+    return queued;
+  }, [isExternalFileIntakeRequestCurrent]);
+
+  const addClipboardImageFiles = useCallback(async (
+    request: ExternalFileIntakeRequest,
+    files: File[],
+  ) => {
+    let limitReached = false;
+    for (const file of files) {
+      if (!isExternalFileIntakeRequestCurrent(request)) return;
+      const imageCount = contextStore.getState().contexts
+        .filter(context => context.type === 'image')
+        .length;
+      if (imageCount >= maxImageCount) {
+        limitReached = true;
+        continue;
+      }
+
+      try {
+        const imageContext = await createImageContextFromClipboard(file);
+        if (!isExternalFileIntakeRequestCurrent(request)) return;
+        const latestImageCount = contextStore.getState().contexts
+          .filter(context => context.type === 'image')
+          .length;
+        if (latestImageCount >= maxImageCount) {
+          limitReached = true;
+          continue;
+        }
+        addContext(imageContext);
+        undoImageStackRef.current.push(imageContext.id);
+      } catch (error) {
+        log.error('Failed to process clipboard image', { fileName: file.name, error });
+        notificationService.error(
+          `${t('input.imagePasteFailed')}: ${error instanceof Error ? error.message : t('error.unknown')}`,
+          { duration: 3000 },
+        );
+      }
+    }
+
+    if (limitReached && isExternalFileIntakeRequestCurrent(request)) {
+      notificationService.warning(
+        t('input.maxImagesWarning', { count: maxImageCount }),
+        { duration: 3000 },
+      );
+    }
+  }, [addContext, contextStore, isExternalFileIntakeRequestCurrent, maxImageCount, t, undoImageStackRef]);
+
+  /**
+   * Host-side clipboard image read for engines that deliver paste events with
+   * empty DataTransfer (WebKitGTK on Linux). Reuses the clipboard-image
+   * intake, so limits and error reporting stay identical to the in-page path.
+   */
+  const readPastedClipboardImage = useCallback(async (request: ExternalFileIntakeRequest) => {
+    try {
+      // The clipboard belongs to this controller even when another device
+      // executes the session.
+      const image = await getControllerClipboardImage();
+      if (!image || !isExternalFileIntakeRequestCurrent(request)) return;
+      const binary = atob(image.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const extension = image.mimeType === 'image/png' ? 'png' : 'jpg';
+      const file = new File([bytes], `clipboard-image.${extension}`, { type: image.mimeType });
+      await addClipboardImageFiles(request, [file]);
+    } catch (error) {
+      log.warn('Native clipboard image read failed', { error });
+      if (String(error).includes('clipboard_image_unsupported:')) {
+        notificationService.warning(t('input.clipboardImageToolsUnavailable'), {
+          duration: 4000,
+        });
+      }
+    }
+  }, [addClipboardImageFiles, isExternalFileIntakeRequestCurrent, t]);
+
+  const notifyExternalFileFailures = useCallback((
+    failures: ExternalFileIntakeFailure[],
+    addedCount: number,
+    fileUnsupportedMessage?: string,
+  ) => {
+    if (failures.length === 0) return;
+    const only = (reason: ExternalFileIntakeFailure['reason']) =>
+      failures.every(failure => failure.reason === reason);
+    const first = failures[0];
+    const firstName = first.path.split(/[\\/]/).pop() || first.path;
+    let message: string;
+    if (only('image-limit')) {
+      message = t('input.maxImagesWarning', { count: maxImageCount });
+    } else if (only('directory')) {
+      message = t('input.externalFiles.controllerDirectoryUnsupported');
+    } else if (only('file-unsupported') && fileUnsupportedMessage) {
+      message = fileUnsupportedMessage;
+    } else if (failures.length === 1 && first.reason === 'too-large') {
+      message = t('input.externalFiles.controllerFileTooLarge', {
+        name: firstName,
+        limit: Math.round(MAX_CONTROLLER_ATTACHMENT_BYTES / (1024 * 1024)),
+      });
+    } else if (failures.length === 1 && (first.reason === 'upload' || first.reason === 'read')) {
+      message = t('input.externalFiles.controllerUploadFailed', {
+        name: firstName,
+        error: first.detail || t('error.unknown'),
+      });
+    } else {
+      message = t('input.externalFiles.partialFailure', {
+        failed: failures.length,
+        added: addedCount,
+      });
+    }
+    notificationService.warning(message, { duration: 5000 });
+  }, [maxImageCount, t]);
+
+  /**
+   * Attach controller files to a session that executes elsewhere. Images are
+   * sent as pixels; other files are staged on the execution host when it can
+   * receive them. A controller path is never sent as a reference.
+   */
+  const addControllerFiles = useCallback(async (
+    request: ExternalFileIntakeRequest,
+    source: ExternalFileSource,
+    paths: string[],
+  ) => {
+    const scope = getActiveSurfaceScope();
+    if (scope.epoch !== request.surfaceEpoch) return;
+    const reason = request.availability.supported ? undefined : request.availability.reason;
+    const workspaceId = request.executionWorkspaceId;
+    // Why non-image files cannot be staged, checked in the order a user can act on.
+    const fileUnsupportedMessage = reason === 'detached-dispatch'
+      ? t('input.externalFiles.unsupported.detached-dispatch')
+      : !workspaceId
+        ? t('input.externalFiles.controllerFilesNeedWorkspace')
+        : !canUploadControllerFiles(scope)
+          ? t('input.externalFiles.unsupported.peer-device')
+          : undefined;
+    const uploadable = fileUnsupportedMessage === undefined;
+    const isCurrent = () => isExternalFileIntakeRequestCurrent(request);
+    let announcedUpload = false;
+
+    const result = await buildControllerFileContexts({
+      source,
+      paths,
+      existingContexts: contextStore.getState().contexts,
+      maxImageCount,
+      maxFileBytes: MAX_CONTROLLER_ATTACHMENT_BYTES,
+      loadMetadata: getControllerFileMetadata,
+      readImage: (path, name) => readControllerImageContext(path, name),
+      uploadFile: uploadable
+        ? (path, name) => {
+            if (!announcedUpload) {
+              announcedUpload = true;
+              notificationService.info(
+                t('input.externalFiles.controllerUploading', { count: paths.length }),
+                { duration: 2500 },
+              );
+            }
+            return uploadControllerFileToRuntime({
+              path,
+              name,
+              workspaceId,
+              scope,
+              isCurrent,
+            });
+          }
+        : undefined,
+      isCurrent,
+    });
+    if (!isCurrent()) return;
+
+    for (const context of result.contexts) {
+      addContext(context);
+      if (context.type === 'image') {
+        undoImageStackRef.current.push(context.id);
+      } else {
+        richTextInputRef.current?.insertTag?.(context);
+      }
+    }
+    notifyExternalFileFailures(result.failures, result.contexts.length, fileUnsupportedMessage);
+  }, [
+    addContext,
+    contextStore,
+    isExternalFileIntakeRequestCurrent,
+    maxImageCount,
+    notifyExternalFileFailures,
+    richTextInputRef,
+    t,
+    undoImageStackRef,
+  ]);
+
+  const addExternalPaths = useCallback(async (
+    request: ExternalFileIntakeRequest,
+    source: ExternalFileSource,
+    paths: string[],
+  ) => {
+    if (!request.availability.supported && request.availability.reason === 'web') {
+      notificationService.warning(
+        t(`input.externalFiles.unsupported.${request.availability.reason}`),
+        { duration: 4000 },
+      );
+      return;
+    }
+    if (paths.length === 0) {
+      notificationService.error(
+        t(source === 'clipboard'
+          ? 'input.externalFiles.clipboardPathsUnavailable'
+          : 'input.externalFiles.dropPathsUnavailable'),
+        { duration: 4000 },
+      );
+      return;
+    }
+    if (!request.availability.supported) {
+      await addControllerFiles(request, source, paths);
+      return;
+    }
+
+    const result = await buildExternalFileContexts({
+      source,
+      paths,
+      existingContexts: contextStore.getState().contexts,
+      workspacePath: sessionBoundWorkspacePath || undefined,
+      maxImageCount,
+      loadMetadata: pathToInspect => workspaceAPI.getFileMetadata(pathToInspect),
+    });
+    if (!isExternalFileIntakeRequestCurrent(request)) return;
+
+    for (const context of result.contexts) {
+      addContext(context);
+      if (context.type !== 'image') {
+        richTextInputRef.current?.insertTag?.(context);
+      }
+    }
+
+    notifyExternalFileFailures(result.failures, result.contexts.length);
+  }, [
+    addContext,
+    addControllerFiles,
+    contextStore,
+    isExternalFileIntakeRequestCurrent,
+    maxImageCount,
+    notifyExternalFileFailures,
+    richTextInputRef,
+    sessionBoundWorkspacePath,
+    t,
+  ]);
+
+  /**
+   * Host-side clipboard file read for engines that deliver paste events with
+   * empty DataTransfer (WebKitGTK on Linux). A copied file or folder reaches
+   * the clipboard as a URI list and never as an image payload, so an
+   * image-only fallback silently dropped every file paste.
+   */
+  const readPastedClipboardFiles = useCallback(async (request: ExternalFileIntakeRequest) => {
+    try {
+      const { files } = await getControllerClipboardFiles();
+      if (!isExternalFileIntakeRequestCurrent(request)) return false;
+      if (files.length === 0) return false;
+      await addExternalPaths(request, 'clipboard', files);
+      return true;
+    } catch (error) {
+      log.warn('Native clipboard file read failed', { error });
+      return false;
+    }
+  }, [addExternalPaths, isExternalFileIntakeRequestCurrent]);
+
+  const intakeExternalPaths = useCallback((
+    source: ExternalFileSource,
+    paths: string[],
+  ) => {
+    const request = captureExternalFileIntakeRequest();
+    return enqueueExternalFileIntake(
+      request,
+      () => addExternalPaths(request, source, paths),
+    );
+  }, [addExternalPaths, captureExternalFileIntakeRequest, enqueueExternalFileIntake]);
+
+  const handleClipboardFiles = useCallback((paste: ClipboardFilePaste) => {
+    const request = captureExternalFileIntakeRequest();
+    return enqueueExternalFileIntake(request, async () => {
+      if (!request.availability.supported) {
+        if (request.availability.reason !== 'web') {
+          // The clipboard of this controller, not of the rendered device.
+          try {
+            const { files } = await getControllerClipboardFiles();
+            if (!isExternalFileIntakeRequestCurrent(request)) return;
+            if (files.length > 0) {
+              await addControllerFiles(request, 'clipboard', files);
+              return;
+            }
+          } catch (error) {
+            log.warn('Failed to read controller clipboard file paths', error);
+          }
+        }
+        await addClipboardImageFiles(request, paste.fallbackImages);
+        if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
+          notificationService.warning(
+            t(`input.externalFiles.unsupported.${request.availability.reason}`),
+            { duration: 4000 },
+          );
+        }
+        return;
+      }
+
+      try {
+        const { files } = await getControllerClipboardFiles();
+        if (!isExternalFileIntakeRequestCurrent(request)) return;
+        if (files.length > 0) {
+          await addExternalPaths(request, 'clipboard', files);
+          return;
+        }
+      } catch (error) {
+        log.error('Failed to read clipboard file paths', error);
+      }
+
+      await addClipboardImageFiles(request, paste.fallbackImages);
+      if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
+        notificationService.error(
+          t('input.externalFiles.clipboardPathsUnavailable'),
+          { duration: 4000 },
+        );
+      }
+    });
+  }, [
+    addClipboardImageFiles,
+    addControllerFiles,
+    addExternalPaths,
+    captureExternalFileIntakeRequest,
+    enqueueExternalFileIntake,
+    isExternalFileIntakeRequestCurrent,
+    t,
+  ]);
+
+  const handleHtmlExternalFilesDrop = useCallback((files: File[]) => {
+    const request = captureExternalFileIntakeRequest();
+    return enqueueExternalFileIntake(request, async () => {
+      if (!request.availability.supported && request.availability.reason !== 'web') {
+        // Files with a controller path go through the controller intake, which
+        // de-duplicates against the native drop of the same paths. Pathless
+        // images already carry their pixels.
+        let dropPayload = partitionExternalDropFiles(files, true);
+        if (dropPayload.paths.length !== files.length && files.length > 0) {
+          try {
+            // Controller-local command: resolves paths on this device.
+            const resolvedPaths = await resolveBrowserDroppedFilePaths(files);
+            if (resolvedPaths.length === files.length && resolvedPaths.every(Boolean)) {
+              dropPayload = { paths: resolvedPaths, fallbackImages: [], hasUnavailableFiles: false };
+            }
+          } catch (error) {
+            log.warn('Failed to resolve browser-dropped file paths', error);
+          }
+        }
+        await addClipboardImageFiles(request, dropPayload.fallbackImages);
+        if (dropPayload.paths.length > 0) {
+          await addControllerFiles(request, 'drop', dropPayload.paths);
+        }
+        if (dropPayload.hasUnavailableFiles && isExternalFileIntakeRequestCurrent(request)) {
+          notificationService.warning(
+            t('input.externalFiles.dropPathsUnavailable'),
+            { duration: 4000 },
+          );
+        }
+        return;
+      }
+      const dropPayload = partitionExternalDropFiles(
+        files,
+        request.availability.supported,
+      );
+      let paths = dropPayload.paths;
+      let fallbackImages = dropPayload.fallbackImages;
+      let hasUnavailableFiles = dropPayload.hasUnavailableFiles;
+
+      if (request.availability.supported && paths.length !== files.length && files.length > 0) {
+        try {
+          const resolvedPaths = await resolveBrowserDroppedFilePaths(files);
+          if (resolvedPaths.length === files.length && resolvedPaths.every(Boolean)) {
+            paths = resolvedPaths;
+            fallbackImages = [];
+            hasUnavailableFiles = false;
+          } else {
+            log.warn('Browser drop path resolution returned an incomplete result', {
+              expectedCount: files.length,
+              resolvedCount: resolvedPaths.length,
+            });
+          }
+        } catch (error) {
+          log.warn('Failed to resolve browser-dropped file paths', error);
+        }
+      }
+
+      if (request.availability.supported && paths.length > 0) {
+        await addExternalPaths(request, 'drop', paths);
+      }
+
+      await addClipboardImageFiles(request, fallbackImages);
+
+      if (!isExternalFileIntakeRequestCurrent(request)) return;
+      if (!request.availability.supported && (hasUnavailableFiles || paths.length > 0)) {
+        notificationService.warning(
+          t(`input.externalFiles.unsupported.${request.availability.reason}`),
+          { duration: 4000 },
+        );
+      } else if (request.availability.supported && hasUnavailableFiles) {
+        notificationService.warning(
+          t('input.externalFiles.dropPathsUnavailable'),
+          { duration: 4000 },
+        );
+      }
+    });
+  }, [
+    addClipboardImageFiles,
+    addControllerFiles,
+    addExternalPaths,
+    captureExternalFileIntakeRequest,
+    enqueueExternalFileIntake,
+    isExternalFileIntakeRequestCurrent,
+    t,
+  ]);
+
+  useEffect(() => {
+    const inputElement = richTextInputRef.current;
+    if (!inputElement) return;
+    const handleImagePaste = (event: Event) => {
+      const file = (event as CustomEvent<{ file?: File }>).detail?.file;
+      if (!file) return;
+      const request = captureExternalFileIntakeRequest();
+      void enqueueExternalFileIntake(
+        request,
+        () => addClipboardImageFiles(request, [file]),
+      );
+    };
+    const handlePasteFallback = (event: Event) => {
+      // WebKitGTK does not deliver pasted OS clipboard content in-band: an
+      // image clipboard arrives with no DataTransfer types, and a copied file
+      // arrives as a `text/uri-list` target. Both need the host read.
+      const clipboardData = (event as ClipboardEvent).clipboardData;
+      const types = clipboardData ? Array.from(clipboardData.types ?? []) : [];
+      // An engine that delivered real File objects already ran the in-page file
+      // branch; reading the host clipboard again would attach twice.
+      if (types.includes('Files')) return;
+      if (!externalFileAvailability.supported && externalFileAvailability.reason === 'web') return;
+      const emptyTyped = shouldAttemptNativeClipboardImageRead(types);
+      if (!emptyTyped && !isLinuxDesktopRuntime()) return;
+      const request = captureExternalFileIntakeRequest();
+      void enqueueExternalFileIntake(
+        request,
+        async () => {
+          // A copied file or folder only exists as a clipboard URI list; when
+          // the host finds one it owns the paste.
+          if (await readPastedClipboardFiles(request)) return;
+          // An OS image clipboard is the only payload WebKitGTK starves of
+          // types; a typed paste keeps its in-page text path.
+          if (!emptyTyped) return;
+          await readPastedClipboardImage(request);
+        },
+      );
+    };
+    inputElement.addEventListener('imagePaste', handleImagePaste);
+    inputElement.addEventListener('paste', handlePasteFallback);
+    return () => {
+      inputElement.removeEventListener('imagePaste', handleImagePaste);
+      inputElement.removeEventListener('paste', handlePasteFallback);
+    };
+  }, [
+    addClipboardImageFiles,
+    captureExternalFileIntakeRequest,
+    enqueueExternalFileIntake,
+    externalFileAvailability,
+    readPastedClipboardFiles,
+    readPastedClipboardImage,
+    richTextInputRef,
+  ]);
+
+  useWindowsFileDropPreview({
+    targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
+    enabled: Boolean(fileDropTargetRef && onFileDragPreviewChange && onFileDragPositionChange)
+      && isSceneActive && !transferInFlight && !isInterruptedTurnRecoveryInFlight,
+    onDragOver: setNativeFileDragOver,
+    onPreview: preview => onFileDragPreviewChange?.(preview),
+    onPosition: position => onFileDragPositionChange?.(position),
+    onDropPaths: paths => intakeExternalPaths('drop', paths),
+  });
+
+  useLocalFileDrop({
+    targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
+    enabled: isSceneActive && !isWindowsDesktopRuntime()
+      && !transferInFlight
+      && !isInterruptedTurnRecoveryInFlight,
+    onDropPaths: paths => intakeExternalPaths('drop', paths),
+    onDragOver: setNativeFileDragOver,
+  });
+
+  useEffect(() => {
+    onFileDragOverChange?.(isSceneActive && !transferInFlight
+      && !isInterruptedTurnRecoveryInFlight && (nativeFileDragOver || contextFileDragOver));
+  }, [
+    onFileDragOverChange,
+    isSceneActive,
+    transferInFlight,
+    isInterruptedTurnRecoveryInFlight,
+    nativeFileDragOver,
+    contextFileDragOver,
+  ]);
+
+  useEffect(() => () => onFileDragOverChange?.(false), [onFileDragOverChange]);
+
+  const handleImageInput = useCallback(() => {
+    const remaining = maxImageCount - currentImageCount;
+    if (remaining <= 0) {
+      notificationService.warning(t('input.maxImagesWarning', { count: maxImageCount }), { duration: 3000 });
+      return;
+    }
+
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = CHAT_INPUT_CONFIG.image.acceptedTypes.join(',');
+    input.multiple = true;
+
+    // WebKitGTK never fires `change` on a detached file input after the native
+    // chooser closes, so a detached picker silently dropped every selection on
+    // Linux. Mounting the element offscreen keeps WebKitGTK on the same path as
+    // WebView2 and WKWebView. `display: none` is deliberately avoided because
+    // some WebKit builds refuse to open a chooser for a display:none input.
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    input.style.top = '0';
+    input.style.width = '1px';
+    input.style.height = '1px';
+    input.style.opacity = '0';
+
+    const dismissPicker = () => {
+      window.removeEventListener('focus', dismissPicker);
+      input.onchange = null;
+      input.remove();
+    };
+    // Cancelling the chooser never fires `change`; reclaim the node the next
+    // time the window regains focus.
+    window.addEventListener('focus', dismissPicker);
+
+    input.onchange = async (e) => {
+      dismissPicker();
+      const files = (e.target as HTMLInputElement).files;
+      if (!files || files.length === 0) return;
+
+      const fileArray = Array.from(files).slice(0, remaining);
+      if (files.length > remaining) {
+        notificationService.warning(t('input.maxImagesWarning', { count: maxImageCount }), { duration: 3000 });
+      }
+
+      for (const file of fileArray) {
+        try {
+          const imageContext = await createImageContextFromFile(file);
+          addContext(imageContext);
+        } catch (error) {
+          log.error('Failed to process image', { fileName: file.name, error });
+          notificationService.error(
+            `${file.name}: ${error instanceof Error ? error.message : t('error.processingFailed')}`,
+            { duration: 3000 },
+          );
+        }
+      }
+    };
+
+    document.body.appendChild(input);
+    input.click();
+  }, [addContext, currentImageCount, maxImageCount, t]);
+
+  return {
+    setContextFileDragOver,
+    handleClipboardFiles,
+    handleHtmlExternalFilesDrop,
+    handleImageInput,
+  };
+}

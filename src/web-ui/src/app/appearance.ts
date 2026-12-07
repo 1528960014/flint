@@ -37,7 +37,7 @@ export const workbenchAppearanceDescriptor: AppearanceSurfaceDescriptor = {
         'project-resources',
         'agents',
         'skills',
-        'miniapps',
+        'sparks',
         'browser',
         'assistant',
         'shell',

@@ -20,10 +20,10 @@ use crate::agentic::tools::miniapp_surface::miniapp_web_host_available;
 use crate::util::errors::OpenBitFunResult;
 use actions::{action_from_input, dispatch, Action, ACTIONS};
 use async_trait::async_trait;
-use openbitfun_product_domains::miniapp::web_surface::{
-    MINIAPP_WEB_DEFAULT_CAPTURE_EDGE, MINIAPP_WEB_DEFAULT_WAIT_MS, MINIAPP_WEB_MAX_CAPTURE_EDGE,
-    MINIAPP_WEB_MAX_DEPTH, MINIAPP_WEB_MAX_NODES, MINIAPP_WEB_MAX_WAIT_MS,
-    MINIAPP_WEB_MAX_WATCH_MS,
+use crate::spark::web_surface::{
+    SPARK_WEB_DEFAULT_CAPTURE_EDGE, SPARK_WEB_DEFAULT_WAIT_MS, SPARK_WEB_MAX_CAPTURE_EDGE,
+    SPARK_WEB_MAX_DEPTH, SPARK_WEB_MAX_NODES, SPARK_WEB_MAX_WAIT_MS,
+    SPARK_WEB_MAX_WATCH_MS,
 };
 use serde_json::{json, Value};
 
@@ -67,11 +67,11 @@ Opening and identity:
 - targetIds expire after 10 minutes and become stale on reload or node replacement. After a source update, STALE_TARGET, or UNKNOWN_TARGET, run `inspect` again.
 
 Fallback live controls (when no suitable semantic action exists):
-- DOM loop: open -> inspect -> find (or reuse targetIds) -> click/type/read/key/scroll -> wait -> inspect. `inspect` returns at most {MINIAPP_WEB_MAX_NODES} nodes and depth {MINIAPP_WEB_MAX_DEPTH}. Locator priority: testId, role+name, name/text, then CSS selector.
+- DOM loop: open -> inspect -> find (or reuse targetIds) -> click/type/read/key/scroll -> wait -> inspect. `inspect` returns at most {SPARK_WEB_MAX_NODES} nodes and depth {SPARK_WEB_MAX_DEPTH}. Locator priority: testId, role+name, name/text, then CSS selector.
 - For SVG/Canvas or other position-sensitive elements, `click` accepts `position: {{x, y}}` as fractions of the target's bounding box (0 inclusive, 1 exclusive), gated by `element-position-click-v1`. Derive positions from the observed element/source geometry, not desktop coordinates. Omit position for an element-center click. Read element attributes or DOM changes to verify the result. Missing semantic actions alone do not justify switching to ComputerUse; establish a specific unsupported operation first.
-- `wait` gives animations/network/game loops an interval ({MINIAPP_WEB_DEFAULT_WAIT_MS}ms default, {MINIAPP_WEB_MAX_WAIT_MS}ms maximum); re-observe afterwards.
-- `watch_state` samples and deduplicates bridge state within one call (up to {MINIAPP_WEB_MAX_WATCH_MS}ms). Prefer it to repeated observation calls or an external harness when following change over time.
-- `screenshot` captures the largest canvas, not the full page ({MINIAPP_WEB_DEFAULT_CAPTURE_EDGE}px longest side by default, {MINIAPP_WEB_MAX_CAPTURE_EDGE}px maximum). It is a turn-paced image fallback, not continuous vision or access to app variables.
+- `wait` gives animations/network/game loops an interval ({SPARK_WEB_DEFAULT_WAIT_MS}ms default, {SPARK_WEB_MAX_WAIT_MS}ms maximum); re-observe afterwards.
+- `watch_state` samples and deduplicates bridge state within one call (up to {SPARK_WEB_MAX_WATCH_MS}ms). Prefer it to repeated observation calls or an external harness when following change over time.
+- `screenshot` captures the largest canvas, not the full page ({SPARK_WEB_DEFAULT_CAPTURE_EDGE}px longest side by default, {SPARK_WEB_MAX_CAPTURE_EDGE}px maximum). It is a turn-paced image fallback, not continuous vision or access to app variables.
 
 Surface capabilities:
 - Readable tabs support DOM, accessibility, input, and bridge. Canvas contents have no DOM structure; use bridge state or the screenshot fallback.
@@ -309,7 +309,7 @@ This tool has no host-path access or arbitrary JavaScript `evaluate` action. Sou
         let Some(action) = action_from_input(input) else {
             return Ok(result::err_response(
                 "?",
-                openbitfun_product_domains::miniapp::web_surface::MiniAppWebErrorCode::InvalidParams,
+                crate::spark::web_surface::SparkWebErrorCode::InvalidParams,
                 "Missing or unsupported action.",
                 &[ACTIONS.join(", ").as_str()],
             ));

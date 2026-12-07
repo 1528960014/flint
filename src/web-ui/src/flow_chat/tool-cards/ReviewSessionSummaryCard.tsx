@@ -60,7 +60,13 @@ export const ReviewSessionSummaryCard: React.FC<ToolCardProps> = React.memo(({
     requestedFiles: input.requestedFiles ?? [],
   }), [input.requestedFiles, reviewResult, snapshotFiles]);
 
-  useEffect(() => flowChatStore.subscribe(setFlowState), []);
+  useEffect(() => {
+    if (!childSessionId) return;
+    return flowChatStore.subscribeSelector(
+      (state) => state.sessions.get(childSessionId),
+      () => setFlowState(flowChatStore.getState()),
+    );
+  }, [childSessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,7 +90,7 @@ export const ReviewSessionSummaryCard: React.FC<ToolCardProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [childSessionId, childSession?.lastActiveAt, childSession?.lastFinishedAt]);
+  }, [childSessionId, childTurn?.id, childTurn?.status, childSession?.lastFinishedAt, reviewResult]);
 
   const reviewLabel = kind === 'deep_review'
     ? t('toolCards.reviewSessionSummary.deepTitle')

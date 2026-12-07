@@ -1,10 +1,10 @@
 import React from 'react';
-import type { MiniAppDraft } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkDraft } from '@/infrastructure/api/service-api/SparkAPI';
 import MiniAppRunner from '../components/MiniAppRunner';
 import { MiniAppTitlebarPreview } from '../components/MiniAppTitlebarPreview';
 
 interface MiniAppDraftPreviewProps {
-  draft: MiniAppDraft;
+  draft: SparkDraft;
   previewKey: number;
   strictRuntime?: boolean;
 }

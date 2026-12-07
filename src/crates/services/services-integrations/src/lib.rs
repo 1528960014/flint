@@ -6,7 +6,6 @@
 #[cfg(any(
     feature = "account-identity",
     feature = "mcp",
-    feature = "miniapp-runtime",
     feature = "models-dev",
     feature = "remote-connect",
     feature = "review-platform",
@@ -31,9 +30,6 @@ pub(crate) fn reqwest_client() -> reqwest::Client {
 #[cfg(feature = "browser-control")]
 pub mod browser_control;
 
-#[cfg(feature = "deep-research")]
-pub mod deep_research;
-
 #[cfg(feature = "file-watch")]
 pub mod file_watch;
 
@@ -51,9 +47,6 @@ pub mod mcp;
 
 #[cfg(feature = "models-dev")]
 pub mod models_dev;
-
-#[cfg(any(feature = "miniapp-runtime", feature = "miniapp-storage"))]
-pub mod miniapp;
 
 #[cfg(feature = "plugin-source")]
 pub mod plugin_source;
@@ -77,12 +70,6 @@ mod feature_contract_tests {
 
 #[cfg(feature = "remote-ssh")]
 pub mod remote_ssh;
-
-#[cfg(feature = "review-platform")]
-pub mod review_platform;
-
-#[cfg(feature = "review-platform")]
-pub(crate) mod review_platform_http;
 
 #[cfg(feature = "script-tool-runtime")]
 pub mod script_tool;

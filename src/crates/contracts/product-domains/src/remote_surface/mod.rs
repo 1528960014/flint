@@ -772,11 +772,11 @@ mod tests {
             })
         ));
         assert!(matches!(
-            peer_host_verdict("browser_control_launch", PeerHostKind::Cli),
+            peer_host_verdict("computer_use_get_status", PeerHostKind::Cli),
             PeerHostVerdict::Refuse(PeerRefusal::HostUnsupported { .. })
         ));
         assert_eq!(
-            peer_host_verdict("browser_control_launch", PeerHostKind::Desktop),
+            peer_host_verdict("computer_use_get_status", PeerHostKind::Desktop),
             PeerHostVerdict::Execute
         );
         assert_eq!(

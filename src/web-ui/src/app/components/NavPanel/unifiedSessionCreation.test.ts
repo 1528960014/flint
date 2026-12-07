@@ -15,7 +15,7 @@ describe('unified project session creation', () => {
     expect(buttons).toHaveLength(3);
     for (const before of buttons.slice(0, 2)) {
       const button = before.slice(before.lastIndexOf('<button'));
-      expect(button).toContain('disabled={creatingSession}');
+      expect(button).toContain('disabled={creatingSession');
       expect(button).toContain('aria-busy={creatingSession || undefined}');
       expect(button).toContain("showCreatingSessionIndicator ? ' is-pending' : ''");
     }
@@ -64,7 +64,7 @@ describe('unified project session creation', () => {
     expect(mainNav).not.toContain('nav-new-code-session-btn');
     expect(mainNav).not.toContain('nav-new-cowork-session-btn');
     expect(workspaceItem).not.toContain('data-testid="nav-workspace-menu-create-session"');
-    expect(workspaceItem.match(/onClick=\{handleOpenFiles\}\s+data-testid="nav-workspace-menu-open-directory"/g)).toHaveLength(2);
+    expect(workspaceItem.match(/onClick=\{handleOpenFiles\}[\s\S]{0,120}data-testid="nav-workspace-menu-open-directory"/g)).toHaveLength(2);
   });
 
   it('projects projects and assistants through one grouped session region', () => {
@@ -137,7 +137,7 @@ describe('unified project session creation', () => {
 
     expect(footerActions).toContain('data-testid="nav-footer-settings-item"');
     expect(footerActions).toContain('icon={<Icon name="gear" size="sm" aria-hidden="true" />}');
-    expect(footerActions).toMatch(/className="openbitfun-nav-panel__footer-right">\s*<div className="openbitfun-nav-panel__footer-menu-wrap">/);
+    expect(footerActions).toMatch(/className="openbitfun-nav-panel__footer-right">[\s\S]{0,80}<div className="openbitfun-nav-panel__footer-menu-wrap">/);
     expect(footerActions).toMatch(
       /leading=\{<Icon name=\{settingsModule\.icon\} size="sm" aria-hidden="true" \/>\}[\s\S]*?data-testid="nav-settings-open-item"/,
     );
@@ -161,7 +161,6 @@ describe('unified project session creation', () => {
   it('keeps a single quiet add action per sidebar section header', () => {
     const mainNav = source('./MainNav.tsx');
     const groupingToggle = source('./components/WorkspaceSessionGroupingToggle.tsx');
-    const filterMenu = source('./components/WorkspaceSessionFilterMenu.tsx');
 
     // M7B sidebar IA de-clutter: section headers carry exactly one quiet action.
     expect(mainNav.match(/data-testid="nav-assistant-add-btn"/g)).toHaveLength(1);
@@ -175,14 +174,6 @@ describe('unified project session creation', () => {
     expect(groupingToggle).not.toContain('VIEW_OPTIONS');
     expect(groupingToggle).not.toContain('nav-session-view-all');
     expect(groupingToggle).not.toContain('nav-session-view-grouped');
-    expect(filterMenu).toContain('data-testid="nav-session-filter-btn"');
-    expect(filterMenu).toContain("type Submenu = 'ordering' | 'show'");
-    expect(filterMenu).not.toContain("row('grouping'");
-    expect(filterMenu).toContain("{row('status'");
-    expect(filterMenu).toContain("{row('environment'");
-    expect(filterMenu).toContain("{row('source'");
-    expect(filterMenu).toContain("t('nav.sessions.viewMenu.collapseAll')");
-    expect(filterMenu).toContain("t('nav.sessions.viewMenu.markAllRead')");
   });
 
   it('keeps global utilities outside the scroll root and docks one session filter header', () => {

@@ -218,6 +218,128 @@ fn mcp_input(action: &str) -> Value {
     json!({ "type": "object", "additionalProperties": false, "properties": properties, "required": required })
 }
 
+fn model_input(action: &str) -> Value {
+    if action == "list" {
+        return empty_input();
+    }
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    let provider_enum = json!({
+        "type": "string",
+        "enum": ["openai", "responses", "anthropic", "gemini"],
+        "description": "Wire API format: openai (chat/completions), responses (OpenAI Responses), anthropic (Messages), or gemini (generateContent)."
+    });
+    let category_enum = json!({
+        "type": "string",
+        "enum": [
+            "general_chat",
+            "multimodal",
+            "image_generation",
+            "embedding",
+            "search_enhanced",
+            "code_specialized",
+            "speech_recognition"
+        ]
+    });
+    let capabilities_array = json!({
+        "type": "array",
+        "items": {
+            "type": "string",
+            "enum": [
+                "text_chat",
+                "image_understanding",
+                "image_generation",
+                "embedding",
+                "search",
+                "code_specialized",
+                "function_calling",
+                "speech_recognition"
+            ]
+        }
+    });
+
+    match action {
+        "add" => {
+            required.extend(["name", "provider", "modelName", "baseUrl"]);
+            properties.insert(
+                "id".into(),
+                json!({ "type": "string", "minLength": 1, "maxLength": 128, "description": "Optional stable model config ID; auto-generated if omitted." }),
+            );
+            properties.insert("name".into(), json!({ "type": "string", "minLength": 1, "maxLength": 128 }));
+            properties.insert("provider".into(), provider_enum);
+            properties.insert("modelName".into(), json!({ "type": "string", "minLength": 1, "maxLength": 256 }));
+            properties.insert("baseUrl".into(), json!({ "type": "string", "minLength": 1, "maxLength": 1024 }));
+            properties.insert("requestUrl".into(), json!({ "type": "string", "minLength": 1, "maxLength": 1024 }));
+            properties.insert(
+                "apiKey".into(),
+                json!({ "type": "string", "maxLength": 4096, "description": "Optional API key; stored on the executing product host and never echoed back in list or read-back results." }),
+            );
+            properties.insert("contextWindow".into(), json!({ "type": "integer", "minimum": 1024, "maximum": 10_000_000 }));
+            properties.insert("maxTokens".into(), json!({ "type": "integer", "minimum": 1, "maximum": 1_000_000 }));
+            properties.insert("enabled".into(), json!({ "type": "boolean" }));
+            properties.insert("category".into(), category_enum);
+            properties.insert("capabilities".into(), capabilities_array);
+            properties.insert("skipSslVerify".into(), json!({ "type": "boolean" }));
+            properties.insert("setAsPrimary".into(), json!({ "type": "boolean" }));
+            properties.insert("setAsFast".into(), json!({ "type": "boolean" }));
+            properties.insert("setAsEconomy".into(), json!({ "type": "boolean" }));
+        }
+        "update" => {
+            required.push("modelId");
+            properties.insert("modelId".into(), json!({ "type": "string", "minLength": 1, "maxLength": 128 }));
+            properties.insert("name".into(), json!({ "type": "string", "minLength": 1, "maxLength": 128 }));
+            properties.insert("provider".into(), provider_enum);
+            properties.insert("modelName".into(), json!({ "type": "string", "minLength": 1, "maxLength": 256 }));
+            properties.insert("baseUrl".into(), json!({ "type": "string", "minLength": 1, "maxLength": 1024 }));
+            properties.insert(
+                "requestUrl".into(),
+                json!({ "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 1024 }, { "type": "null" }] }),
+            );
+            properties.insert(
+                "apiKey".into(),
+                json!({ "type": "string", "maxLength": 4096, "description": "Optional replacement API key; omit to preserve the existing key. Never echoed back." }),
+            );
+            properties.insert(
+                "contextWindow".into(),
+                json!({ "anyOf": [{ "type": "integer", "minimum": 1024, "maximum": 10_000_000 }, { "type": "null" }] }),
+            );
+            properties.insert(
+                "maxTokens".into(),
+                json!({ "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 1_000_000 }, { "type": "null" }] }),
+            );
+            properties.insert("enabled".into(), json!({ "type": "boolean" }));
+            properties.insert("category".into(), category_enum);
+            properties.insert("capabilities".into(), capabilities_array);
+            properties.insert("skipSslVerify".into(), json!({ "type": "boolean" }));
+        }
+        "delete" | "test-connection" => {
+            required.push("modelId");
+            properties.insert("modelId".into(), json!({ "type": "string", "minLength": 1, "maxLength": 128 }));
+        }
+        "set-defaults" => {
+            let slot_schema = json!({ "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] });
+            for slot in [
+                "primary",
+                "fast",
+                "economy",
+                "search",
+                "imageUnderstanding",
+                "imageGeneration",
+                "speechRecognition",
+            ] {
+                properties.insert(slot.into(), slot_schema.clone());
+            }
+        }
+        _ => unreachable!("unknown model_input action: {action}"),
+    }
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": properties,
+        "required": required
+    })
+}
+
 fn miniapp_input(action: &str) -> Value {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
@@ -396,6 +518,54 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             operation_provider("remote-connect", "set-bot-verbose"),
         ),
         operation(
+            "setting.ai.models",
+            "list-models",
+            Read,
+            model_input("list"),
+            &[],
+            operation_provider("models", "list"),
+        ),
+        operation(
+            "setting.ai.models",
+            "add-model",
+            Write,
+            model_input("add"),
+            &[],
+            operation_provider("models", "add"),
+        ),
+        operation(
+            "setting.ai.models",
+            "update-model",
+            Write,
+            model_input("update"),
+            &[],
+            operation_provider("models", "update"),
+        ),
+        operation(
+            "setting.ai.models",
+            "delete-model",
+            Destructive,
+            model_input("delete"),
+            &[],
+            operation_provider("models", "delete"),
+        ),
+        operation(
+            "setting.ai.models",
+            "set-default-models",
+            Write,
+            model_input("set-defaults"),
+            &[],
+            operation_provider("models", "set-defaults"),
+        ),
+        operation(
+            "setting.ai.models",
+            "test-model-connection",
+            Read,
+            model_input("test-connection"),
+            &[],
+            operation_provider("models", "test-connection"),
+        ),
+        operation(
             "setting.tools.mcp",
             "list-servers",
             Read,
@@ -556,6 +726,18 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             "language",
             string(),
             Language,
+        ),
+        option(
+            "setting.application.appearance",
+            "ui-font-size-level",
+            string_enum(&["compact", "small", "default", "medium", "large", "custom"]),
+            provider("appearance-font", "ui-font-size-level"),
+        ),
+        option(
+            "setting.application.appearance",
+            "ui-font-size-custom-px",
+            nullable_integer_range(12.0, 20.0),
+            provider("appearance-font", "ui-font-size-custom-px"),
         ),
         option(
             "setting.application.input",
@@ -745,6 +927,18 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             config("ai.stream_idle_timeout_secs"),
         ),
         option(
+            "setting.ai.models",
+            "proxy-enabled",
+            boolean(),
+            config("ai.proxy.enabled"),
+        ),
+        option(
+            "setting.ai.models",
+            "proxy-url",
+            string(),
+            config("ai.proxy.url"),
+        ),
+        option(
             "setting.ai.memory",
             "enabled",
             boolean(),
@@ -929,6 +1123,37 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             "project-hooks-enabled",
             boolean(),
             merge_config("app.hooks", &["project_hooks_enabled"]),
+        ),
+        option(
+            "setting.tools.web-search",
+            "provider",
+            string_enum(&[
+                "exa_mcp_free",
+                "exa_search_api",
+                "tavily",
+                "deepseek",
+                "keenable",
+                "openbitfun_search_http",
+            ]),
+            config("ai.web_search.provider"),
+        ),
+        option(
+            "setting.tools.web-search",
+            "http-endpoint",
+            string(),
+            config("ai.web_search.providers.openbitfun_search_http.endpoint"),
+        ),
+        option(
+            "setting.tools.web-search",
+            "http-auth-mode",
+            string_enum(&["none", "bearer", "header"]),
+            config("ai.web_search.providers.openbitfun_search_http.auth.mode"),
+        ),
+        option(
+            "setting.tools.web-search",
+            "http-header-name",
+            string(),
+            config("ai.web_search.providers.openbitfun_search_http.auth.headerName"),
         ),
         option(
             "setting.data.diagnostics",

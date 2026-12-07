@@ -97,8 +97,8 @@ impl Memory2McpBackend {
             .map_err(|err| McpToolError::unavailable(err.to_string()))?,
         };
         match &self.secrets {
-            Some(secrets) => MemoryEngine::open_with_secrets(roots, Arc::clone(secrets)),
-            None => MemoryEngine::open(roots),
+            Some(secrets) => MemoryEngine::open_cached_with_secrets(roots, Arc::clone(secrets)),
+            None => MemoryEngine::open_cached(roots),
         }
         .map_err(|err| McpToolError::internal(err.to_string()))
     }

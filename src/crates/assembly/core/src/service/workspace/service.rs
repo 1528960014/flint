@@ -43,7 +43,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 #[cfg(feature = "workspace-icons")]
 #[path = "icons.rs"]
@@ -63,6 +63,7 @@ pub struct WorkspaceService {
     #[allow(dead_code)]
     config: WorkspaceManagerConfig,
     persistence: Arc<PersistenceService>,
+    persistence_save_lock: Arc<Mutex<()>>,
     path_manager: Arc<PathManager>,
     runtime_service: Arc<WorkspaceRuntimeService>,
 }
@@ -249,6 +250,13 @@ impl WorkspaceService {
         workspace: &WorkspaceInfo,
         trigger: &str,
     ) {
+        Self::ensure_workspace_gitignore_best_effort_for(workspace, trigger).await;
+    }
+
+    async fn ensure_workspace_gitignore_best_effort_for(
+        workspace: &WorkspaceInfo,
+        trigger: &str,
+    ) {
         if workspace.workspace_kind == WorkspaceKind::Remote || !workspace.root_path.exists() {
             return;
         }
@@ -265,6 +273,15 @@ impl WorkspaceService {
     }
 
     async fn ensure_workspace_runtime_best_effort(&self, workspace: &WorkspaceInfo, trigger: &str) {
+        Self::ensure_workspace_runtime_best_effort_for(&self.runtime_service, workspace, trigger)
+            .await;
+    }
+
+    async fn ensure_workspace_runtime_best_effort_for(
+        runtime_service: &WorkspaceRuntimeService,
+        workspace: &WorkspaceInfo,
+        trigger: &str,
+    ) {
         let result = match workspace.workspace_kind {
             WorkspaceKind::Remote => {
                 let Some(ssh_host) = workspace
@@ -288,7 +305,7 @@ impl WorkspaceService {
                         workspace.remote_ssh_connection_id(),
                         &workspace.root_path.to_string_lossy(),
                     );
-                self.runtime_service
+                runtime_service
                     .ensure_remote_workspace_runtime(
                         &identity_host,
                         &workspace.root_path.to_string_lossy(),
@@ -300,7 +317,7 @@ impl WorkspaceService {
                     return;
                 }
 
-                self.runtime_service
+                runtime_service
                     .ensure_local_workspace_runtime(&workspace.root_path)
                     .await
             }
@@ -347,6 +364,7 @@ impl WorkspaceService {
             manager: Arc::new(RwLock::new(manager)),
             config,
             persistence,
+            persistence_save_lock: Arc::new(Mutex::new(())),
             path_manager,
             runtime_service,
         };
@@ -398,6 +416,7 @@ impl WorkspaceService {
             )),
             config,
             persistence,
+            persistence_save_lock: Arc::new(Mutex::new(())),
             path_manager,
             runtime_service,
         }
@@ -1108,28 +1127,46 @@ impl WorkspaceService {
     }
 
     /// Sets the active workspace from the opened workspace list.
+    ///
+    /// Mutates in-memory selection synchronously and offloads persistence and
+    /// best-effort workspace bootstrap checks to a background task so switching
+    /// between already-opened assistant/project tabs never blocks on disk I/O.
     pub async fn set_active_workspace(&self, workspace_id: &str) -> OpenBitFunResult<()> {
-        let result = {
+        let (result, activated_workspace) = {
             let mut manager = self.manager.write().await;
-            manager.set_active_workspace(workspace_id)
+            let result = manager.set_active_workspace(workspace_id);
+            let activated_workspace = if result.is_ok() {
+                manager.get_workspace(workspace_id).cloned()
+            } else {
+                None
+            };
+            (result, activated_workspace)
         };
 
         if result.is_ok() {
-            if let Err(e) = self.save_workspace_data().await {
-                warn!(
-                    "Failed to save workspace data after switching active workspace: {}",
-                    e
-                );
-            }
-        }
-
-        if result.is_ok() {
-            if let Some(workspace) = self.get_workspace(workspace_id).await {
-                self.ensure_workspace_gitignore_best_effort(&workspace, "activated")
+            let manager = self.manager.clone();
+            let persistence = self.persistence.clone();
+            let save_lock = self.persistence_save_lock.clone();
+            let runtime_service = self.runtime_service.clone();
+            tokio::spawn(async move {
+                if let Err(e) =
+                    Self::save_workspace_data_inner(&manager, &persistence, &save_lock).await
+                {
+                    warn!(
+                        "Failed to save workspace data after switching active workspace: {}",
+                        e
+                    );
+                }
+                if let Some(workspace) = activated_workspace {
+                    Self::ensure_workspace_gitignore_best_effort_for(&workspace, "activated").await;
+                    Self::ensure_workspace_runtime_best_effort_for(
+                        &runtime_service,
+                        &workspace,
+                        "activated",
+                    )
                     .await;
-                self.ensure_workspace_runtime_best_effort(&workspace, "activated")
-                    .await;
-            }
+                }
+            });
         }
 
         result
@@ -2194,22 +2231,34 @@ impl WorkspaceService {
     }
 
     async fn save_workspace_data(&self) -> OpenBitFunResult<()> {
-        let manager = self.manager.read().await;
+        Self::save_workspace_data_inner(&self.manager, &self.persistence, &self.persistence_save_lock)
+            .await
+    }
 
-        let workspace_data = WorkspacePersistenceData {
-            format_version: WORKSPACE_PERSISTENCE_FORMAT_VERSION,
-            product_id: product_id().to_string(),
-            workspaces: manager.get_workspaces().clone(),
-            opened_workspace_ids: manager.get_opened_workspace_ids().clone(),
-            current_workspace_id: manager.get_current_workspace().map(|w| w.id.clone()),
-            recent_workspaces: manager.get_recent_workspaces().clone(),
-            recent_assistant_workspaces: manager.get_recent_assistant_workspaces().clone(),
-            primary_assistant_key: manager.get_primary_assistant_key().cloned(),
-            assistant_name_sequence: manager.assistant_name_sequence,
-            saved_at: chrono::Utc::now(),
+    async fn save_workspace_data_inner(
+        manager: &Arc<RwLock<WorkspaceManager>>,
+        persistence: &Arc<PersistenceService>,
+        save_lock: &Arc<Mutex<()>>,
+    ) -> OpenBitFunResult<()> {
+        let _save_guard = save_lock.lock().await;
+
+        let workspace_data = {
+            let manager = manager.read().await;
+            WorkspacePersistenceData {
+                format_version: WORKSPACE_PERSISTENCE_FORMAT_VERSION,
+                product_id: product_id().to_string(),
+                workspaces: manager.get_workspaces().clone(),
+                opened_workspace_ids: manager.get_opened_workspace_ids().clone(),
+                current_workspace_id: manager.get_current_workspace().map(|w| w.id.clone()),
+                recent_workspaces: manager.get_recent_workspaces().clone(),
+                recent_assistant_workspaces: manager.get_recent_assistant_workspaces().clone(),
+                primary_assistant_key: manager.get_primary_assistant_key().cloned(),
+                assistant_name_sequence: manager.assistant_name_sequence,
+                saved_at: chrono::Utc::now(),
+            }
         };
 
-        self.persistence
+        persistence
             .save_json("workspace_data", &workspace_data, StorageOptions::default())
             .await
             .map_err(|e| {

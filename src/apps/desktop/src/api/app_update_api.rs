@@ -1075,7 +1075,7 @@ try {
     if ($LASTEXITCODE -ge 8) { throw "Update robocopy failed ($LASTEXITCODE)" }
 
     # Copy optional portable extras if present in staged package
-    foreach ($extra in @("version.json", "THIRD_PARTY_NOTICES.md", "openbitfun-miniapp-shell.exe")) {
+    foreach ($extra in @("version.json", "THIRD_PARTY_NOTICES.md")) {
         $srcExtra = Join-Path $stageDir $extra
         if (Test-Path $srcExtra) {
             Copy-Item -Path $srcExtra -Destination (Join-Path $BaseDir $extra) -Force -ErrorAction SilentlyContinue

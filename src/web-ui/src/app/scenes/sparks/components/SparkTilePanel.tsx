@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
-import { miniAppAPI, type MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useI18n } from '@/infrastructure/i18n';
@@ -40,7 +40,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
   const { workspacePath } = useCurrentWorkspace();
   const { currentLanguage } = useI18n('scenes/spark');
 
-  const [app, setApp] = useState<MiniApp | null>(null);
+  const [app, setApp] = useState<Spark | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -52,7 +52,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const loaded = await miniAppAPI.getMiniApp(appId, appearanceMode, effectiveWorkspacePath);
+      const loaded = await sparkAPI.getMiniApp(appId, appearanceMode, effectiveWorkspacePath);
       useMiniAppStore.getState().upsertApp(loaded);
       if (!loaded.compiled_html?.trim()) {
         setError('Spark compiled HTML is empty');

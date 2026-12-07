@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { createLogger } from '@/shared/utils/logger';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { useMiniAppStore } from '../miniAppStore';
@@ -31,7 +31,7 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
     const reqId = ++requestSeqRef.current;
     setLoading(true);
     try {
-      const apps = await miniAppAPI.listMiniApps();
+      const apps = await sparkAPI.listMiniApps();
       if (!scope.isCurrent() || reqId !== requestSeqRef.current) return;
       setApps(apps);
     } catch (error) {
@@ -48,7 +48,7 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
   const refreshRunningWorkers = useCallback(async () => {
     if (!scope.isCurrent()) return;
     try {
-      const running = await miniAppAPI.workerListRunning();
+      const running = await sparkAPI.workerListRunning();
       if (!scope.isCurrent()) return;
       setRunningWorkerIds(running);
     } catch (error) {
@@ -64,16 +64,16 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
     void refreshApps();
     void refreshRunningWorkers();
 
-    const unlistenCreated = api.listen('miniapp-created', () => {
+    const unlistenCreated = api.listen('spark-created', () => {
       void refreshApps();
     });
-    const unlistenUpdated = api.listen('miniapp-updated', () => {
+    const unlistenUpdated = api.listen('spark-updated', () => {
       void refreshApps();
     });
-    const unlistenRecompiled = api.listen('miniapp-recompiled', () => {
+    const unlistenRecompiled = api.listen('spark-recompiled', () => {
       void refreshApps();
     });
-    const unlistenDeleted = api.listen<{ id?: string }>('miniapp-deleted', (payload) => {
+    const unlistenDeleted = api.listen<{ id?: string }>('spark-deleted', (payload) => {
       if (!scope.isCurrent()) return;
       if (payload?.id) {
         useMiniAppNavigationStore.getState().setPinned(scope.surfaceId, payload.id, false);
@@ -81,12 +81,12 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
       }
       void refreshApps();
     });
-    const unlistenRestarted = api.listen<{ id?: string }>('miniapp-worker-restarted', (payload) => {
+    const unlistenRestarted = api.listen<{ id?: string }>('spark-worker-restarted', (payload) => {
       if (scope.isCurrent() && payload?.id) {
         markWorkerRunning(payload.id);
       }
     });
-    const unlistenStopped = api.listen<{ id?: string }>('miniapp-worker-stopped', (payload) => {
+    const unlistenStopped = api.listen<{ id?: string }>('spark-worker-stopped', (payload) => {
       if (scope.isCurrent() && payload?.id) {
         markWorkerStopped(payload.id);
       }

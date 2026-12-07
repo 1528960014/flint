@@ -3,8 +3,8 @@
   "product": "Flint",
   "title": "Flint Playbook",
   "source": "src/shared/interactive-capabilities/catalog.json",
-  "digest": "c1b1a5a59d2cd19bd8ca2867a30a11a7c5919049c0427d9ed8c67fee1ba553a6",
-  "ownerDigest": "5f59b9349b41a445f5b58630093bb09fd79593ab5ad205f7cad2ef57187b4b0d",
+  "digest": "4db3ec4e70c19c6c2635f3300fc8ab43904264637d36c5b7cf1d76816ecf610d",
+  "ownerDigest": "86b2c90fab7b805d3ab49df9d9dcd4513c4988f43593a7e23e3ca01c5f7e1372",
   "searchAcceptance": [
     {
       "id": "native-office-generation",
@@ -155,11 +155,11 @@
     "features": 20,
     "settings": 24,
     "userFacing": 44,
-    "documentedItems": 330,
+    "documentedItems": 328,
     "controlCoverage": {
-      "direct": 54,
-      "delegated": 65,
-      "interactive": 211,
+      "direct": 61,
+      "delegated": 61,
+      "interactive": 206,
       "unsupported": 0
     }
   },
@@ -3359,7 +3359,8 @@
       },
       "delegateTools": [
         "Glob",
-        "Grep"
+        "Grep",
+        "FileStats"
       ],
       "presentationTarget": {
         "kind": "action",
@@ -4807,11 +4808,6 @@
       "capabilityId": "feature.code-review",
       "itemIds": [
         "deep-review",
-        "pull-request",
-        "ci-logs",
-        "workspace-context",
-        "issues",
-        "authentication",
         "commit-message"
       ],
       "kind": "query",
@@ -4893,232 +4889,6 @@
       "delegateTools": [
         "LaunchReviewAgent",
         "submit_code_review"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      }
-    },
-    {
-      "id": "feature.code-review:delegate:pull-request",
-      "capabilityId": "feature.code-review",
-      "itemIds": [
-        "pull-request"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ReviewPlatform"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      }
-    },
-    {
-      "id": "feature.code-review:delegate:ci-logs",
-      "capabilityId": "feature.code-review",
-      "itemIds": [
-        "ci-logs"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ReviewPlatform"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      }
-    },
-    {
-      "id": "feature.code-review:delegate:workspace-context",
-      "capabilityId": "feature.code-review",
-      "itemIds": [
-        "workspace-context"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ReviewPlatform"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      }
-    },
-    {
-      "id": "feature.code-review:open:issues",
-      "capabilityId": "feature.code-review",
-      "itemIds": [
-        "issues"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      }
-    },
-    {
-      "id": "feature.code-review:delegate:authentication",
-      "capabilityId": "feature.code-review",
-      "itemIds": [
-        "authentication"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ReviewPlatform"
       ],
       "presentationTarget": {
         "kind": "action",
@@ -7698,11 +7468,11 @@
         "additionalProperties": true
       },
       "delegateTools": [
-        "InitMiniApp",
+        "InitSpark",
         "Read",
         "Write",
         "Edit",
-        "FinalizeMiniApp"
+        "FinalizeSpark"
       ],
       "presentationTarget": {
         "kind": "action",
@@ -7748,7 +7518,7 @@
       },
       "delegateTools": [
         "OpenBitFunControl",
-        "MiniAppBrowser"
+        "SparkBrowser"
       ],
       "presentationTarget": {
         "kind": "action",
@@ -10821,7 +10591,8 @@
         "launch-at-login",
         "prevent-sleep",
         "close-behavior",
-        "notifications"
+        "notifications",
+        "remote-devices"
       ],
       "kind": "query",
       "risk": "read",
@@ -11142,6 +10913,52 @@
       }
     },
     {
+      "id": "setting.application.general:open:remote-devices",
+      "capabilityId": "setting.application.general",
+      "itemIds": [
+        "remote-devices"
+      ],
+      "kind": "open",
+      "risk": "ui",
+      "executionHost": "presentationSurface",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_presentation_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "openReason": "unstructuredInteraction",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "application.general"
+      }
+    },
+    {
       "id": "setting.application.appearance:query",
       "capabilityId": "setting.application.appearance",
       "itemIds": [
@@ -11227,6 +11044,10 @@
           "system",
           "flint-paper",
           "flint-obsidian",
+          "flint-prism-obsidian",
+          "flint-prism-warm",
+          "flint-prism-crystal",
+          "flint-prism-alabaster",
           "openbitfun-light",
           "openbitfun-monochrome",
           "openbitfun-slate",
@@ -11300,27 +11121,27 @@
       }
     },
     {
-      "id": "setting.application.appearance:open:visual-skins",
+      "id": "setting.application.appearance:option:ui-font-size-level",
       "capabilityId": "setting.application.appearance",
       "itemIds": [
-        "visual-skins"
+        "ui-font-size"
       ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
       "availability": {
         "desktop": {
           "available": true
         },
         "cli": {
           "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "reason": "This command requires a native product-host provider"
         },
         "peer": {
           "available": true,
           "requiredCapabilities": [
             "product_control_v1",
-            "product_control_presentation_v1"
+            "product_control_native_v1"
           ]
         },
         "remoteControl": {
@@ -11328,28 +11149,89 @@
         },
         "detachedDispatch": {
           "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "reason": "This command requires a native product-host provider"
         }
       },
       "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
+        "type": "string",
+        "enum": [
+          "compact",
+          "small",
+          "default",
+          "medium",
+          "large",
+          "custom"
+        ]
       },
       "outputSchema": {
         "type": "object",
         "additionalProperties": true
       },
-      "openReason": "unstructuredInteraction",
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "appearance-font"
+      },
       "presentationTarget": {
         "kind": "settings",
         "pageId": "application.appearance"
       }
     },
     {
-      "id": "setting.application.appearance:open:ui-font-size",
+      "id": "setting.application.appearance:option:ui-font-size-custom-px",
       "capabilityId": "setting.application.appearance",
       "itemIds": [
         "ui-font-size"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "type": "integer",
+        "nullable": true,
+        "minimum": 12,
+        "maximum": 20
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "appearance-font"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "application.appearance"
+      }
+    },
+    {
+      "id": "setting.application.appearance:open:visual-skins",
+      "capabilityId": "setting.application.appearance",
+      "itemIds": [
+        "visual-skins"
       ],
       "kind": "open",
       "risk": "ui",
@@ -13083,7 +12965,8 @@
         "proxy",
         "advanced-request",
         "available-models",
-        "model-catalog"
+        "model-catalog",
+        "media-voice"
       ],
       "kind": "query",
       "risk": "read",
@@ -13219,27 +13102,115 @@
       }
     },
     {
-      "id": "setting.ai.models:open:providers",
+      "id": "setting.ai.models:option:proxy-enabled",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "proxy"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "boolean"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "static"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:option:proxy-url",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "proxy"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "string"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "static"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:list-models",
       "capabilityId": "setting.ai.models",
       "itemIds": [
         "providers"
       ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
+      "kind": "operation",
+      "risk": "read",
+      "executionHost": "productHost",
       "availability": {
         "desktop": {
           "available": true
         },
         "cli": {
           "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "reason": "This command requires a native product-host provider"
         },
         "peer": {
           "available": true,
           "requiredCapabilities": [
             "product_control_v1",
-            "product_control_presentation_v1"
+            "product_control_native_v1"
           ]
         },
         "remoteControl": {
@@ -13247,18 +13218,585 @@
         },
         "detachedDispatch": {
           "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "reason": "This command requires a native product-host provider"
         }
       },
       "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
+        "additionalProperties": false,
+        "type": "object"
       },
       "outputSchema": {
         "type": "object",
         "additionalProperties": true
       },
-      "openReason": "unstructuredInteraction",
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:add-model",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "providers"
+      ],
+      "kind": "operation",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "apiKey": {
+            "description": "Optional API key; stored on the executing product host and never echoed back in list or read-back results.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "baseUrl": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "enum": [
+                "text_chat",
+                "image_understanding",
+                "image_generation",
+                "embedding",
+                "search",
+                "code_specialized",
+                "function_calling",
+                "speech_recognition"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "category": {
+            "enum": [
+              "general_chat",
+              "multimodal",
+              "image_generation",
+              "embedding",
+              "search_enhanced",
+              "code_specialized",
+              "speech_recognition"
+            ],
+            "type": "string"
+          },
+          "contextWindow": {
+            "maximum": 10000000,
+            "minimum": 1024,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Optional stable model config ID; auto-generated if omitted.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxTokens": {
+            "maximum": 1000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "modelName": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "description": "Wire API format: openai (chat/completions), responses (OpenAI Responses), anthropic (Messages), or gemini (generateContent).",
+            "enum": [
+              "openai",
+              "responses",
+              "anthropic",
+              "gemini"
+            ],
+            "type": "string"
+          },
+          "requestUrl": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "setAsEconomy": {
+            "type": "boolean"
+          },
+          "setAsFast": {
+            "type": "boolean"
+          },
+          "setAsPrimary": {
+            "type": "boolean"
+          },
+          "skipSslVerify": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "provider",
+          "modelName",
+          "baseUrl"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:update-model",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "providers"
+      ],
+      "kind": "operation",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "apiKey": {
+            "description": "Optional replacement API key; omit to preserve the existing key. Never echoed back.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "baseUrl": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "enum": [
+                "text_chat",
+                "image_understanding",
+                "image_generation",
+                "embedding",
+                "search",
+                "code_specialized",
+                "function_calling",
+                "speech_recognition"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "category": {
+            "enum": [
+              "general_chat",
+              "multimodal",
+              "image_generation",
+              "embedding",
+              "search_enhanced",
+              "code_specialized",
+              "speech_recognition"
+            ],
+            "type": "string"
+          },
+          "contextWindow": {
+            "anyOf": [
+              {
+                "maximum": 10000000,
+                "minimum": 1024,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxTokens": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modelId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "modelName": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "description": "Wire API format: openai (chat/completions), responses (OpenAI Responses), anthropic (Messages), or gemini (generateContent).",
+            "enum": [
+              "openai",
+              "responses",
+              "anthropic",
+              "gemini"
+            ],
+            "type": "string"
+          },
+          "requestUrl": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipSslVerify": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "modelId"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:delete-model",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "providers"
+      ],
+      "kind": "operation",
+      "risk": "destructive",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "modelId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "modelId"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:set-default-models",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "default-models"
+      ],
+      "kind": "operation",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "economy": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fast": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageGeneration": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageUnderstanding": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "speechRecognition": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:operation:test-model-connection",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "connection-test"
+      ],
+      "kind": "operation",
+      "risk": "read",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "modelId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "modelId"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "models"
+      },
       "presentationTarget": {
         "kind": "settings",
         "pageId": "ai.models"
@@ -13357,52 +13895,6 @@
       }
     },
     {
-      "id": "setting.ai.models:open:default-models",
-      "capabilityId": "setting.ai.models",
-      "itemIds": [
-        "default-models"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      }
-    },
-    {
       "id": "setting.ai.models:open:reasoning",
       "capabilityId": "setting.ai.models",
       "itemIds": [
@@ -13453,98 +13945,6 @@
       "capabilityId": "setting.ai.models",
       "itemIds": [
         "smart-routing"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      }
-    },
-    {
-      "id": "setting.ai.models:open:connection-test",
-      "capabilityId": "setting.ai.models",
-      "itemIds": [
-        "connection-test"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      }
-    },
-    {
-      "id": "setting.ai.models:open:proxy",
-      "capabilityId": "setting.ai.models",
-      "itemIds": [
-        "proxy"
       ],
       "kind": "open",
       "risk": "ui",
@@ -13682,6 +14082,52 @@
       "capabilityId": "setting.ai.models",
       "itemIds": [
         "model-catalog"
+      ],
+      "kind": "open",
+      "risk": "ui",
+      "executionHost": "presentationSurface",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_presentation_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "openReason": "visualSelection",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      }
+    },
+    {
+      "id": "setting.ai.models:open:media-voice",
+      "capabilityId": "setting.ai.models",
+      "itemIds": [
+        "media-voice"
       ],
       "kind": "open",
       "risk": "ui",
@@ -17396,46 +17842,189 @@
       }
     },
     {
-      "id": "setting.tools.web-search:open:provider",
+      "id": "setting.tools.web-search:option:provider",
       "capabilityId": "setting.tools.web-search",
       "itemIds": [
         "provider"
       ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
       "availability": {
         "desktop": {
           "available": true
         },
         "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "available": true
         },
         "peer": {
           "available": true,
           "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
+            "product_control_v1"
           ]
         },
         "remoteControl": {
           "available": true
         },
         "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
+          "available": true
         }
       },
       "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
+        "type": "string",
+        "enum": [
+          "exa_mcp_free",
+          "exa_search_api",
+          "tavily",
+          "deepseek",
+          "keenable",
+          "openbitfun_search_http"
+        ]
       },
       "outputSchema": {
         "type": "object",
         "additionalProperties": true
       },
-      "openReason": "unstructuredInteraction",
+      "valueSource": {
+        "kind": "static"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "tools.webSearch"
+      }
+    },
+    {
+      "id": "setting.tools.web-search:option:http-endpoint",
+      "capabilityId": "setting.tools.web-search",
+      "itemIds": [
+        "http-endpoint"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "string"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "static"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "tools.webSearch"
+      }
+    },
+    {
+      "id": "setting.tools.web-search:option:http-auth-mode",
+      "capabilityId": "setting.tools.web-search",
+      "itemIds": [
+        "http-endpoint"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "string",
+        "enum": [
+          "none",
+          "bearer",
+          "header"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "static"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "tools.webSearch"
+      }
+    },
+    {
+      "id": "setting.tools.web-search:option:http-header-name",
+      "capabilityId": "setting.tools.web-search",
+      "itemIds": [
+        "http-endpoint"
+      ],
+      "kind": "option",
+      "risk": "write",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "string"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "static"
+      },
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.webSearch"
@@ -17482,52 +18071,6 @@
         "additionalProperties": true
       },
       "openReason": "secretEntry",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.webSearch"
-      }
-    },
-    {
-      "id": "setting.tools.web-search:open:http-endpoint",
-      "capabilityId": "setting.tools.web-search",
-      "itemIds": [
-        "http-endpoint"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.webSearch"
@@ -18368,6 +18911,7 @@
         "antigravity-accounts",
         "probe",
         "install",
+        "accounts-pool",
         "remote-detection",
         "json-config",
         "session-model-options",
@@ -18599,6 +19143,53 @@
         "kind": "settings",
         "pageId": "tools.acp",
         "viewId": "local"
+      }
+    },
+    {
+      "id": "setting.tools.acp:open:accounts-pool",
+      "capabilityId": "setting.tools.acp",
+      "itemIds": [
+        "accounts-pool"
+      ],
+      "kind": "open",
+      "risk": "ui",
+      "executionHost": "presentationSurface",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_presentation_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "openReason": "externalAuth",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "tools.acp",
+        "viewId": "accounts"
       }
     },
     {
@@ -22510,7 +23101,8 @@
             "kind": "delegate",
             "tools": [
               "Glob",
-              "Grep"
+              "Grep",
+              "FileStats"
             ],
             "workflowZh": [
               "用 Glob 按路径或文件名模式查找候选文件，再用 Grep 搜索正文、正则和上下文",
@@ -22727,6 +23319,7 @@
         "Inspect changes for the workspace, session, or target file and refresh the result after page or snapshot changes",
         "Glob",
         "Grep",
+        "FileStats",
         "用 Glob 按路径或文件名模式查找候选文件，再用 Grep 搜索正文、正则和上下文",
         "两者都使用当前会话的工作区数据面；远程工作区不会静默回退到本机目录",
         "Use Glob for path or filename patterns, then Grep for text, regular expressions, and surrounding context",
@@ -23734,103 +24327,6 @@
           }
         },
         {
-          "id": "pull-request",
-          "titleZh": "分页读取 Pull Request / Merge Request 的描述、评论讨论与关联代码改动",
-          "titleEn": "Read pull-request descriptions, review threads, and paged file changes directly in context",
-          "descriptionZh": "即使面对包含上百个文件的大号 PR，也会按页有序读取概览与关键改动，不会一次性撑爆模型上下文窗口。",
-          "descriptionEn": "Loads PR overviews, review comments, and file diffs in clean pages so even large pull requests stay fast and within context budgets.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "调用 get_pull_request 或 get_pull_request_detail_page 读取 PR 概览、分页详情与改动"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Call get_pull_request or get_pull_request_detail_page to inspect PR overview, paged detail, and changes"
-            ]
-          }
-        },
-        {
-          "id": "ci-logs",
-          "titleZh": "一键拉取 PR 失败或运行中的 CI 任务日志，快速定位构建与测试报错",
-          "titleEn": "Fetch CI run logs for a pull request to pinpoint build, lint, or test failures",
-          "descriptionZh": "智能体会先列出该 PR 下的各项 CI 检查状态，再只拉取失败那一项的日志正文，迅速帮你复现并修好问题。",
-          "descriptionEn": "Lists check statuses on the PR first, then fetches the specific failing job log so the Agent can reproduce and fix the root cause.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "先读取 PR/CI 条目，再用 get_pull_request_ci_log 获取对应运行日志"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Read the PR/CI entries first, then use get_pull_request_ci_log for the selected run log"
-            ]
-          }
-        },
-        {
-          "id": "workspace-context",
-          "titleZh": "自动识别当前仓库的 Git 远端地址、分支快照与对应的评审平台目标",
-          "titleEn": "Detect the active repository’s remotes, branch snapshot, and matching review-platform target automatically",
-          "descriptionZh": "不用每次手贴完整仓库 URL，只要当前分支已经关联了远端仓库，就能自动匹配对应的 GitHub、GitLab、GitCode 或 Gitee 项目。",
-          "descriptionEn": "Resolves your current checkout’s `origin`/`upstream` remotes and branch automatically so you can refer to PRs by number.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "调用 get_workspace_snapshot 或 list_remotes 读取当前仓库、远端与评审目标"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Call get_workspace_snapshot or list_remotes to load the current repository, remotes, and review target"
-            ]
-          }
-        },
-        {
-          "id": "issues",
-          "titleZh": "读取关联 Issue 的需求背景、验收标准与讨论上下文",
-          "titleEn": "Load linked Issue titles, descriptions, acceptance criteria, and discussion context",
-          "descriptionZh": "评审代码是否「漏实现了需求」时，可结合关联 Issue 原文逐项核对，确保代码实现与最初诉求严丝合缝。",
-          "descriptionEn": "Cross-check code changes against the original Issue description and acceptance criteria to catch missing requirements early.",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「读取关联 Issue 的需求背景、验收标准与讨论上下文」与评审面板中选定的仓库及 Issue 编号联动，可在查看 PR 与评审详情时一并展开核对。",
-            "reasonEn": "“Load linked Issue titles, descriptions, acceptance criteria, and discussion context” connects to the selected repository and issue reference inside your review workflow."
-          }
-        },
-        {
-          "id": "authentication",
-          "titleZh": "对接本机 GitHub CLI（`gh`）登录态，或安全保存/清除 GitLab、GitCode 与 Gitee 访问令牌",
-          "titleEn": "Reuse local GitHub CLI (`gh`) login or securely store and clear GitLab, GitCode, and Gitee access tokens",
-          "descriptionZh": "GitHub 仓库优先直接复用你本机已登录的 `gh` 凭据（需要时还会贴心打开终端引导对应域名的 `gh auth login`）；GitLab、GitCode 与 Gitee 则支持单独保存和随时清除私有访问令牌。",
-          "descriptionEn": "GitHub repositories reuse your local `gh` CLI authentication (and can open a terminal session for host-matched `gh auth login`), while GitLab, GitCode, and Gitee support dedicated token management.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "GitHub 使用本机 gh 登录；仅在用户明确提供时，才用 update_auth_token/clear_auth_token 管理 GitLab、GitCode 或 Gitee 凭据"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "GitHub uses local gh authentication; only use update_auth_token/clear_auth_token for GitLab, GitCode, or Gitee when the user explicitly provides or clears credentials"
-            ]
-          }
-        },
-        {
           "id": "commit-message",
           "titleZh": "一键预览、生成或快速填充贴合改动的提交信息",
           "titleEn": "Preview, generate, or quick-fill commit messages tailored to your staged changes",
@@ -23922,16 +24418,6 @@
         "Generate clean commit messages and PR summaries grounded in your actual diff and linked issue context",
         "针对本地未提交改动、指定 Commit 或远端 PR 发起多角色 Deep Review 结构化审查",
         "Run multi-agent Deep Review against uncommitted workspace changes, a commit, or a pull request",
-        "分页读取 Pull Request / Merge Request 的描述、评论讨论与关联代码改动",
-        "Read pull-request descriptions, review threads, and paged file changes directly in context",
-        "一键拉取 PR 失败或运行中的 CI 任务日志，快速定位构建与测试报错",
-        "Fetch CI run logs for a pull request to pinpoint build, lint, or test failures",
-        "自动识别当前仓库的 Git 远端地址、分支快照与对应的评审平台目标",
-        "Detect the active repository’s remotes, branch snapshot, and matching review-platform target automatically",
-        "读取关联 Issue 的需求背景、验收标准与讨论上下文",
-        "Load linked Issue titles, descriptions, acceptance criteria, and discussion context",
-        "对接本机 GitHub CLI（`gh`）登录态，或安全保存/清除 GitLab、GitCode 与 Gitee 访问令牌",
-        "Reuse local GitHub CLI (`gh`) login or securely store and clear GitLab, GitCode, and Gitee access tokens",
         "一键预览、生成或快速填充贴合改动的提交信息",
         "Preview, generate, or quick-fill commit messages tailored to your staged changes",
         "对当前分支相对于 main 的全部改动做一次严格的 Deep Review",
@@ -23945,18 +24431,7 @@
         "用 LaunchReviewAgent 按已确认的工作区、提交或 PR 目标启动专门评审智能体，并等待其发现",
         "评审智能体用 submit_code_review 提交结构化问题；队列管理和人工查看仍可打开 Deep Review 场景",
         "Launch a specialist review agent with LaunchReviewAgent for the confirmed workspace, commit, or PR target and wait for findings",
-        "Review agents submit structured findings with submit_code_review; queue management and human inspection remain available in the Deep Review surface",
-        "ReviewPlatform",
-        "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-        "调用 get_pull_request 或 get_pull_request_detail_page 读取 PR 概览、分页详情与改动",
-        "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-        "Call get_pull_request or get_pull_request_detail_page to inspect PR overview, paged detail, and changes",
-        "先读取 PR/CI 条目，再用 get_pull_request_ci_log 获取对应运行日志",
-        "Read the PR/CI entries first, then use get_pull_request_ci_log for the selected run log",
-        "调用 get_workspace_snapshot 或 list_remotes 读取当前仓库、远端与评审目标",
-        "Call get_workspace_snapshot or list_remotes to load the current repository, remotes, and review target",
-        "GitHub 使用本机 gh 登录；仅在用户明确提供时，才用 update_auth_token/clear_auth_token 管理 GitLab、GitCode 或 Gitee 凭据",
-        "GitHub uses local gh authentication; only use update_auth_token/clear_auth_token for GitLab, GitCode, or Gitee when the user explicitly provides or clears credentials"
+        "Review agents submit structured findings with submit_code_review; queue management and human inspection remain available in the Deep Review surface"
       ]
     },
     {
@@ -25065,18 +25540,18 @@
       "id": "feature.miniapps",
       "kind": "feature",
       "categoryId": "automation",
-      "titleZh": "星火 (Sparks)",
+      "titleZh": "Spark 应用",
       "titleEn": "Sparks",
-      "summaryZh": "用自然语言让智能体直接为你创建或更新带独立交互界面、本地持久存储、后台 Worker 和内置 AI 能力的星火（Spark），并在对话流中即时内联预览、支持固定到星火库或弹出独立窗口。",
+      "summaryZh": "用自然语言让智能体直接为你创建或更新带独立交互界面、本地持久存储、后台 Worker 和内置 AI 能力的Spark，并在对话流中即时内联预览、支持固定到Spark库或弹出独立窗口。",
       "summaryEn": "Ask an agent in plain language to build or update a Spark with interactive UI, persistent storage, background Worker, and embedded AI—rendered live inline in chat with Pin, Dock, and Pop-out actions.",
       "keywordsZh": [
-        "星火",
+        "Spark",
         "Spark",
         "Sparks",
-        "创建星火",
-        "运行星火",
-        "定制星火",
-        "星火库",
+        "创建Spark",
+        "运行Spark",
+        "定制Spark",
+        "Spark库",
         "Mini App",
         "Mini Apps",
         "小应用"
@@ -25092,23 +25567,23 @@
         "embedded app"
       ],
       "highlightsZh": [
-        "一句话从零创建或修改星火（Spark），客户端内置编译保存并在聊天流内联实时渲染，无需手动建工程配打包器",
-        "支持直接调用 InitMiniApp → Write/Edit → FinalizeMiniApp，或通过 create-app 一步生成星火",
-        "每个星火支持内联预览、固定到星火库、停靠或弹出独立窗口，并拥有持久存储与按需授权",
+        "一句话从零创建或修改Spark，客户端内置编译保存并在聊天流内联实时渲染，无需手动建工程配打包器",
+        "支持直接调用 InitSpark → Write/Edit → FinalizeSpark，或通过 create-app 一步生成Spark",
+        "每个Spark支持内联预览、固定到Spark库、停靠或弹出独立窗口，并拥有持久存储与按需授权",
         "支持定制草稿隔离预览与多版本历史一键回滚"
       ],
       "highlightsEn": [
         "Create or update Sparks from a plain-language prompt—compiled, saved, and rendered live inline in chat without external build setup",
-        "Build Sparks directly via InitMiniApp → Write/Edit → FinalizeMiniApp or single-step create-app",
+        "Build Sparks directly via InitSpark → Write/Edit → FinalizeSpark or single-step create-app",
         "Pin Sparks to the Sparks Library, dock in workspace, or pop out to a standalone window with isolated storage and scoped permissions",
         "Customize safely in isolated drafts and roll back to any prior version"
       ],
       "items": [
         {
           "id": "gallery-lifecycle",
-          "titleZh": "列出、查看源码、直接创建、增量更新或删除已安装星火",
+          "titleZh": "列出、查看源码、直接创建、增量更新或删除已安装Spark",
           "titleEn": "List, inspect source, create, update, or delete installed Sparks",
-          "descriptionZh": "既能在星火库可视化管理、从本地目录导入，也能在聊天里直接让 AI 创建新星火或无损升级已有星火。",
+          "descriptionZh": "既能在Spark库可视化管理、从本地目录导入，也能在聊天里直接让 AI 创建新Spark或无损升级已有Spark。",
           "descriptionEn": "Manage Sparks visually or let the agent list, inspect, compile, patch, and remove installed Sparks directly.",
           "control": {
             "kind": "direct",
@@ -25124,53 +25599,53 @@
         },
         {
           "id": "permissions",
-          "titleZh": "按具体文件夹或工作区精细授权，并在星火定制前审查权限变更",
+          "titleZh": "按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更",
           "titleEn": "Grant scoped folder or workspace access and review permission diffs before applying",
-          "descriptionZh": "星火默认受沙盒约束，只有经过你点头授权的路径或工作区才能读写；草稿若新增了权限要求会高亮提醒你审查。",
+          "descriptionZh": "Spark默认受沙盒约束，只有经过你点头授权的路径或工作区才能读写；草稿若新增了权限要求会高亮提醒你审查。",
           "descriptionEn": "Sparks stay sandboxed by default—grant access only to chosen paths or workspaces, and review clear diffs whenever a draft requests new permissions.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「按具体文件夹或工作区精细授权，并在星火定制前审查权限变更」涉及文件系统访问边界与安全授权决策，必须由你在界面亲自核对路径与权限差异后确认。",
+            "reasonZh": "「按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更」涉及文件系统访问边界与安全授权决策，必须由你在界面亲自核对路径与权限差异后确认。",
             "reasonEn": "\"Grant scoped folder or workspace access and review permission diffs before applying\" governs filesystem access boundaries and requires your explicit review of path scopes and permission diffs in the UI."
           }
         },
         {
           "id": "runtime",
-          "titleZh": "运行星火前端与后台 Worker、自动安装依赖并管理运行状态",
+          "titleZh": "运行Spark前端与后台 Worker、自动安装依赖并管理运行状态",
           "titleEn": "Run Spark UI and background Workers, manage dependencies, and stop workers",
           "descriptionZh": "不仅能画前端界面，还支持运行后台 Worker 处理数据、安装声明的依赖包、从文件同步重编译或随时停止后台任务。",
           "descriptionEn": "Beyond static UI, Sparks can run background JS Workers, install declared dependencies, recompile on sync, and stop workers cleanly.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「运行星火前端与后台 Worker、自动安装依赖并管理运行状态」绑定正在运行的星火实例生命周期与后台 Worker 控制；智能体会打开星火库供你查看运行中状态或停止任务。",
+            "reasonZh": "「运行Spark前端与后台 Worker、自动安装依赖并管理运行状态」绑定正在运行的Spark实例生命周期与后台 Worker 控制；智能体会打开Spark库供你查看运行中状态或停止任务。",
             "reasonEn": "\"Run Spark UI and background Workers, manage dependencies, and stop workers\" tracks live Spark instances and background Worker lifecycles; the Agent opens the Sparks surface so you can inspect or stop running workers."
           }
         },
         {
           "id": "storage",
-          "titleZh": "为正式版星火与定制草稿分别提供互不干扰的持久化存储",
+          "titleZh": "为正式版Spark与定制草稿分别提供互不干扰的持久化存储",
           "titleEn": "Persist Spark state separately for installed Sparks and customization drafts",
-          "descriptionZh": "你在星火里记的笔记、配好的参数都会稳妥保存在本地，关掉重开甚至编辑草稿都不会冲掉正式数据。",
+          "descriptionZh": "你在Spark里记的笔记、配好的参数都会稳妥保存在本地，关掉重开甚至编辑草稿都不会冲掉正式数据。",
           "descriptionEn": "Notes, settings, and state inside each Spark persist across restarts while draft experiments use isolated storage.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「为正式版星火与定制草稿分别提供互不干扰的持久化存储」属于星火内部运行时的状态读写隔离机制；智能体会打开对应星火让你直接在界面中使用并保存数据。",
+            "reasonZh": "「为正式版Spark与定制草稿分别提供互不干扰的持久化存储」属于Spark内部运行时的状态读写隔离机制；智能体会打开对应Spark让你直接在界面中使用并保存数据。",
             "reasonEn": "\"Persist Spark state separately for installed Sparks and customization drafts\" is managed automatically by each Spark's runtime storage sandbox; the Agent opens the Spark so you can view and edit your saved state."
           }
         },
         {
           "id": "agent-ai",
-          "titleZh": "在星火内部直接调用大模型补全、流式对话与专属智能体会话",
+          "titleZh": "在Spark内部直接调用大模型补全、流式对话与专属智能体会话",
           "titleEn": "Power Sparks with built-in model completions, chat streams, and agent sessions",
-          "descriptionZh": "无需在星火里重复配置 API Key，可直接复用客户端已配好的模型能力，打造真正的 AI 原生星火。",
+          "descriptionZh": "无需在Spark里重复配置 API Key，可直接复用客户端已配好的模型能力，打造真正的 AI 原生Spark。",
           "descriptionEn": "Build true AI-native tools without hardcoding API keys—Sparks can call your configured models and run dedicated agent turns.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「在星火内部直接调用大模型补全、流式对话与专属智能体会话」由星火内部界面触发实时流式生成与会话交互；智能体会为你打开对应星火体验内置 AI 能力。",
+            "reasonZh": "「在Spark内部直接调用大模型补全、流式对话与专属智能体会话」由Spark内部界面触发实时流式生成与会话交互；智能体会为你打开对应Spark体验内置 AI 能力。",
             "reasonEn": "\"Power Sparks with built-in model completions, chat streams, and agent sessions\" runs interactively inside the Spark's own interface; the Agent opens the Spark so you can use its embedded AI features."
           }
         },
@@ -25178,92 +25653,92 @@
           "id": "customization",
           "titleZh": "开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿",
           "titleEn": "Create live customization drafts to preview edits before applying or discarding",
-          "descriptionZh": "想给现有星火大改版？先拉一份草稿实时看效果，改满意了一键合并上线，不满意直接丢弃，零风险试错。",
+          "descriptionZh": "想给现有Spark大改版？先拉一份草稿实时看效果，改满意了一键合并上线，不满意直接丢弃，零风险试错。",
           "descriptionEn": "Experiment freely in a live preview draft—apply changes when they feel right, or discard the draft with zero impact on your installed version.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿」涉及草稿与正式版并排预览对比及最终应用/丢弃确认；智能体会打开星火定制视图供你把关效果。",
+            "reasonZh": "「开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿」涉及草稿与正式版并排预览对比及最终应用/丢弃确认；智能体会打开Spark定制视图供你把关效果。",
             "reasonEn": "\"Create live customization drafts to preview edits before applying or discarding\" lets you preview visual changes live before committing or discarding the draft; the Agent opens the customization view for your review."
           }
         },
         {
           "id": "versions",
-          "titleZh": "浏览星火的每次修改版本历史，随时一键回滚到旧版本",
+          "titleZh": "浏览Spark的每次修改版本历史，随时一键回滚到旧版本",
           "titleEn": "Browse Spark version history and roll back to an earlier release anytime",
           "descriptionZh": "每次升级或定制都会留下清晰足迹，遇到新版本不顺手或内置更新不想接受时，随时退回熟悉的旧版。",
           "descriptionEn": "Every update keeps a version checkpoint so you can revert to a known-good release in seconds if an edit misses the mark.",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「浏览星火的每次修改版本历史，随时一键回滚到旧版本」需要你从历史版本号列表中选定回退目标并确认回滚；智能体会打开星火详情的历史面板供你选择。",
+            "reasonZh": "「浏览Spark的每次修改版本历史，随时一键回滚到旧版本」需要你从历史版本号列表中选定回退目标并确认回滚；智能体会打开Spark详情的历史面板供你选择。",
             "reasonEn": "\"Browse Spark version history and roll back to an earlier release anytime\" requires choosing a target revision from version history and confirming the rollback; the Agent opens the Spark's version panel for you."
           }
         },
         {
           "id": "slide-rendering",
-          "titleZh": "在内置 PPT Live 星火中渲染幻灯片页面",
+          "titleZh": "在内置 PPT Live Spark中渲染幻灯片页面",
           "titleEn": "Render slide pages in the built-in PPT Live Spark",
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "渲染由 PPT Live 的导出界面发起，智能体可打开该星火供你操作。",
+            "reasonZh": "渲染由 PPT Live 的导出界面发起，智能体可打开该Spark供你操作。",
             "reasonEn": "Rendering is driven by the PPT Live export interface; the agent can open the Spark for you."
           }
         },
         {
           "id": "agent-authoring",
-          "titleZh": "由智能体包办星火初始化、前后端编写与编译内联发布",
+          "titleZh": "由智能体包办Spark初始化、前后端编写与编译内联发布",
           "titleEn": "Let an agent scaffold, author, compile, and publish a complete Spark",
-          "descriptionZh": "AI 会通过 InitMiniApp 初始化星火骨架，写入界面与逻辑后调用 FinalizeMiniApp 编译并在对话中即时内联渲染星火卡片。",
-          "descriptionEn": "The agent initializes a Spark workspace with InitMiniApp, writes UI and worker code, and finalizes it with FinalizeMiniApp so it renders inline in chat.",
+          "descriptionZh": "AI 会通过 InitSpark 初始化Spark骨架，写入界面与逻辑后调用 FinalizeSpark 编译并在对话中即时内联渲染Spark卡片。",
+          "descriptionEn": "The agent initializes a Spark workspace with InitSpark, writes UI and worker code, and finalizes it with FinalizeSpark so it renders inline in chat.",
           "control": {
             "kind": "delegate",
             "tools": [
-              "InitMiniApp",
+              "InitSpark",
               "Read",
               "Write",
               "Edit",
-              "FinalizeMiniApp"
+              "FinalizeSpark"
             ],
             "workflowZh": [
-              "先用 InitMiniApp 创建星火骨架并取得根目录，再用 Read/Write/Edit 编写 source/index.html、source/style.css、source/ui.js",
-              "完成后调用 FinalizeMiniApp 校验并编译星火，对话中会自动内联渲染可交互的 InlineSparkCard"
+              "先用 InitSpark 创建Spark骨架并取得根目录，再用 Read/Write/Edit 编写 source/index.html、source/style.css、source/ui.js",
+              "完成后调用 FinalizeSpark 校验并编译Spark，对话中会自动内联渲染可交互的 InlineSparkCard"
             ],
             "workflowEn": [
-              "Initialize a Spark skeleton and obtain its directory with InitMiniApp, then implement source/index.html, source/style.css, and source/ui.js with Read, Write, and Edit",
-              "Run FinalizeMiniApp to validate and compile the Spark; chat renders it live via InlineSparkCard"
+              "Initialize a Spark skeleton and obtain its directory with InitSpark, then implement source/index.html, source/style.css, and source/ui.js with Read, Write, and Edit",
+              "Run FinalizeSpark to validate and compile the Spark; chat renders it live via InlineSparkCard"
             ]
           }
         },
         {
           "id": "agent-operate-app",
-          "titleZh": "让智能体读懂星火源码并直接在当前窗口帮你交互操作",
+          "titleZh": "让智能体读懂Spark源码并直接在当前窗口帮你交互操作",
           "titleEn": "Let an agent understand a Spark's source and operate its live UI for you",
-          "descriptionZh": "AI 能先看懂星火的业务接口与数据结构，再直接在你眼前打开的实例里读取状态、填写或触发动作，且不会弄丢你的未保存草稿。",
+          "descriptionZh": "AI 能先看懂Spark的业务接口与数据结构，再直接在你眼前打开的实例里读取状态、填写或触发动作，且不会弄丢你的未保存草稿。",
           "descriptionEn": "The agent inspects the Spark's semantic bridge and source, then operates the live open instance right in front of you without clobbering drafts.",
           "control": {
             "kind": "delegate",
             "tools": [
               "OpenBitFunControl",
-              "MiniAppBrowser"
+              "SparkBrowser"
             ],
             "workflowZh": [
-              "先用 OpenBitFunControl 的 get 查询 feature.miniapps，并按 schema 用 inspect-app 读取源码，理解业务函数、动作参数和状态；源码更新属于星火改造，不是日常操作的前置步骤",
-              "用 MiniAppBrowser 的 open 连接当前实例，优先 observe_bridge 读取业务状态、act_bridge 执行语义动作并核对结果，保留用户草稿，不改源码、不重载、不切换呈现。旧应用缺少接口时使用可用的 DOM/输入或说明限制；自动活动信息不能代替业务状态"
+              "先用 OpenBitFunControl 的 get 查询 feature.miniapps，并按 schema 用 inspect-app 读取源码，理解业务函数、动作参数和状态；源码更新属于Spark改造，不是日常操作的前置步骤",
+              "用 SparkBrowser 的 open 连接当前实例，优先 observe_bridge 读取业务状态、act_bridge 执行语义动作并核对结果，保留用户草稿，不改源码、不重载、不切换呈现。旧应用缺少接口时使用可用的 DOM/输入或说明限制；自动活动信息不能代替业务状态"
             ],
             "workflowEn": [
               "Use OpenBitFunControl get for feature.miniapps, then inspect-app source to understand business functions, action parameters, and state. Source updates are Spark enhancements, not prerequisites for routine operation",
-              "Open the current instance with MiniAppBrowser; prefer observe_bridge for business state and act_bridge for semantic operations and result verification. Preserve drafts without editing source, reloading, or changing presentation. For legacy Sparks use available DOM/input controls or report the gap; activity is not business state"
+              "Open the current instance with SparkBrowser; prefer observe_bridge for business state and act_bridge for semantic operations and result verification. Preserve drafts without editing source, reloading, or changing presentation. For legacy Sparks use available DOM/input controls or report the gap; activity is not business state"
             ]
           }
         }
       ],
       "stepsZh": [
-        "从左侧边栏「星火」（或按 ⌘K / Ctrl+K 搜索「打开星火」）进入星火库，浏览已安装星火",
-        "直接在任意会话里告诉智能体你想做什么星火，智能体会创建并在对话中直接内联呈现可交互星火卡片",
-        "在内联星火卡片顶部可一键固定到星火库、停靠或弹出独立窗口，随时复用",
-        "需要二次改造时，既可直接让智能体修改指定星火，也可开启定制草稿边改边预览，不满意随时回滚旧版本"
+        "从左侧边栏「Spark」（或按 ⌘K / Ctrl+K 搜索「打开Spark」）进入Spark库，浏览已安装Spark",
+        "直接在任意会话里告诉智能体你想做什么Spark，智能体会创建并在对话中直接内联呈现可交互Spark卡片",
+        "在内联Spark卡片顶部可一键固定到Spark库、停靠或弹出独立窗口，随时复用",
+        "需要二次改造时，既可直接让智能体修改指定Spark，也可开启定制草稿边改边预览，不满意随时回滚旧版本"
       ],
       "stepsEn": [
         "Open Sparks from the left sidebar (or press ⌘K / Ctrl+K → Open Sparks) to browse installed Sparks",
@@ -25272,10 +25747,10 @@
         "Iterate anytime by asking the agent to update the Spark, opening a live customization draft, or rolling back in version history"
       ],
       "agentExamplesZh": [
-        "帮我创建一个高颜值的极简番茄钟星火",
-        "列出我目前已安装的所有星火",
-        "把「每日清单」星火里的按钮改成圆角并加上按标签筛选功能",
-        "打开我的星火库"
+        "帮我创建一个高颜值的极简番茄钟Spark",
+        "列出我目前已安装的所有Spark",
+        "把「每日清单」Spark里的按钮改成圆角并加上按标签筛选功能",
+        "打开我的Spark库"
       ],
       "agentExamplesEn": [
         "Create a minimal Pomodoro Spark with daily stats and custom break lengths",
@@ -25290,9 +25765,9 @@
       "operations": [
         {
           "id": "list-apps",
-          "titleZh": "列出已安装星火",
+          "titleZh": "列出已安装Spark",
           "titleEn": "List installed Sparks",
-          "descriptionZh": "读取产品宿主上的已安装星火及版本。",
+          "descriptionZh": "读取产品宿主上的已安装Spark及版本。",
           "descriptionEn": "Read installed Sparks and versions from the product host.",
           "risk": "read",
           "inputSchema": {
@@ -25304,9 +25779,9 @@
         },
         {
           "id": "inspect-app",
-          "titleZh": "读取星火源码",
+          "titleZh": "读取Spark源码",
           "titleEn": "Inspect a Spark",
-          "descriptionZh": "按星火 ID 读取可编辑字段、源码、权限和版本，不返回控制端路径。",
+          "descriptionZh": "按Spark ID 读取可编辑字段、源码、权限和版本，不返回控制端路径。",
           "descriptionEn": "Read editable fields, source, permissions and version by Spark ID without controller-local paths.",
           "risk": "read",
           "inputSchema": {
@@ -25325,9 +25800,9 @@
         },
         {
           "id": "create-app",
-          "titleZh": "创建星火",
+          "titleZh": "创建Spark",
           "titleEn": "Create a Spark",
-          "descriptionZh": "直接提交名称和源码，编译并保存为星火；无需源码仓库或构建工具。",
+          "descriptionZh": "直接提交名称和源码，编译并保存为Spark；无需源码仓库或构建工具。",
           "descriptionEn": "Compile and install a Spark name and source directly in Flint, without a repository or build tools.",
           "risk": "write",
           "inputSchema": {
@@ -25420,9 +25895,9 @@
         },
         {
           "id": "update-app",
-          "titleZh": "修改星火",
+          "titleZh": "修改Spark",
           "titleEn": "Update a Spark",
-          "descriptionZh": "按星火 ID 修改指定字段，保留未提供的源码和用户数据，通知已打开的星火刷新。expectedVersion 可防止覆盖新的修改。",
+          "descriptionZh": "按Spark ID 修改指定字段，保留未提供的源码和用户数据，通知已打开的Spark刷新。expectedVersion 可防止覆盖新的修改。",
           "descriptionEn": "Patch specified fields by Spark ID, preserve omitted source and user data, and notify open runtimes. expectedVersion guards against stale edits.",
           "risk": "write",
           "inputSchema": {
@@ -25523,9 +25998,9 @@
         },
         {
           "id": "delete-app",
-          "titleZh": "删除星火",
+          "titleZh": "删除Spark",
           "titleEn": "Delete a Spark",
-          "descriptionZh": "按星火 ID 停止后台任务并删除星火；仅在用户明确要求删除时使用。",
+          "descriptionZh": "按Spark ID 停止后台任务并删除Spark；仅在用户明确要求删除时使用。",
           "descriptionEn": "Stop the worker and delete an installed Spark by ID, only on an explicit deletion request.",
           "risk": "destructive",
           "inputSchema": {
@@ -25549,13 +26024,13 @@
       ],
       "directoryGroupId": "creative-companion",
       "order": 60,
-      "entryPathZh": "左侧边栏「星火」，或按 ⌘K / Ctrl+K → 打开星火（常用星火可固定到左侧边栏）",
+      "entryPathZh": "左侧边栏「Spark」，或按 ⌘K / Ctrl+K → 打开Spark（常用Spark可固定到左侧边栏）",
       "entryPathEn": "Left sidebar → Sparks, or press ⌘K / Ctrl+K → Open Sparks (favorite Sparks can also be pinned to the left sidebar)",
       "shortcut": "⌘K / Ctrl+K",
       "scenariosZh": [
-        "需要一个顺手的正则调试器、日志可视化面板、番茄钟或每日站会记录板，在聊天里说清楚需求，几十秒就能生成星火并在对话里直接使用",
-        "想把已有星火改成符合自己习惯的布局——让 AI 读取源码更新字段，同时完整保留你之前存好的业务数据",
-        "让智能体通过 MiniAppBrowser 直接操作你当前打开的星火界面，帮你批量录入或整理里面的内容"
+        "需要一个顺手的正则调试器、日志可视化面板、番茄钟或每日站会记录板，在聊天里说清楚需求，几十秒就能生成Spark并在对话里直接使用",
+        "想把已有Spark改成符合自己习惯的布局——让 AI 读取源码更新字段，同时完整保留你之前存好的业务数据",
+        "让智能体通过 SparkBrowser 直接操作你当前打开的Spark界面，帮你批量录入或整理里面的内容"
       ],
       "scenariosEn": [
         "Need a custom regex workbench, log viewer, Pomodoro timer, or personal CRM? Describe it in chat and launch a live Spark in seconds",
@@ -25563,7 +26038,7 @@
         "Ask the agent to inspect and operate an open Spark on screen for you while preserving your in-progress drafts"
       ],
       "tipsZh": [
-        "修改星火不丢数据：让智能体直接修改升级星火的界面或逻辑时，会自动保留你已经保存在该星火里的用户数据，并通知已打开的窗口实时刷新。",
+        "修改Spark不丢数据：让智能体直接修改升级Spark的界面或逻辑时，会自动保留你已经保存在该Spark里的用户数据，并通知已打开的窗口实时刷新。",
         "草稿沙盒放心试错：大改功能时使用定制草稿，草稿拥有独立的存储和权限对比提示，确认应用前完全不影响正式版。"
       ],
       "tipsEn": [
@@ -25577,16 +26052,15 @@
       "options": [],
       "searchTerms": [
         "feature.miniapps",
-        "星火 (Sparks)",
+        "Spark 应用",
         "Sparks",
         "扩展与自动化",
         "Extensions & automation",
-        "星火",
         "Spark",
-        "创建星火",
-        "运行星火",
-        "定制星火",
-        "星火库",
+        "创建Spark",
+        "运行Spark",
+        "定制Spark",
+        "Spark库",
         "Mini App",
         "Mini Apps",
         "小应用",
@@ -25598,57 +26072,57 @@
         "mini app",
         "mini apps",
         "embedded app",
-        "一句话从零创建或修改星火（Spark），客户端内置编译保存并在聊天流内联实时渲染，无需手动建工程配打包器",
-        "支持直接调用 InitMiniApp → Write/Edit → FinalizeMiniApp，或通过 create-app 一步生成星火",
-        "每个星火支持内联预览、固定到星火库、停靠或弹出独立窗口，并拥有持久存储与按需授权",
+        "一句话从零创建或修改Spark，客户端内置编译保存并在聊天流内联实时渲染，无需手动建工程配打包器",
+        "支持直接调用 InitSpark → Write/Edit → FinalizeSpark，或通过 create-app 一步生成Spark",
+        "每个Spark支持内联预览、固定到Spark库、停靠或弹出独立窗口，并拥有持久存储与按需授权",
         "支持定制草稿隔离预览与多版本历史一键回滚",
         "Create or update Sparks from a plain-language prompt—compiled, saved, and rendered live inline in chat without external build setup",
-        "Build Sparks directly via InitMiniApp → Write/Edit → FinalizeMiniApp or single-step create-app",
+        "Build Sparks directly via InitSpark → Write/Edit → FinalizeSpark or single-step create-app",
         "Pin Sparks to the Sparks Library, dock in workspace, or pop out to a standalone window with isolated storage and scoped permissions",
         "Customize safely in isolated drafts and roll back to any prior version",
-        "列出、查看源码、直接创建、增量更新或删除已安装星火",
+        "列出、查看源码、直接创建、增量更新或删除已安装Spark",
         "List, inspect source, create, update, or delete installed Sparks",
-        "按具体文件夹或工作区精细授权，并在星火定制前审查权限变更",
+        "按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更",
         "Grant scoped folder or workspace access and review permission diffs before applying",
-        "运行星火前端与后台 Worker、自动安装依赖并管理运行状态",
+        "运行Spark前端与后台 Worker、自动安装依赖并管理运行状态",
         "Run Spark UI and background Workers, manage dependencies, and stop workers",
-        "为正式版星火与定制草稿分别提供互不干扰的持久化存储",
+        "为正式版Spark与定制草稿分别提供互不干扰的持久化存储",
         "Persist Spark state separately for installed Sparks and customization drafts",
-        "在星火内部直接调用大模型补全、流式对话与专属智能体会话",
+        "在Spark内部直接调用大模型补全、流式对话与专属智能体会话",
         "Power Sparks with built-in model completions, chat streams, and agent sessions",
         "开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿",
         "Create live customization drafts to preview edits before applying or discarding",
-        "浏览星火的每次修改版本历史，随时一键回滚到旧版本",
+        "浏览Spark的每次修改版本历史，随时一键回滚到旧版本",
         "Browse Spark version history and roll back to an earlier release anytime",
-        "在内置 PPT Live 星火中渲染幻灯片页面",
+        "在内置 PPT Live Spark中渲染幻灯片页面",
         "Render slide pages in the built-in PPT Live Spark",
-        "由智能体包办星火初始化、前后端编写与编译内联发布",
+        "由智能体包办Spark初始化、前后端编写与编译内联发布",
         "Let an agent scaffold, author, compile, and publish a complete Spark",
-        "让智能体读懂星火源码并直接在当前窗口帮你交互操作",
+        "让智能体读懂Spark源码并直接在当前窗口帮你交互操作",
         "Let an agent understand a Spark's source and operate its live UI for you",
-        "帮我创建一个高颜值的极简番茄钟星火",
-        "列出我目前已安装的所有星火",
-        "把「每日清单」星火里的按钮改成圆角并加上按标签筛选功能",
-        "打开我的星火库",
+        "帮我创建一个高颜值的极简番茄钟Spark",
+        "列出我目前已安装的所有Spark",
+        "把「每日清单」Spark里的按钮改成圆角并加上按标签筛选功能",
+        "打开我的Spark库",
         "Create a minimal Pomodoro Spark with daily stats and custom break lengths",
         "List all the Sparks installed on this machine",
         "Update my Daily Notes Spark with tag filtering while keeping my saved notes",
         "Open my Sparks library",
-        "InitMiniApp",
+        "InitSpark",
         "Read",
         "Write",
         "Edit",
-        "FinalizeMiniApp",
-        "先用 InitMiniApp 创建星火骨架并取得根目录，再用 Read/Write/Edit 编写 source/index.html、source/style.css、source/ui.js",
-        "完成后调用 FinalizeMiniApp 校验并编译星火，对话中会自动内联渲染可交互的 InlineSparkCard",
-        "Initialize a Spark skeleton and obtain its directory with InitMiniApp, then implement source/index.html, source/style.css, and source/ui.js with Read, Write, and Edit",
-        "Run FinalizeMiniApp to validate and compile the Spark; chat renders it live via InlineSparkCard",
+        "FinalizeSpark",
+        "先用 InitSpark 创建Spark骨架并取得根目录，再用 Read/Write/Edit 编写 source/index.html、source/style.css、source/ui.js",
+        "完成后调用 FinalizeSpark 校验并编译Spark，对话中会自动内联渲染可交互的 InlineSparkCard",
+        "Initialize a Spark skeleton and obtain its directory with InitSpark, then implement source/index.html, source/style.css, and source/ui.js with Read, Write, and Edit",
+        "Run FinalizeSpark to validate and compile the Spark; chat renders it live via InlineSparkCard",
         "OpenBitFunControl",
-        "MiniAppBrowser",
-        "先用 OpenBitFunControl 的 get 查询 feature.miniapps，并按 schema 用 inspect-app 读取源码，理解业务函数、动作参数和状态；源码更新属于星火改造，不是日常操作的前置步骤",
-        "用 MiniAppBrowser 的 open 连接当前实例，优先 observe_bridge 读取业务状态、act_bridge 执行语义动作并核对结果，保留用户草稿，不改源码、不重载、不切换呈现。旧应用缺少接口时使用可用的 DOM/输入或说明限制；自动活动信息不能代替业务状态",
+        "SparkBrowser",
+        "先用 OpenBitFunControl 的 get 查询 feature.miniapps，并按 schema 用 inspect-app 读取源码，理解业务函数、动作参数和状态；源码更新属于Spark改造，不是日常操作的前置步骤",
+        "用 SparkBrowser 的 open 连接当前实例，优先 observe_bridge 读取业务状态、act_bridge 执行语义动作并核对结果，保留用户草稿，不改源码、不重载、不切换呈现。旧应用缺少接口时使用可用的 DOM/输入或说明限制；自动活动信息不能代替业务状态",
         "Use OpenBitFunControl get for feature.miniapps, then inspect-app source to understand business functions, action parameters, and state. Source updates are Spark enhancements, not prerequisites for routine operation",
-        "Open the current instance with MiniAppBrowser; prefer observe_bridge for business state and act_bridge for semantic operations and result verification. Preserve drafts without editing source, reloading, or changing presentation. For legacy Sparks use available DOM/input controls or report the gap; activity is not business state"
+        "Open the current instance with SparkBrowser; prefer observe_bridge for business state and act_bridge for semantic operations and result verification. Preserve drafts without editing source, reloading, or changing presentation. For legacy Sparks use available DOM/input controls or report the gap; activity is not business state"
       ]
     },
     {
@@ -27824,6 +28298,19 @@
               }
             ]
           }
+        },
+        {
+          "id": "remote-devices",
+          "titleZh": "管理已保存的 SSH 远程主机、端口转发与跨设备远控开关",
+          "titleEn": "Manage saved SSH hosts, port forwards, and remote device control",
+          "descriptionZh": "集中查看并维护已保存的 SSH 连接、活动端口转发与远程设备访问开关。",
+          "descriptionEn": "Review and manage saved SSH connections, active port forwards, and remote device access toggles in one place.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "unstructuredInteraction",
+            "reasonZh": "远程主机与设备连接管理涉及交互式凭据和连接状态确认，直接打开“远程与设备”设置页操作。",
+            "reasonEn": "Remote host and device management involves interactive credentials and connection status checks; open the Remote & Devices settings page directly."
+          }
         }
       ],
       "stepsZh": [
@@ -27962,6 +28449,8 @@
         "Choose whether clicking the window close button minimizes to tray, quits, or asks each time",
         "分别开启或关闭任务完成通知与权限请求通知",
         "Independently toggle turn-completion and permission-request notifications",
+        "管理已保存的 SSH 远程主机、端口转发与跨设备远控开关",
+        "Manage saved SSH hosts, port forwards, and remote device control",
         "帮我开启阻止电脑自动睡眠",
         "把关闭窗口行为改成最小化到托盘",
         "只保留权限请求通知，关掉任务完成通知",
@@ -28069,10 +28558,16 @@
           "descriptionZh": "内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在“编程与开发 → 编辑器”中独立调节。",
           "descriptionEn": "Offers Compact, Small, Default, Medium, and Large presets plus custom 12–20 px sizing with a live preview box. Controls UI and chat text independently from code editor font size.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览”适合边看实时预览边微调最顺眼的阅读比例；智能体会为你打开外观页字号区域。",
-            "reasonEn": "“Adjust global UI font-size presets or set a custom 12–20 px size with live preview” works best with visual inspection against the live preview card; the Agent opens the Appearance font-size section for you."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "ui-font-size-level"
+              },
+              {
+                "id": "ui-font-size-custom-px"
+              }
+            ]
           }
         },
         {
@@ -28189,6 +28684,10 @@
               "system",
               "flint-paper",
               "flint-obsidian",
+              "flint-prism-obsidian",
+              "flint-prism-warm",
+              "flint-prism-crystal",
+              "flint-prism-alabaster",
               "openbitfun-light",
               "openbitfun-monochrome",
               "openbitfun-slate",
@@ -28214,6 +28713,37 @@
               "en-US",
               "zh-TW"
             ]
+          }
+        },
+        {
+          "id": "ui-font-size-level",
+          "titleZh": "界面字号档位",
+          "titleEn": "UI font size preset",
+          "descriptionZh": "选择全局界面字号档位：compact（紧凑）、small（小）、default（默认）、medium（中等）、large（大）或 custom（自定义像素）。",
+          "descriptionEn": "Choose the global UI font-size preset: `compact`, `small`, `default`, `medium`, `large`, or `custom`.",
+          "valueSchema": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "small",
+              "default",
+              "medium",
+              "large",
+              "custom"
+            ]
+          }
+        },
+        {
+          "id": "ui-font-size-custom-px",
+          "titleZh": "自定义界面字号（px）",
+          "titleEn": "Custom UI font size (px)",
+          "descriptionZh": "设置 12–20 px 的自定义全局界面字号（设置非空值时会自动切换为 custom 档位；设为 null 清除自定义像素）。",
+          "descriptionEn": "Set a custom global UI font size from 12 to 20 px (setting a non-null pixel value selects the `custom` level; `null` clears it).",
+          "valueSchema": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 12,
+            "maximum": 20
           }
         }
       ],
@@ -29319,10 +29849,14 @@
           "descriptionZh": "除主流厂商与兼容端点外，还支持一键探测 Magpie 网关批量导入模型，以及按 OpenAI Images 或阿里云百炼（DashScope Native）方言配置独立生图服务（含分辨率、质量、透明背景、水印与提示词扩展）。",
           "descriptionEn": "Supports built-in vendors, custom compatible endpoints, one-click Magpie gateway discovery, and standalone image services using OpenAI Images or DashScope Native dialects (with resolution, quality, background, watermark, and prompt extension controls).",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Add built-in or custom providers, probe Magpie gateways, and set up standalone image services” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [
+              "list-models",
+              "add-model",
+              "update-model",
+              "delete-model"
+            ],
+            "options": []
           }
         },
         {
@@ -29358,10 +29892,11 @@
           "descriptionZh": "主模型承担主力编码与推理，快速模型负责自动标题与即时交互，经济模型承接轻量后台或智能路由分流；主模型不含对应多模态能力时，可单独指定视觉、生图与语音模型。",
           "descriptionEn": "Primary drives core coding and reasoning, Fast powers snappy helpers like session titles, and Economy handles lightweight background or routed turns, complemented by dedicated vision, image-generation, and speech slots.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [
+              "set-default-models"
+            ],
+            "options": []
           }
         },
         {
@@ -29397,10 +29932,11 @@
           "descriptionZh": "随时验证供应商密钥与网络连通性；注意对独立图像生成服务点击测试会真实调用生图接口生成图片，可能消耗对应平台的额度。",
           "descriptionEn": "Verify provider credentials and network reachability anytime; note that testing a standalone image service generates a real sample image and may consume provider quota.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“测试模型连接或实测图像生成服务，并刷新运行时客户端”需要用户在具体配置卡片中主动发起；图像生成测试会实际调用远端接口并可能产生费用，智能体只会打开对应设置入口。",
-            "reasonEn": "“Test model connections or standalone image generation and refresh the runtime client” requires starting the check on a chosen configuration; image-service tests generate an actual image and may consume quota, so the Agent only opens the settings entry."
+            "kind": "direct",
+            "operations": [
+              "test-model-connection"
+            ],
+            "options": []
           }
         },
         {
@@ -29429,10 +29965,16 @@
           "descriptionZh": "仅作用于模型请求流量，支持认证凭据与免代理域名列表（如内网网关或本地地址），在“更多设置”填写后点击代理区块的“保存”生效。",
           "descriptionEn": "Applies specifically to AI model traffic with optional proxy credentials and bypass hosts (such as localhost or intranet gateways); click Save in the proxy section under More settings after editing.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "proxy-enabled"
+              },
+              {
+                "id": "proxy-url"
+              }
+            ]
           }
         },
         {
@@ -29481,6 +30023,19 @@
             "reasonZh": "ListModels 可读取运行时可用模型，但 models.dev 刷新、缓存定位和维护仍属于设置界面生命周期。",
             "reasonEn": "ListModels reads runtime-available models, while models.dev refresh, cache reveal, and maintenance remain owned by the Settings lifecycle."
           }
+        },
+        {
+          "id": "media-voice",
+          "titleZh": "配置图像生成、语音输入与多媒体模型通道",
+          "titleEn": "Configure image generation, speech input, and media model endpoints",
+          "descriptionZh": "集中管理默认图像生成服务、语音识别（STT）和语音播报偏好。",
+          "descriptionEn": "Manage default image generation providers, speech-to-text recognition, and voice preferences.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "visualSelection",
+            "reasonZh": "图像生成和语音输入配置包含设备测试与多模态模型选择，直接打开“语音与多媒体”设置页查看和调整。",
+            "reasonEn": "Image generation and voice input involve device testing and multimodal provider selection; open the Media & Voice settings page directly."
+          }
         }
       ],
       "stepsZh": [
@@ -29508,14 +30063,16 @@
         "Clicking Test on a standalone image-generation service produces a real sample image and may consume provider quota."
       ],
       "agentExamplesZh": [
-        "打开模型设置帮我配置默认模型",
+        "帮我添加一个 DeepSeek 模型并设为主模型，顺便测下连通性",
+        "列出我当前配置的所有模型和默认模型分配",
         "深度思考模型经常断流，把首次响应超时调到 900 秒",
-        "我想查看并配置 AI 网络代理"
+        "把 AI 网络代理改成 http://127.0.0.1:7890 并启用"
       ],
       "agentExamplesEn": [
-        "Open model settings so I can pick default models",
+        "Add a DeepSeek model, set it as Primary, and test its connection",
+        "List all configured models and my current default model slots",
         "Raise the first response timeout to 900 seconds for reasoning models",
-        "Take me to the AI network proxy settings"
+        "Enable the AI network proxy and point it to http://127.0.0.1:7890"
       ],
       "relatedIds": [
         "feature.ai-assistant",
@@ -29527,7 +30084,399 @@
         "kind": "settings",
         "pageId": "ai.models"
       },
-      "operations": [],
+      "operations": [
+        {
+          "id": "list-models",
+          "titleZh": "列出已配置模型与默认槽位",
+          "titleEn": "List configured models and default slots",
+          "descriptionZh": "只读返回当前宿主已配置的模型清单及默认槽位分配；API Key 严格脱敏，仅返回 hasApiKey 状态。",
+          "descriptionEn": "Read-only listing of configured models and default slot assignments; API keys are never echoed, returning only `hasApiKey`.",
+          "risk": "read",
+          "inputSchema": {
+            "additionalProperties": false,
+            "type": "object"
+          }
+        },
+        {
+          "id": "add-model",
+          "titleZh": "添加 AI 模型配置",
+          "titleEn": "Add an AI model configuration",
+          "descriptionZh": "向当前宿主添加一条模型配置（支持 openai / responses / anthropic / gemini 格式及可选主/快/经济默认分配），写入后自动刷新模型客户端缓存且不回显密钥。",
+          "descriptionEn": "Add a model configuration on the executing host (`openai`, `responses`, `anthropic`, or `gemini`, with optional default-slot assignment), refreshing AI client caches without echoing secrets.",
+          "risk": "write",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "apiKey": {
+                "description": "Optional API key; stored on the executing product host and never echoed back in list or read-back results.",
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "baseUrl": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "capabilities": {
+                "items": {
+                  "enum": [
+                    "text_chat",
+                    "image_understanding",
+                    "image_generation",
+                    "embedding",
+                    "search",
+                    "code_specialized",
+                    "function_calling",
+                    "speech_recognition"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "category": {
+                "enum": [
+                  "general_chat",
+                  "multimodal",
+                  "image_generation",
+                  "embedding",
+                  "search_enhanced",
+                  "code_specialized",
+                  "speech_recognition"
+                ],
+                "type": "string"
+              },
+              "contextWindow": {
+                "maximum": 10000000,
+                "minimum": 1024,
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Optional stable model config ID; auto-generated if omitted.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxTokens": {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "modelName": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "provider": {
+                "description": "Wire API format: openai (chat/completions), responses (OpenAI Responses), anthropic (Messages), or gemini (generateContent).",
+                "enum": [
+                  "openai",
+                  "responses",
+                  "anthropic",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              "requestUrl": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "setAsEconomy": {
+                "type": "boolean"
+              },
+              "setAsFast": {
+                "type": "boolean"
+              },
+              "setAsPrimary": {
+                "type": "boolean"
+              },
+              "skipSslVerify": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "provider",
+              "modelName",
+              "baseUrl"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "id": "update-model",
+          "titleZh": "更新已有模型配置",
+          "titleEn": "Update an existing model configuration",
+          "descriptionZh": "按 modelId 局部更新模型名称、端点、格式、能力或启用状态；未传入的字段与既有 API Key 会原样保留。",
+          "descriptionEn": "Patch fields of an existing model by `modelId`; omitted fields and any existing API key are preserved intact.",
+          "risk": "write",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "apiKey": {
+                "description": "Optional replacement API key; omit to preserve the existing key. Never echoed back.",
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "baseUrl": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "capabilities": {
+                "items": {
+                  "enum": [
+                    "text_chat",
+                    "image_understanding",
+                    "image_generation",
+                    "embedding",
+                    "search",
+                    "code_specialized",
+                    "function_calling",
+                    "speech_recognition"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "category": {
+                "enum": [
+                  "general_chat",
+                  "multimodal",
+                  "image_generation",
+                  "embedding",
+                  "search_enhanced",
+                  "code_specialized",
+                  "speech_recognition"
+                ],
+                "type": "string"
+              },
+              "contextWindow": {
+                "anyOf": [
+                  {
+                    "maximum": 10000000,
+                    "minimum": 1024,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "maxTokens": {
+                "anyOf": [
+                  {
+                    "maximum": 1000000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "modelId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "modelName": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "provider": {
+                "description": "Wire API format: openai (chat/completions), responses (OpenAI Responses), anthropic (Messages), or gemini (generateContent).",
+                "enum": [
+                  "openai",
+                  "responses",
+                  "anthropic",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              "requestUrl": {
+                "anyOf": [
+                  {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "skipSslVerify": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "modelId"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "id": "delete-model",
+          "titleZh": "删除已有模型配置",
+          "titleEn": "Delete a model configuration",
+          "descriptionZh": "按 modelId 删除指定模型配置，并自动清理指向该模型的默认槽位引用（破坏性操作，需用户显式确认）。",
+          "descriptionEn": "Delete a model configuration by `modelId` and clear any default-model slots referencing it (destructive operation requiring explicit confirmation).",
+          "risk": "destructive",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "modelId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "modelId"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "id": "set-default-models",
+          "titleZh": "设置默认模型槽位",
+          "titleEn": "Set default model slots",
+          "descriptionZh": "更新主模型、快速模型、经济模型以及搜索、视觉、生图、语音等默认槽位绑定（传入 null 可清空对应槽位）。",
+          "descriptionEn": "Assign or clear (`null`) Primary, Fast, Economy, Search, Vision, Image Generation, and Speech Recognition default slots.",
+          "risk": "write",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "economy": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fast": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "imageGeneration": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "imageUnderstanding": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "primary": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "search": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "speechRecognition": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "id": "test-model-connection",
+          "titleZh": "测试模型连通性",
+          "titleEn": "Test model connectivity",
+          "descriptionZh": "按 modelId 对已配置的模型发起一次真实连通性探测，返回是否成功、耗时毫秒数与错误诊断。",
+          "descriptionEn": "Run a live connectivity probe against a configured model by `modelId`, returning reachability, latency in ms, and error diagnostics.",
+          "risk": "read",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "modelId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "modelId"
+            ],
+            "type": "object"
+          }
+        }
+      ],
       "options": [
         {
           "id": "stream-ttft-timeout-seconds",
@@ -29553,6 +30502,26 @@
             "nullable": true,
             "minimum": 1,
             "maximum": 86400
+          }
+        },
+        {
+          "id": "proxy-enabled",
+          "titleZh": "启用 AI 网络代理",
+          "titleEn": "Enable AI network proxy",
+          "descriptionZh": "开启或关闭模型请求的 HTTP / HTTPS / SOCKS5 网络代理。",
+          "descriptionEn": "Enable or disable the HTTP, HTTPS, or SOCKS5 network proxy for AI model requests.",
+          "valueSchema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "id": "proxy-url",
+          "titleZh": "AI 网络代理地址",
+          "titleEn": "AI network proxy URL",
+          "descriptionZh": "设置模型请求使用的代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）。",
+          "descriptionEn": "Proxy endpoint URL for AI model requests (for example `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`).",
+          "valueSchema": {
+            "type": "string"
           }
         }
       ],
@@ -29624,12 +30593,16 @@
         "Let an agent inspect models and capabilities available under the current configuration",
         "查看 models.dev 目录同步状态、手动刷新并打开本地缓存目录",
         "Inspect models.dev catalog sync status, refresh manually, and reveal the local cache folder",
-        "打开模型设置帮我配置默认模型",
+        "配置图像生成、语音输入与多媒体模型通道",
+        "Configure image generation, speech input, and media model endpoints",
+        "帮我添加一个 DeepSeek 模型并设为主模型，顺便测下连通性",
+        "列出我当前配置的所有模型和默认模型分配",
         "深度思考模型经常断流，把首次响应超时调到 900 秒",
-        "我想查看并配置 AI 网络代理",
-        "Open model settings so I can pick default models",
+        "把 AI 网络代理改成 http://127.0.0.1:7890 并启用",
+        "Add a DeepSeek model, set it as Primary, and test its connection",
+        "List all configured models and my current default model slots",
         "Raise the first response timeout to 900 seconds for reasoning models",
-        "Take me to the AI network proxy settings",
+        "Enable the AI network proxy and point it to http://127.0.0.1:7890",
         "ListModels",
         "用 ListModels 读取当前运行时真实可用模型及其能力，再基于用户任务选择",
         "模型列表为空或供应商不可用时返回具体配置状态，并打开模型设置；不得猜测模型 ID",
@@ -32525,10 +33498,13 @@
           "descriptionZh": "当智能体判断本地仓库信息不足、需要核实最新外部文档或网页事实时会自动调用所选服务；切换后记得点击页面上的“保存更改”。",
           "descriptionEn": "Powers the `WebSearch` tool whenever an agent needs fresh documentation, release notes, or online facts; remember to click Save changes after switching.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务”与所选服务商的端点及密钥就绪状态联动，需在网页搜索设置页核对后点击保存；智能体会直接为你打开该页面。",
-            "reasonEn": "“Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service” depends on provider-specific endpoint and credential readiness that must be reviewed and saved together on the Web Search settings page; the Agent opens the exact entry for you."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "provider"
+              }
+            ]
           }
         },
         {
@@ -32551,10 +33527,19 @@
           "descriptionZh": "支持无需认证、Bearer Token 或自定义请求头（自动拦截覆盖 Host / Content-Length 等危险保留头），确保自建搜索网关接入规范安全。",
           "descriptionEn": "Supports unauthenticated, Bearer token, or custom header auth (automatically blocking unsafe reserved HTTP headers) for custom search gateways.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名”包含端点 URL、安全限制与鉴权头等关联字段，需要在设置页一起校验并明确保存；智能体会打开对应入口而不猜测端点配置。",
-            "reasonEn": "“Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol” combines endpoint URL, transport restrictions, and authentication fields that must be validated and explicitly saved together in Settings; the Agent opens the entry without guessing."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "http-endpoint"
+              },
+              {
+                "id": "http-auth-mode"
+              },
+              {
+                "id": "http-header-name"
+              }
+            ]
           }
         },
         {
@@ -32611,7 +33596,61 @@
         "pageId": "tools.webSearch"
       },
       "operations": [],
-      "options": [],
+      "options": [
+        {
+          "id": "provider",
+          "titleZh": "网页搜索服务商",
+          "titleEn": "Web search provider",
+          "descriptionZh": "切换智能体 WebSearch 工具使用的搜索服务商（exa_mcp_free / exa_search_api / tavily / deepseek / keenable / openbitfun_search_http）。",
+          "descriptionEn": "Select the runtime provider backing the `WebSearch` tool (`exa_mcp_free`, `exa_search_api`, `tavily`, `deepseek`, `keenable`, or `openbitfun_search_http`).",
+          "valueSchema": {
+            "type": "string",
+            "enum": [
+              "exa_mcp_free",
+              "exa_search_api",
+              "tavily",
+              "deepseek",
+              "keenable",
+              "openbitfun_search_http"
+            ]
+          }
+        },
+        {
+          "id": "http-endpoint",
+          "titleZh": "自定义搜索 HTTP 端点",
+          "titleEn": "Custom search HTTP endpoint",
+          "descriptionZh": "Flint Search HTTP Protocol v1 的请求 URL（选择 openbitfun_search_http 时生效）。",
+          "descriptionEn": "Endpoint URL for the Flint Search HTTP Protocol v1 adapter (used when `openbitfun_search_http` is selected).",
+          "valueSchema": {
+            "type": "string"
+          }
+        },
+        {
+          "id": "http-auth-mode",
+          "titleZh": "自定义搜索鉴权方式",
+          "titleEn": "Custom search auth mode",
+          "descriptionZh": "Flint Search HTTP Protocol v1 的请求鉴权方式：none（无认证）、bearer（Bearer Token）或 header（自定义请求头）。",
+          "descriptionEn": "Authentication mode for Flint Search HTTP Protocol v1: `none`, `bearer`, or `header`.",
+          "valueSchema": {
+            "type": "string",
+            "enum": [
+              "none",
+              "bearer",
+              "header"
+            ]
+          }
+        },
+        {
+          "id": "http-header-name",
+          "titleZh": "自定义搜索鉴权请求头名称",
+          "titleEn": "Custom search auth header name",
+          "descriptionZh": "当鉴权方式为 header 时使用的 HTTP Header 名称。",
+          "descriptionEn": "HTTP header name used when `http-auth-mode` is set to `header`.",
+          "valueSchema": {
+            "type": "string"
+          }
+        }
+      ],
       "searchTerms": [
         "setting.tools.web-search",
         "网页搜索",
@@ -33343,6 +34382,24 @@
           }
         },
         {
+          "id": "accounts-pool",
+          "titleZh": "在“账号池”页签管理外部智能体 OAuth 账号、额度与自动切号",
+          "titleEn": "Manage external-agent OAuth accounts, quotas, and automatic rotation on the Accounts tab",
+          "descriptionZh": "集中查看已登录的 Antigravity 等外部账号余额、添加新账号或切换活跃凭据。",
+          "descriptionEn": "Review quotas, add accounts, or switch active OAuth credentials for external agents in one place.",
+          "destination": {
+            "kind": "settings",
+            "pageId": "tools.acp",
+            "viewId": "accounts"
+          },
+          "control": {
+            "kind": "open",
+            "reasonCode": "externalAuth",
+            "reasonZh": "外部智能体账号池涉及浏览器 OAuth 授权与敏感凭据管理，直接打开“外部智能体 → 账号池”页签操作。",
+            "reasonEn": "External-agent account pools involve browser OAuth sign-in and credential management; open External Agents → Accounts directly."
+          }
+        },
+        {
           "id": "remote-detection",
           "titleZh": "在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因",
           "titleEn": "Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons",
@@ -33494,6 +34551,8 @@
         "Probe CLI binary paths, versions, adapter cache status, and connection readiness",
         "一键安装受支持的外部智能体 CLI 或点击“预下载 ACP”缓存适配器",
         "Install supported external-agent CLIs or click Predownload ACP to cache adapters",
+        "在“账号池”页签管理外部智能体 OAuth 账号、额度与自动切号",
+        "Manage external-agent OAuth accounts, quotas, and automatic rotation on the Accounts tab",
         "在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因",
         "Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons",
         "在“高级 JSON”页签直接查看、添加自定义命令与保存 ACP 配置",

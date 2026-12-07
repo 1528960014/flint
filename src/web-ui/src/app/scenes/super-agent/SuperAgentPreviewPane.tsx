@@ -24,6 +24,7 @@ import {
 } from './superAgentArtifacts';
 import {
   matchesAssistantId,
+  stripMarkdownSummary,
   type AssistantViewItem,
   type LiveTarget,
 } from './superAgentViewModel';
@@ -211,7 +212,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
             type="text"
             value={pinDraft}
             onChange={(e) => setPinDraft(e.target.value)}
-            placeholder="贴入网址或文件路径，回车预览…"
+            placeholder="贴入网址或路径，回车预览…"
             data-testid="sa-preview-pin-input"
           />
           <button
@@ -229,9 +230,9 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
         <div className="sa2-preview-filters">
           {([
             ['all', '全部'],
+            ['doc', '文档'],
             ['web', '网页'],
             ['diff', 'Diff'],
-            ['doc', '文档'],
             ['code', '代码'],
             ['image', '图片'],
           ] as const).map(([key, label]) => (
@@ -318,15 +319,17 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                     }
                   }}
                 >
-                  <div className="sa2-preview-item__top">
-                    <span className="sa2-preview-item__kind">
+                  <div className="sa2-preview-item__head">
+                    <span className="sa2-preview-item__icon" aria-hidden="true">
                       {artifactKindIcon(item.kind)}
-                      <span>{artifactKindLabel(item.kind)}</span>
                     </span>
-                    {item.pinned ? (
+                    <div className="sa2-preview-item__title" title={item.title}>
+                      {item.title}
+                    </div>
+                    {item.pinned && (
                       <button
                         type="button"
-                        className="sa2-icon-btn"
+                        className="sa2-icon-btn sa2-preview-item__unpin"
                         title="取消钉选"
                         aria-label="取消钉选"
                         onClick={(e) => {
@@ -336,21 +339,23 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                       >
                         <PinOff size={11} />
                       </button>
-                    ) : owner ? (
+                    )}
+                  </div>
+                  <div className="sa2-preview-item__meta">
+                    {owner && (
                       <AssistantAvatar
-                        size={15}
+                        size={14}
                         presetId={owner.avatarPresetId}
                         emoji={owner.avatarEmoji}
                         stableKey={owner.id}
                         name={owner.name}
                       />
-                    ) : null}
-                  </div>
-                  <div className="sa2-preview-item__title" title={item.title}>
-                    {item.title}
-                  </div>
-                  <div className="sa2-preview-item__sub" title={item.subtitle}>
-                    {item.sourceLabel}
+                    )}
+                    <span className="sa2-preview-item__owner">
+                      {owner?.displayLabel ?? item.assistantName ?? item.sourceLabel}
+                    </span>
+                    <span className="sa2-preview-item__dot">·</span>
+                    <span className="sa2-preview-item__kind-pill">{artifactKindLabel(item.kind)}</span>
                   </div>
                 </div>
               );
@@ -367,7 +372,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
               <div className="sa2-preview-stage-meta">
                 {activeOwner && (
                   <AssistantAvatar
-                    size={18}
+                    size={22}
                     presetId={activeOwner.avatarPresetId}
                     emoji={activeOwner.avatarEmoji}
                     stableKey={activeOwner.id}
@@ -375,8 +380,16 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                   />
                 )}
                 <div className="sa2-preview-stage-titles">
-                  <strong title={activeArtifact.title}>{activeArtifact.title}</strong>
-                  <span title={activeArtifact.subtitle}>{activeArtifact.subtitle}</span>
+                  <div className="sa2-preview-stage-title-row">
+                    <span className="sa2-preview-stage-kind">
+                      {artifactKindIcon(activeArtifact.kind)}
+                      <span>{artifactKindLabel(activeArtifact.kind)}</span>
+                    </span>
+                    <strong title={activeArtifact.title}>{activeArtifact.title}</strong>
+                  </div>
+                  <span className="sa2-preview-stage-sub" title={stripMarkdownSummary(activeArtifact.subtitle)}>
+                    {activeArtifact.filePath || activeArtifact.url || stripMarkdownSummary(activeArtifact.subtitle) || activeArtifact.sourceLabel}
+                  </span>
                 </div>
               </div>
 
@@ -440,7 +453,11 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
               </div>
             </div>
 
-            <div className="sa2-preview-stage-body" data-testid="sa-preview-stage-body">
+            <div
+              className="sa2-preview-stage-body"
+              data-testid="sa-preview-stage-body"
+              data-artifact-kind={activeArtifact.kind}
+            >
               <FlexiblePanel
                 key={`${activeArtifact.id}:${reloadNonce}`}
                 content={panelContent}

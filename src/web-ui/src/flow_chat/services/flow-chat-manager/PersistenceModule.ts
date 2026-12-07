@@ -413,6 +413,7 @@ async function performSaveDialogTurnToDisk(
     await sessionAPI.saveSessionTurn(
       turnData,
       requireSessionOwningWorkspaceId(session));
+    context.flowChatStore.markDialogTurnPersisted?.(sessionId, turnId);
     
     scope.assertCurrent();
     await updateSessionMetadata(context, sessionId);

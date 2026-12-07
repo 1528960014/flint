@@ -9,5 +9,14 @@ description = "Host path provider abstraction for standalone Flint runtime crate
 name = "flint_host_paths"
 crate-type = ["rlib"]
 
+[features]
+default = []
+tls-provider = ["dep:rustls"]
+tokio-process = ["dep:tokio", "tokio/process"]
+
+[dependencies]
+rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+tokio = { workspace = true, optional = true }
+
 [lints]
 workspace = true

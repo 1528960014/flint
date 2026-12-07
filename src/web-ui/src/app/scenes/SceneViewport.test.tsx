@@ -325,7 +325,7 @@ describe('SceneViewport transitions', () => {
     sceneHarness.state = {
       openTabs: [
         { id: 'session', lastUsed: 0 },
-        { id: 'miniapp:gomoku', lastUsed: 1 },
+        { id: 'spark:gomoku', lastUsed: 1 },
       ],
       activeTabId: 'session',
       navigationMotion: 'instant',
@@ -337,7 +337,7 @@ describe('SceneViewport transitions', () => {
       await Promise.resolve();
     });
 
-    const inactive = container.querySelector('[data-scene-id="miniapp:gomoku"]');
+    const inactive = container.querySelector('[data-scene-id="spark:gomoku"]');
     expect(inactive).not.toBeNull();
     expect(inactive?.classList.contains('openbitfun-scene-viewport__scene--visible')).toBe(false);
     expect(inactive?.getAttribute('aria-hidden')).toBe('true');

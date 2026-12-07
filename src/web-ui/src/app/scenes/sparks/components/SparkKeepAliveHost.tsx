@@ -3,7 +3,7 @@
  * `background.audio` or `surface.setKeepAlive(true)` running across scene switches.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { miniAppAPI, type MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { createLogger } from '@/shared/utils/logger';
@@ -25,7 +25,7 @@ export const SparkKeepAliveHost: React.FC = () => {
   const { current: appearance } = useAppearance();
   const appearanceMode = appearance?.mode ?? 'dark';
   const { workspacePath } = useCurrentWorkspace();
-  const [loadedApps, setLoadedApps] = useState<Record<string, MiniApp>>({});
+  const [loadedApps, setLoadedApps] = useState<Record<string, Spark>>({});
   const inFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -34,7 +34,7 @@ export const SparkKeepAliveHost: React.FC = () => {
     for (const appId of appIds) {
       if (loadedApps[appId] || inFlightRef.current.has(appId)) continue;
       inFlightRef.current.add(appId);
-      void miniAppAPI
+      void sparkAPI
         .getMiniApp(appId, appearanceMode, workspacePath ?? undefined)
         .then((app) => {
           if (cancelled || !app.compiled_html?.trim()) return;
@@ -59,7 +59,7 @@ export const SparkKeepAliveHost: React.FC = () => {
       if (prevKeys.every((id) => Boolean(keepAliveApps[id]) && (visibleSurfaceCounts[id] ?? 0) === 0)) {
         return prev;
       }
-      const next: Record<string, MiniApp> = {};
+      const next: Record<string, Spark> = {};
       for (const id of prevKeys) {
         if (keepAliveApps[id] && (visibleSurfaceCounts[id] ?? 0) === 0) {
           next[id] = prev[id];

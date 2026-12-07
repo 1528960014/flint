@@ -167,7 +167,6 @@ mod tests {
         );
         let session_application = include_str!("session_application.rs");
         assert!(session_application.contains("save_persisted_dialog_turn"));
-        assert!(session_application.contains("export_persisted_session_transcript"));
 
         let snapshot_commands = include_str!("../api/snapshot_service.rs");
         assert!(snapshot_commands.contains("begin_snapshot_history_read"));

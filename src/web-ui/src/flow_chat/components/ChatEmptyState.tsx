@@ -4,7 +4,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useGitState } from '@/tools/git/hooks/useGitState';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismHomeStudio } from '@/features/prism-suite/PrismHomeStudio';
+import { LazyPrismHomeStudio as PrismHomeStudio } from '@/features/prism-suite/lazy';
 import './ChatEmptyState.scss';
 
 /**

@@ -1,15 +1,10 @@
 //! Tauri commands for Remote Connect.
 
-#[cfg(feature = "embedded-relay")]
-use crate::embedded_relay_host::DesktopEmbeddedRelayHost;
-#[cfg(not(feature = "embedded-relay"))]
-use openbitfun_core::service::remote_connect::embedded_relay_host::EmbeddedRelayHost;
 use openbitfun_core::agentic::tools::account_login_capability::set_account_login_available;
 use openbitfun_core::service::remote_connect::session_store::{
     clear_credential_hint, load_credential_hint, save_credential_hint, AccountHint,
 };
 use openbitfun_core::service::remote_connect::{
-    bot::{self, weixin, BotConfig},
     device, lan, session_store, AccountClient, AccountSession, ConnectionMethod, ConnectionResult,
     DeviceIdentity, RemoteConnectConfig, RemoteConnectService,
 };
@@ -27,8 +22,6 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
 mod relay_routes;
-#[cfg(all(test, feature = "embedded-relay"))]
-mod relay_routes_tests;
 pub(crate) use relay_routes::RelayRoute;
 
 /// Session and relay URL must move together. Keeping them behind one lock
@@ -762,9 +755,6 @@ async fn invalidate_local_account_session_if_current(
     sync_account_login_capability(false);
     TOKEN_EXPIRED.store(true, std::sync::atomic::Ordering::Relaxed);
     stop_and_clear_device_routing("Account session expired").await;
-    if let Some(service) = get_service_holder().read().await.as_ref() {
-        service.clear_bot_delegated_identities().await;
-    }
     *get_account_context().write().await = None;
     if let Err(error) = session_store::clear_rejected_session(expected_token) {
         log::warn!("Failed to clear rejected session: {error}");
@@ -1167,16 +1157,6 @@ fn get_service_holder() -> &'static Arc<RwLock<Option<RemoteConnectService>>> {
     RelayRoute::Official.service()
 }
 
-fn bot_control() -> &'static openbitfun_core::service::remote_connect::control::RemoteBotControl {
-    static CONTROL: OnceLock<openbitfun_core::service::remote_connect::control::RemoteBotControl> =
-        OnceLock::new();
-    CONTROL.get_or_init(|| {
-        openbitfun_core::service::remote_connect::control::RemoteBotControl::new(
-            get_service_holder().clone(),
-        )
-    })
-}
-
 /// ProductControl adapter: all mutations execute on this host without requiring
 /// a visible window. Account login remains a separate user-owned flow.
 pub(crate) async fn execute_remote_control(
@@ -1188,14 +1168,11 @@ pub(crate) async fn execute_remote_control(
     use serde_json::json;
     ensure_service().await?;
     if matches!(request, Request::Status) {
-        let mut status = bot_control()
-            .status()
-            .await
-            .map_err(|error| error.to_string())?;
-        status["host"] = json!({"kind":"desktop"});
-        status["connections"] = serde_json::to_value(remote_connect_status().await?)
-            .map_err(|error| error.to_string())?;
-        return Ok(status);
+        return Ok(json!({
+            "host": { "kind": "desktop" },
+            "connections": serde_json::to_value(remote_connect_status().await?)
+                .map_err(|error| error.to_string())?,
+        }));
     }
     // Do not open an unanswerable host-only login dialog from a remote Agent.
     read_account_context().await.map_err(|_| {
@@ -1242,18 +1219,7 @@ pub(crate) async fn execute_remote_control(
             .await?;
             Ok(json!({"stopped":true,"method":"lan"}))
         }
-        other => {
-            let generation = account_context_generation();
-            let _account_guard = lock_account_operation(generation).await?;
-            let (session, _) = read_account_context_for_generation(generation).await?;
-            if let Some(service) = get_service_holder().read().await.as_ref() {
-                service.set_bot_account(Some(session.user_id)).await;
-            }
-            bot_control()
-                .execute(other)
-                .await
-                .map_err(|error| error.to_string())
-        }
+        _ => Err("IM bot remote control is disabled in this Flint desktop build".to_string()),
     }
 }
 
@@ -1262,48 +1228,6 @@ pub(crate) async fn execute_remote_control(
 pub fn set_mobile_web_resource_path(path: PathBuf) {
     log::info!("Registered mobile-web resource path: {}", path.display());
     let _ = MOBILE_WEB_RESOURCE_PATH.set(path);
-}
-
-/// Called from Tauri setup to eagerly initialize the remote connect service
-/// and restore any previously paired bot connections.  Without this, bots
-/// only start listening after the user first opens the Remote Connect dialog.
-/// Register delegated identity providers for mobile-web (room channel) and
-/// IM bots (global provider). Called after session is restored (startup) or
-/// after fresh login.
-async fn register_delegated_identity_providers() {
-    // Global provider for IM bots.
-    let account_context = get_account_context().clone();
-    openbitfun_core::service::remote_connect::bot::set_delegated_identity_provider(move || {
-        let account_context = account_context.clone();
-        Box::pin(async move {
-            let generation = account_context_generation();
-            if !account_context_is_current(generation) {
-                return None;
-            }
-            let context = account_context.read().await.clone()?;
-            if !account_context_is_current(generation) {
-                return None;
-            }
-            match AccountClient::new()
-                .delegate_token(&context.relay_url, &context.session)
-                .await
-            {
-                Ok(delegated) if account_context_is_current(generation) => Some((
-                    context.relay_url,
-                    openbitfun_core::service::remote_connect::AccountSession::new(
-                        delegated.token,
-                        delegated.user_id,
-                        delegated.device_secret,
-                    ),
-                )),
-                Ok(_) => None,
-                Err(e) => {
-                    log::warn!("Bot delegate token failed: {e}");
-                    None
-                }
-            }
-        })
-    });
 }
 
 async fn maintain_device_session() -> anyhow::Result<bool> {
@@ -1346,13 +1270,10 @@ fn monitor_remote_control_permission() {
     tokio::spawn(async move {
         loop {
             allowed = device::wait_for_remote_control_change(allowed).await;
-            if allowed {
-                restore_saved_bots().await;
-            } else {
+            if !allowed {
                 if let Err(error) = remote_connect_stop(None).await {
                     log::warn!("Failed to stop remote control: {error}");
                 }
-                bot_control().suspend().await;
             }
             if read_account_context().await.is_ok() {
                 if let Err(error) = account_connect_devices_with_retry().await {
@@ -1411,7 +1332,6 @@ pub fn init_on_startup() {
                             if let Err(error) = account_connect_devices_with_retry().await {
                                 log::warn!("New Relay routing failed: {error}");
                             }
-                            restore_saved_bots().await;
                         }
                         Err(error) => {
                             sync_account_login_capability(false);
@@ -1452,13 +1372,6 @@ pub fn init_on_startup() {
                 if let Err(e) = ensure_service().await {
                     log::warn!("Remote connect startup init failed: {e}");
                 }
-
-                // Re-register delegated identity providers for mobile-web / bots.
-                register_delegated_identity_providers().await;
-
-                // Best-effort: restore bot connections now that delegated
-                // identity is available again.
-                restore_saved_bots().await;
 
                 // Re-establish device routing WebSocket in the background.
                 // Uses the same Tauri command logic — fire and forget.
@@ -1509,45 +1422,11 @@ async fn ensure_service() -> Result<(), String> {
         .map_err(|error| format!("init remote connect: {error}"))?,
     );
     drop(guard);
-    restore_saved_bots().await;
     Ok(())
 }
 
-#[cfg(not(feature = "embedded-relay"))]
-#[derive(Default)]
-struct DisabledEmbeddedRelayHost;
-
-#[cfg(not(feature = "embedded-relay"))]
-#[async_trait::async_trait]
-impl EmbeddedRelayHost for DisabledEmbeddedRelayHost {
-    async fn start(&self, _port: u16, _static_dir: Option<String>) -> anyhow::Result<()> {
-        anyhow::bail!("Embedded LAN relay is disabled in this Flint desktop build")
-    }
-
-    async fn stop(&self) {}
-}
-
 fn new_remote_connect_service(config: RemoteConnectConfig) -> anyhow::Result<RemoteConnectService> {
-    #[cfg(feature = "embedded-relay")]
-    let relay_host: Arc<dyn openbitfun_core::service::remote_connect::embedded_relay_host::EmbeddedRelayHost> =
-        Arc::new(DesktopEmbeddedRelayHost::default());
-    #[cfg(not(feature = "embedded-relay"))]
-    let relay_host: Arc<dyn EmbeddedRelayHost> = Arc::new(DisabledEmbeddedRelayHost);
-    RemoteConnectService::new(config, relay_host)
-}
-
-/// Restore any bot connections that were previously saved to disk.
-async fn restore_saved_bots() {
-    let generation = account_context_generation();
-    let Ok(_account_guard) = lock_account_operation(generation).await else {
-        return;
-    };
-    let Ok((session, _)) = read_account_context_for_generation(generation).await else {
-        return;
-    };
-    if let Err(error) = bot_control().restore(&session.user_id).await {
-        log::warn!("Failed to restore saved bot state: {error}");
-    }
+    RemoteConnectService::new(config)
 }
 
 /// Auto-detect the mobile-web build output directory.
@@ -1928,24 +1807,6 @@ pub async fn remote_connect_get_methods() -> Result<Vec<ConnectionMethodInfo>, S
                 available: true,
                 description: "Official Flint relay".into(),
             },
-            ConnectionMethod::BotFeishu => ConnectionMethodInfo {
-                id: "bot_feishu".into(),
-                name: "Feishu Bot".into(),
-                available: true,
-                description: "Via Feishu messenger".into(),
-            },
-            ConnectionMethod::BotTelegram => ConnectionMethodInfo {
-                id: "bot_telegram".into(),
-                name: "Telegram Bot".into(),
-                available: true,
-                description: "Via Telegram".into(),
-            },
-            ConnectionMethod::BotWeixin => ConnectionMethodInfo {
-                id: "bot_weixin".into(),
-                name: "WeChat (Weixin)".into(),
-                available: true,
-                description: "Via WeChat iLink bot".into(),
-            },
         })
         .collect();
 
@@ -1961,9 +1822,6 @@ fn parse_connection_method(
             ip: lan_ip.filter(|s| !s.is_empty()),
         }),
         "openbitfun_server" => Ok(ConnectionMethod::OpenBitFunServer),
-        "bot_feishu" => Ok(ConnectionMethod::BotFeishu),
-        "bot_telegram" => Ok(ConnectionMethod::BotTelegram),
-        "bot_weixin" => Ok(ConnectionMethod::BotWeixin),
         _ => Err(format!("unknown connection method: {method}")),
     }
 }
@@ -2016,30 +1874,6 @@ pub async fn remote_connect_start(
     let method = parse_connection_method(&request.method, request.lan_ip)?;
     let _start_stop = RELAY_START_STOP_LOCK.lock().await;
     device::require_remote_control().map_err(|e| e.to_string())?;
-    if matches!(
-        method,
-        ConnectionMethod::BotFeishu | ConnectionMethod::BotTelegram | ConnectionMethod::BotWeixin
-    ) {
-        // IM transports also require the signed-in account before pairing.
-        if read_account_context().await.is_err() {
-            account_login(AccountAuthRequest {}).await?;
-        }
-        let generation = account_context_generation();
-        let _account_guard = lock_account_operation(generation).await?;
-        let (session, _) = read_account_context_for_generation(generation).await?;
-        if let Some(service) = get_service_holder().read().await.as_ref() {
-            service.set_bot_account(Some(session.user_id)).await;
-        }
-        let bot_type = match method {
-            ConnectionMethod::BotFeishu => "feishu",
-            ConnectionMethod::BotTelegram => "telegram",
-            _ => "weixin",
-        };
-        return bot_control()
-            .start_connection(bot_type)
-            .await
-            .map_err(|error| error.to_string());
-    }
     if matches!(method, ConnectionMethod::Lan { .. }) {
         return relay_routes::start_lan(method).await;
     }
@@ -2116,17 +1950,6 @@ pub async fn remote_connect_stop(request: Option<StopRemoteConnectRequest>) -> R
 }
 
 #[tauri::command]
-pub async fn remote_connect_stop_bot() -> Result<(), String> {
-    for method in ["weixin", "telegram", "feishu"] {
-        bot_control()
-            .stop(method)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn remote_connect_status() -> Result<RemoteConnectStatusResponse, String> {
     ensure_service().await?;
 
@@ -2174,8 +1997,8 @@ pub async fn remote_connect_status() -> Result<RemoteConnectStatusResponse, Stri
         relay_url,
         active_method: service.active_method().await,
         clients,
-        bot_connected: service.bot_connected_info().await,
-        bot_verbose_mode: bot::load_bot_persistence().verbose_mode,
+        bot_connected: None,
+        bot_verbose_mode: false,
         remote_control_allowed: Some(device::remote_control_allowed().map_err(|e| e.to_string())?),
     })
 }
@@ -2188,108 +2011,6 @@ pub struct SetRemoteControlRequest {
 #[tauri::command]
 pub async fn remote_connect_set_allowed(request: SetRemoteControlRequest) -> Result<(), String> {
     device::set_remote_control_allowed(request.allowed).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn remote_connect_get_form_state() -> Result<bot::RemoteConnectFormState, String> {
-    Ok(bot::load_bot_persistence().form_state)
-}
-
-#[tauri::command]
-pub async fn remote_connect_set_form_state(
-    request: bot::RemoteConnectFormState,
-) -> Result<(), String> {
-    bot::update_bot_persistence(|data| data.form_state = request);
-    Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ConfigureBotRequest {
-    pub bot_type: String,
-    pub app_id: Option<String>,
-    pub app_secret: Option<String>,
-    pub bot_token: Option<String>,
-    pub weixin_ilink_token: Option<String>,
-    pub weixin_base_url: Option<String>,
-    pub weixin_bot_account_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct WeixinQrStartRequest {
-    pub base_url: Option<String>,
-    pub existing_ilink_token: Option<String>,
-    pub existing_bot_account_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct WeixinQrPollRequest {
-    pub session_key: String,
-    pub base_url: Option<String>,
-    pub verify_code: Option<String>,
-}
-
-#[tauri::command]
-pub async fn remote_connect_configure_bot(request: ConfigureBotRequest) -> Result<(), String> {
-    ensure_service().await?;
-    let bot_config = match request.bot_type.as_str() {
-        "feishu" => BotConfig::Feishu {
-            app_id: request.app_id.unwrap_or_default(),
-            app_secret: request.app_secret.unwrap_or_default(),
-        },
-        "telegram" => BotConfig::Telegram {
-            bot_token: request.bot_token.unwrap_or_default(),
-        },
-        "weixin" => BotConfig::Weixin {
-            ilink_token: request.weixin_ilink_token.unwrap_or_default(),
-            base_url: request.weixin_base_url.unwrap_or_default(),
-            bot_account_id: request.weixin_bot_account_id.unwrap_or_default(),
-        },
-        _ => return Err(format!("unknown bot type: {}", request.bot_type)),
-    };
-
-    bot_control()
-        .configure(bot_config)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub async fn remote_connect_weixin_qr_start(
-    request: WeixinQrStartRequest,
-) -> Result<weixin::WeixinQrStartResponse, String> {
-    weixin::weixin_qr_start_with_existing(
-        request.base_url,
-        request.existing_ilink_token,
-        request.existing_bot_account_id,
-    )
-    .await
-    .map_err(|e| format!("weixin qr start: {e}"))
-}
-
-#[tauri::command]
-pub async fn remote_connect_weixin_qr_poll(
-    request: WeixinQrPollRequest,
-) -> Result<weixin::WeixinQrPollResponse, String> {
-    weixin::weixin_qr_poll(&request.session_key, request.base_url, request.verify_code)
-        .await
-        .map_err(|e| format!("weixin qr poll: {e}"))
-}
-
-#[tauri::command]
-pub async fn remote_connect_get_bot_verbose_mode() -> Result<bool, String> {
-    let data = bot::load_bot_persistence();
-    Ok(data.verbose_mode)
-}
-
-#[tauri::command]
-pub async fn remote_connect_set_bot_verbose_mode(verbose: bool) -> Result<(), String> {
-    log::info!(
-        "remote_connect_set_bot_verbose_mode called with verbose={}",
-        verbose
-    );
-    bot::update_bot_persistence(|data| data.verbose_mode = verbose);
-    log::info!("Saved bot verbose_mode={} to persistence", verbose);
-    Ok(())
 }
 
 // ── Account commands ────────────────────────────────────────────────────
@@ -2414,9 +2135,6 @@ async fn login_account_on_relay_for_generation(
             }
         }
     }
-    if let Some(service) = get_service_holder().read().await.as_ref() {
-        service.clear_bot_delegated_identities().await;
-    }
     // The session writer atomically replaces the old credential. A failed
     // write must leave the previous encrypted record recoverable.
 
@@ -2442,7 +2160,6 @@ async fn login_account_on_relay_for_generation(
     {
         log::warn!("Failed to persist session: {e}");
     }
-    register_delegated_identity_providers().await;
 
     // AccountClient revocation is transport-only and does not re-enter host
     // lifecycle locks. Keep the transition lease until it finishes so no
@@ -2528,9 +2245,6 @@ async fn clear_account_login_state(revoke_relay_token: bool) {
         {
             log::warn!("Failed to clean up retired account uploads: {error}");
         }
-    }
-    if let Some(service) = get_service_holder().read().await.as_ref() {
-        service.clear_bot_delegated_identities().await;
     }
     let active = read_account_context_raw().await.ok();
     *get_account_context().write().await = None;

@@ -1,6 +1,7 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { appearanceService } from '@/infrastructure/appearance';
 import { configManager } from '@/infrastructure/config';
+import { fontPreferenceService } from '@/infrastructure/font-preference';
 import { i18nService, type LocaleId } from '@/infrastructure/i18n';
 import { notifyMcpConfigChanged } from '@/infrastructure/mcp/configEvents';
 import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
@@ -181,6 +182,9 @@ async function handleAppliedEvent(event: OpenBitFunControlAppliedEvent): Promise
   const scope = getActiveSurfaceScope();
   try {
     await configManager.applyExternalReload();
+    if (event.changedPaths.includes('font')) {
+      await fontPreferenceService.reloadFromConfig();
+    }
     if (event.capabilityId === 'setting.tools.mcp' && event.changedPaths.includes('mcp_servers')) {
       notifyMcpConfigChanged(scope);
     }

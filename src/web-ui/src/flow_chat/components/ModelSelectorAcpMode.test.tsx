@@ -40,6 +40,10 @@ const flowChatStoreMocks = vi.hoisted(() => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     }),
+    subscribeSelector: vi.fn((_selector: unknown, listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    }),
     markBtwModelSelectionExplicit: vi.fn(),
     updateSessionModelName: vi.fn(),
     updateSessionReasoningPreset: vi.fn(),

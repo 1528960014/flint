@@ -8,15 +8,16 @@ import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
 import { flowChatStore } from '../../store/FlowChatStore';
 import { startAutoSync } from '../../services/storeSync';
 
-export function useFlowChatSync(): void {
+export function useFlowChatSync(options?: { syncDefaultStore?: boolean }): void {
   const scope = useConversationViewScope();
+  const syncDefaultStore = options?.syncDefaultStore !== false;
   useEffect(() => {
-    if (scope) return;
+    if (scope || !syncDefaultStore) return;
     const unsubscribe = startAutoSync();
     return () => {
       unsubscribe();
     };
-  }, [scope]);
+  }, [scope, syncDefaultStore]);
 
   useEffect(() => {
     if (scope) return;

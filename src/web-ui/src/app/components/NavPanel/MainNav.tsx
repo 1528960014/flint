@@ -92,8 +92,8 @@ const MainNav: React.FC = () => {
     : optimisticNav.topActionId
       ? optimisticNav.topActionId === 'personal-overview'
       : !sidebarNavigation.selectedId && typeof activeTabId === 'string' && (
-          ['personal-overview', 'profile', 'agents', 'skills', 'miniapps'].includes(activeTabId)
-          || activeTabId.startsWith('miniapp:')
+          ['personal-overview', 'profile', 'agents', 'skills', 'sparks'].includes(activeTabId)
+          || activeTabId.startsWith('spark:')
         );
   const { t } = useI18n('common');
   const searchShortcutLabel = useSyncExternalStore(

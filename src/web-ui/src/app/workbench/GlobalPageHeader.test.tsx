@@ -37,7 +37,7 @@ describe('GlobalPageHeader', () => {
     act(() => {
       root.render(
         <GlobalPageHeader
-          sceneId="miniapps"
+          sceneId="sparks"
           hasReturnTarget
           returnHintTitle="Spark首页优化方案"
           onReturn={onReturn}
@@ -76,7 +76,7 @@ describe('GlobalPageHeader', () => {
     act(() => {
       root.render(
         <GlobalPageHeader
-          sceneId="miniapps"
+          sceneId="sparks"
           hasReturnTarget
           returnHintTitle="页面版式与位置优化"
           suspendedPaneCount={2}
@@ -94,7 +94,7 @@ describe('GlobalPageHeader', () => {
     act(() => {
       root.render(
         <GlobalPageHeader
-          sceneId="miniapps"
+          sceneId="sparks"
           hasReturnTarget={false}
           onReturn={vi.fn()}
         />,

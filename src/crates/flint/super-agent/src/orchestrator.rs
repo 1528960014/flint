@@ -640,22 +640,50 @@ impl SuperAgentCoordinator {
     }
 
     pub async fn overview(&self) -> Result<SuperAgentOverview> {
-        let chief_config = self.store.get_chief_config()?;
-        let pool_stats = self.store.global_pool_stats()?;
-        let profiles = self.store.list_assistant_profiles()?;
-        // The ledger has no archive state: retain terminal runs for diagnosis.
-        let missions = self.store.list_missions(true)?;
-        let workers = self.store.list_workers(true)?;
-        let pending_approvals = self.store.list_approvals(Some(ApprovalStatus::Pending))?;
-        let mut pending_approvals = pending_approvals;
-        pending_approvals.extend(self.store.list_approvals(Some(ApprovalStatus::Applying))?);
-        pending_approvals.extend(
-            self.store
-                .list_approvals(Some(ApprovalStatus::NeedsReview))?,
-        );
-        let active_alerts = self.store.list_alerts(Some(ProactiveAlertStatus::Active))?;
-        let active_threads = self.store.list_active_threads(false)?;
-        let recent_timeline = self.store.list_timeline(false, 40)?;
+        let store = self.store.clone();
+        let (
+            chief_config,
+            pool_stats,
+            profiles,
+            missions,
+            workers,
+            delegations,
+            workflow_drafts,
+            pending_approvals,
+            active_alerts,
+            active_threads,
+            recent_timeline,
+        ) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let chief_config = store.get_chief_config()?;
+            let pool_stats = store.global_pool_stats()?;
+            let profiles = store.list_assistant_profiles()?;
+            // The ledger has no archive state: retain terminal runs for diagnosis.
+            let missions = store.list_missions(true)?;
+            let workers = store.list_workers(true)?;
+            let delegations = store.list_delegations()?;
+            let workflow_drafts = store.list_workflow_drafts(Some(WorkflowDraftStatus::Draft))?;
+            let mut pending_approvals = store.list_approvals(Some(ApprovalStatus::Pending))?;
+            pending_approvals.extend(store.list_approvals(Some(ApprovalStatus::Applying))?);
+            pending_approvals.extend(store.list_approvals(Some(ApprovalStatus::NeedsReview))?);
+            let active_alerts = store.list_alerts(Some(ProactiveAlertStatus::Active))?;
+            let active_threads = store.list_active_threads(false)?;
+            let recent_timeline = store.list_timeline(false, 40)?;
+            Ok((
+                chief_config,
+                pool_stats,
+                profiles,
+                missions,
+                workers,
+                delegations,
+                workflow_drafts,
+                pending_approvals,
+                active_alerts,
+                active_threads,
+                recent_timeline,
+            ))
+        })
+        .await
+        .map_err(|err| anyhow!("super_agent overview task join error: {err}"))??;
         let vector_config = self.memory.get_vector_config().await?;
 
         Ok(SuperAgentOverview {
@@ -665,10 +693,8 @@ impl SuperAgentCoordinator {
             profiles,
             missions,
             workers,
-            delegations: self.store.list_delegations()?,
-            workflow_drafts: self
-                .store
-                .list_workflow_drafts(Some(WorkflowDraftStatus::Draft))?,
+            delegations,
+            workflow_drafts,
             pending_approvals,
             active_alerts,
             active_threads,
@@ -2488,7 +2514,7 @@ fn merge_request(
 }
 
 fn repository_root(path: &Path) -> Result<std::path::PathBuf> {
-    let output = openbitfun_services_core::process_manager::create_command("git")
+    let output = flint_host_paths::create_command("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(path)
         .output()?;
@@ -2547,7 +2573,7 @@ fn require_git_workspace(workspace_path: Option<&str>) -> Result<()> {
     if !root.is_absolute() || !root.is_dir() {
         bail!("写任务的项目目录不存在 / Write-task project directory does not exist: {path}");
     }
-    let result = openbitfun_services_core::process_manager::create_command("git")
+    let result = flint_host_paths::create_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(root)
         .output()?;

@@ -73,7 +73,6 @@ import { InitMiniAppDisplay } from './MiniAppToolDisplay';
 import { ReviewSessionSummaryCard } from './ReviewSessionSummaryCard';
 import { SessionControlToolCard } from './SessionControlToolCard';
 import { SessionMessageToolCard } from './SessionMessageToolCard';
-import { ComputerUseToolCard } from './ComputerUseToolCard';
 import { CronToolCard } from './CronToolCard';
 import { ViewImageToolCard } from './ViewImageToolCard';
 import { OpenBitFunControlToolCard } from './OpenBitFunControlToolCard';
@@ -182,7 +181,6 @@ export const PRODUCT_OWNED_TOOL_CARD_COMPONENTS = {
   'CreatePlan': CreatePlanDisplay,
   'InitSpark': InitMiniAppDisplay,
   'InitMiniApp': InitMiniAppDisplay,
-  'ComputerUse': ComputerUseToolCard,
   'OpenBitFunControl': OpenBitFunControlToolCard,
 
 } as const satisfies ProductToolCardRegistry;

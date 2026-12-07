@@ -2,7 +2,6 @@ import { isSessionSceneId } from '@/app/components/SceneBar/types';
 import { isGlobalOverlaySceneId } from '@/app/scenes/registry';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
-import { openEcosystemCompatibility } from '@/app/scenes/ecosystem-compatibility/ecosystemCompatibilityStore';
 import { sessionPaneLayoutStore } from '@/app/scenes/session/sessionPaneLayoutStore';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
@@ -67,10 +66,9 @@ export async function activateProductAction(
       sceneStore.openScene('skills');
       return;
     case 'surface.ecosystemCompatibility.open':
-      openEcosystemCompatibility();
       return;
     case 'surface.miniapps.open':
-      sceneStore.openScene('miniapps');
+      sceneStore.openScene('sparks');
       return;
     case 'surface.todos.open':
       sceneStore.openScene('todos');

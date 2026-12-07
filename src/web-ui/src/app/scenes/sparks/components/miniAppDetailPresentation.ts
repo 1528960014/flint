@@ -1,4 +1,4 @@
-import type { MiniAppMeta, MiniAppPermissions } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
 
 export type MiniAppDetailSource = 'builtin' | 'installed';
 
@@ -24,14 +24,14 @@ export interface MiniAppDetailCapability {
 const APP_DATA_SCOPE = '{appdata}';
 const WORKSPACE_SCOPE = '{workspace}';
 
-function includesScope(permissions: MiniAppPermissions, scope: string): boolean {
+function includesScope(permissions: SparkPermissions, scope: string): boolean {
   return [
     ...(permissions.fs?.read ?? []),
     ...(permissions.fs?.write ?? []),
   ].includes(scope);
 }
 
-function countDesktopCapabilities(permissions: MiniAppPermissions): number {
+function countDesktopCapabilities(permissions: SparkPermissions): number {
   const host = permissions.host;
   if (!host) return 0;
 
@@ -56,7 +56,7 @@ function countDesktopCapabilities(permissions: MiniAppPermissions): number {
  * layout.
  */
 export function projectMiniAppDetailCapabilities(
-  app: Pick<MiniAppMeta, 'permissions'>,
+  app: Pick<SparkMeta, 'permissions'>,
 ): MiniAppDetailCapability[] {
   const permissions = app.permissions ?? {};
   const capabilities: MiniAppDetailCapability[] = [];

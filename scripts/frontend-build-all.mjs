@@ -57,10 +57,9 @@ function runPrefixed(prefix, command, args) {
 
 const codes = await Promise.all([
   runPrefixed('web', 'pnpm', ['run', 'build:web']),
-  runPrefixed('mobile-web', 'pnpm', ['run', 'prepare:mobile-web']),
   // The DeepSeek Harness bridge Tauri ships as a resource. On a cold tree this
-  // installs its own pinned toolchain (~30s), which still fits inside the two
-  // above; it is independent of them, and of OpenBitFun's pnpm store.
+  // installs its own pinned toolchain (~30s), which still fits inside the web
+  // build above; it is independent of it, and of OpenBitFun's pnpm store.
   runPrefixed('dsh-profile', 'pnpm', ['run', 'prepare:dsh-profile']),
 ]);
 

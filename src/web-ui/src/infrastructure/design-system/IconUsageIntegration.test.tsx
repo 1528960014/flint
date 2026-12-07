@@ -78,9 +78,6 @@ describe('catalog icon consumer integration', () => {
     expect(source('app/components/NavPanel/MainNav.tsx')).toContain('<Icon glyph={House} size="sm" />');
     expect(source('app/components/NavPanel/components/PersistentFooterActions.tsx'))
       .toContain('<Icon name="gear" size="sm" aria-hidden="true" />');
-    expect(source('app/scenes/agents/agentsIcons.ts')).toContain('Record<AgentIconKey, IconSource>');
-    expect(source('app/scenes/ecosystem-compatibility/ExternalAgentContent.tsx'))
-      .toContain('Record<EcosystemImportItemKind, IconSource>');
 
     const galleryEmpty = source('app/components/GalleryLayout/GalleryEmpty.tsx');
     expect(galleryEmpty).toContain('icon: IconSource');
@@ -115,10 +112,5 @@ describe('catalog icon consumer integration', () => {
     }));
     expect(markup).toContain('browser-panel__spinning');
     expect(markup).toContain('width:20px;height:20px');
-    for (const scene of ['BrowserPanel', 'BrowserScene']) {
-      const styles = source(`app/scenes/browser/${scene}.scss`);
-      expect(styles).toMatch(/&__spinning\s*\{\s*animation:/);
-      expect(styles).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?__spinning\s*\{\s*animation:\s*none/);
-    }
   });
 });

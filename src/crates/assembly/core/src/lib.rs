@@ -7,26 +7,6 @@
 
 #[cfg(feature = "agent-runtime")]
 pub mod agentic; // Agent system, tool system, and product runtime orchestration
-#[cfg(feature = "external-sources")]
-pub mod external_hook_import;
-#[cfg(feature = "external-sources")]
-pub mod external_hooks;
-#[cfg(all(test, feature = "external-sources"))]
-mod external_hooks_tests;
-#[cfg(feature = "external-sources")]
-mod external_mcp;
-#[cfg(feature = "external-sources")]
-pub mod external_mcp_import;
-#[cfg(all(test, feature = "external-sources"))]
-mod external_mcp_tests;
-#[cfg(feature = "external-sources")]
-pub mod external_session_import;
-#[cfg(feature = "external-sources")]
-pub mod external_sources;
-#[cfg(feature = "external-sources")]
-mod external_subagents;
-#[cfg(feature = "external-sources")]
-mod external_tools;
 #[cfg(feature = "agent-runtime")]
 pub mod flint_automations;
 #[cfg(feature = "flint-channel-sync")]
@@ -43,39 +23,25 @@ pub use flint_memory2;
 pub use flint_super_agent;
 #[cfg(feature = "agent-runtime")]
 pub use flint_mcp_orchestration::orchestration as flint_orchestration;
-#[cfg(feature = "flint-spark-runtime")]
+#[cfg(any(feature = "flint-spark-runtime", feature = "tools-miniapp"))]
 pub use flint_spark_runtime;
 #[cfg(feature = "function-agents")]
 pub mod function_agents; // Function-based agents
 pub mod infrastructure; // AI clients, storage, logging, events
-#[cfg(feature = "external-sources")]
-mod instruction_sources;
 pub mod legacy_migration;
-#[cfg(feature = "tools-miniapp")]
-pub mod miniapp; // AI-generated instant apps (Zero-Dialect Runtime)
+#[cfg(any(feature = "flint-spark-runtime", feature = "tools-miniapp"))]
+pub mod spark;
 #[cfg(feature = "agent-runtime")]
 pub mod native_hooks;
 #[cfg(all(test, feature = "agent-runtime"))]
 mod native_hooks_tests;
-#[cfg(feature = "opencode-plugin-host")]
-mod plugin_capability_publication;
-#[cfg(feature = "opencode-plugin-host")]
-mod plugin_hook_bridge;
-#[cfg(feature = "opencode-plugin-host")]
-pub mod plugin_host;
-#[cfg(feature = "opencode-plugin-host")]
-mod plugin_host_http;
-#[cfg(feature = "opencode-plugin-host")]
-mod plugin_host_http_routes;
-#[cfg(feature = "plugin-runtime")]
-pub mod plugin_runtime;
 #[cfg(feature = "plugin-source")]
 pub mod plugin_source;
 #[cfg(feature = "agent-runtime")]
 pub mod product_assembly;
 #[cfg(all(test, feature = "product-full"))]
 mod product_assembly_tests;
-#[cfg(any(feature = "function-agents", feature = "tools-miniapp"))]
+#[cfg(feature = "function-agents")]
 pub(crate) mod product_domain_runtime;
 #[cfg(feature = "agent-runtime")]
 pub mod product_runtime;

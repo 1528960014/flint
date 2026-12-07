@@ -1,7 +1,7 @@
-import type { MiniAppPermissionDiff } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkPermissionDiff } from '@/infrastructure/api/service-api/SparkAPI';
 
 export function requiresPermissionConfirmation(
-  diff: MiniAppPermissionDiff | null | undefined,
+  diff: SparkPermissionDiff | null | undefined,
 ): boolean {
   return diff?.high_risk === true;
 }

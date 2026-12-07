@@ -196,12 +196,11 @@ describeWithJsdom('AgentControlToolCard', () => {
       const strip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
       expect(strip).not.toBeNull();
       expect(strip.getAttribute('data-mode')).toBe('dealing');
-      expect(strip.getAttribute('data-element-symbol')).toBe('Ne');
       expect(strip.querySelector('.flint-agent-deal-strip__symbol')).toBeNull();
       // Zero legacy jelly mascot components or hatch eggs.
       expect(container.querySelector('[data-openbitfun-component="subagent-avatar"]')).toBeNull();
       expect(container.querySelector('[data-openbitfun-component="subagent-hatch"]')).toBeNull();
-      expect(container.querySelector('[data-openbitfun-product-component="element-tile"]')).not.toBeNull();
+      expect(container.querySelector('[data-openbitfun-product-component="subagent-character-tile"]')).not.toBeNull();
       expect(strip.textContent).toContain('Explore');
       expect(strip.textContent).toContain('Test model');
       expect(strip.textContent).toContain('Running');
@@ -262,7 +261,7 @@ describeWithJsdom('AgentControlToolCard', () => {
     const card = container.querySelector('[data-openbitfun-tool-card="session-message"]')!;
     expect(card.getAttribute('data-openbitfun-status')).toBe('completed');
     expect(card.getAttribute('data-operation')).toBe('send');
-    expect(card.querySelector('[data-openbitfun-part="target"] [data-openbitfun-product-component="element-tile"]')).not.toBeNull();
+    expect(card.querySelector('[data-openbitfun-part="target"] [data-openbitfun-product-component="subagent-character-tile"]')).not.toBeNull();
     expect(card.querySelector('[data-openbitfun-component="subagent-avatar"]')).toBeNull();
     await act(async () => card.querySelector<HTMLButtonElement>('[data-openbitfun-part="target"]')!.click());
     expect(mocks.openBtwSessionInAuxPane).toHaveBeenCalledWith(expect.objectContaining({

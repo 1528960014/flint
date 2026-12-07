@@ -5,7 +5,7 @@
  * surfaces (stage, tile, or keep-alive host) so AI assistants can discover and invoke
  * Spark actions seamlessly — waking an idle Spark in the background slot when needed.
  */
-import type { SparkAgentToolSpec } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkAgentToolSpec } from '@/infrastructure/api/service-api/SparkAPI';
 import { useMiniAppStore } from '../miniAppStore';
 import {
   deliverSparkSurfaceAction,

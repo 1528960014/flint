@@ -1,0 +1,45 @@
+[package]
+name = "flint-harness"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Flint-Harness: Composable Harness presets (freehand, standard, code/PTC, verify, research, creator), built-in KernelTools, and native Flint extensions built on flint-kernel"
+
+[lib]
+name = "flint_harness"
+crate-type = ["rlib"]
+
+[dependencies]
+async-trait = { workspace = true }
+dashmap = { workspace = true }
+dirs = { workspace = true }
+flint-kernel = { path = "../kernel" }
+flint-memory2 = { path = "../memory2" }
+flint-spark-runtime = { path = "../spark-runtime" }
+flint-super-agent = { path = "../super-agent" }
+futures-util = { workspace = true }
+oxc = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider", "socks"] }
+rquickjs = { version = "0.9", default-features = false, features = ["classes", "properties", "macro"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+similar = { workspace = true }
+tokio = { workspace = true, features = ["fs", "macros", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

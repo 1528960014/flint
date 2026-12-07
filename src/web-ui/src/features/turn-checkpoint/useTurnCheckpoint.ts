@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
+import type { Session } from '@/flow_chat/types/flow-chat';
 import { useSessionStateMachine } from '@/flow_chat/hooks/useSessionStateMachine';
 import { SessionExecutionState, stateMachineManager } from '@/flow_chat/state-machine';
 import {
@@ -61,22 +62,105 @@ export interface UseTurnCheckpointResult {
   confirmRewind: (workspaceScope: RewindWorkspaceScope) => Promise<void>;
 }
 
+interface TurnCheckpointSessionMeta {
+  isBtw: boolean;
+  isSubagent: boolean;
+  isDispatch: boolean;
+  isRemote: boolean;
+  isFollowedSource: boolean;
+  turnCount: number;
+  turnOrdinal: number;
+  workspaceId: string | undefined;
+  workspacePath: string | undefined;
+}
+
+const EMPTY_SESSION_META: TurnCheckpointSessionMeta = Object.freeze({
+  isBtw: false,
+  isSubagent: false,
+  isDispatch: false,
+  isRemote: true,
+  isFollowedSource: false,
+  turnCount: 0,
+  turnOrdinal: 0,
+  workspaceId: undefined,
+  workspacePath: undefined,
+});
+
+function selectTurnCheckpointSessionMeta(
+  session: Session | undefined,
+  sessionId: string | undefined,
+  turnId: string | undefined,
+): TurnCheckpointSessionMeta {
+  if (!session || !sessionId) return EMPTY_SESSION_META;
+  const relationship = resolveSessionRelationship(session);
+  const isDispatch = resolveSessionDriverId(sessionId, session) === 'dispatch';
+  const isRemote = !isLocalWorkspaceSession(session, null) || isDispatch;
+  const isFollowedSource = session.externalHistory?.mode === 'follow';
+  const turns = session.dialogTurns;
+  const index = turnId ? turns.findIndex(turn => turn.id === turnId) : -1;
+  return {
+    isBtw: relationship.isBtw,
+    isSubagent: relationship.isSubagent,
+    isDispatch,
+    isRemote,
+    isFollowedSource,
+    turnCount: turns.length,
+    turnOrdinal: index >= 0 ? index + 1 : 0,
+    workspaceId: session.workspaceId ?? session.config?.workspaceId,
+    workspacePath: session.workspacePath ?? session.config?.workspacePath,
+  };
+}
+
+function sameTurnCheckpointSessionMeta(
+  a: TurnCheckpointSessionMeta,
+  b: TurnCheckpointSessionMeta,
+): boolean {
+  return (
+    a.isBtw === b.isBtw
+    && a.isSubagent === b.isSubagent
+    && a.isDispatch === b.isDispatch
+    && a.isRemote === b.isRemote
+    && a.isFollowedSource === b.isFollowedSource
+    && a.turnCount === b.turnCount
+    && a.turnOrdinal === b.turnOrdinal
+    && a.workspaceId === b.workspaceId
+    && a.workspacePath === b.workspacePath
+  );
+}
+
 export function useTurnCheckpoint({
   sessionId,
   turnId,
   enabled,
 }: UseTurnCheckpointOptions): UseTurnCheckpointResult {
   const { t } = useI18n('flow-chat');
-  const session = useSyncExternalStore(
+  const cachedMetaRef = useRef<TurnCheckpointSessionMeta>(EMPTY_SESSION_META);
+  const getSessionMeta = useCallback((): TurnCheckpointSessionMeta => {
+    const next = selectTurnCheckpointSessionMeta(
+      sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined,
+      sessionId,
+      turnId,
+    );
+    if (sameTurnCheckpointSessionMeta(cachedMetaRef.current, next)) {
+      return cachedMetaRef.current;
+    }
+    cachedMetaRef.current = next;
+    return next;
+  }, [sessionId, turnId]);
+
+  const sessionMeta = useSyncExternalStore(
     useCallback(
       (notify: () => void) => (sessionId
-        ? flowChatStore.subscribeSelector(state => state.sessions.get(sessionId), notify)
+        ? flowChatStore.subscribeSelector(
+            state => selectTurnCheckpointSessionMeta(state.sessions.get(sessionId), sessionId, turnId),
+            notify,
+            { isEqual: sameTurnCheckpointSessionMeta },
+          )
         : () => {}),
-      [sessionId],
+      [sessionId, turnId],
     ),
-    useCallback(() => (
-      sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined
-    ), [sessionId]),
+    getSessionMeta,
+    getSessionMeta,
   );
   const snapshot = useCheckpointStore(
     useCallback(
@@ -96,20 +180,27 @@ export function useTurnCheckpoint({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const relationship = resolveSessionRelationship(session);
   const executionState = sessionMachine && sessionMachine.sessionId === sessionId
     ? sessionMachine.currentState
     : sessionId
       ? stateMachineManager.getCurrentState(sessionId)
       : SessionExecutionState.IDLE;
-  const isDispatch = resolveSessionDriverId(sessionId ?? '', session) === 'dispatch';
-  const isRemote = !isLocalWorkspaceSession(session ?? undefined, null) || isDispatch;
-  const isFollowedSource = session?.externalHistory?.mode === 'follow';
+  const {
+    isBtw,
+    isSubagent,
+    isDispatch,
+    isRemote,
+    isFollowedSource,
+    turnCount,
+    turnOrdinal,
+    workspaceId,
+    workspacePath,
+  } = sessionMeta;
   const isIdle = executionState === SessionExecutionState.IDLE;
 
   const blockedReason: RewindBlockedReason | null = !sessionId || !enabled
     ? null
-    : relationship.isBtw || relationship.isSubagent
+    : isBtw || isSubagent
       ? null
       : isDispatch
         ? 'dispatch'
@@ -127,24 +218,16 @@ export function useTurnCheckpoint({
     enabled
     && sessionId
     && turnId
-    && !relationship.isBtw
-    && !relationship.isSubagent,
+    && !isBtw
+    && !isSubagent,
   );
 
-  const turnsInSession = useMemo(() => session?.dialogTurns ?? [], [session?.dialogTurns]);
-  const turnOrdinal = useMemo(() => {
-    const index = turnId ? turnsInSession.findIndex(turn => turn.id === turnId) : -1;
-    return index >= 0 ? index + 1 : 0;
-  }, [turnId, turnsInSession]);
   const turnsToRemove = turnOrdinal > 0
-    ? Math.max(1, turnsInSession.length - turnOrdinal + 1)
+    ? Math.max(1, turnCount - turnOrdinal + 1)
     : 1;
   const checkpoint = turnId ? snapshot.checkpointsByTurn[turnId] : undefined;
   const conversationScopeSupported = checkpoint?.boundary === 'before_turn'
     && snapshot.capabilities.conversationOnlyRewind === true;
-
-  const workspaceId = session?.workspaceId ?? session?.config?.workspaceId;
-  const workspacePath = session?.workspacePath ?? session?.config?.workspacePath;
 
   const openDialog = useCallback(() => {
     if (!sessionId || !visible || blockedReason !== null) return;

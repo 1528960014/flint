@@ -69,10 +69,6 @@ describe('dispatch controller-only routing contract', () => {
       name: 'Desktop peer host bridge',
       source: read('../../../../../src/apps/desktop/src/api/peer_host_invoke.rs'),
     },
-    {
-      name: 'CLI peer host deny table',
-      source: read('../../../../../src/apps/cli/src/peer_host/deny.rs'),
-    },
   ];
 
   // Preparing a target means installing the signed release and nothing else.
@@ -83,7 +79,6 @@ describe('dispatch controller-only routing contract', () => {
       ...tables.map(table => table.source),
       read('./dispatchApi.ts'),
       read('./types.ts'),
-      read('../../../../../src/apps/server/src/routes/dispatch.rs'),
     ];
     for (const source of sources) {
       expect(source).not.toContain('dispatch_install_cli_source_start');
@@ -133,22 +128,12 @@ describe('dispatch wire contract single source', () => {
     const productIdentity = read(
       '../../../../../src/crates/contracts/core-types/src/product_identity.rs',
     );
-    const targetDispatch = read('../../../../../src/apps/cli/src/dispatch/mod.rs');
-    const targetProtocol = read('../../../../../src/apps/cli/src/dispatch/protocol.rs');
     const transportValidator = read(
       '../../../../../src/crates/services/services-integrations/src/remote_ssh/dispatch_ssh.rs',
     );
 
     expect(productIdentity).toContain('pub const fn product_id()');
     expect(productIdentity).toContain('pub const fn data_namespace()');
-    expect(targetDispatch).toContain(
-      'openbitfun_services_core::product_identity::product_id()',
-    );
-    expect(targetDispatch).toContain(
-      'openbitfun_services_core::product_identity::data_namespace()',
-    );
-    expect(targetProtocol).toContain('pub(crate) product_id: String');
-    expect(targetProtocol).toContain('pub(crate) data_namespace: String');
     expect(transportValidator).toContain(
       'openbitfun_services_core::product_identity::product_id()',
     );

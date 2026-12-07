@@ -16,9 +16,9 @@
   color: var(--openbitfun-color-content-primary);
   font-family:var(--openbitfun-type-body-sm-font-family);
   /* Shared layout contract for settings pages in wide scenes. */
-  --config-page-content-bottom-padding: 48px;
+  --config-page-content-bottom-padding: 40px;
   /* Vertical gap between top-level sections (ConfigPageSection blocks) inside ConfigPageContent. */
-  --config-page-section-gap: 36px;
+  --config-page-section-gap: 24px;
   /* Keep supporting copy readable and aligned across settings sections and rows. */
   --config-page-description-max-width: 60ch;
   container-type: inline-size;
@@ -157,6 +157,10 @@
   }
 }
 
+.openbitfun-config-page-row--compact {
+  padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+}
+
 .openbitfun-config-page-row--center {
   align-items: center;
 }
@@ -256,12 +260,41 @@
 
 .openbitfun-config-page-row__label {
   margin: 0;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
   font-size: var(--openbitfun-type-label-selected-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   color: var(--openbitfun-color-content-primary);
   line-height: var(--openbitfun-type-label-selected-line-height);
   letter-spacing: var(--openbitfun-type-label-selected-letter-spacing);
   overflow-wrap: break-word;
+}
+
+.openbitfun-config-page-row__label-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+}
+
+.openbitfun-config-page-row__hint-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--openbitfun-radius-full);
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  cursor: help;
+  transition: color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--openbitfun-color-content-primary);
+    outline: none;
+  }
 }
 
 .openbitfun-config-page-row__required {
@@ -340,12 +373,38 @@
 
 @container config-panel (max-width: 900px) {
   .openbitfun-config-page-layout__scroll-end-spacer {
-    height: 40px;
+    height: 36px;
   }
 
   .openbitfun-config-page-content {
-    --config-page-section-gap: 36px;
+    --config-page-section-gap: 24px;
   }
+}
+
+.openbitfun-config-disclosure-group {
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-md);
+  background: var(--openbitfun-color-surface-subtle);
+  overflow: hidden;
+}
+
+.openbitfun-config-disclosure-group__summary-value {
+  max-inline-size: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--openbitfun-type-support-font-size);
+  font-weight: var(--openbitfun-type-support-font-weight);
+  line-height: var(--openbitfun-type-support-line-height);
+  color: var(--openbitfun-color-content-muted);
+}
+
+.openbitfun-config-disclosure-group__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-4);
+  padding: var(--openbitfun-space-3) var(--openbitfun-space-4) var(--openbitfun-space-4);
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
 }
 
 @container config-panel (max-width: 520px) {

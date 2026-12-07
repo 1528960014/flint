@@ -1,36 +1,25 @@
-//! Flint-Freehand: Rust-native minimal high-autonomy agent harness.
+//! Flint-Freehand: Thin CLI & ACP v1 adapter shell over `flint-kernel` + `flint-harness`.
 //!
-//! Built directly on the bitter-lesson principles of Microsoft FreeHand, upgraded with
-//! production-grade Rust cross-platform engineering for Flint Desktop & CLI:
-//!
-//! - Immutable 7-line system prompt (`prompt.md`) + full prompt-cache affinity
-//!   (`prompt_cache_key` / `session_id` on OpenAI Responses, rolling 3-end cache breakpoints on
-//!   Anthropic Messages, OpenRouter cache markers on Chat Completions)
-//! - Native wire-format `transcript.json` with SHA-256 edit detection, `transcript.last_good.json`
-//!   rollback on API rejection, lossless out-of-band `CallTrace`, and live cross-provider switching
-//! - Universal `bash` tool with Windows Git Bash priority, `win32job` Job Object / Unix
-//!   `killpg` process-tree kill, cross-platform `fs2` session locking, and Desktop Smart Approval
-//! - Zero-context-tax MCP bridge (`flint-mcp` loopback + `flint-freehand mcp`) supporting Stdio
-//!   and Streamable HTTP servers
-//! - Built-in in-process & stdio ACP v1 server (`FreehandAcpServer`) with live mid-turn steering
+//! All physical microkernel primitives (native wire providers, `CallTrace`, `compaction`,
+//! `image_budget`, `pricing`, `shell`, `hooks`, `transcript`, `SessionTree`, `DualInputQueue`,
+//! `ExtensionRuntime`) now live in `flint-kernel`, while `progress` and `read_files` live in
+//! `flint-harness`. This crate preserves 100% public API, CLI, and ACP compatibility while
+//! deduplicating ~10k lines of core physics code.
 
 pub mod acp;
 pub mod agent;
-pub mod calltrace;
-pub mod compaction;
-pub mod config;
-pub mod hooks;
-pub mod image_budget;
 pub mod mcp_bridge;
 pub mod mcp_cli;
-pub mod pricing;
-pub mod progress;
-pub mod providers;
-mod read_files;
-pub mod shell;
-pub mod transcript;
 
-pub use acp::{EnvModelCatalog, FreehandAcpServer, ModelCatalogEntry, ModelCatalogProvider, ResolvedModelConfig};
+pub use flint_harness::{progress, read_files};
+pub use flint_kernel::{
+    calltrace, compaction, config, hooks, image_budget, pricing, providers, shell, transcript,
+};
+
+pub use acp::{
+    EnvModelCatalog, FreehandAcpServer, ModelCatalogEntry, ModelCatalogProvider,
+    ResolvedModelConfig,
+};
 pub use agent::{
     AgentControlHandle, AgentError, AgentEvent, AgentObserver, ApprovalDecision, AutoApproveGate,
     BashApprovalGate, FreehandAgent, NoopObserver, TurnOutcome,

@@ -1,13 +1,13 @@
 /**
- * MiniAppScene — standalone scene tab for a single MiniApp.
- * Mounts MiniAppRunner; transfers keep work, closing the final view stops the app.
+ * MiniAppScene — standalone scene tab for a single Spark.
+ * Mounts MiniAppRunner directly inside the main desktop WebView.
  */
-import { captureConfirmationAnchor, Button, ConfirmDialog, Icon, IconButton, Tooltip } from '@openbitfun/ui';
+import { Button, Icon, IconButton, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, AlertTriangle, SquareArrowOutUpRight, MessageSquare, Columns2, PictureInPicture2 } from 'lucide-react';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { Loader2, AlertTriangle, MessageSquare, Columns2, PictureInPicture2 } from 'lucide-react';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import type { MiniApp, MiniAppDraft } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark, SparkDraft } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { createLogger } from '@/shared/utils/logger';
@@ -25,13 +25,8 @@ import MiniAppDraftPreview from './customization/MiniAppDraftPreview';
 import { useMiniAppCustomizeHotspot } from './customization/useMiniAppCustomizeHotspot';
 import MiniAppRunner from './components/MiniAppRunner';
 import './MiniAppScene.scss';
-import { hasLocalMiniAppPresentation, miniAppPresentationAPI } from '@/infrastructure/api/service-api/MiniAppPresentationAPI';
-import { ensureMiniAppTab, useMiniAppPresentationStore } from './miniAppPresentationStore';
-import { isRemoteWorkspace } from '@/shared/types';
-import { MiniAppSystemAppActions } from './components/MiniAppSystemAppActions';
 import { isMiniAppClosing } from './miniAppLifecycle';
 import { useSceneStore } from '@/app/stores/sceneStore';
-import { renderMiniAppSystemIcon } from './utils/miniAppSystemIcon';
 
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
 import { MiniAppChromeActions } from './components/MiniAppChromeActions';
@@ -39,12 +34,12 @@ import { MiniAppActionTooltip } from './components/MiniAppActionTooltip';
 import { openSparkInTile } from './sparkSurfaceLauncher';
 import { openSparkPipWindow } from './sparkPipClient';
 
-const log = createLogger('MiniAppScene');
-const MINIAPP_REFRESH_EVENTS = [
-  'miniapp-updated',
-  'miniapp-recompiled',
-  'miniapp-rolled-back',
-  'miniapp-worker-restarted',
+const log = createLogger('SparkScene');
+const SPARK_REFRESH_EVENTS = [
+  'spark-updated',
+  'spark-recompiled',
+  'spark-rolled-back',
+  'spark-worker-restarted',
 ] as const;
 
 interface MiniAppSceneProps {
@@ -58,39 +53,21 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
   const { current: appearance } = useAppearance();
   const appearanceMode = appearance?.mode ?? 'dark';
   const { workspace, workspacePath } = useCurrentWorkspace();
-  const initialTicket = useMiniAppPresentationStore.getState().tabs[appId];
-  const initialPath = useRef(initialTicket ? initialTicket.instance.workspacePath : workspacePath || null).current;
-  const presentationSupported = hasLocalMiniAppPresentation() && (Boolean(initialTicket) || !(workspace && isRemoteWorkspace(workspace)));
-  const viewId = useMiniAppPresentationStore(state => state.tabs[appId]?.view.viewId);
-  const hostEpoch = useMiniAppPresentationStore(state => state.snapshot?.hostEpoch);
+  const initialPath = useRef(workspacePath || null).current;
   const { closeScene } = useSceneManager();
   const { t, currentLanguage } = useI18n('scenes/spark');
 
   const chromeActionRef = useRef<((actionId: string) => void) | null>(null);
   const [contentReady, setContentReady] = useState(false);
-  const [app, setApp] = useState<MiniApp | null>(null);
+  const [app, setApp] = useState<Spark | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [strictRuntime, setStrictRuntime] = useState(false);
   const [key, setKey] = useState(0);
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [windowAnchor, setWindowAnchor] = useState<ReturnType<typeof captureConfirmationAnchor>>(undefined);
-  const [windowConfirm, setWindowConfirm] = useState(false);
-  const [presentationNotice, setPresentationNotice] = useState<string | null>(null);
-  const [presentationBusy, setPresentationBusy] = useState(false);
-  const pendingTransfer = useRef<string | null>(null);
-  const observedInstance = useMiniAppPresentationStore(state => state.snapshot?.instances.find(instance => instance.appId === appId));
-  useEffect(() => {
-    if (observedInstance?.pendingView?.kind === 'window') {
-      pendingTransfer.current = observedInstance.pendingView.viewId;
-    } else if (pendingTransfer.current) {
-      pendingTransfer.current = null;
-      if (observedInstance?.primaryView?.kind === 'tab') setPresentationNotice(t('presentation.transferFailed'));
-    }
-  }, [observedInstance, t]);
   const [customizeNotice, setCustomizeNotice] = useState<string | null>(null);
   const [customizePreview, setCustomizePreview] = useState<{
-    draft: MiniAppDraft;
+    draft: SparkDraft;
     previewKey: number;
   } | null>(null);
 
@@ -113,73 +90,57 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
 
   const load = useCallback(async (id: string) => {
     const scope = getActiveSurfaceScope();
-    if (isMiniAppClosing(id, scope) || !useSceneStore.getState().openTabs.some(tab => tab.id === `miniapp:${id}`)) return;
+    if (isMiniAppClosing(id, scope) || !useSceneStore.getState().openTabs.some(tab => tab.id === `spark:${id}`)) return;
     setLoading(true);
     setContentReady(false);
     setError(null);
     try {
-      const ticket = presentationSupported ? await ensureMiniAppTab(id, initialPath) : undefined;
-      const loaded = await miniAppAPI.getMiniApp(id, appearanceMode, (ticket?.instance.workspacePath ?? initialPath) || undefined);
+      const loaded = await sparkAPI.getSpark(id, appearanceMode, initialPath || undefined);
       if (!scope.isCurrent() || isMiniAppClosing(id, scope)) return;
-      // An app opened directly may finish loading before the catalog. Shutdown
-      // still needs its actual permissions and worker policy.
       useMiniAppStore.getState().upsertApp(loaded);
       if (!loaded.compiled_html?.trim()) {
-        log.error('MiniApp loaded without compiled_html', { appId: id });
-        setError('MiniApp compiled_html is empty');
+        log.error('Spark loaded without compiled_html', { appId: id });
+        setError('Spark compiled_html is empty');
         setApp(null);
         return;
       }
       setStrictRuntime(loaded.runtime_profile === 'market_strict');
       setApp(loaded);
     } catch (err) {
-      log.error('Failed to load app', err);
+      log.error('Failed to load spark', err);
       setError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [appearanceMode, initialPath, presentationSupported]);
+  }, [appearanceMode, initialPath]);
 
   const markReady = useCallback(() => {
     setContentReady(true);
-    const ticket = useMiniAppPresentationStore.getState().tabs[appId];
-    if (ticket && hasLocalMiniAppPresentation()) {
-      void miniAppPresentationAPI.ready(ticket).catch(error => setPresentationNotice(String(error)));
-    }
-  }, [appId]);
-
-  const openWindow = async () => {
-    setWindowConfirm(false);
-    setPresentationBusy(true);
-    try {
-      await miniAppPresentationAPI.open(appId, 'window', initialPath, app ? renderMiniAppSystemIcon(app.icon) : undefined);
-      setPresentationNotice(t('presentation.transferring'));
-    } catch (error) { setPresentationNotice(String(error)); }
-    finally { setPresentationBusy(false); }
-  };
+  }, []);
 
   useEffect(() => {
     if (appId) {
       void load(appId);
     }
-  }, [appId, load, hostEpoch, viewId]);
+  }, [appId, load]);
 
   useEffect(() => {
-    const tabId = `miniapp:${appId}` as SceneTabId;
-    const shouldHandle = (payload?: { id?: string }) => payload?.id === appId;
+    const tabId = `spark:${appId}` as SceneTabId;
+    const shouldHandle = (payload?: { id?: string; sparkId?: string }) =>
+      payload?.id === appId || payload?.sparkId === appId;
     const refresh = () => {
       setKey((value) => value + 1);
       void load(appId);
     };
 
-    const refreshUnlisteners = MINIAPP_REFRESH_EVENTS.map((eventName) =>
-      api.listen<{ id?: string }>(eventName, (payload) => {
+    const refreshUnlisteners = SPARK_REFRESH_EVENTS.map((eventName) =>
+      api.listen<{ id?: string; sparkId?: string }>(eventName, (payload) => {
         if (shouldHandle(payload)) {
           refresh();
         }
       }),
     );
-    const unlistenDeleted = api.listen<{ id?: string }>('miniapp-deleted', (payload) => {
+    const unlistenDeleted = api.listen<{ id?: string; sparkId?: string }>('spark-deleted', (payload) => {
       if (shouldHandle(payload)) {
         const store = useMiniAppStore.getState();
         store.setApps(store.apps.filter(candidate => candidate.id !== appId));
@@ -206,18 +167,17 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
   const appName = app ? pickLocalizedString(app, currentLanguage, 'name') : t('title');
   const hasConversation = Boolean(composerClaim || app?.permissions?.agent?.enabled
     && (!strictRuntime || app.permissions.host?.chat_composer));
-  const windowPending = presentationBusy || observedInstance?.pendingView?.kind === 'window';
-  const windowDisabled = !app || !presentationSupported || windowPending;
 
   return (
     <div
       className="miniapp-scene"
       data-miniapp-id={appId}
+      data-spark-id={appId}
       data-openbitfun-scene="miniapp"
       data-openbitfun-part="root"
       data-openbitfun-state={customizeOpen ? 'customizing' : undefined}
     >
-      <SceneChromeContribution sceneId={`miniapp:${appId}`}>
+      <SceneChromeContribution sceneId={`spark:${appId}`}>
         <div className="miniapp-scene__header-actions" data-openbitfun-scene="miniapp" data-openbitfun-part="header">
           <MiniAppChromeActions actions={app?.chrome?.titlebar?.actions ?? []} locale={currentLanguage}
             disabled={!contentReady || loading} onAction={actionId => chromeActionRef.current?.(actionId)} />
@@ -244,19 +204,8 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
               onClick={() => void openSparkPipWindow({ appId, title: appName })}
             />
           </MiniAppActionTooltip>
-          <MiniAppActionTooltip content={presentationSupported ? t('presentation.openWindow') : t('presentation.unsupported')} disabled={windowDisabled}>
-            <IconButton size="xs" disabled={windowDisabled}
-              loading={windowPending}
-              onClick={event => { setWindowAnchor(captureConfirmationAnchor(event.currentTarget)); setWindowConfirm(true); }} aria-label={t('presentation.openWindow')}
-              icon={<Icon glyph={SquareArrowOutUpRight} size="sm" />} />
-          </MiniAppActionTooltip>
-          {app && <MiniAppSystemAppActions compact key={app.id} app={app} workspacePath={initialPath} supported={presentationSupported} />}
         </div>
       </SceneChromeContribution>
-      {presentationNotice && <div role="status">{presentationNotice}</div>}
-      <ConfirmDialog anchor={windowAnchor} open={windowConfirm} onOpenChange={setWindowConfirm} onConfirm={() => void openWindow()}
-        title={t('presentation.openWindow')} message={t('presentation.transferWarning')}
-        confirmText={t('presentation.openWindow')} cancelText={t('confirmDelete.cancel')} />
       <div className={[
         'miniapp-scene__content',
         customizeOpen && app && 'miniapp-scene__content--customizing',
@@ -284,10 +233,10 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
               </div>
             )}
             <MiniAppRunner
-              key={`${app.id}-${key}-${viewId ?? 'embedded'}`}
+              key={`${app.id}-${key}`}
               app={app}
               strictRuntime={strictRuntime}
-              workspacePath={presentationSupported ? initialPath : undefined}
+              workspacePath={initialPath}
               onReady={markReady}
               chromeActionRef={chromeActionRef}
             />

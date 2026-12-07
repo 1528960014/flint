@@ -158,6 +158,34 @@ function formatFallbackHarnessLabel(id: string): string {
     .join(' ');
 }
 
+const KERNEL_PRESET_BADGES: Readonly<Record<string, HarnessBadgeMeta>> = {
+  freehand: KNOWN_HARNESS_BADGES.freehand,
+  code: {
+    key: 'kernel:code',
+    label: 'Code (PTC)',
+    fullLabel: 'Flint · Code (PTC)',
+    tone: 'builtin',
+  },
+  verify: {
+    key: 'kernel:verify',
+    label: 'Verify',
+    fullLabel: 'Flint · Verify',
+    tone: 'builtin',
+  },
+  research: {
+    key: 'kernel:research',
+    label: 'Research',
+    fullLabel: 'Flint · Research',
+    tone: 'builtin',
+  },
+  creator: {
+    key: 'kernel:creator',
+    label: 'Creator',
+    fullLabel: 'Flint · Creator',
+    tone: 'builtin',
+  },
+};
+
 export function resolveHarnessBadge(
   harnessType?: string | null,
   options: ResolveHarnessBadgeOptions = {},
@@ -165,11 +193,35 @@ export function resolveHarnessBadge(
   const raw = harnessType?.trim();
   if (!raw) return null;
 
+  const kernelMatch = raw.match(/^(?:kernel|flint):(.+)$/i);
+  if (kernelMatch) {
+    const presetSlug = kernelMatch[1].trim().toLowerCase();
+    if (!presetSlug || presetSlug === 'standard' || presetSlug === 'builtin') {
+      if (!options.includeBuiltin) return null;
+      const builtinLabel = options.builtinLabel?.trim() || 'Flint';
+      return {
+        key: 'builtin',
+        label: builtinLabel,
+        fullLabel: builtinLabel,
+        tone: 'builtin',
+      };
+    }
+    const presetBadge = KERNEL_PRESET_BADGES[presetSlug];
+    if (presetBadge) return presetBadge;
+    const formattedPreset = formatFallbackHarnessLabel(presetSlug);
+    return {
+      key: `kernel:${presetSlug}`,
+      label: formattedPreset,
+      fullLabel: `Flint · ${formattedPreset}`,
+      tone: 'builtin',
+    };
+  }
+
   const normalized = raw.replace(/^acp:/i, '').trim();
   if (!normalized) return null;
   const lookup = normalized.toLowerCase();
 
-  if (lookup === 'builtin' || lookup === 'standard') {
+  if (lookup === 'builtin' || lookup === 'standard' || lookup === 'flint' || lookup === 'kernel') {
     if (!options.includeBuiltin) return null;
     const builtinLabel = options.builtinLabel?.trim() || 'Flint';
     return {

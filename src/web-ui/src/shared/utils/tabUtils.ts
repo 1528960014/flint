@@ -34,17 +34,6 @@ interface CreateTerminalTabOptions {
   scope?: ContentResourceScope;
 }
 
-export interface CreateReviewPlatformPullRequestDetailTabOptions {
-  workspaceId: string;
-  workspacePath?: string;
-  remoteId?: string;
-  pullRequestId?: string;
-  pullRequestUrl?: string;
-  title?: string;
-}
-
-
- 
 export function createTab(options: TabCreationOptions): void {
   if (options.isCurrent && !options.isCurrent()) return;
   const {
@@ -272,23 +261,6 @@ export function createConfigCenterTab(
   window.dispatchEvent(new CustomEvent('scene:open', { detail: { sceneId: 'settings' } }));
 }
 
-export function createReviewPlatformTab(workspaceId: string, workspacePath?: string): void {
-  const detail = {
-    type: 'review-platform',
-    title: i18nService.getT()('common:tabs.pullRequests'),
-    data: { workspaceId, workspacePath },
-    metadata: {
-      workspacePath,
-      duplicateCheckKey: `review-platform:${workspaceId}`,
-    },
-    checkDuplicate: true,
-    duplicateCheckKey: `review-platform:${workspaceId}`,
-    replaceExisting: true,
-  };
-
-  createTab(detail);
-}
-
 export function createBackgroundCommandOutputTab(options: {
   execSessionKey: string;
   execSessionId: number;
@@ -315,41 +287,6 @@ export function createBackgroundCommandOutputTab(options: {
       execSessionId: options.execSessionId,
       duplicateCheckKey: duplicateKey,
       contentRole: 'background-command-output',
-    },
-    checkDuplicate: true,
-    duplicateCheckKey: duplicateKey,
-    replaceExisting: true,
-  };
-
-  createTab(detail);
-}
-
-export function createReviewPlatformPullRequestDetailTab(options: CreateReviewPlatformPullRequestDetailTabOptions): void {
-  const pullRequestLabel = options.pullRequestId ? `#${options.pullRequestId}` : 'Pull Request';
-  const title = options.title || pullRequestLabel;
-  const duplicateKey = [
-    'review-platform-pr-detail',
-    options.workspaceId,
-    options.remoteId || 'auto',
-    options.pullRequestId || options.pullRequestUrl || 'unknown',
-  ].join(':');
-  const detail = {
-    type: 'review-platform-pr-detail',
-    title,
-    data: {
-      workspaceId: options.workspaceId,
-      workspacePath: options.workspacePath,
-      remoteId: options.remoteId,
-      pullRequestId: options.pullRequestId,
-      pullRequestUrl: options.pullRequestUrl,
-    },
-    metadata: {
-      workspaceId: options.workspaceId,
-      workspacePath: options.workspacePath,
-      remoteId: options.remoteId,
-      pullRequestId: options.pullRequestId,
-      pullRequestUrl: options.pullRequestUrl,
-      duplicateCheckKey: duplicateKey,
     },
     checkDuplicate: true,
     duplicateCheckKey: duplicateKey,

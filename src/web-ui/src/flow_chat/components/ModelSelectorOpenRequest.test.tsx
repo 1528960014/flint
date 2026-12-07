@@ -83,6 +83,7 @@ vi.mock('../store/FlowChatStore', () => ({
     getInstance: () => ({
       getState: () => ({ sessions: new Map() }),
       subscribe: () => () => undefined,
+      subscribeSelector: () => () => undefined,
     }),
   },
 }));

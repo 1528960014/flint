@@ -65,8 +65,14 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
   onSvgReadyRef.current = onSvgReady;
 
   const [inView, setInView] = useState(true);
+  const [styleVisible, setStyleVisible] = useState(true);
   const [pageVisible, setPageVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+  );
+  const [windowFocused, setWindowFocused] = useState(() =>
+    typeof document === 'undefined' || typeof document.hasFocus !== 'function'
+      ? true
+      : document.hasFocus(),
   );
   const [reducedMotion, setReducedMotion] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -82,6 +88,18 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => setWindowFocused(false);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onChange = () => setReducedMotion(mq.matches);
@@ -91,22 +109,58 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!animate || !el || typeof IntersectionObserver === 'undefined') {
+    if (!animate || !el) {
       setInView(true);
+      setStyleVisible(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) setInView(entry.isIntersecting);
-      },
-      { rootMargin: '64px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
+
+    const syncComputedVisibility = () => {
+      if (!el.isConnected || typeof window === 'undefined') {
+        setStyleVisible(false);
+        return;
+      }
+      const computed = window.getComputedStyle(el);
+      setStyleVisible(computed.visibility !== 'hidden' && computed.display !== 'none');
+    };
+    syncComputedVisibility();
+
+    const observer = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry) setInView(entry.isIntersecting);
+          syncComputedVisibility();
+        },
+        { rootMargin: '64px' },
+      )
+      : null;
+    observer?.observe(el);
+
+    let ancestorObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      const hosts = [
+        el.closest?.('[data-session-slot-active]'),
+        el.closest?.('[data-openbitfun-scene-id]'),
+      ].filter((node): node is Element => Boolean(node));
+      if (hosts.length > 0) {
+        ancestorObserver = new MutationObserver(() => syncComputedVisibility());
+        for (const host of hosts) {
+          ancestorObserver.observe(host, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'aria-hidden', 'data-session-slot-active'],
+          });
+        }
+      }
+    }
+
+    return () => {
+      observer?.disconnect();
+      ancestorObserver?.disconnect();
+    };
   }, [animate]);
 
-  const shouldRunLoop = animate && inView && pageVisible && !reducedMotion;
+  const shouldRunLoop = animate && inView && styleVisible && pageVisible && windowFocused && !reducedMotion;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -114,6 +168,7 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
 
     let cancelled = false;
     let rafId = 0;
+    let timerId: number | null = null;
 
     void (async () => {
       try {
@@ -147,12 +202,27 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
         let lastRenderTs = lastTs;
         let finishedOnce = false;
 
+        const scheduleNext = () => {
+          if (cancelled) return;
+          if (frameIntervalMs >= 32) {
+            timerId = window.setTimeout(() => {
+              timerId = null;
+              if (!cancelled) {
+                rafId = window.requestAnimationFrame(tick);
+              }
+            }, frameIntervalMs);
+          } else {
+            rafId = window.requestAnimationFrame(tick);
+          }
+        };
+
         const tick = (now: number) => {
+          rafId = 0;
           if (cancelled) return;
           const dtSec = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
           lastTs = now;
 
-          if (now - lastRenderTs >= frameIntervalMs) {
+          if (now - lastRenderTs >= frameIntervalMs - 2) {
             lastRenderTs = now;
             phase += dtSec / durationSec;
             if (playOnce) {
@@ -170,10 +240,10 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
             }
             applySceneFrame(built, phase, resolveHref, false);
           }
-          rafId = window.requestAnimationFrame(tick);
+          scheduleNext();
         };
 
-        rafId = window.requestAnimationFrame(tick);
+        scheduleNext();
       } catch (error) {
         if (!cancelled) {
           log.warn(`Failed to render character ${packId}#${characterIndex} (${state})`, error);
@@ -184,6 +254,7 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [packId, characterIndex, state, variant, shouldRunLoop, fps, initialPhase, once]);
 

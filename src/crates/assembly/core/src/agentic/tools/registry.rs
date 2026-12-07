@@ -588,7 +588,6 @@ mod tests {
             "Write",
             "Edit",
             "Delete",
-            "GenOfficeFile",
             "ExecCommand",
             "WriteStdin",
             "ExecControl",
@@ -641,7 +640,6 @@ mod tests {
             "ListMCPPrompts",
             "GetMCPPrompt",
             "Worktree",
-            "ReviewPlatform",
             "InitSpark",
             "FinalizeSpark",
             "SparkBrowser",
@@ -810,7 +808,6 @@ mod tests {
         assert!(registry.is_tool_deferred("ListModels"));
         assert!(!registry.is_tool_deferred("GetToolSpec"));
         assert!(registry.is_tool_deferred("Worktree"));
-        assert!(registry.is_tool_deferred("ReviewPlatform"));
         assert!(!registry.is_tool_deferred("InitSpark"));
         assert!(!registry.is_tool_deferred("FinalizeSpark"));
         assert!(!registry.is_tool_deferred("InitMiniApp"));
@@ -838,7 +835,6 @@ mod tests {
                 "ListMCPPrompts",
                 "GetMCPPrompt",
                 "Worktree",
-                "ReviewPlatform",
                 "SparkBrowser",
                 "ControlHub",
                 "Playbook",

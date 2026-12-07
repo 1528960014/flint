@@ -27,8 +27,8 @@ vi.mock('@/features/sparks-kit', () => ({
 vi.mock('@/infrastructure/appearance', () => ({
   useAppearance: () => ({ current: { mode: 'dark' } }),
 }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({
-  miniAppAPI: {},
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({
+  sparkAPI: {},
 }));
 vi.mock('@/app/stores/sceneStore', () => ({
   useSceneStore: { getState: () => ({ openScene: vi.fn() }) },
@@ -57,7 +57,7 @@ describe('ChatInlineSparkPreview pin', () => {
     <ChatInlineSparkPreview sparkId="spark-1" inlineHtml="<div>chart</div>" />,
   ));
 
-  it('pins the Spark in the MiniApp navigation store, not the generic sidebar pins', () => {
+  it('pins the Spark in the Spark navigation store, not the generic sidebar pins', () => {
     render();
     const pin = container.querySelector<HTMLButtonElement>('[data-testid="spark-pin"]')!;
     expect(pin.getAttribute('aria-pressed')).toBe('false');
@@ -67,7 +67,7 @@ describe('ChatInlineSparkPreview pin', () => {
     expect(mocks.nav.setPinned).toHaveBeenCalledWith('spark-1', true);
   });
 
-  it('reports an existing MiniApp navigation pin as pressed and unpins it', () => {
+  it('reports an existing Spark navigation pin as pressed and unpins it', () => {
     mocks.nav.pinnedAppIds = ['spark-1'];
     render();
     const pin = container.querySelector<HTMLButtonElement>('[data-testid="spark-pin"]')!;

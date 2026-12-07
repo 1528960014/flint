@@ -28,8 +28,6 @@
     padding-block-start: var(--openbitfun-control-composer-context-offset);
     border-radius: var(--openbitfun-control-composer-surface-radius);
     background: var(--openbitfun-color-composer-context-background);
-    backdrop-filter: blur(var(--openbitfun-control-composer-context-blur));
-    -webkit-backdrop-filter: blur(var(--openbitfun-control-composer-context-blur));
   }
 
   .context {

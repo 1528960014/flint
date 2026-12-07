@@ -24,7 +24,7 @@ use flint_memory2::engine::InMemorySecretStore;
 use flint_memory2::types::CloudEmbeddingSettings;
 
 fn init_git(dir: &std::path::Path) -> String {
-    let output = openbitfun_services_core::process_manager::create_command("git")
+    let output = flint_host_paths::create_command("git")
         .args(["init", "--quiet"])
         .current_dir(dir)
         .output()

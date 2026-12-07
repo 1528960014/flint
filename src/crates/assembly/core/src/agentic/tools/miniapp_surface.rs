@@ -13,9 +13,9 @@
 //! port only forwards a bounded, typed request and validates what comes back.
 
 use async_trait::async_trait;
-use openbitfun_product_domains::miniapp::web_surface::{
-    validate_bridge_payload_size, MiniAppWebAppSummary, MiniAppWebCapability, MiniAppWebErrorCode,
-    MiniAppWebNode, MiniAppWebSurfaceInfo, MiniAppWebTargetRegistry, MINIAPP_WEB_MAX_APPS,
+use crate::spark::web_surface::{
+    validate_bridge_payload_size, SparkWebAppSummary, MiniAppWebCapability, SparkWebErrorCode,
+    SparkWebNode, SparkWebSurfaceInfo, MiniAppWebTargetRegistry, SPARK_WEB_MAX_APPS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -81,7 +81,7 @@ pub trait MiniAppWebHost: Send + Sync {
     /// Present the MiniApp in a surface the Agent can control and return its
     /// capabilities. Must not silently fall back to a surface the controller
     /// cannot reach.
-    async fn open(&self, request: MiniAppWebOpenRequest) -> Result<MiniAppWebSurfaceInfo, String>;
+    async fn open(&self, request: MiniAppWebOpenRequest) -> Result<SparkWebSurfaceInfo, String>;
 
     async fn execute(&self, command: MiniAppWebCommand) -> Result<Value, String>;
 
@@ -90,21 +90,21 @@ pub trait MiniAppWebHost: Send + Sync {
     ///
     /// The default refuses: a host that does not know its installed apps must
     /// say so, because an empty list would read as "nothing is installed".
-    async fn list_apps(&self) -> Result<Vec<MiniAppWebAppSummary>, String> {
+    async fn list_apps(&self) -> Result<Vec<SparkWebAppSummary>, String> {
         Err(format!(
             "{}: this host cannot enumerate installed MiniApps",
-            MiniAppWebErrorCode::SurfaceUnavailable.as_str()
+            SparkWebErrorCode::SurfaceUnavailable.as_str()
         ))
     }
 }
 
 type HostSlot = RwLock<Option<Arc<dyn MiniAppWebHost>>>;
 
-static MINIAPP_WEB_HOST: OnceLock<HostSlot> = OnceLock::new();
-static MINIAPP_WEB_SESSIONS: OnceLock<Mutex<SessionRegistry>> = OnceLock::new();
+static SPARK_WEB_HOST: OnceLock<HostSlot> = OnceLock::new();
+static SPARK_WEB_SESSIONS: OnceLock<Mutex<SessionRegistry>> = OnceLock::new();
 
 fn host_slot() -> &'static HostSlot {
-    MINIAPP_WEB_HOST.get_or_init(|| RwLock::new(None))
+    SPARK_WEB_HOST.get_or_init(|| RwLock::new(None))
 }
 
 fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -137,7 +137,7 @@ pub fn miniapp_web_host() -> Result<Arc<dyn MiniAppWebHost>, String> {
 }
 
 fn sessions() -> &'static Mutex<SessionRegistry> {
-    MINIAPP_WEB_SESSIONS.get_or_init(|| Mutex::new(SessionRegistry::default()))
+    SPARK_WEB_SESSIONS.get_or_init(|| Mutex::new(SessionRegistry::default()))
 }
 
 /// A live control session. The session id is the only handle the Agent keeps
@@ -145,7 +145,7 @@ fn sessions() -> &'static Mutex<SessionRegistry> {
 #[derive(Debug)]
 pub struct MiniAppWebSession {
     pub session_id: String,
-    pub surface: MiniAppWebSurfaceInfo,
+    pub surface: SparkWebSurfaceInfo,
     owner_id: Option<String>,
     targets: MiniAppWebTargetRegistry,
 }
@@ -275,7 +275,7 @@ impl SessionRegistry {
     /// session so the Agent never holds two handles to one surface.
     pub fn open(
         &mut self,
-        surface: MiniAppWebSurfaceInfo,
+        surface: SparkWebSurfaceInfo,
         owner_id: Option<&str>,
     ) -> &MiniAppWebSession {
         self.sessions.retain(|_, session| {
@@ -324,12 +324,12 @@ pub async fn mint_target(
     session_id: &str,
     node_key: &str,
     summary: String,
-) -> Result<String, MiniAppWebErrorCode> {
+) -> Result<String, SparkWebErrorCode> {
     let now_ms = now_ms();
     let mut registry = sessions().lock().await;
     let session = registry
         .get_mut(session_id)
-        .ok_or(MiniAppWebErrorCode::UnknownSession)?;
+        .ok_or(SparkWebErrorCode::UnknownSession)?;
     let app_id = session.surface.app_id.clone();
     Ok(session.targets.mint(&app_id, node_key, summary, now_ms))
 }
@@ -338,12 +338,12 @@ pub async fn mint_target(
 pub async fn resolve_target(
     session_id: &str,
     target_id: &str,
-) -> Result<(String, String), MiniAppWebErrorCode> {
+) -> Result<(String, String), SparkWebErrorCode> {
     let now_ms = now_ms();
     let mut registry = sessions().lock().await;
     let session = registry
         .get_mut(session_id)
-        .ok_or(MiniAppWebErrorCode::UnknownSession)?;
+        .ok_or(SparkWebErrorCode::UnknownSession)?;
     let app_id = session.surface.app_id.clone();
     let target = session.targets.resolve(&app_id, target_id, now_ms)?;
     Ok((target.node_key, target.summary))
@@ -353,27 +353,27 @@ pub async fn resolve_target(
 /// failures with a leading `CODE:` (for example `STALE_TARGET: frame reloaded`).
 /// Recognizing that prefix keeps the tool contract typed without a second
 /// protocol on the port.
-pub fn classify_surface_error(message: &str) -> MiniAppWebErrorCode {
+pub fn classify_surface_error(message: &str) -> SparkWebErrorCode {
     let Some((code, _rest)) = message.split_once(':') else {
-        return MiniAppWebErrorCode::HostError;
+        return SparkWebErrorCode::HostError;
     };
     let code = code.trim();
     [
-        MiniAppWebErrorCode::InvalidParams,
-        MiniAppWebErrorCode::UnknownApp,
-        MiniAppWebErrorCode::UnknownSession,
-        MiniAppWebErrorCode::UnknownTarget,
-        MiniAppWebErrorCode::StaleTarget,
-        MiniAppWebErrorCode::SurfaceUnavailable,
-        MiniAppWebErrorCode::CapabilityMissing,
-        MiniAppWebErrorCode::BridgeUnavailable,
-        MiniAppWebErrorCode::BridgeTimeout,
-        MiniAppWebErrorCode::BridgeRejected,
-        MiniAppWebErrorCode::Timeout,
+        SparkWebErrorCode::InvalidParams,
+        SparkWebErrorCode::UnknownApp,
+        SparkWebErrorCode::UnknownSession,
+        SparkWebErrorCode::UnknownTarget,
+        SparkWebErrorCode::StaleTarget,
+        SparkWebErrorCode::SurfaceUnavailable,
+        SparkWebErrorCode::CapabilityMissing,
+        SparkWebErrorCode::BridgeUnavailable,
+        SparkWebErrorCode::BridgeTimeout,
+        SparkWebErrorCode::BridgeRejected,
+        SparkWebErrorCode::Timeout,
     ]
     .into_iter()
     .find(|candidate| candidate.as_str() == code)
-    .unwrap_or(MiniAppWebErrorCode::HostError)
+    .unwrap_or(SparkWebErrorCode::HostError)
 }
 
 /// Enumerate installed MiniApps through the host port.
@@ -381,30 +381,30 @@ pub fn classify_surface_error(message: &str) -> MiniAppWebErrorCode {
 /// A host error keeps its typed code so the tool can tell "this runtime cannot
 /// enumerate apps" apart from "the enumeration failed".
 pub async fn list_installed_apps(
-) -> Result<Vec<MiniAppWebAppSummary>, (MiniAppWebErrorCode, String)> {
+) -> Result<Vec<SparkWebAppSummary>, (SparkWebErrorCode, String)> {
     let host =
-        miniapp_web_host().map_err(|error| (MiniAppWebErrorCode::SurfaceUnavailable, error))?;
+        miniapp_web_host().map_err(|error| (SparkWebErrorCode::SurfaceUnavailable, error))?;
     let apps = host
         .list_apps()
         .await
         .map_err(|error| (classify_surface_error(&error), error))?;
     let mut apps = apps;
-    apps.truncate(MINIAPP_WEB_MAX_APPS);
+    apps.truncate(SPARK_WEB_MAX_APPS);
     Ok(apps)
 }
 
 /// Forward one typed request to the product surface runtime.
 pub async fn execute_surface(
     command: MiniAppWebCommand,
-) -> Result<Value, (MiniAppWebErrorCode, String)> {
+) -> Result<Value, (SparkWebErrorCode, String)> {
     if !SURFACE_METHODS.contains(&command.method.as_str()) {
         return Err((
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             format!("Unsupported MiniApp surface method: {}", command.method),
         ));
     }
     let host =
-        miniapp_web_host().map_err(|error| (MiniAppWebErrorCode::SurfaceUnavailable, error))?;
+        miniapp_web_host().map_err(|error| (SparkWebErrorCode::SurfaceUnavailable, error))?;
     let is_bridge = matches!(command.method.as_str(), "bridge_observe" | "bridge_act");
     let payload = host
         .execute(command)
@@ -412,7 +412,7 @@ pub async fn execute_surface(
         .map_err(|error| (classify_surface_error(&error), error))?;
     if is_bridge && validate_bridge_payload_size(&payload).is_err() {
         return Err((
-            MiniAppWebErrorCode::BridgeRejected,
+            SparkWebErrorCode::BridgeRejected,
             "BRIDGE_REJECTED: the MiniApp bridge response exceeds the 32 KiB limit".to_string(),
         ));
     }
@@ -434,13 +434,13 @@ pub fn parse_inspect_payload(
     (
         Option<String>,
         Option<String>,
-        Vec<MiniAppWebNode>,
+        Vec<SparkWebNode>,
         usize,
         bool,
     ),
-    MiniAppWebErrorCode,
+    SparkWebErrorCode,
 > {
-    let nodes: Vec<MiniAppWebNode> = payload
+    let nodes: Vec<SparkWebNode> = payload
         .get("tree")
         .cloned()
         .map(|tree| {
@@ -455,7 +455,7 @@ pub fn parse_inspect_payload(
         .get("nodeCount")
         .and_then(Value::as_u64)
         .unwrap_or(nodes.len() as u64) as usize;
-    let (tree, truncated) = MiniAppWebNode::sanitize_tree(nodes);
+    let (tree, truncated) = SparkWebNode::sanitize_tree(nodes);
     let declared_truncated = payload
         .get("truncated")
         .and_then(Value::as_bool)
@@ -476,18 +476,18 @@ pub fn parse_inspect_payload(
 }
 
 /// Parse the `find` payload: one entry per matching node.
-pub fn parse_find_payload(payload: &Value) -> Vec<MiniAppWebNode> {
-    let matches: Vec<MiniAppWebNode> = payload
+pub fn parse_find_payload(payload: &Value) -> Vec<SparkWebNode> {
+    let matches: Vec<SparkWebNode> = payload
         .get("matches")
         .and_then(Value::as_array)
         .map(|matches| {
             matches
                 .iter()
-                .filter_map(|value| serde_json::from_value::<MiniAppWebNode>(value.clone()).ok())
+                .filter_map(|value| serde_json::from_value::<SparkWebNode>(value.clone()).ok())
                 .collect()
         })
         .unwrap_or_default();
-    let (mut matches, _) = MiniAppWebNode::sanitize_tree(
+    let (mut matches, _) = SparkWebNode::sanitize_tree(
         matches
             .into_iter()
             .map(|mut node| {
@@ -503,7 +503,7 @@ pub fn parse_find_payload(payload: &Value) -> Vec<MiniAppWebNode> {
 /// Bind a freshly opened surface to a new control session. Reopening the same
 /// app replaces the older session so one app never has two live handles.
 pub async fn open_session(
-    surface: MiniAppWebSurfaceInfo,
+    surface: SparkWebSurfaceInfo,
     owner_id: Option<&str>,
 ) -> MiniAppWebSessionSnapshot {
     sessions().lock().await.open(surface, owner_id).snapshot()
@@ -573,14 +573,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct RecordingHost {
-        info: MiniAppWebSurfaceInfo,
+        info: SparkWebSurfaceInfo,
         calls: AtomicUsize,
         last_method: RwLock<String>,
         response: Option<Value>,
     }
 
     impl RecordingHost {
-        fn new(info: MiniAppWebSurfaceInfo) -> Self {
+        fn new(info: SparkWebSurfaceInfo) -> Self {
             Self {
                 info,
                 calls: AtomicUsize::new(0),
@@ -595,7 +595,7 @@ mod tests {
         async fn open(
             &self,
             _request: MiniAppWebOpenRequest,
-        ) -> Result<MiniAppWebSurfaceInfo, String> {
+        ) -> Result<SparkWebSurfaceInfo, String> {
             Ok(self.info.clone())
         }
 
@@ -609,8 +609,8 @@ mod tests {
         }
     }
 
-    fn surface(app_id: &str) -> MiniAppWebSurfaceInfo {
-        MiniAppWebSurfaceInfo {
+    fn surface(app_id: &str) -> SparkWebSurfaceInfo {
+        SparkWebSurfaceInfo {
             app_id: app_id.to_string(),
             capabilities: MiniAppWebCapability::readable_surface()
                 .into_iter()
@@ -683,7 +683,7 @@ mod tests {
                 .targets
                 .resolve("demo", &target_id, now_ms())
                 .unwrap_err(),
-            MiniAppWebErrorCode::UnknownTarget
+            SparkWebErrorCode::UnknownTarget
         );
     }
 
@@ -702,7 +702,7 @@ mod tests {
         ))
         .await
         .expect_err("arbitrary evaluation must never be forwarded");
-        assert_eq!(error.0, MiniAppWebErrorCode::InvalidParams);
+        assert_eq!(error.0, SparkWebErrorCode::InvalidParams);
         assert_eq!(host.calls.load(Ordering::Relaxed), 0);
 
         let value = execute_surface(MiniAppWebCommand::new("demo", None, "inspect", None))
@@ -721,7 +721,7 @@ mod tests {
         let error = list_installed_apps()
             .await
             .expect_err("the default enumeration must refuse");
-        assert_eq!(error.0, MiniAppWebErrorCode::SurfaceUnavailable);
+        assert_eq!(error.0, SparkWebErrorCode::SurfaceUnavailable);
     }
 
     #[tokio::test]
@@ -736,7 +736,7 @@ mod tests {
             let error = execute_surface(MiniAppWebCommand::new("demo", None, method, None))
                 .await
                 .expect_err("oversized bridge output must not reach the model");
-            assert_eq!(error.0, MiniAppWebErrorCode::BridgeRejected);
+            assert_eq!(error.0, SparkWebErrorCode::BridgeRejected);
         }
         // Non-bridge responses, including pixel captures, have their own bounds.
         assert!(

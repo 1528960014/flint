@@ -54,18 +54,31 @@ export const PrismWallpaperLayer: React.FC = () => {
     if (!video || !objectUrl || record?.kind !== 'video') return undefined;
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
 
+    let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     const syncPlayback = () => {
-      if (document.hidden || reducedMotion?.matches) {
+      if (document.hidden || !windowFocused || reducedMotion?.matches) {
         video.pause();
       } else {
         void video.play().catch(() => undefined);
       }
     };
+    const onBlur = () => {
+      windowFocused = false;
+      syncPlayback();
+    };
+    const onFocus = () => {
+      windowFocused = true;
+      syncPlayback();
+    };
     document.addEventListener('visibilitychange', syncPlayback);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     reducedMotion?.addEventListener?.('change', syncPlayback);
     syncPlayback();
     return () => {
       document.removeEventListener('visibilitychange', syncPlayback);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       reducedMotion?.removeEventListener?.('change', syncPlayback);
       video.pause();
     };

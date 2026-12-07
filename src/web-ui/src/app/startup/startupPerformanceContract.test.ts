@@ -489,7 +489,8 @@ describe('startup performance contract', () => {
       './pages/application/AppearanceSettingsPage',
       './pages/application/InputSettingsPage',
       './pages/ai/ModelSettingsPage',
-      './pages/ai/SessionMemorySettingsPage',
+      './pages/ai/SessionSettingsPage',
+      './pages/ai/MemorySettingsPage',
       './pages/ai/ExecutionSettingsPage',
       './pages/ai/PermissionsSettingsPage',
       './pages/development/EditorSettingsPage',
@@ -517,17 +518,6 @@ describe('startup performance contract', () => {
     }
     expect(registrySource).toContain('const component = lazyWithRecovery(definition.load)');
     expect(registrySource).toContain("id: 'application.general'");
-  });
-
-  it('keeps ACP settings lazy while discovery stays inline in the ecosystem header', () => {
-    const sceneSource = readSource(
-      '../scenes/ecosystem-compatibility/EcosystemCompatibilityScene.tsx'
-    );
-    const ownerSpecifier = '@/infrastructure/config/components/AcpAgentsConfig';
-
-    expect(dynamicImportSpecifiers(sceneSource)).toContain(ownerSpecifier);
-    expect(staticImportSpecifiers(sceneSource)).not.toContain(ownerSpecifier);
-    expect(staticImportSpecifiers(sceneSource)).toContain('./ExternalDiscoveryToggle');
   });
 
   it('keeps tool-card metadata separate from heavy card implementations', () => {
@@ -684,7 +674,6 @@ describe('startup performance contract', () => {
 
   it('uses narrow context-menu imports from startup-visible modules', () => {
     const sources = [
-      '../../app/scenes/shell/ShellNav.tsx',
       '../../infrastructure/markdown/MarkdownRenderer.tsx',
       '../../flow_chat/components/GenerativeWidgetInline.tsx',
       '../../tools/file-system/components/FileSearchResults.tsx',
@@ -840,5 +829,61 @@ describe('startup performance contract', () => {
     expect(dynamicImportSpecifiers(mainSource)).toContain('./app/startup/MainApplicationRoot');
     expect(mainSource).toContain('let windowModule;');
     expect(mainSource.indexOf('let windowModule')).toBeLessThan(mainSource.indexOf('await initializeBeforeRender()'));
+  });
+
+  it('keeps heavy prism-suite widgets behind the lazy boundary on startup hot paths', () => {
+    const consumers = [
+      '../layout/AppLayout.tsx',
+      '../scenes/session/ChatPane.tsx',
+      '../../flow_chat/components/ChatInput.tsx',
+      '../../flow_chat/components/ChatEmptyState.tsx',
+      '../../flow_chat/components/WelcomePanel.tsx',
+      '../../flow_chat/components/ChatInputWorkspaceStrip.tsx',
+      '../../flow_chat/components/composer/ComposerFooterControls.tsx',
+      '../../flow_chat/components/ModelSelector.tsx',
+      '../../flow_chat/components/ReasoningIntensityControl.tsx',
+      '../../flow_chat/components/ReasoningPresetSelector.tsx',
+      '../../flow_chat/components/usage/ContextUsagePopover.tsx',
+      '../../infrastructure/config/components/AppearancePackageConfigSection.tsx',
+    ];
+    const eagerPrismModules = [
+      '@/features/prism-suite/PrismWallpaperLayer',
+      '@/features/prism-suite/PrismWorkbenchEnhancer',
+      '@/features/prism-suite/PrismMascotRig',
+      '@/features/prism-suite/PrismHomeStudio',
+      '@/features/prism-suite/PrismPeriodicModelPicker',
+      '@/features/prism-suite/PrismEffortSlider',
+      '@/features/prism-suite/PrismContextVial',
+      '@/features/prism-suite/AntigravityQuotaGrid',
+      '@/features/prism-suite/PrismWidgetsSettingsCard',
+    ];
+
+    for (const file of consumers) {
+      const imports = staticImportSpecifiers(readSource(file));
+      for (const forbidden of eagerPrismModules) {
+        expect(imports, `${file} must not eagerly import ${forbidden}`).not.toContain(forbidden);
+      }
+    }
+
+    const lazySource = readSource('../../features/prism-suite/lazy.tsx');
+    expect(dynamicImportSpecifiers(lazySource)).toContain('./PrismPeriodicModelPicker');
+    expect(dynamicImportSpecifiers(lazySource)).toContain('./PrismHomeStudio');
+    expect(dynamicImportSpecifiers(lazySource)).toContain('./PrismMascotRig');
+  });
+
+  it('keeps echarts and MonacoInitManager strictly off eager startup barrels', () => {
+    const gitDiffSource = readSource('../../tools/git/services/gitDiffService.ts');
+    expect(staticImportSpecifiers(gitDiffSource)).not.toContain('@/tools/editor/services');
+    expect(staticImportSpecifiers(gitDiffSource)).toContain('@/tools/editor/services/DiffService');
+
+    const flowTextBlockSource = readSource('../../flow_chat/components/FlowTextBlock.tsx');
+    expect(dynamicImportSpecifiers(flowTextBlockSource)).toContain('@/tools/visualize/VisualAnswer');
+
+    const visualAnswerSource = readSource('../../tools/visualize/VisualAnswer.tsx');
+    expect(dynamicImportSpecifiers(visualAnswerSource)).toContain('./VisualChart');
+    expect(dynamicImportSpecifiers(visualAnswerSource)).toContain('./CodexFigure');
+
+    const codexFrameSource = readSource('../../tools/visualize/codexFrameDocument.ts');
+    expect(dynamicImportSpecifiers(codexFrameSource)).toContain('echarts/dist/echarts.min.js?raw');
   });
 });

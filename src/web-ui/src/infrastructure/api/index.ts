@@ -12,6 +12,7 @@ export * from './service-api/CronAPI';
 export * from './service-api/PermissionAPI';
 export * from './service-api/WorktreeAPI';
 export * from './service-api/ProductControlAPI';
+export * from './service-api/FlintKernelAPI';
 
 // Import API modules
 import { workspaceAPI } from './service-api/WorkspaceAPI';
@@ -31,15 +32,14 @@ import { sessionAPI } from './service-api/SessionAPI';
 import { i18nAPI } from './service-api/I18nAPI';
 import { btwAPI } from './service-api/BtwAPI';
 import { editorAiAPI } from './service-api/EditorAiAPI';
-import { reviewPlatformAPI } from './service-api/ReviewPlatformAPI';
 import { tokenUsageStatisticsApi } from './tokenUsageStatisticsApi';
 import { worktreeAPI } from './service-api/WorktreeAPI';
 import { productControlAPI } from './service-api/ProductControlAPI';
+import { flintKernelAPI } from './service-api/FlintKernelAPI';
 
 // Export API modules
-export { workspaceAPI, configAPI, aiApi, toolAPI, agentAPI, systemAPI, productControlAPI, diffAPI, snapshotAPI, globalAPI, cronAPI, permissionAPI, gitAPI, gitAgentAPI, sessionAPI, i18nAPI, btwAPI, editorAiAPI, reviewPlatformAPI, tokenUsageStatisticsApi, worktreeAPI };
+export { workspaceAPI, configAPI, aiApi, toolAPI, agentAPI, systemAPI, productControlAPI, diffAPI, snapshotAPI, globalAPI, cronAPI, permissionAPI, gitAPI, gitAgentAPI, sessionAPI, i18nAPI, btwAPI, editorAiAPI, tokenUsageStatisticsApi, worktreeAPI, flintKernelAPI };
 export { TokenUsageStatisticsUnavailableError } from './tokenUsageStatisticsApi';
-export * from './service-api/ReviewPlatformAPI';
 export type {
   TokenUsageStatisticsRequest,
   UsageAttributionStatus,

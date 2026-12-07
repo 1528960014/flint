@@ -1,11 +1,11 @@
 import { pickLocalizedMeta } from '@/app/scenes/sparks/utils/pickLocalizedString';
 import { createSparkCommandProvider } from '@/features/sparks-kit/sparkCommandProvider';
-import { miniAppAPI, type MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { scoreTextMatch } from '../searchMatching';
 import type { GlobalSearchItem, GlobalSearchProvider } from '../types';
 
 function buildSparkSubCommands(
-  apps: readonly MiniAppMeta[],
+  apps: readonly SparkMeta[],
   query: string,
   locale: string,
   providerId: string,
@@ -53,7 +53,7 @@ export const sparkSearchProvider: GlobalSearchProvider = {
     if (!request.query && request.scope !== 'sparks') return { items: [] };
 
     const locale = request.locale ?? 'en-US';
-    const apps = await miniAppAPI.listMiniApps();
+    const apps = await sparkAPI.listMiniApps();
     if (signal.aborted) throw new DOMException('Search aborted', 'AbortError');
 
     const provider = createSparkCommandProvider(() => apps.map(app => {

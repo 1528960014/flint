@@ -14,6 +14,7 @@ export {
   ConfigPageSectionStack,
   ConfigPageSection,
   ConfigPageRow,
+  ConfigDisclosureGroup,
 } from './ConfigPageLayout';
 export type {
   ConfigPageLayoutProps,
@@ -21,6 +22,7 @@ export type {
   ConfigPageSectionStackProps,
   ConfigPageSectionProps,
   ConfigPageRowProps,
+  ConfigDisclosureGroupProps,
 } from './ConfigPageLayout';
 export { ConfigLoadingState } from './ConfigLoadingState';
 export type { ConfigLoadingStateProps } from './ConfigLoadingState';

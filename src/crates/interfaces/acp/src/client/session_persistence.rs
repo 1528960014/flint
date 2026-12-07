@@ -13,6 +13,8 @@ use openbitfun_core_types::SessionExecutionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::history_seed::format_seeded_history_context;
+
 // Persistence reads these back to tell an externally projected Session from a
 // Runtime-owned one, so both sides share one definition. It reaches this crate
 // through the Session module it already reads metadata types from, because the
@@ -833,129 +835,6 @@ fn write_remote_binding(
     } else {
         fields.remove(RESTORE_REQUIRED_KEY);
     }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let prefix: String = trimmed.chars().take(max_chars).collect();
-    format!("{prefix}…")
-}
-
-fn format_seeded_history_context(turns: &[DialogTurnData]) -> Option<String> {
-    use openbitfun_core::service::session::TurnStatus;
-
-    let settled_turns: Vec<&DialogTurnData> = turns
-        .iter()
-        .filter(|turn| turn.status != TurnStatus::InProgress)
-        .collect();
-    if settled_turns.is_empty() {
-        return None;
-    }
-    const MAX_TURNS: usize = 12;
-    const MAX_USER_CHARS: usize = 800;
-    const MAX_ASSISTANT_CHARS: usize = 1600;
-    const MAX_TOTAL_CHARS: usize = 12_000;
-
-    let start = settled_turns.len().saturating_sub(MAX_TURNS);
-    let mut blocks = Vec::new();
-    let mut total_chars = 0usize;
-
-    for turn in &settled_turns[start..] {
-        let user_text = truncate_chars(&turn.user_message.content, MAX_USER_CHARS);
-        let mut assistant_text = turn
-            .model_rounds
-            .iter()
-            .flat_map(|round| round.text_items.iter())
-            .map(|item| item.content.trim())
-            .filter(|content| !content.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if assistant_text.is_empty() {
-            let tool_count = turn.count_tool_calls();
-            let mut notes = Vec::new();
-            if tool_count > 0 {
-                let mut tool_names = Vec::new();
-                for tool in turn
-                    .model_rounds
-                    .iter()
-                    .flat_map(|round| round.tool_items.iter())
-                {
-                    if !tool_names.iter().any(|seen: &String| seen == &tool.tool_name) {
-                        tool_names.push(tool.tool_name.clone());
-                        if tool_names.len() >= 5 {
-                            break;
-                        }
-                    }
-                }
-                notes.push(format!(
-                    "ran {tool_count} tool call(s) ({})",
-                    tool_names.join(", ")
-                ));
-            }
-            match turn.status {
-                TurnStatus::Error => {
-                    let reason = turn
-                        .error
-                        .as_deref()
-                        .map(|err| truncate_chars(err, 240))
-                        .filter(|err| !err.is_empty())
-                        .unwrap_or_else(|| "unknown error".to_string());
-                    notes.push(format!("stopped before answering due to error: {reason}"));
-                }
-                TurnStatus::Cancelled => {
-                    notes.push("cancelled before answering".to_string());
-                }
-                _ => {}
-            }
-            if !notes.is_empty() {
-                assistant_text = format!("[Previous attempt {}]", notes.join("; "));
-            }
-        }
-        let assistant_text = truncate_chars(&assistant_text, MAX_ASSISTANT_CHARS);
-        if user_text.is_empty() && assistant_text.is_empty() {
-            continue;
-        }
-        let mut entry = String::new();
-        if !user_text.is_empty() {
-            entry.push_str("User: ");
-            entry.push_str(&user_text);
-        }
-        if !assistant_text.is_empty() {
-            if !entry.is_empty() {
-                entry.push('\n');
-            }
-            entry.push_str("Assistant: ");
-            entry.push_str(&assistant_text);
-        }
-        let len = entry.chars().count();
-        if total_chars + len > MAX_TOTAL_CHARS && !blocks.is_empty() {
-            break;
-        }
-        total_chars += len;
-        blocks.push(entry);
-    }
-
-    if blocks.is_empty() {
-        return None;
-    }
-
-    let omitted_prefix = if start > 0 {
-        format!("(Earlier {start} turn(s) omitted; showing the most recent turns below.)\n\n")
-    } else {
-        String::new()
-    };
-
-    Some(format!(
-        "<flint_prior_conversation_history>\n\
-         This session continues from prior conversation history (forked, switched account, or reattached after a remote session reset). \
-         Use the transcript below as your conversation memory and continue naturally from where it left off.\n\n\
-         {omitted_prefix}{}\n\
-         </flint_prior_conversation_history>",
-        blocks.join("\n\n---\n\n")
-    ))
 }
 
 #[cfg(test)]

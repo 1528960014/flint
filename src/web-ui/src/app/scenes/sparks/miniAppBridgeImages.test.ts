@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Execute the production injected SDK, including its request lifetime and RPC
 // dispatch. Rust's format! only interpolates these five strings and braces.
-const template = readFileSync(resolve(process.cwd(), '../crates/contracts/product-domains/src/miniapp/bridge_builder.rs'), 'utf8');
+const template = readFileSync(resolve(process.cwd(), '../crates/flint/spark-runtime/src/bridge_builder.rs'), 'utf8');
 const script = template.slice(template.indexOf('(function() {{'), template.indexOf('\n"#,', template.indexOf('(function() {{')))
   .replace(/\{(?:app_id_esc|app_data_esc|workspace_esc|appearance_mode_esc|platform_esc)\}/g, '"test"')
   .replaceAll('{{', '{').replaceAll('}}', '}');
@@ -95,7 +95,7 @@ describe('injected MiniApp SDK image message ownership', () => {
     });
     send({ requestId: 'one', sessionId: 'deck', imageContexts: images });
     send({ requestId: 'two', sessionId: 'deck', imageContexts: [{ ...images[0], id: 'two' }] });
-    await expect(app.agent.run('ambiguous', { sessionId: 'deck' })).rejects.toThrow('Concurrent MiniApp image messages');
+    await expect(app.agent.run('ambiguous', { sessionId: 'deck' })).rejects.toThrow('Concurrent Spark image messages');
     await app.agent.run('other topic', { sessionId: 'other-deck' });
     expect(run.mock.calls[0][0]).not.toHaveProperty('imageContexts');
     release();

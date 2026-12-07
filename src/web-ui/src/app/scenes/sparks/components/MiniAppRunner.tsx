@@ -1,14 +1,13 @@
 /**
- * MiniAppRunner — sandboxed iframe that runs a compiled MiniApp.
+ * MiniAppRunner — sandboxed iframe that runs a compiled Spark.
  * Injects the bridge script (already in compiledHtml from Rust compiler)
  * and handles all postMessage RPC via useMiniAppBridge.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MiniApp, SparkSurfaceKind } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark, SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { useMiniAppBridge } from '../hooks/useMiniAppBridge';
 import type { MiniAppRunScope } from '../customization/miniAppCustomizationTypes';
-import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import {
   registerMiniAppAgentSurface,
   updateMiniAppAgentSurfaceStatus,
@@ -16,7 +15,7 @@ import {
 import { registerSparkSurfaceDispatcher, useSparkSurfaceStore } from '../sparkSurfaceStore';
 
 interface MiniAppRunnerProps {
-  app: MiniApp;
+  app: Spark;
   surface?: SparkSurfaceKind;
   runScope?: MiniAppRunScope;
   strictRuntime?: boolean;
@@ -44,7 +43,6 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
     setSurfaceFrame(node);
   }, []);
   const runKind = runScope?.kind ?? 'active';
-  const agentInstanceId = useMiniAppPresentationStore(state => state.tabs[app.id]?.instance.instanceId);
   const bridgeReady = useMiniAppBridge(
     iframeRef,
     app,
@@ -67,18 +65,16 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
       appId: app.id,
       iframe: surfaceFrame,
       strictRuntime,
-      instanceId: agentInstanceId,
       ready: false,
     });
-  }, [agentInstanceId, app.id, runKind, strictRuntime, surfaceFrame]);
+  }, [app.id, runKind, strictRuntime, surfaceFrame]);
 
   useEffect(() => {
     if (runKind !== 'active') return;
     updateMiniAppAgentSurfaceStatus(app.id, {
       ready: bridgeReady && surfaceFrame !== null && loadedFrame === surfaceFrame,
-      instanceId: agentInstanceId,
     });
-  }, [agentInstanceId, app.id, bridgeReady, loadedFrame, runKind, surfaceFrame]);
+  }, [app.id, bridgeReady, loadedFrame, runKind, surfaceFrame]);
 
   useEffect(() => {
     if (runKind !== 'active' || !surfaceFrame) return undefined;

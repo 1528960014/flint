@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { isMacOSDesktopRuntime, isWindowsDesktopRuntime } from '@/infrastructure/runtime';
 import { mountTitlebar } from '../../../../../../shared/miniapp-chrome/titlebar';
@@ -8,7 +8,7 @@ import '../../../../../../shared/miniapp-chrome/titlebar.css';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 
 /** Uses the exact native-shell renderer, with window actions inert in a draft. */
-export function MiniAppTitlebarPreview({ app }: { app: MiniApp }) {
+export function MiniAppTitlebarPreview({ app }: { app: Spark }) {
   const ref = useRef<HTMLDivElement>(null);
   const { t, currentLanguage } = useI18n('scenes/spark');
   useLayoutEffect(() => {

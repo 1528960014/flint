@@ -3,7 +3,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useMiniAppStore } from '@/app/scenes/sparks/miniAppStore';
 import MiniAppEntry from './MiniAppEntry';
@@ -19,7 +19,7 @@ vi.mock('@/app/scenes/sparks/utils/miniAppIcons', () => ({
   renderMiniAppIcon: () => null,
 }));
 
-function app(id: string): MiniAppMeta {
+function app(id: string): SparkMeta {
   return {
     id,
     name: id,
@@ -48,9 +48,9 @@ describe('MiniAppEntry activity', () => {
       customizingAppIds: [],
     });
     useSceneStore.setState({
-      openTabs: [{ id: 'miniapp:scene-only', lastUsed: 1 }],
-      activeTabId: 'miniapp:scene-only',
-      navHistory: ['miniapp:scene-only'],
+      openTabs: [{ id: 'spark:scene-only', lastUsed: 1 }],
+      activeTabId: 'spark:scene-only',
+      navHistory: ['spark:scene-only'],
       navCursor: 0,
     });
   });
@@ -67,7 +67,7 @@ describe('MiniAppEntry activity', () => {
     });
   });
 
-  it('shows a node-less MiniApp while its Runner scene is open', () => {
+  it('shows a node-less Spark while its Runner scene is open', () => {
     act(() => {
       root.render(
         <MiniAppEntry
@@ -91,11 +91,11 @@ describe('MiniAppEntry activity', () => {
   it('keeps an inactive open Runner visible as background activity', () => {
     useSceneStore.setState({
       openTabs: [
-        { id: 'miniapp:scene-only', lastUsed: 1 },
-        { id: 'miniapps', lastUsed: 2 },
+        { id: 'spark:scene-only', lastUsed: 1 },
+        { id: 'sparks', lastUsed: 2 },
       ],
-      activeTabId: 'miniapps',
-      navHistory: ['miniapps'],
+      activeTabId: 'sparks',
+      navHistory: ['sparks'],
       navCursor: 0,
     });
 

@@ -307,7 +307,10 @@ export class FlowChatStore {
   private fullHistoryHydrationRequests = new Map<string, FullHistoryHydrationRequest>();
   private sessionHistoryAccessClock = 0;
   private readonly persistedHistoryTurns = new WeakSet<DialogTurn>();
+  private readonly persistedHistoryTurnIds = new Map<string, Set<string>>();
   private readonly historyTurnBytes = new WeakMap<DialogTurn, number>();
+  private readonly historyTurnBytesByKey = new Map<string, number>();
+  private readonly liveTurnBytesCache = new Map<string, { bytes: number; measuredAt: number }>();
   private readonly historyResidency = new Map<string, { key: object; turns: Set<DialogTurn>; lastUsedAt: number }>();
   private readonly historyLeases = new Map<string, number>();
   private historyBudgetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -470,6 +473,77 @@ export class FlowChatStore {
     });
   }
 
+  public markDialogTurnPersisted(sessionId: string, turnId: string): void {
+    if (!sessionId || !turnId) return;
+    const key = this.surfaceKey(sessionId);
+    let ids = this.persistedHistoryTurnIds.get(key);
+    if (!ids) {
+      ids = new Set<string>();
+      this.persistedHistoryTurnIds.set(key, ids);
+    }
+    ids.add(turnId);
+  }
+
+  private isTurnEvictableFromMemory(surfaceSessionKey: string, session: Session, turn: DialogTurn): boolean {
+    // Only terminal turns are safe to drop and reload from disk.
+    if (turn.status !== 'completed' && turn.status !== 'cancelled' && turn.status !== 'error') {
+      return false;
+    }
+    if (this.persistedHistoryTurns.has(turn)) {
+      return true;
+    }
+    if (this.persistedHistoryTurnIds.get(surfaceSessionKey)?.has(turn.id)) {
+      return true;
+    }
+    if (turn.userMessage?.metadata?.acpRuntimeOwnsHistory === true) {
+      return true;
+    }
+    if (session.turnCatalog?.entries?.some(entry => entry.turnId === turn.id)) {
+      return true;
+    }
+    return false;
+  }
+
+  private estimateTurnBytesCached(turn: DialogTurn): number {
+    let size = this.historyTurnBytes.get(turn);
+    if (size !== undefined) return size;
+    const isTerminal = turn.status === 'completed' || turn.status === 'cancelled' || turn.status === 'error';
+    const cacheKey = isTerminal
+      ? `${turn.id}:${turn.status}:${turn.modelRounds.length}:${turn.endTime ?? 0}`
+      : null;
+    if (cacheKey) {
+      this.liveTurnBytesCache.delete(turn.id);
+      const cached = this.historyTurnBytesByKey.get(cacheKey);
+      if (cached !== undefined) {
+        this.historyTurnBytes.set(turn, cached);
+        return cached;
+      }
+    } else {
+      const now = Date.now();
+      const liveCached = this.liveTurnBytesCache.get(turn.id);
+      if (liveCached && now - liveCached.measuredAt < 5000) {
+        this.historyTurnBytes.set(turn, liveCached.bytes);
+        return liveCached.bytes;
+      }
+    }
+    size = estimateRetainedBytes(turn);
+    this.historyTurnBytes.set(turn, size);
+    if (cacheKey) {
+      if (this.historyTurnBytesByKey.size >= 2000) {
+        const firstKey = this.historyTurnBytesByKey.keys().next().value;
+        if (firstKey !== undefined) this.historyTurnBytesByKey.delete(firstKey);
+      }
+      this.historyTurnBytesByKey.set(cacheKey, size);
+    } else {
+      if (this.liveTurnBytesCache.size >= 256) {
+        const firstKey = this.liveTurnBytesCache.keys().next().value;
+        if (firstKey !== undefined) this.liveTurnBytesCache.delete(firstKey);
+      }
+      this.liveTurnBytesCache.set(turn.id, { bytes: size, measuredAt: Date.now() });
+    }
+    return size;
+  }
+
   private scheduleHistoryBudget(): void {
     if (this.historyBudgetTimer !== undefined) return;
     this.historyBudgetTimer = setTimeout(() => {
@@ -498,9 +572,7 @@ export class FlowChatStore {
         }
         let bytes = 0;
         for (const turn of turns) {
-          let size = this.historyTurnBytes.get(turn);
-          if (size === undefined) { size = estimateRetainedBytes(turn); this.historyTurnBytes.set(turn, size); }
-          bytes += size;
+          bytes += this.estimateTurnBytesCached(turn);
         }
         resourceBudget.set(resident.key, {
           kind: 'history', bytes, lastUsedAt: resident.lastUsedAt,
@@ -519,9 +591,10 @@ export class FlowChatStore {
             if (surface.deferredFullHistoryProjections.has(sessionId) || surface.fullHistoryProjectionApplyRequests.has(sessionId)
               || [...this.sessionTurnWindowProtections.values()].some(request => request.surfaceId === surface.surfaceId && request.sessionId === sessionId)
               || [...this.fullHistoryHydrationRequests.values()].some(request => request.surfaceId === surface.surfaceId && request.sessionId === sessionId)) return 'history-request';
-            // Only exact objects produced by a persisted read are reconstructable.
-            // Editing, replay or a new turn creates a new identity and pins it.
-            if (current.dialogTurns.some(turn => !this.persistedHistoryTurns.has(turn))) return 'live-or-unsaved';
+            // Terminal turns backed by persisted reads, disk saves, catalog
+            // entries or ACP runtime history remain reconstructable even after
+            // shallow metadata updates replace their object identity.
+            if (current.dialogTurns.some(turn => !this.isTurnEvictableFromMemory(id, current, turn))) return 'live-or-unsaved';
             return undefined;
           },
           evict: () => {
@@ -570,7 +643,11 @@ export class FlowChatStore {
       }
     }
     for (const [id, resident] of this.historyResidency) {
-      if (!present.has(id)) { resourceBudget.delete(resident.key); this.historyResidency.delete(id); }
+      if (!present.has(id)) {
+        resourceBudget.delete(resident.key);
+        this.historyResidency.delete(id);
+        this.persistedHistoryTurnIds.delete(id);
+      }
     }
   }
 
@@ -3030,6 +3107,9 @@ export class FlowChatStore {
   public switchSession(sessionId: string): void {
     const previousSessionId = this.state.activeSessionId;
     const targetSessionExists = this.state.sessions.has(sessionId);
+    if (targetSessionExists && previousSessionId === sessionId) {
+      return;
+    }
     if (targetSessionExists && previousSessionId !== sessionId) {
       this.invalidateSessionTurnNavigationIntents();
     }
@@ -8104,12 +8184,16 @@ export class FlowChatStore {
    */
   private convertToDialogTurns(
     turns: any[],
-    options?: { activeTurnId?: string },
+    options?: { activeTurnId?: string; sessionId?: string },
   ): DialogTurn[] {
     return convertPersistedTurnsToDialogTurns(turns, {
       activeTurnId: options?.activeTurnId,
       onPersistedTurn: (converted) => {
         this.persistedHistoryTurns.add(converted);
+        const ownerSessionId = options?.sessionId ?? converted.sessionId;
+        if (ownerSessionId && converted.id) {
+          this.markDialogTurnPersisted(ownerSessionId, converted.id);
+        }
       },
     });
   }

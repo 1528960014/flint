@@ -19,8 +19,6 @@ const ANCHORED_OVERLAYS = [
   { name: 'background command panel', path: './modern/FlowChatHeader.tsx' },
   { name: 'tool timeout menu', path: '../tool-cards/ToolTimeoutIndicator.tsx' },
   { name: 'dispatch target menu', path: '../../features/dispatch/DispatchTargetPicker.tsx' },
-  { name: 'profile avatar menu', path: '../../app/scenes/profile/views/AssistantAvatarPicker.tsx' },
-  { name: 'shell creation menu', path: '../../app/scenes/shell/ShellNav.tsx' },
   { name: 'navigation footer menu', path: '../../app/components/NavPanel/components/PersistentFooterActions.tsx' },
 ];
 

@@ -51,7 +51,7 @@ impl SnapshotRepo {
     /// `true` when `git` is installed and executable. Tests skip snapshot
     /// assertions when this is false instead of failing.
     pub async fn git_available() -> bool {
-        let mut command = openbitfun_services_core::process_manager::create_tokio_command("git");
+        let mut command = flint_host_paths::create_tokio_command("git");
         command.arg("--version");
         command.stdin(Stdio::null());
         command.stdout(Stdio::null());
@@ -62,12 +62,69 @@ impl SnapshotRepo {
     /// Idempotent baseline: initializes the repository and commits the current
     /// workspace when no HEAD exists yet.
     pub async fn ensure_baseline(&self) -> MemoryResult<()> {
-        openbitfun_services_core::session::ensure_memory_workspace_git_baseline(&self.root)
+        tokio::fs::create_dir_all(&self.root)
+            .await
+            .map_err(|error| MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: format!("create memory workspace root: {error}"),
+            })?;
+
+        let git_dir = self.root.join(".git");
+        if git_dir.is_dir() && matches!(self.has_commits().await, Ok(true)) {
+            return Ok(());
+        }
+
+        if git_dir.exists() {
+            let remove_result = if git_dir.is_dir() {
+                tokio::fs::remove_dir_all(&git_dir).await
+            } else {
+                tokio::fs::remove_file(&git_dir).await
+            };
+            remove_result.map_err(|error| MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: format!("remove incomplete git metadata: {error}"),
+            })?;
+        }
+
+        let init = self
+            .run_git(&["init", "--quiet"])
             .await
             .map_err(|error| MemoryError::SnapshotUnavailable {
                 path: self.root.clone(),
                 reason: error.to_string(),
-            })
+            })?;
+        expect_success(&init, "git init --quiet").map_err(|error| {
+            MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: error.to_string(),
+            }
+        })?;
+
+        let add = self
+            .run_git(&["add", "-A"])
+            .await
+            .map_err(|error| MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: error.to_string(),
+            })?;
+        expect_success(&add, "git add -A").map_err(|error| MemoryError::SnapshotUnavailable {
+            path: self.root.clone(),
+            reason: error.to_string(),
+        })?;
+
+        let commit = self
+            .run_git(&["commit", "--allow-empty", "-m", "Memory workspace baseline"])
+            .await
+            .map_err(|error| MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: error.to_string(),
+            })?;
+        expect_success(&commit, "git commit baseline").map_err(|error| {
+            MemoryError::SnapshotUnavailable {
+                path: self.root.clone(),
+                reason: error.to_string(),
+            }
+        })
     }
 
     /// A crash between `git revert --no-commit` and its commit leaves
@@ -311,7 +368,7 @@ impl SnapshotRepo {
     }
 
     async fn run_git(&self, args: &[&str]) -> MemoryResult<GitOutput> {
-        let mut command = openbitfun_services_core::process_manager::create_tokio_command("git");
+        let mut command = flint_host_paths::create_tokio_command("git");
         command
             .arg("-C")
             .arg(&self.root)

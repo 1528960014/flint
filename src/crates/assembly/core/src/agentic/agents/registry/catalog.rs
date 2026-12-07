@@ -1,6 +1,5 @@
 use super::types::AgentCategory;
 use super::visibility::SubagentVisibilityPolicy;
-use crate::agentic::agents::definitions::subagents::ComputerUseMode;
 use crate::agentic::agents::{
     Agent, CodeReviewAgent, DeepResearchMode, DeepReviewAgent, ExploreAgent, GeneralPurposeAgent,
     OpenBitFunAgent, PaperWritingAgent, ResearchSpecialistAgent, ReviewFixerAgent, ReviewJudgeAgent,
@@ -46,7 +45,6 @@ fn builtin_agent_factory(id: &str) -> fn() -> Arc<dyn Agent> {
     match id {
         "OpenBitFun" => || Arc::new(OpenBitFunAgent),
         "Standard" => || Arc::new(StandardHarness::new()),
-        "ComputerUse" => || Arc::new(ComputerUseMode::new()),
         "DeepResearch" => || Arc::new(DeepResearchMode::new()),
         "PaperWriting" => || Arc::new(PaperWritingAgent),
         "SwarmPlanner" => || Arc::new(SwarmPlannerAgent::new()),

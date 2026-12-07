@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     invoke: vi.fn(), setConfig: vi.fn(), setEnabled: vi.fn(), getConfig: vi.fn(), error: vi.fn(),
     t: (key: string) => key,
     workspace: null as { workspaceKind: string } | null,
+    computerUseEnabled: false,
   };
 });
 vi.mock('@/infrastructure/config/hooks', () => ({ useAIExperienceSettings: () => ({ settings: { enable_workspace_search: true }, isLoading: false, error: null, reload: vi.fn() }) }));
@@ -47,7 +48,7 @@ vi.mock('../../../../../infrastructure/config/services/ConfigManager', () => ({ 
   },
   setConfig: mocks.setConfig,
 } }));
-vi.mock('../../../../../infrastructure/config/hooks/useComputerUseEnabled', () => ({ useComputerUseEnabled: () => ({ computerUseEnabled: false, setComputerUseEnabled: mocks.setEnabled }) }));
+vi.mock('../../../../../infrastructure/config/hooks/useComputerUseEnabled', () => ({ useComputerUseEnabled: () => ({ computerUseEnabled: mocks.computerUseEnabled, setComputerUseEnabled: mocks.setEnabled }) }));
 vi.mock('../../../../../infrastructure/config/services/AIExperienceConfigService', () => ({ aiExperienceConfigService: { getCachedSettings: () => null, getSettingsAsync: async () => ({ enable_workspace_search: true }) } }));
 vi.mock('../../../../../infrastructure/config/services/PermissionConfigService', async (original) => ({
   ...await original<typeof import('../../../../../infrastructure/config/services/PermissionConfigService')>(),
@@ -81,6 +82,7 @@ const render = async () => { await act(async () => root.render(<DeviceControlSet
 
 beforeEach(() => {
   mocks.workspace = null;
+  mocks.computerUseEnabled = false;
   browserLinkPreferenceStore.setState({ target: 'builtin' });
   localStorage.removeItem(BROWSER_LINK_TARGET_STORAGE_KEY);
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -183,49 +185,79 @@ describe('Browser and desktop control settings', () => {
     expect(titles[titles.length - 1]?.textContent).toBe('externalControl.title');
   });
 
-  it('keeps detailed host permissions in the standard compact settings rows', async () => {
+  it('keeps desktop control rows compact and free of legacy OS permission prompts', async () => {
+    mocks.computerUseEnabled = true;
     const original = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'computer_use_get_status'
-      ? { computerUseEnabled: true, accessibilityGranted: true, screenCaptureGranted: true,
-        platformNote: 'Accessibility is available.', permissions: { process_id: 1234,
-          executable: '/private/runtime', permissions: [{ kind: 'input_monitoring', state: 'granted' }] } }
+      ? {
+          computerUseEnabled: true,
+          accessibilityGranted: true,
+          screenCaptureGranted: true,
+          platformNote: null,
+          slipwing: {
+            supported: true,
+            engine: 'slipwing',
+            bundled: true,
+            bundleVersion: '0.4.0',
+            nodeAvailable: true,
+            nodeSupported: true,
+            nodeVersion: '22.0.0',
+            running: true,
+            status: 'running',
+            toolCount: 12,
+            defaultMode: 'background',
+            shareWithAcp: false,
+            dataDir: '/tmp/slipwing',
+            error: null,
+          },
+        }
       : original(command, ...args));
     await render();
-    for (const label of ['computerUse.enable', 'computerUse.accessibility', 'computerUse.screenCapture']) {
+    for (const label of [
+      'computerUse.enable',
+      'computerUse.slipwing.defaultMode',
+      'computerUse.slipwing.shareWithAcp',
+      'computerUse.slipwing.status',
+    ]) {
       expect(Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
         .some(row => row.textContent?.includes(label))).toBe(true);
     }
     expect(container.textContent).not.toContain('computerSharing');
-    expect(container.textContent).not.toContain('/private/runtime');
-    expect(container.textContent).not.toContain('input_monitoring');
     expect(button('computerUse.openSettings')).toBeUndefined();
-    expect(container.textContent).not.toContain('computerUse.platformNotes.macos');
     expect(mocks.invoke.mock.calls.filter(([name]) => String(name).startsWith('computer_use_share'))).toHaveLength(0);
   });
 
-  it('offers system setup only for the missing permission without selecting an app', async () => {
-    await render();
-    const setup = button('computerUse.openSettings');
-    expect(setup.closest('[data-openbitfun-part="row"]')?.textContent).toContain('computerUse.screenCapture');
-    expect(Array.from(container.querySelectorAll('button')).filter(el => el.textContent === 'computerUse.openSettings')).toHaveLength(1);
-    await act(async () => setup.click());
-    expect(mocks.invoke).toHaveBeenCalledWith('computer_use_open_system_settings', { request: { pane: 'screen_capture' } });
-    expect(mocks.invoke).not.toHaveBeenCalledWith('computer_use_request_permission', expect.anything());
-  });
-
-  it('registers the missing OS permission from the same setup button on capable hosts', async () => {
+  it('syncs the bundled Slipwing runtime from the status row action', async () => {
+    mocks.computerUseEnabled = true;
+    const slipwing = {
+      supported: true,
+      engine: 'slipwing',
+      bundled: true,
+      bundleVersion: '0.4.0',
+      nodeAvailable: true,
+      nodeSupported: true,
+      nodeVersion: '22.0.0',
+      running: false,
+      status: 'stopped',
+      toolCount: 12,
+      defaultMode: 'background',
+      shareWithAcp: false,
+      dataDir: '/tmp/slipwing',
+      error: null,
+    };
     const original = mocks.invoke.getMockImplementation()!;
-    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'computer_use_get_status'
-      ? { computerUseEnabled: true, accessibilityGranted: true, screenCaptureGranted: false,
-        permissions: { permissions: [{ kind: 'screen_recording', requestable: true }] } }
-      : command === 'computer_use_request_permission' ? { current_granted: false }
-        : original(command, ...args));
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'computer_use_get_status') {
+        return { computerUseEnabled: true, accessibilityGranted: true, screenCaptureGranted: true, platformNote: null, slipwing };
+      }
+      if (command === 'slipwing_sync_runtime') {
+        return { ...slipwing, running: true, status: 'running' };
+      }
+      return original(command, ...args);
+    });
     await render();
-    expect(mocks.invoke).not.toHaveBeenCalledWith('computer_use_request_permission', expect.anything());
-    await act(async () => button('computerUse.openSettings').click());
-    expect(mocks.invoke).toHaveBeenCalledWith('computer_use_request_permission', { request: { kind: 'screen_recording' } });
-    expect(mocks.invoke).toHaveBeenCalledWith('computer_use_open_system_settings', { request: { pane: 'screen_capture' } });
-    expect(mocks.invoke.mock.calls.filter(([name]) => String(name).startsWith('computer_use_share'))).toHaveLength(0);
+    await act(async () => button('computerUse.slipwing.start').click());
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_sync_runtime', { request: { restart: false } });
   });
   it('localizes the browser choice and puts the single connect action next to connection status', async () => {
     await render();

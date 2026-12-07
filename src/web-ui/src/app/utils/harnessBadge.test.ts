@@ -54,4 +54,38 @@ describe('resolveHarnessBadge', () => {
       tone: 'custom',
     });
   });
+
+  it('supports Flint Kernel double-layer preset badges while preserving Freehand shortcut parity', () => {
+    expect(resolveHarnessBadge('kernel:standard')).toBeNull();
+    expect(resolveHarnessBadge('kernel:standard', { includeBuiltin: true })).toEqual({
+      key: 'builtin',
+      label: 'Flint',
+      fullLabel: 'Flint',
+      tone: 'builtin',
+    });
+    expect(resolveHarnessBadge('kernel:freehand')).toEqual({
+      key: 'freehand',
+      label: 'Freehand',
+      fullLabel: 'Flint Freehand',
+      tone: 'freehand',
+    });
+    expect(resolveHarnessBadge('kernel:code')).toEqual({
+      key: 'kernel:code',
+      label: 'Code (PTC)',
+      fullLabel: 'Flint · Code (PTC)',
+      tone: 'builtin',
+    });
+    expect(resolveHarnessBadge('kernel:research')).toEqual({
+      key: 'kernel:research',
+      label: 'Research',
+      fullLabel: 'Flint · Research',
+      tone: 'builtin',
+    });
+    expect(resolveHarnessBadge('flint:rust-auditor')).toEqual({
+      key: 'kernel:rust-auditor',
+      label: 'Rust Auditor',
+      fullLabel: 'Flint · Rust Auditor',
+      tone: 'builtin',
+    });
+  });
 });

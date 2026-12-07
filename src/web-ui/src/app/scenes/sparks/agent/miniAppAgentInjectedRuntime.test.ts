@@ -8,7 +8,7 @@ import { pressKey } from './miniAppAgentDomRuntime';
 
 // Execute the actual injected template, expanding only Rust format! parameters.
 // This catches runtime behavior that Rust's string-presence checks cannot test.
-const builder = readFileSync(resolve(process.cwd(), '../crates/contracts/product-domains/src/miniapp/bridge_builder.rs'), 'utf8');
+const builder = readFileSync(resolve(process.cwd(), '../crates/flint/spark-runtime/src/bridge_builder.rs'), 'utf8');
 const template = builder.split('r#"')[1].split('"#,')[0];
 const values: Record<string, string> = {
   app_id_esc: '"demo"', app_data_esc: '"/data"', workspace_esc: '"/workspace"',

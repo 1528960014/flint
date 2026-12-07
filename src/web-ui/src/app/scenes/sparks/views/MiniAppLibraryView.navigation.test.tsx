@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useMiniAppStore } from '../miniAppStore';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
 import MiniAppLibraryView from './MiniAppLibraryView';
@@ -29,7 +29,7 @@ vi.mock('../hooks/useMiniAppCreation', () => ({ useMiniAppCreation: () => ({ cre
 vi.mock('../hooks/useMiniAppLaunch', () => ({ useMiniAppLaunch: () => ({ supported: !mocks.remote, busyAppIds: [], openApp: mocks.openApp }) }));
 vi.mock('../components/MiniAppSystemAppActions', () => ({ MiniAppSystemAppActions: () => null }));
 vi.mock('@/shared/utils/motionPreference', () => ({ getInteractionMotion: () => 'none' }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: mocks }));
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: mocks }));
 vi.mock('@/infrastructure/api/service-api/MiniAppPresentationAPI', () => ({
   hasLocalMiniAppPresentation: () => false, miniAppPresentationAPI: { install: mocks.systemInstall },
 }));
@@ -38,7 +38,7 @@ vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: {} }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(vi.fn()) }) }));
 
-const app: MiniAppMeta = {
+const app: SparkMeta = {
   id: 'notes', name: 'Notes', description: 'Write notes', icon: 'box', category: 'utilities',
   tags: [], version: 1, permissions: {}, created_at: 1, updated_at: 1,
 };
@@ -76,7 +76,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('MiniApp detail page navigation', () => {
+describe('Spark detail page navigation', () => {
   it('loads the Spark catalog immediately on first mount if startup sync has not populated the surface', async () => {
     useMiniAppStore.setState({ apps: [], catalogSurfaceId: null, loading: false });
     await render();
@@ -90,7 +90,7 @@ describe('MiniApp detail page navigation', () => {
     useMiniAppStore.setState({ apps });
     await render();
     const card = container.querySelector('.miniapp-installed-card');
-    let finish!: (apps: MiniAppMeta[]) => void;
+    let finish!: (apps: SparkMeta[]) => void;
     mocks.listMiniApps.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     let refresh!: Promise<void>;
     await act(async () => { refresh = mocks.refetch!(); });
@@ -124,19 +124,6 @@ describe('MiniApp detail page navigation', () => {
     expect(container.querySelector('[role="list"][aria-busy="true"]')).toBeNull();
     if (apps.length) expect(container.querySelector('.miniapp-installed-card')?.textContent).toContain('Notes');
     else expect(container.textContent).toContain('library.empty');
-  });
-
-  it('uses notification-center feedback when adding a system app from the card menu', async () => {
-    await render();
-    const more = container.querySelector<HTMLButtonElement>('[aria-label="presentation.moreActions"]')!;
-    await act(async () => more.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="presentation.moreActions"]')!;
-    await act(async () => button('presentation.install', menu).click());
-    expect(mocks.systemInstall).toHaveBeenCalledExactlyOnceWith('notes', '/project', '<svg />');
-    expect(mocks.progress).toHaveBeenCalledWith({
-      title: 'presentation.install', message: 'presentation.installing', progressMode: 'text-only',
-    });
-    expect(mocks.success).toHaveBeenCalledExactlyOnceWith('presentation.installed');
   });
 
   it('opens installed details in the scene and restores the list position and focus on return', async () => {
@@ -217,7 +204,7 @@ describe('MiniApp detail page navigation', () => {
     expect(page()).toBeNull();
   });
 
-  it.each(['tab', 'window'] as const)('waits for a destination choice before launching details in a %s', async kind => {
+  it('waits for a destination choice before launching details in a tab', async () => {
     await act(async () => root.render(<MiniAppLibraryView initialDetailApp={app} />));
     const start = button('detail.start', page()!);
     expect(start.dataset.openbitfunVariant).toBe('outline');
@@ -228,8 +215,8 @@ describe('MiniApp detail page navigation', () => {
     expect(start.getAttribute('aria-expanded')).toBe('true');
     const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="detail.start"]')!;
     expect(menu).not.toBeNull();
-    await act(async () => button(kind === 'tab' ? 'presentation.openTab' : 'presentation.openWindow', menu).click());
-    expect(mocks.openApp).toHaveBeenCalledExactlyOnceWith('notes', kind, 'box', expect.objectContaining({ element: expect.any(HTMLButtonElement) }));
+    await act(async () => button('presentation.openTab', menu).click());
+    expect(mocks.openApp).toHaveBeenCalledExactlyOnceWith('notes', 'tab', 'box', expect.objectContaining({ element: expect.any(HTMLButtonElement) }));
     // Keep the action's context mounted while the host checks for a transfer.
     expect(page()?.querySelector('h1')?.textContent).toBe('Notes');
   });
@@ -267,15 +254,12 @@ describe('MiniApp detail page navigation', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="presentation.moreActions"]')!.click());
     const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="presentation.moreActions"]')!;
     expect(button('card.delete', menu).disabled).toBe(false);
-    expect(button('presentation.install', menu).disabled).toBe(true);
-    await act(async () => button('presentation.install', menu).click());
-    expect(mocks.systemInstall).not.toHaveBeenCalled();
     await act(async () => launch.click());
     expect(mocks.openApp).not.toHaveBeenCalled();
   });
 
   it('normalizes legacy/localized categories into filter pills and renders emoji and zap icons', async () => {
-    const legacyApps: MiniAppMeta[] = [
+    const legacyApps: SparkMeta[] = [
       { ...app, id: 'snap-shelf', name: 'SnapShelf', icon: 'Image', category: 'utility' },
       { ...app, id: 'relay', name: 'LAN Relay', icon: 'zap', category: 'utilities' },
       { ...app, id: 'gomoku', name: 'Gomoku', icon: '⚫', category: '游戏' },
@@ -302,7 +286,7 @@ describe('MiniApp detail page navigation', () => {
   });
 
   it('renames a Spark inline from the card menu and resets to the default localized name', async () => {
-    const localizedApp: MiniAppMeta = {
+    const localizedApp: SparkMeta = {
       ...app,
       i18n: { locales: { 'en-US': { name: 'Localized Notes' } } },
     };

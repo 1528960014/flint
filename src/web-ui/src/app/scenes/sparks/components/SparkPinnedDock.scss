@@ -41,7 +41,6 @@
     border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
     background: color-mix(in srgb, var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel)) 84%, transparent);
     overflow-x: auto;
-    scrollbar-width: thin;
   }
 
   &__item {

@@ -38,6 +38,7 @@ pub mod snapshot;
 pub mod sqlite_index;
 pub mod text;
 pub mod types;
+mod vault;
 
 #[cfg(test)]
 mod tests;

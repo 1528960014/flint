@@ -12,10 +12,10 @@ const state = vi.hoisted(() => {
     supported: true, open: vi.fn(), ready: vi.fn(), actions: vi.fn(),
     miniApps: { composerClaims: {}, markCustomizationActive: noop, markCustomizationIdle: noop, upsertApp: noop },
     presentations: { tabs: { notes: ticket('notes'), other: ticket('other') }, snapshot: { hostEpoch: 'host', instances: [] } },
-    scenes: { openTabs: [{ id: 'miniapp:notes' }, { id: 'miniapp:other' }] },
+    scenes: { openTabs: [{ id: 'spark:notes' }, { id: 'spark:other' }] },
   };
 });
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: { getMiniApp: async (id: string) => ({ id, name: id, permissions: {}, compiled_html: '<html></html>', chrome: { titlebar: { actions: [{ id: 'export', icon: 'download', label: `Export ${id}` }] } } }) } }));
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: { getSpark: async (id: string) => ({ id, name: id, permissions: {}, compiled_html: '<html></html>', chrome: { titlebar: { actions: [{ id: 'export', icon: 'download', label: `Export ${id}` }] } } }) } }));
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({ api: { listen: () => () => {} } }));
 vi.mock('@/infrastructure/appearance', () => ({ useAppearance: () => ({ current: { mode: 'dark' } }) }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({ useCurrentWorkspace: () => ({ workspace: null, workspacePath: null }) }));
@@ -61,19 +61,18 @@ afterEach(() => {
   vi.useRealTimers(); vi.unstubAllGlobals();
 });
 const render = (active: 'notes' | 'other') => act(async () => root.render(
-  <SceneChromeProvider activeSceneId={`miniapp:${active}`}>
+  <SceneChromeProvider activeSceneId={`spark:${active}`}>
     <SceneChromeHost data-testid="main-topbar-right" />
     <MiniAppScene appId="notes" /><MiniAppScene appId="other" />
   </SceneChromeProvider>,
 ));
 
-it('places only the selected MiniApp actions in the main top bar and targets its content', async () => {
+it('places only the selected Spark actions in the main top bar and targets its content', async () => {
   await render('notes');
   const host = container.querySelector('[data-testid="main-topbar-right"]')!;
   expect(host.querySelector('[aria-label="Export notes"]')).not.toBeNull();
   expect(host.querySelector('[aria-label="Export other"]')).toBeNull();
   expect(container.querySelector('.miniapp-scene__header')).toBeNull();
-  expect(host.querySelector('[aria-label="presentation.openWindow"]')?.textContent).toBe('');
   expect(host.querySelector('[aria-label="scene.reload"]')).toBeNull();
   expect(host.querySelector('[aria-label="customize.trigger"] [data-openbitfun-name="creative"]')).not.toBeNull();
   act(() => (host.querySelector('[aria-label="Export notes"]') as HTMLButtonElement).click());
@@ -83,22 +82,7 @@ it('places only the selected MiniApp actions in the main top bar and targets its
   expect(host.querySelector('[aria-label="Export other"]')).not.toBeNull();
 });
 
-it('disables local window presentation on unsupported driving surfaces', async () => {
-  state.supported = false;
-  await render('notes');
-  const button = container.querySelector<HTMLButtonElement>('[aria-label="presentation.openWindow"]')!;
-  expect(button.disabled).toBe(true);
-  const trigger = button.closest<HTMLElement>('[data-openbitfun-tooltip-trigger]')!;
-  expect(trigger.getAttribute('aria-disabled')).toBe('true');
-  act(() => trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
-  act(() => vi.advanceTimersByTime(150));
-  act(() => vi.advanceTimersByTime(30));
-  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('presentation.unsupported');
-  button.click();
-  expect(state.open).not.toHaveBeenCalled();
-});
-
-it.each(['customize.trigger', 'presentation.openWindow', 'Export notes'])(
+it.each(['customize.trigger', 'Export notes'])(
   'shows the %s icon hint below the main top bar on hover and keyboard focus', async label => {
     await render('notes');
     const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;

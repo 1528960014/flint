@@ -59,7 +59,6 @@ const AssistantScene    = lazyWithRecovery(() => import('./assistant/AssistantSc
 const SuperAgentScene   = lazyWithRecovery(() => import('./super-agent/SuperAgentScene'));
 const SkillsScene     = lazyWithRecovery(() => import('./skills/SkillsScene'));
 const MiniAppGalleryScene = lazyWithRecovery(() => import('./sparks/MiniAppGalleryScene'));
-const BrowserScene    = lazyWithRecovery(() => import('./browser/BrowserScene'));
 const TodosScene      = lazyWithRecovery(() => import('./todos/TodosScene'));
 const MiniAppScene    = lazyWithRecovery(() => import('./sparks/MiniAppScene'));
 const PluginWorkbenchScene = lazyWithRecovery(() => import('./extensions/PluginWorkbenchScene'));
@@ -258,7 +257,7 @@ const SceneHostSurface: React.FC<SceneHostSurfaceProps> = ({
       data-snap-tone={inSnapCell ? getSnapMemberTone(snapMemberId) : undefined}
       data-openbitfun-scene="workbench"
       data-openbitfun-part="scene"
-      data-openbitfun-scene-id={isEmpty ? 'welcome' : tabId.startsWith('session:') ? 'session' : tabId.startsWith('project-resources:') ? 'project-resources' : tabId.startsWith('content:') ? 'content' : tabId.startsWith('miniapp:') ? 'miniapp' : tabId}
+      data-openbitfun-scene-id={isEmpty ? 'welcome' : tabId.startsWith('session:') ? 'session' : tabId.startsWith('project-resources:') ? 'project-resources' : tabId.startsWith('content:') ? 'content' : tabId.startsWith('spark:') ? 'spark' : tabId}
       data-openbitfun-state={[
         isActive && 'active',
         isEmpty && 'empty',
@@ -593,10 +592,8 @@ function renderScene(
       return <SuperAgentScene isActive={isActive} />;
     case 'skills':
       return <SkillsScene />;
-    case 'miniapps':
+    case 'sparks':
       return <MiniAppGalleryScene />;
-    case 'browser':
-      return <BrowserScene />;
     case 'todos':
       return <TodosScene isActive={isActive} />;
     case 'shell':
@@ -622,8 +619,8 @@ function renderScene(
       if (id.startsWith('content:')) {
         return <ContentResourceView resourceId={id.slice('content:'.length)} isActive={isActive} />;
       }
-      if (typeof id === 'string' && id.startsWith('miniapp:')) {
-        return <MiniAppScene appId={id.slice('miniapp:'.length)} />;
+      if (typeof id === 'string' && id.startsWith('spark:')) {
+        return <MiniAppScene appId={id.slice('spark:'.length)} />;
       }
       return null;
   }

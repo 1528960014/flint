@@ -1,18 +1,18 @@
 import { OverflowText, Icon, IconButton } from '@openbitfun/ui';
 import React from 'react';
 import { Play, Square } from 'lucide-react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString, pickLocalizedTags } from '../utils/pickLocalizedString';
 import { useI18n } from '@/infrastructure/i18n';
 import './MiniAppCard.scss';
 
 interface MiniAppCardProps {
-  app: MiniAppMeta;
+  app: SparkMeta;
   index?: number;
   isRunning?: boolean;
   isCustomizing?: boolean;
-  onOpenDetails: (app: MiniAppMeta) => void;
+  onOpenDetails: (app: SparkMeta) => void;
   onOpen: (id: string) => void;
   onStop?: (id: string) => void;
 }

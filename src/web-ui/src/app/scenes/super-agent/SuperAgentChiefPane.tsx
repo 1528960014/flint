@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { ArrowRight, Sparkles, X } from 'lucide-react';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
@@ -352,29 +352,36 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
     const ownerName = (id: string) =>
       assistants.find((a) => a.id === id || a.workspaceId === id)?.displayLabel ?? id;
 
-    const line1Parts: string[] = [];
-    if (runningCount > 0) {
-      const activeOwners = Array.from(
-        new Set([
-          ...activeDelegations.map((d) => ownerName(d.targetAssistantId)),
-          ...activeWorkers.map((w) => ownerName(w.leadAssistantId)),
-        ]),
-      ).slice(0, 3);
-      line1Parts.push(
-        `${runningCount} 项进行中${activeOwners.length ? `（${activeOwners.join('、')}）` : ''}`,
-      );
-    }
-    if (recentDone) {
-      const icon = recentDone.status === 'failed' ? '异常' : '已交付';
-      line1Parts.push(`最近${icon}：${ownerName(recentDone.targetAssistantId)} · ${recentDone.title}`);
-    }
-    const line1 = line1Parts.join(' · ') || '当前无在途异步任务';
+    const badgeLabel =
+      runningCount > 0
+        ? `${runningCount} 进行中`
+        : recentDone?.status === 'failed'
+          ? '交付异常'
+          : recentDone
+            ? '最近交付'
+            : '团队态势';
+
+    const titleText = (() => {
+      if (recentDone) {
+        return `${ownerName(recentDone.targetAssistantId)} · ${recentDone.title}`;
+      }
+      if (runningCount > 0) {
+        const activeOwners = Array.from(
+          new Set([
+            ...activeDelegations.map((d) => ownerName(d.targetAssistantId)),
+            ...activeWorkers.map((w) => ownerName(w.leadAssistantId)),
+          ]),
+        ).slice(0, 3);
+        return activeOwners.length ? `${activeOwners.join('、')} 正在推进` : `${runningCount} 项在途任务`;
+      }
+      return '当前无在途异步任务';
+    })();
 
     const line2Parts: string[] = [];
     if (pendingApprovals > 0) line2Parts.push(`${pendingApprovals} 项待你拍板`);
     if (alerts.length > 0) line2Parts.push(`${alerts.length} 条预警（${alerts[0].title}）`);
     if (interrupted.length > 0) line2Parts.push(`${interrupted.length} 项中断待恢复`);
-    const line2 = line2Parts.length > 0 ? line2Parts.join(' · ') : '暂无阻塞项或冲突预警';
+    const line2 = line2Parts.length > 0 ? line2Parts.join(' · ') : '运行健康 · 暂无阻塞或冲突';
 
     const nextPrompt =
       pendingApprovals > 0
@@ -384,7 +391,8 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
           : '请基于最近的交付回流和团队状态，用三句话帮我接续下一步最值得推进的事。';
 
     return {
-      line1,
+      badgeLabel,
+      titleText,
       line2,
       hasUrgent: pendingApprovals > 0 || alerts.length > 0 || interrupted.length > 0,
       nextPrompt,
@@ -463,32 +471,48 @@ const SuperAgentChiefPane: React.FC<SuperAgentChiefPaneProps> = ({
           className={`sa2-briefing ${continuityBriefing.hasUrgent ? 'sa2-briefing--urgent' : ''}`}
           data-testid="sa-continuity-briefing"
         >
-          <div className="sa2-briefing__rows">
-            <div className="sa2-briefing__row">
-              <Sparkles size={12} className="sa2-briefing__icon" aria-hidden="true" />
-              <span className="sa2-briefing__text">{continuityBriefing.line1}</span>
+          <div className="sa2-briefing__badge-icon" aria-hidden="true">
+            <Sparkles size={13} />
+          </div>
+
+          <div className="sa2-briefing__body">
+            <div className="sa2-briefing__top">
+              <span className="sa2-briefing__tag">{continuityBriefing.badgeLabel}</span>
+              <span className="sa2-briefing__title" title={continuityBriefing.titleText}>
+                {continuityBriefing.titleText}
+              </span>
             </div>
-            <div className="sa2-briefing__row sa2-briefing__row--muted">
-              <span className="sa2-briefing__text">{continuityBriefing.line2}</span>
+            <div className="sa2-briefing__sub">
+              <span
+                className={`sa2-briefing__dot ${
+                  continuityBriefing.hasUrgent ? 'sa2-briefing__dot--warn' : 'sa2-briefing__dot--ok'
+                }`}
+              />
+              <span className="sa2-briefing__sub-text" title={continuityBriefing.line2}>
+                {continuityBriefing.line2}
+              </span>
             </div>
-            <div className="sa2-briefing__actions">
-              <button
-                type="button"
-                className="sa2-briefing__cta"
-                onClick={() => { void sendChiefMessage(continuityBriefing.nextPrompt).catch(() => {}); }}
-              >
-                让 {chiefDisplayName} 接续复盘
-              </button>
-              <button
-                type="button"
-                className="sa2-icon-btn"
-                title="收起简报"
-                aria-label="收起简报"
-                onClick={() => setBriefingDismissed(true)}
-              >
-                <X size={12} />
-              </button>
-            </div>
+          </div>
+
+          <div className="sa2-briefing__actions">
+            <button
+              type="button"
+              className="sa2-briefing__cta"
+              title={`让 ${chiefDisplayName} 接续复盘`}
+              onClick={() => { void sendChiefMessage(continuityBriefing.nextPrompt).catch(() => {}); }}
+            >
+              <span>接续复盘</span>
+              <ArrowRight size={11} />
+            </button>
+            <button
+              type="button"
+              className="sa2-icon-btn sa2-briefing__close"
+              title="收起简报"
+              aria-label="收起简报"
+              onClick={() => setBriefingDismissed(true)}
+            >
+              <X size={12} />
+            </button>
           </div>
         </div>
       )}

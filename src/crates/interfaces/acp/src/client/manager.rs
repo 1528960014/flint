@@ -39,9 +39,9 @@ use openbitfun_core::util::elapsed_ms_u64;
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
 use openbitfun_core_types::SessionExecutionTarget;
 use openbitfun_events::ToolEventData;
+use openbitfun_services_core::process_tree::ProcessTreeChild;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch, Mutex, OwnedMutexGuard, RwLock};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -297,7 +297,7 @@ struct AcpClientConnection {
     sessions: DashMap<String, AcpSessionHandle>,
     cancel_handles: DashMap<String, AcpCancelHandle>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<ProcessTreeChild>>,
 }
 
 struct AcpRemoteSession {
@@ -2243,7 +2243,7 @@ impl AcpClientService {
             return false;
         }
         if self.executions.is_running(session_id)
-            || !client.cancel_handles.is_empty()
+            || self.executions.is_cancelling(session_id)
             || !client.questions.is_empty()
             || Self::connection_has_locked_session(client)
         {
@@ -4511,7 +4511,7 @@ impl AcpClientService {
         auth_account: Option<&LaunchAccount>,
     ) -> OpenBitFunResult<(
         ByteStreams<AcpOutgoingStream, AcpIncomingStream>,
-        Child,
+        ProcessTreeChild,
         StderrTail,
     )> {
         // An agent whose runtime OpenBitFun ships (dsh) needs it in place before the
@@ -4584,16 +4584,14 @@ impl AcpClientService {
                 }
             }
         }
-        configure_process_group(&mut command);
-
-        let mut child = command.spawn().map_err(|error| {
+        let mut child = ProcessTreeChild::spawn(&mut command).await.map_err(|error| {
             OpenBitFunError::service(format!(
                 "Failed to spawn ACP client '{}': {}",
                 client_id, error
             ))
         })?;
 
-        let stdout = match child.stdout.take() {
+        let stdout = match child.take_stdout() {
             Some(stdout) => stdout,
             None => {
                 terminate_child_process_tree(connection_id, child).await;
@@ -4603,7 +4601,7 @@ impl AcpClientService {
                 )));
             }
         };
-        let stdin = match child.stdin.take() {
+        let stdin = match child.take_stdin() {
             Some(stdin) => stdin,
             None => {
                 terminate_child_process_tree(connection_id, child).await;
@@ -4614,7 +4612,7 @@ impl AcpClientService {
             }
         };
 
-        let stderr_tail = match child.stderr.take() {
+        let stderr_tail = match child.take_stderr() {
             Some(stderr) => spawn_stderr_reader(client_id, stderr),
             None => StderrTail::default(),
         };
@@ -4636,7 +4634,7 @@ impl AcpClientService {
         auth_account: Option<&LaunchAccount>,
     ) -> OpenBitFunResult<(
         ByteStreams<AcpOutgoingStream, AcpIncomingStream>,
-        Option<Child>,
+        Option<ProcessTreeChild>,
         StderrTail,
     )> {
         match remote_connection_id {
@@ -5219,106 +5217,13 @@ fn aggregate_client_status(statuses: &[AcpClientStatus]) -> AcpClientStatus {
     AcpClientStatus::Stopped
 }
 
-fn configure_process_group(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        command.process_group(0);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = command;
-    }
-}
-
-async fn terminate_child_process_tree(client_id: &str, mut child: Child) {
-    let pid = child.id();
-
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        let process_group = format!("-{}", pid);
-        match openbitfun_core::util::process_manager::create_tokio_command("kill")
-            .arg("-TERM")
-            .arg(&process_group)
-            .status()
-            .await
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                warn!(
-                    "ACP client process group terminate exited unsuccessfully: id={} pid={} status={}",
-                    client_id, pid, status
-                );
-            }
-            Err(error) => {
-                warn!(
-                    "Failed to terminate ACP client process group: id={} pid={} error={}",
-                    client_id, pid, error
-                );
-            }
-        }
-
-        match tokio::time::timeout(Duration::from_millis(750), child.wait()).await {
-            Ok(Ok(_)) => return,
-            Ok(Err(error)) => {
-                warn!(
-                    "Failed to wait for ACP client process after terminate: id={} pid={} error={}",
-                    client_id, pid, error
-                );
-            }
-            Err(_) => {}
-        }
-
-        if let Err(error) = openbitfun_core::util::process_manager::create_tokio_command("kill")
-            .arg("-KILL")
-            .arg(&process_group)
-            .status()
-            .await
-        {
-            warn!(
-                "Failed to kill ACP client process group: id={} pid={} error={}",
-                client_id, pid, error
-            );
-        }
-        let _ = child.wait().await;
-        return;
-    }
-
-    #[cfg(windows)]
-    if let Some(pid) = pid {
-        match openbitfun_core::util::process_manager::create_tokio_command("taskkill")
-            .arg("/PID")
-            .arg(pid.to_string())
-            .arg("/T")
-            .arg("/F")
-            .status()
-            .await
-        {
-            Ok(status) if status.success() => {
-                let _ = child.wait().await;
-                return;
-            }
-            Ok(status) => {
-                warn!(
-                    "ACP client process tree kill exited unsuccessfully: id={} pid={} status={}",
-                    client_id, pid, status
-                );
-            }
-            Err(error) => {
-                warn!(
-                    "Failed to kill ACP client process tree: id={} pid={} error={}",
-                    client_id, pid, error
-                );
-            }
-        }
-    }
-
-    if let Err(error) = child.start_kill() {
+async fn terminate_child_process_tree(client_id: &str, mut child: ProcessTreeChild) {
+    if let Err(error) = child.terminate(Duration::from_millis(750)).await {
         warn!(
-            "Failed to kill ACP client process: id={} error={}",
+            "Failed to terminate ACP client process tree: id={} error={}",
             client_id, error
         );
     }
-    let _ = child.wait().await;
 }
 
 async fn close_or_cancel_remote_session(

@@ -94,9 +94,23 @@ export function FlowChatWidthBoundary({
       setMaxWidth(previous => previous === next ? previous : next);
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    let lastWidth = Math.floor(pane.clientWidth);
+    const observer = new ResizeObserver(() => {
+      const nextWidth = Math.floor(pane.clientWidth);
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    });
     observer.observe(pane);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [paneRef]);
 
   // A disappearing/resized pane, an external setting change, or focus loss

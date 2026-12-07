@@ -61,7 +61,6 @@ describe('appearance overlay host', () => {
     'src/app/components/panels/content-canvas/tab-bar/TabOverflowMenu.scss',
     'src/flow_chat/components/modern/FlowChatHeader.scss',
     'src/flow_chat/components/modern/SessionTreePopover.scss',
-    'src/infrastructure/peer-device/DeviceSurfaceSwitcher.scss',
   ])('keeps %s free of legacy numeric overlay priorities', (path) => {
     const styles = readSource(path);
     // Legacy 9999/10000 menu layers bypassed the shared scale and covered

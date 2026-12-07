@@ -65,7 +65,6 @@ import {
   type ModelSelectOption,
   useModelSelectPresentation,
 } from '@/infrastructure/config/components/ModelSelectPresentation';
-import { openEcosystemCompatibility } from '@/app/scenes/ecosystem-compatibility/ecosystemCompatibilityStore';
 
 const DEFAULT_SUBAGENT_MODEL_OVERRIDE_VALUE = '__default_subagent_model__';
 
@@ -931,18 +930,6 @@ const AgentsHomeView: React.FC = () => {
                       />
                     </Tooltip>
                   </>
-                ) : activeDetailSection === 'basic' && selectedAgentIsExternal ? (
-                  <Tooltip content={t('agentsOverview.manageExternalAgent')}>
-                    <IconButton
-                      aria-label={t('agentsOverview.manageExternalAgent')}
-                      size="sm"
-                      icon={<Icon name="extension" />}
-                      onClick={() => {
-                        closeAgentDetails();
-                        openEcosystemCompatibility({ ownerSurface: 'external-sources' });
-                      }}
-                    />
-                  </Tooltip>
                 ) : null}
                 <DialogClose data-testid="agent-detail-close" />
               </DialogHeaderActions>

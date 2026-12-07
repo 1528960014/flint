@@ -10,12 +10,6 @@ interface FooterSurfaceContract {
 
 const footerSurfaces: FooterSurfaceContract[] = [
   {
-    source: '../../app/components/RemoteConnectDialog/RemoteConnectDisclaimer.tsx',
-    marker: 'className="openbitfun-remote-disclaimer__actions"',
-    stylesheet: '../../app/components/RemoteConnectDialog/RemoteConnectDisclaimer.scss',
-    selector: '.openbitfun-remote-disclaimer__actions',
-  },
-  {
     source: '../../app/components/MCPInteractionDialog/MCPInteractionDialog.tsx',
     marker: 'className="mcp-interaction-dialog__actions"',
     stylesheet: '../../app/components/MCPInteractionDialog/MCPInteractionDialog.scss',

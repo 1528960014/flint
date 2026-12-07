@@ -14,12 +14,11 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
 }));
 
-vi.mock('@/infrastructure/api/service-api/MiniAppPresentationAPI', async () => {
-  const { getActiveSurfaceId } = await import('@/infrastructure/peer-device/deviceSurface');
-  return { hasLocalMiniAppPresentation: () => getActiveSurfaceId() === 'local' };
-});
-vi.mock('@/infrastructure/api/service-api/MiniAppAgentSurfaceAPI', () => ({
-  miniAppAgentSurfaceAPI: {
+vi.mock('@/infrastructure/runtime', () => ({
+  isTauriRuntime: () => true,
+}));
+vi.mock('@/infrastructure/api/service-api/SparkAgentSurfaceAPI', () => ({
+  sparkAgentSurfaceAPI: {
     markReady: mocks.markReady,
     reportResult: mocks.reportResult,
     listenRequests: (handler: (request: unknown) => void) => {

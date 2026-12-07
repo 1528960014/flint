@@ -4,21 +4,14 @@ import {
   isGitRepositoryNotFoundError,
   isGitRepositoryUntrustedError,
 } from '@/infrastructure/api/errors/TauriCommandError';
-import type {
-  ReviewPlatformPullRequestReviewTarget,
-  ReviewPlatformRemote,
-  ReviewPlatformRepositoryRef,
-} from '@/infrastructure/api/service-api/ReviewPlatformAPI';
 import { withGitRepositoryTrustRecovery } from '@/shared/services/gitTrustService';
 import {
   buildAdaptiveStandardReviewManifest,
-  buildPullRequestReviewTargetEvidence,
   type ReviewTeamChangeStats,
   type ReviewTeamRunManifest,
   type ReviewTargetEvidence,
 } from '@/shared/services/reviewTeamService';
 import {
-  classifyReviewTargetFromPathChanges,
   classifyReviewTargetFromFiles,
   type ReviewTargetClassification,
 } from '@/shared/services/reviewTargetClassifier';
@@ -483,69 +476,6 @@ export async function prepareReviewLaunchFromSlashCommand(
       intent: getReviewSlashCommandIntent(commandText) === 'strict' ? 'strict' : 'review',
     });
   });
-}
-
-export async function prepareReviewLaunchFromPullRequest(params: {
-  workspacePath: string;
-  workspaceId: string;
-  remote: ReviewPlatformRemote;
-  repository: ReviewPlatformRepositoryRef;
-  reviewTarget: ReviewPlatformPullRequestReviewTarget;
-}): Promise<PreparedReviewLaunch> {
-  if (params.remote.platform === 'unknown') {
-    throw reviewTargetError('This pull request provider does not support Review.');
-  }
-  const pullRequest = params.reviewTarget.pullRequest;
-  const classifiedTarget = classifyReviewTargetFromPathChanges(
-    params.reviewTarget.files.map((file) => ({
-      path: file.path,
-      ...(file.oldPath ? { oldPath: file.oldPath } : {}),
-      status: file.status,
-    })),
-    'pull_request',
-  );
-  const target: ReviewTargetClassification = {
-    ...classifiedTarget,
-    // Provider identity and the complete changed-file list resolve the target;
-    // an unknown domain tag only affects reviewer focus, not target validity.
-    resolution: 'resolved',
-  };
-  const targetEvidence = buildPullRequestReviewTargetEvidence({
-    target,
-    baseRevision: pullRequest.baseRevision ?? undefined,
-    headRevision: pullRequest.headRevision ?? undefined,
-    pullRequest: {
-      remoteId: params.remote.id,
-      platform: params.remote.platform,
-      host: params.remote.host,
-      projectPath: params.repository.projectPath,
-      pullRequestId: pullRequest.id,
-      number: pullRequest.number,
-      webUrl: pullRequest.webUrl,
-    },
-    files: params.reviewTarget.files,
-    omittedFileCount: params.reviewTarget.omittedFileCount,
-    limitations: params.reviewTarget.limitations,
-  });
-  const totalLinesChanged = params.reviewTarget.files.reduce(
-    (total, file) => total + Math.max(0, file.additions) + Math.max(0, file.deletions),
-    0,
-  );
-  // The provider supplied the evidence, but the manifest build still reads the
-  // local workspace, so the same trust wall can appear here.
-  return prepareWithRepositoryTrust({ workspaceId: params.workspaceId, repositoryPath: params.workspacePath }, () => prepareFromResolvedTarget({
-    target,
-    changeStats: {
-      fileCount: params.reviewTarget.files.length,
-      totalLinesChanged,
-      lineCountSource: 'diff_stat',
-    },
-    targetEvidence,
-    requestedFiles: includedTargetFiles(target),
-    workspacePath: params.workspacePath,
-    workspaceId: params.workspaceId,
-    intent: 'review',
-  }));
 }
 
 export async function launchPreparedReviewSession(params: {

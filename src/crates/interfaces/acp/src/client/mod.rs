@@ -5,6 +5,7 @@ mod config;
 mod dsh_profile;
 mod execution;
 mod freehand;
+mod history_seed;
 mod manager;
 mod model_catalog;
 mod omp;

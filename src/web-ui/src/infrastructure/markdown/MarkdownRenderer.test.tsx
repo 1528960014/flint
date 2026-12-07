@@ -682,7 +682,7 @@ Second paragraph.
     ['local', null],
     ['legacy Desktop', peerContext({ hostKind: 'desktop' })],
     ['capable peer', peerContext({ hostKind: 'cli', reviewPlatformV1: true })],
-  ] as const)('keeps supported PR links in the detail panel on %s', async (_label, peer) => {
+  ] as const)('opens supported PR links in the system browser on %s', async (_label, peer) => {
     container.className = 'openbitfun-session-scene modern-flowchat-container';
     if (peer) activateSurface('linux-peer');
     openSessionHost();
@@ -694,12 +694,8 @@ Second paragraph.
     ));
     await act(async () => container.querySelector<HTMLAnchorElement>('a')?.click());
 
-    expect(mocks.openExternal).not.toHaveBeenCalled();
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(1);
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content).toMatchObject({
-      type: 'review-platform-pr-detail',
-      data: { workspaceId: SESSION_WORKSPACE.id, pullRequestId: '3573', pullRequestUrl: url },
-    });
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+    expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
   });
 
   it('updates PR link routing when switching from a Desktop peer to a CLI peer', async () => {

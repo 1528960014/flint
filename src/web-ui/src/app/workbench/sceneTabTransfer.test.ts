@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 
 describe('universal workbench pane moves', () => {
-  it.each(['settings', 'git', 'terminal', 'browser', 'miniapp:demo'] as const)('moves %s both ways without closing or losing identity', async id => {
+  it.each(['settings', 'git', 'terminal', 'spark:demo'] as const)('moves %s both ways without closing or losing identity', async id => {
     const store = useSceneStore.getState();
     store.openScene('agents');
     store.openScene(id);

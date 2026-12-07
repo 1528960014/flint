@@ -19,7 +19,6 @@ use openbitfun_runtime_ports::{SessionStorePort, TerminalPort};
     feature = "remote-connect",
     feature = "browser-control",
     feature = "web-tools",
-    feature = "deep-research",
     feature = "tools-miniapp",
     feature = "git"
 ))]
@@ -102,7 +101,6 @@ impl RuntimeServicesProvider for CoreRuntimeServicesProvider {
             feature = "remote-connect",
             feature = "browser-control",
             feature = "web-tools",
-            feature = "deep-research",
             feature = "tools-miniapp"
         ))]
         let builder = builder.with_optional_network(Some(RuntimeServiceMarkerPort::network_port()));

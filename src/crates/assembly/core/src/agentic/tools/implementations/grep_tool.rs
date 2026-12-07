@@ -951,8 +951,8 @@ mod tests {
     use crate::agentic::WorkspaceBinding;
     use crate::infrastructure::{FileSearchOutcome, FileSearchResult, SearchMatchType};
     #[cfg(feature = "tools-miniapp")]
-    use crate::miniapp::agent_context::{
-        publish_agent_context_snapshot, remove_agent_context_snapshot, MiniAppAgentContextInput,
+    use crate::spark::agent_context::{
+        publish_agent_context_snapshot, remove_agent_context_snapshot, SparkAgentContextInput,
     };
     use crate::service::search::{
         ContentSearchResult, WorkspaceSearchBackend, WorkspaceSearchHit, WorkspaceSearchLine,
@@ -1025,7 +1025,7 @@ mod tests {
             "grep-virtual-app",
             "grep-virtual-session",
             "grep-virtual-turn",
-            vec![MiniAppAgentContextInput {
+            vec![SparkAgentContextInput {
                 name: "stocks.ndjson".to_string(),
                 content: format!(
                     "{}host-owned market sentinel row",

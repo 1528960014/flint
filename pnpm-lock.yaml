@@ -129,52 +129,6 @@ importers:
 
   design-system: {}
 
-  design-system/apps/design-lab:
-    dependencies:
-      '@openbitfun/design-tokens':
-        specifier: workspace:^
-        version: link:../../packages/design-tokens
-      '@openbitfun/flow-chat-presentation':
-        specifier: workspace:*
-        version: link:../../../packages/flow-chat-presentation
-      '@openbitfun/theme-openbitfun':
-        specifier: workspace:^
-        version: link:../../packages/theme-openbitfun
-      '@openbitfun/ui':
-        specifier: workspace:^
-        version: link:../../packages/ui
-      lucide-react:
-        specifier: ^0.560.0
-        version: 0.560.0(react@18.3.1)
-      react:
-        specifier: ^18.3.1
-        version: 18.3.1
-      react-dom:
-        specifier: ^18.3.1
-        version: 18.3.1(react@18.3.1)
-    devDependencies:
-      '@openbitfun/token-engine':
-        specifier: workspace:*
-        version: link:../../tooling/token-engine
-      '@types/node':
-        specifier: ^20.10.0
-        version: 20.19.37
-      '@types/react':
-        specifier: ^18.3.0
-        version: 18.3.27
-      '@types/react-dom':
-        specifier: ^18.3.0
-        version: 18.3.7(@types/react@18.3.27)
-      '@vitejs/plugin-react':
-        specifier: ^4.6.0
-        version: 4.7.0(vite@7.3.1(@types/node@20.19.37)(jiti@2.6.1)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2))
-      typescript:
-        specifier: ~5.8.3
-        version: 5.8.3
-      vite:
-        specifier: ^7.0.4
-        version: 7.3.1(@types/node@20.19.37)(jiti@2.6.1)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
-
   design-system/packages/design-tokens:
     devDependencies:
       '@openbitfun/token-engine':
@@ -274,94 +228,6 @@ importers:
       typescript:
         specifier: ~5.8.3
         version: 5.8.3
-
-  src/mobile-web:
-    dependencies:
-      '@bokuweb/zstd-wasm':
-        specifier: 0.0.27
-        version: 0.0.27
-      '@noble/ciphers':
-        specifier: ^2.1.1
-        version: 2.1.1
-      '@noble/curves':
-        specifier: ^2.0.1
-        version: 2.0.1
-      '@noble/hashes':
-        specifier: ^2.0.1
-        version: 2.0.1
-      '@openbitfun/theme-openbitfun':
-        specifier: workspace:^
-        version: link:../../design-system/packages/theme-openbitfun
-      '@openbitfun/ui':
-        specifier: workspace:^
-        version: link:../../design-system/packages/ui
-      '@xterm/addon-fit':
-        specifier: 0.12.0-beta.141
-        version: 0.12.0-beta.141(@xterm/xterm@6.1.0-beta.141(patch_hash=8ab0d019d70c3dcedc9134feeaf1f6bf370e0ec7319f0e34acf19b183cbf0d23))
-      '@xterm/xterm':
-        specifier: 6.1.0-beta.141
-        version: 6.1.0-beta.141(patch_hash=8ab0d019d70c3dcedc9134feeaf1f6bf370e0ec7319f0e34acf19b183cbf0d23)
-      katex:
-        specifier: ^0.16.25
-        version: 0.16.28
-      lucide-react:
-        specifier: ^0.560.0
-        version: 0.560.0(react@18.3.1)
-      react:
-        specifier: ^18.3.1
-        version: 18.3.1
-      react-dom:
-        specifier: ^18.3.1
-        version: 18.3.1(react@18.3.1)
-      react-markdown:
-        specifier: ^10.1.0
-        version: 10.1.0(@types/react@18.3.27)(react@18.3.1)
-      react-syntax-highlighter:
-        specifier: ^15.6.6
-        version: 15.6.6(react@18.3.1)
-      rehype-katex:
-        specifier: ^7.0.1
-        version: 7.0.1
-      remark-gfm:
-        specifier: ^4.0.1
-        version: 4.0.1
-      remark-math:
-        specifier: ^6.0.0
-        version: 6.0.0
-      socket.io-client:
-        specifier: 4.8.3
-        version: 4.8.3
-      zustand:
-        specifier: ^5.0.10
-        version: 5.0.11(@types/react@18.3.27)(immer@11.1.4)(react@18.3.1)(use-sync-external-store@1.6.0(react@18.3.1))
-    devDependencies:
-      '@types/react':
-        specifier: ^18.3.0
-        version: 18.3.27
-      '@types/react-dom':
-        specifier: ^18.3.0
-        version: 18.3.7(@types/react@18.3.27)
-      '@types/react-syntax-highlighter':
-        specifier: ^15.5.13
-        version: 15.5.13
-      '@vitejs/plugin-react':
-        specifier: ^4.6.0
-        version: 4.7.0(vite@7.3.1(@types/node@22.19.7)(jiti@2.6.1)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2))
-      puppeteer-core:
-        specifier: 21.11.0
-        version: 21.11.0
-      sass:
-        specifier: ^1.93.2
-        version: 1.97.3
-      typescript:
-        specifier: ~5.8.3
-        version: 5.8.3
-      vite:
-        specifier: ^7.0.4
-        version: 7.3.1(@types/node@22.19.7)(jiti@2.6.1)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
-      ws:
-        specifier: ^8.19.0
-        version: 8.19.0
 
   src/web-ui:
     dependencies:
@@ -784,9 +650,6 @@ packages:
   '@babel/types@7.29.0':
     resolution: {integrity: sha512-LwdZHpScM4Qz8Xw2iKSzS+cfglZzJGvofQICy7W7v4caru4EaAmyUuO6BGrbyQ2mYV11W0U8j5mBhd14dd3B0A==}
     engines: {node: '>=6.9.0'}
-
-  '@bokuweb/zstd-wasm@0.0.27':
-    resolution: {integrity: sha512-GDm2uOTK3ESjnYmSeLQifJnBsRCWajKLvN32D2ZcQaaCIJI/Hse9s74f7APXjHit95S10UImsRGkTsbwHmrtmg==}
 
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
@@ -1611,14 +1474,6 @@ packages:
   '@napi-rs/canvas@0.1.100':
     resolution: {integrity: sha512-xglYA6q3XO5P3BNJYxVZ1IV7DLVjp1Py6nwag88YntrS+3vKHyYcMqXVS4ZztJmwz2uGvz1FWhI/4LgbR5uQDA==}
     engines: {node: '>= 10'}
-
-  '@noble/ciphers@2.1.1':
-    resolution: {integrity: sha512-bysYuiVfhxNJuldNXlFEitTVdNnYUc+XNJZd7Qm2a5j1vZHgY+fazadNFWFaMK/2vye0JVlxV3gHmC0WDfAOQw==}
-    engines: {node: '>= 20.19.0'}
-
-  '@noble/curves@2.0.1':
-    resolution: {integrity: sha512-vs1Az2OOTBiP4q0pwjW5aF0xp9n4MxVrmkFBxc6EKZc6ddYx5gaZiAsZoq0uRRXWbi3AT/sBqn05eRPtn1JCPw==}
-    engines: {node: '>= 20.19.0'}
 
   '@noble/hashes@2.0.1':
     resolution: {integrity: sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==}
@@ -6532,8 +6387,6 @@ snapshots:
       '@babel/helper-string-parser': 7.27.1
       '@babel/helper-validator-identifier': 7.28.5
 
-  '@bokuweb/zstd-wasm@0.0.27': {}
-
   '@braintree/sanitize-url@7.1.2': {}
 
   '@bramus/specificity@2.4.2':
@@ -7260,12 +7113,6 @@ snapshots:
       '@napi-rs/canvas-win32-arm64-msvc': 0.1.100
       '@napi-rs/canvas-win32-x64-msvc': 0.1.100
     optional: true
-
-  '@noble/ciphers@2.1.1': {}
-
-  '@noble/curves@2.0.1':
-    dependencies:
-      '@noble/hashes': 2.0.1
 
   '@noble/hashes@2.0.1': {}
 

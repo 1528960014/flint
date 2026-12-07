@@ -68,16 +68,16 @@ pub trait MemorySecretStore: Send + Sync {
     async fn remove(&self, name: &str) -> MemoryResult<()>;
 }
 
-/// Production secret store backed by the shared encrypted credential vault.
+/// Production secret store backed by the local encrypted credential vault.
 pub struct VaultSecretStore {
-    vault: openbitfun_services_core::credential_vault::CredentialVault,
+    vault: crate::vault::LocalCredentialVault,
 }
 
 impl VaultSecretStore {
     pub fn new(credential_dir: impl AsRef<Path>) -> Self {
         let dir = credential_dir.as_ref();
         Self {
-            vault: openbitfun_services_core::credential_vault::CredentialVault::new(
+            vault: crate::vault::LocalCredentialVault::new(
                 dir.join("memory-credentials.key"),
                 dir.join("memory-credentials.json"),
             ),
@@ -186,7 +186,68 @@ pub struct MemoryEngine {
     inner: Arc<Inner>,
 }
 
+const MAX_CACHED_MEMORY_ENGINES: usize = 16;
+const CACHED_MEMORY_ENGINE_TTL: Duration = Duration::from_secs(120);
+
+static CACHED_MEMORY_ENGINES: std::sync::LazyLock<
+    Mutex<HashMap<MemoryRoots, (MemoryEngine, Instant)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 impl MemoryEngine {
+    /// Open or reuse a process-cached engine for `roots`, avoiding repeated
+    /// SQLite connection setup and full Markdown directory scans on every IPC
+    /// or MCP request while still picking up external Markdown edits periodically.
+    pub fn open_cached(roots: MemoryRoots) -> MemoryResult<Self> {
+        let now = Instant::now();
+        {
+            let guard = CACHED_MEMORY_ENGINES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((engine, opened_at)) = guard.get(&roots) {
+                if now.duration_since(*opened_at) < CACHED_MEMORY_ENGINE_TTL {
+                    return Ok(engine.clone());
+                }
+            }
+        }
+        let engine = Self::open(roots.clone())?;
+        let mut guard = CACHED_MEMORY_ENGINES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= MAX_CACHED_MEMORY_ENGINES && !guard.contains_key(&roots) {
+            guard.clear();
+        }
+        guard.insert(roots, (engine.clone(), Instant::now()));
+        Ok(engine)
+    }
+
+    /// Open or reuse a process-cached engine for `roots` using an explicit
+    /// secret store.
+    pub fn open_cached_with_secrets(
+        roots: MemoryRoots,
+        secrets: Arc<dyn MemorySecretStore>,
+    ) -> MemoryResult<Self> {
+        let now = Instant::now();
+        {
+            let guard = CACHED_MEMORY_ENGINES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((engine, opened_at)) = guard.get(&roots) {
+                if now.duration_since(*opened_at) < CACHED_MEMORY_ENGINE_TTL {
+                    return Ok(engine.clone());
+                }
+            }
+        }
+        let engine = Self::open_with_secrets(roots.clone(), secrets)?;
+        let mut guard = CACHED_MEMORY_ENGINES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= MAX_CACHED_MEMORY_ENGINES && !guard.contains_key(&roots) {
+            guard.clear();
+        }
+        guard.insert(roots, (engine.clone(), Instant::now()));
+        Ok(engine)
+    }
+
     /// Open the engine rooted at `roots`, defaulting to the encrypted vault at
     /// `<credential_dir>/memory-credentials.*` for the cloud embedding key.
     pub fn open(roots: MemoryRoots) -> MemoryResult<Self> {
@@ -268,7 +329,7 @@ impl MemoryEngine {
         } else {
             if let Some(workspace) = workspace {
                 let private_root = workspace
-                    .join(openbitfun_core_types::product_identity::hidden_data_directory())
+                    .join(flint_host_paths::hidden_data_directory())
                     .join("memory");
                 roots = roots.with_project(private_root, workspace);
             }

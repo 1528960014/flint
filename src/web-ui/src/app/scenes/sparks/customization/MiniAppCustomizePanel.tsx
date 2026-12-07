@@ -4,8 +4,8 @@ import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore 
 import { AlertTriangle, EyeOff, Loader2, Send } from 'lucide-react';
 
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
-import type { MiniApp, MiniAppCustomizationMetadata, MiniAppDraft } from '@/infrastructure/api/service-api/MiniAppAPI';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark, SparkCustomizationMetadata, SparkDraft } from '@/infrastructure/api/service-api/SparkAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import { buildMiniAppCustomizationPrompt } from './miniAppCustomizationPrompt';
@@ -46,7 +46,7 @@ function formatError(error: unknown): string {
 
 interface MiniAppCustomizePanelProps {
   open: boolean;
-  app: MiniApp;
+  app: Spark;
   appName: string;
   appearanceMode?: string;
   /** Owning workspace ID; authoritative for the customization session. */
@@ -55,9 +55,9 @@ interface MiniAppCustomizePanelProps {
   remoteConnectionId?: string;
   remoteSshHost?: string;
   previewOpen: boolean;
-  onPreviewChange: (preview: { draft: MiniAppDraft; previewKey: number } | null) => void;
+  onPreviewChange: (preview: { draft: SparkDraft; previewKey: number } | null) => void;
   onClose: () => void;
-  onApplied: (app: MiniApp) => void;
+  onApplied: (app: Spark) => void;
 }
 
 export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
@@ -81,7 +81,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
   const [discarding, setDiscarding] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [dismissingBuiltinUpdate, setDismissingBuiltinUpdate] = useState(false);
-  const [customizationMetadata, setCustomizationMetadata] = useState<MiniAppCustomizationMetadata | null>(null);
+  const [customizationMetadata, setCustomizationMetadata] = useState<SparkCustomizationMetadata | null>(null);
   const resolvedAppearanceMode = appearanceMode ?? 'dark';
   const subscribeToFlowChat = useCallback(
     (onStoreChange: () => void) => flowChatStore.subscribe(() => onStoreChange()),
@@ -128,14 +128,14 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
     }
 
     let cancelled = false;
-    void miniAppAPI.getCustomizationMetadata(app.id)
+    void sparkAPI.getCustomizationMetadata(app.id)
       .then((metadata) => {
         if (!cancelled) {
           setCustomizationMetadata(metadata);
         }
       })
       .catch((error) => {
-        log.warn('MiniApp customization metadata load failed', { appId: app.id, error });
+        log.warn('Spark customization metadata load failed', { appId: app.id, error });
       });
 
     return () => {
@@ -156,7 +156,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
     return workspacePath;
   }, [t, workspacePath]);
 
-  const launchEditor = useCallback(async (draft: MiniAppDraft, request: string) => {
+  const launchEditor = useCallback(async (draft: SparkDraft, request: string) => {
     const workspace = ensureWorkspace();
     const prompt = buildMiniAppCustomizationPrompt({
       appId: app.id,
@@ -193,7 +193,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
 
     setState((prev) => ({ ...prev, stage: 'drafting', error: null }));
     try {
-      const draft = state.draft ?? await miniAppAPI.createDraft(app.id, resolvedAppearanceMode, workspacePath);
+      const draft = state.draft ?? await sparkAPI.createDraft(app.id, resolvedAppearanceMode, workspacePath);
       setState((prev) => ({
         ...prev,
         stage: 'drafting',
@@ -205,7 +205,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
       await launchEditor(draft, trimmedRequest);
       cleanupMiniAppCustomizationSession(previousSessionId);
     } catch (error) {
-      log.error('MiniApp customization launch failed', error);
+      log.error('Spark customization launch failed', error);
       setState((prev) => ({
         ...prev,
         stage: prev.draft ? 'preview' : 'notice',
@@ -221,7 +221,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
 
     setRefreshing(true);
     try {
-      const draft = await miniAppAPI.syncDraftFromFs(
+      const draft = await sparkAPI.syncDraftFromFs(
         app.id,
         state.draft.draftId,
         resolvedAppearanceMode,
@@ -236,7 +236,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
         return nextKey;
       });
     } catch (error) {
-      log.error('MiniApp draft preview refresh failed', error);
+      log.error('Spark draft preview refresh failed', error);
       setState((prev) => ({
         ...prev,
         error: t('customize.refreshFailed', { error: formatError(error) }),
@@ -253,7 +253,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
 
     setState((prev) => ({ ...prev, stage: 'applying', error: null }));
     try {
-      const updated = await miniAppAPI.applyDraft(
+      const updated = await sparkAPI.applyDraft(
         app.id,
         state.draft.draftId,
         resolvedAppearanceMode,
@@ -265,7 +265,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
       onApplied(updated);
       onClose();
     } catch (error) {
-      log.error('MiniApp draft apply failed', error);
+      log.error('Spark draft apply failed', error);
       setState((prev) => ({
         ...prev,
         stage: 'preview',
@@ -281,14 +281,14 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
 
     setState((prev) => ({ ...prev, error: null }));
     try {
-      const permissionDiff = await miniAppAPI.permissionDiffForDraft(app.id, state.draft.draftId);
+      const permissionDiff = await sparkAPI.permissionDiffForDraft(app.id, state.draft.draftId);
       if (requiresPermissionConfirmation(permissionDiff)) {
         setState((prev) => ({ ...prev, stage: 'permission-review', permissionDiff }));
         return;
       }
       await applyDraft();
     } catch (error) {
-      log.error('MiniApp permission diff failed', error);
+      log.error('Spark permission diff failed', error);
       setState((prev) => ({
         ...prev,
         stage: 'preview',
@@ -307,7 +307,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
     setDiscarding(true);
     try {
       if (draft) {
-        await miniAppAPI.discardDraft(app.id, draft.draftId);
+        await sparkAPI.discardDraft(app.id, draft.draftId);
       }
       cleanupMiniAppCustomizationSession(customizationSessionId);
       setState({ ...initialState, stage: 'idle' });
@@ -316,7 +316,7 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
       onPreviewChange(null);
       onClose();
     } catch (error) {
-      log.error('MiniApp draft discard failed', error);
+      log.error('Spark draft discard failed', error);
       setState((prev) => ({
         ...prev,
         error: t('customize.discardFailed', { error: formatError(error) }),
@@ -333,14 +333,14 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
 
     setDismissingBuiltinUpdate(true);
     try {
-      const metadata = await miniAppAPI.declineBuiltinUpdate(
+      const metadata = await sparkAPI.declineBuiltinUpdate(
         app.id,
         builtinUpdateNotice.builtinVersion,
         builtinUpdateNotice.sourceHash,
       );
       setCustomizationMetadata(metadata);
     } catch (error) {
-      log.error('MiniApp builtin update dismissal failed', error);
+      log.error('Spark builtin update dismissal failed', error);
       setState((prev) => ({
         ...prev,
         error: t('customize.dismissBuiltinUpdateFailed', { error: formatError(error) }),
@@ -365,8 +365,8 @@ export const MiniAppCustomizePanel: React.FC<MiniAppCustomizePanelProps> = ({
     cleanupMiniAppCustomizationSession(customizationSessionId);
 
     if (draft) {
-      void miniAppAPI.discardDraft(app.id, draft.draftId).catch((error) => {
-        log.warn('MiniApp draft background discard failed after close', {
+      void sparkAPI.discardDraft(app.id, draft.draftId).catch((error) => {
+        log.warn('Spark draft background discard failed after close', {
           appId: app.id,
           draftId: draft.draftId,
           error,

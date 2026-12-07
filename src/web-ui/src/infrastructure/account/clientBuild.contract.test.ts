@@ -35,13 +35,9 @@ describe('client build contract single source', () => {
     expect(CLIENT_VERSION.length).toBeLessThanOrEqual(64);
   });
 
-  it('reports the build on both the handshake and the login body', () => {
+  it('reports the build on the handshake', () => {
     const realtime = read('../../../../shared/relay-transport/AccountRealtime.ts');
     expect(realtime).toContain('clientVersion: CLIENT_VERSION');
     expect(realtime).toContain('clientProtocol: CLIENT_PROTOCOL_VERSION');
-
-    const login = read('../../../../../src/mobile-web/src/services/CloudAccountClient.ts');
-    expect(login).toContain('clientVersion: CLIENT_VERSION');
-    expect(login).toContain('clientProtocol: CLIENT_PROTOCOL_VERSION');
   });
 });

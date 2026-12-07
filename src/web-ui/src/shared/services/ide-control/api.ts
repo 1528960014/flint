@@ -241,10 +241,6 @@ export const quickActions = {
    
   openSettings: (destination?: SettingsDestination | string) => {
     if (isLegacyEcosystemCompatibilityDestination(destination)) {
-      void import('@/app/scenes/ecosystem-compatibility/ecosystemCompatibilityStore')
-        .then(({ openEcosystemCompatibility }) => {
-          openEcosystemCompatibility({ ownerSurface: 'external-sources' });
-        });
       return;
     }
     import('@/app/scenes/settings/settingsStore').then(({ useSettingsStore }) => {

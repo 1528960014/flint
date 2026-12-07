@@ -7,8 +7,9 @@ import {
 import { save } from '@tauri-apps/plugin-dialog';
 import { Camera, Download, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
-import { hasLocalMiniAppPresentation } from '@/infrastructure/api/service-api/MiniAppPresentationAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
+import { getActiveSurfaceScope, LOCAL_SURFACE_ID } from '@/infrastructure/peer-device/deviceSurface';
+import { isTauriRuntime } from '@/infrastructure/runtime';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNotification } from '@/shared/notification-system';
 import { formatBytes } from '@/shared/utils/format';
@@ -20,7 +21,7 @@ import {
 import './SparkRuntimePanel.scss';
 
 interface SparkRuntimePanelProps {
-  app: MiniAppMeta;
+  app: SparkMeta;
   className?: string;
 }
 
@@ -41,7 +42,7 @@ export function SparkRuntimePanel({ app, className }: SparkRuntimePanelProps) {
   const [capturing, setCapturing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [pendingRollback, setPendingRollback] = useState<PendingRollback | null>(null);
-  const canExport = hasLocalMiniAppPresentation();
+  const canExport = isTauriRuntime() && getActiveSurfaceScope().surfaceId === LOCAL_SURFACE_ID;
 
   const loadSnapshots = useCallback(async () => {
     const sequence = ++requestSequence.current;

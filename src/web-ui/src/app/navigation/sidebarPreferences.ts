@@ -12,7 +12,7 @@ export const DEFAULT_SIDEBAR_PINS = [
 // Keep saved IDs excluded from the current sidebar and visible ordering so stale
 // pins from older installs cannot surface as unavailable.
 export const isVisibleSidebarPin = (id: string) =>
-  id !== 'builtin.external-import' && id !== 'builtin.items-inbox' && !id.startsWith('miniapp:');
+  id !== 'builtin.external-import' && id !== 'builtin.items-inbox' && !id.startsWith('spark:');
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>;
 type StorageIssue = 'read' | 'version' | 'write' | null;
 
@@ -40,7 +40,7 @@ export function createSidebarPreferences(storage = browserStorage()) {
         throw new Error('Invalid sidebar pins');
       } else {
         const cleaned = [...new Set(candidate.pinnedIds)].filter(
-          id => id !== 'builtin.items-inbox' && !id.startsWith('miniapp:'),
+          id => id !== 'builtin.items-inbox' && !id.startsWith('spark:'),
         );
         const needsAssistantsMigration = candidate.assistantsPromoted !== true && !cleaned.includes('builtin.assistants');
         const migratedPins = needsAssistantsMigration ? ['builtin.assistants', ...cleaned] : cleaned;

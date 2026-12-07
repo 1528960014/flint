@@ -85,18 +85,36 @@ export const FlowTextBlock = React.memo<FlowTextBlockProps>(({
     : hasSessionFileProvider(sessionId);
   const fileSessionId = activeSessionOverride?.sessionId || sessionId;
   const mayRecoverFigures = textItem.status === 'completed' && !textItem.isStreaming && !markdownSection?.start;
-  const subscribeToTurn = useCallback((notify: () => void) =>
-    mayRecoverFigures && fileSessionId && !activeSessionOverride
-      ? flowChatStore.subscribeSelector(state => state.sessions.get(fileSessionId), notify)
-      : () => {}, [mayRecoverFigures, fileSessionId, activeSessionOverride]);
+  const resolveOwningTurn = useCallback((session: import('../types/flow-chat').Session | undefined) => {
+    if (!session) return undefined;
+    if (traceContext?.turnId) {
+      return session.dialogTurns.find(t => t.id === traceContext.turnId);
+    }
+    return session.dialogTurns.find(t => t.modelRounds[t.modelRounds.length - 1]?.items.some(i => i.id === textItem.id));
+  }, [traceContext?.turnId, textItem.id]);
+  const subscribeToTurn = useCallback((notify: () => void) => {
+    if (!mayRecoverFigures || !fileSessionId || activeSessionOverride) {
+      return () => {};
+    }
+    let lastSession: import('../types/flow-chat').Session | undefined;
+    let lastTurn: ReturnType<typeof resolveOwningTurn>;
+    return flowChatStore.subscribeSelector(
+      state => {
+        const nextSession = state.sessions.get(fileSessionId);
+        if (nextSession === lastSession) return lastTurn;
+        lastSession = nextSession;
+        lastTurn = resolveOwningTurn(nextSession);
+        return lastTurn;
+      },
+      notify,
+    );
+  }, [mayRecoverFigures, fileSessionId, activeSessionOverride, resolveOwningTurn]);
   const getMissingFigures = useCallback(() => {
     if (!mayRecoverFigures || !fileSessionId) return '';
     const session = activeSessionOverride ?? flowChatStore.getState().sessions.get(fileSessionId);
-    const turn = traceContext?.turnId
-      ? session?.dialogTurns.find(t => t.id === traceContext.turnId)
-      : session?.dialogTurns.find(t => t.modelRounds[t.modelRounds.length - 1]?.items.some(i => i.id === textItem.id));
+    const turn = resolveOwningTurn(session);
     return missingInlineFigures(turn, textItem).join('\n');
-  }, [mayRecoverFigures, fileSessionId, activeSessionOverride, textItem, traceContext?.turnId]);
+  }, [mayRecoverFigures, fileSessionId, activeSessionOverride, resolveOwningTurn, textItem]);
   const missingFigures = React.useSyncExternalStore(subscribeToTurn, getMissingFigures, getMissingFigures);
   const readImage = useCallback((path: string, refresh?: boolean) => readImageThroughSession(fileSessionId, path, refresh), [fileSessionId]);
   const downloadFile = useCallback((path: string) => downloadFileThroughSession(fileSessionId, path), [fileSessionId]);

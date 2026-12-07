@@ -95,6 +95,102 @@ const TURN_RAIL_CAPSULE_TITLE_LIMIT: usize = 320;
 const SESSION_TURN_WINDOW_MAX_BEFORE: usize = 4;
 const SESSION_TURN_WINDOW_MAX_TARGET_AND_AFTER: usize = 12;
 pub const SESSION_REFERENCE_TRANSCRIPT_CHAR_LIMIT: usize = 60_000;
+const PERSISTED_TOOL_RESULT_STRING_MAX_BYTES: usize = 32 * 1024;
+const PERSISTED_TOOL_RESULT_HEAD_BYTES: usize = 16 * 1024;
+const PERSISTED_TOOL_RESULT_TAIL_BYTES: usize = 4 * 1024;
+const PERSISTED_TOOL_INLINE_DATA_URI_MAX_BYTES: usize = 128 * 1024;
+
+fn truncate_utf8_head_tail(text: &str, head_limit: usize, tail_limit: usize) -> String {
+    let mut head_end = head_limit.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = text.len().saturating_sub(tail_limit);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if tail_start <= head_end {
+        return text.to_string();
+    }
+    let omitted = tail_start - head_end;
+    format!(
+        "{}\n... [truncated {} bytes for storage/display] ...\n{}",
+        &text[..head_end],
+        omitted,
+        &text[tail_start..]
+    )
+}
+
+fn is_preserved_tool_payload_key(key: &str) -> bool {
+    matches!(
+        key,
+        "visualization_source"
+            | "visualizationSource"
+            | "diff"
+            | "patch"
+            | "old_string"
+            | "new_string"
+            | "oldString"
+            | "newString"
+            | "original_content"
+            | "modified_content"
+            | "originalContent"
+            | "modifiedContent"
+            | "html"
+    )
+}
+
+fn compact_tool_result_value(value: &mut serde_json::Value, parent_key: Option<&str>, depth: u8) {
+    if depth > 6 {
+        return;
+    }
+    match value {
+        serde_json::Value::String(text) => {
+            if parent_key.is_some_and(is_preserved_tool_payload_key) {
+                return;
+            }
+            if text.len() > PERSISTED_TOOL_INLINE_DATA_URI_MAX_BYTES
+                && text.starts_with("data:image/")
+                && text.contains(";base64,")
+            {
+                *text = format!("[omitted inline image data ({} bytes)]", text.len());
+                return;
+            }
+            if text.len() > PERSISTED_TOOL_RESULT_STRING_MAX_BYTES {
+                *text = truncate_utf8_head_tail(
+                    text,
+                    PERSISTED_TOOL_RESULT_HEAD_BYTES,
+                    PERSISTED_TOOL_RESULT_TAIL_BYTES,
+                );
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                compact_tool_result_value(item, None, depth + 1);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                compact_tool_result_value(v, Some(k.as_str()), depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Cap oversized raw tool output payloads (e.g. full 800-line `Read` outputs or
+/// inline base64 blobs) while preserving diff/visualization fields needed by UI
+/// cards. Prevents single `turn-*.json` files from ballooning to 10-90+ MB on
+/// disk and over IPC.
+pub(super) fn compact_oversized_tool_payloads(turn: &mut DialogTurnData) {
+    for round in &mut turn.model_rounds {
+        for tool in &mut round.tool_items {
+            if let Some(result) = tool.tool_result.as_mut() {
+                compact_tool_result_value(&mut result.result, None, 0);
+            }
+        }
+    }
+}
 
 static SESSION_PERSISTENCE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
     OnceLock::new();
@@ -4193,6 +4289,7 @@ impl PersistenceManager {
         // after the host resolved delivery. Preserve that host-owned decision
         // while keeping every raw message and other projected field unchanged.
         let mut committed_turn = turn.clone();
+        compact_oversized_tool_payloads(&mut committed_turn);
         // An older observer can replay a checkpoint without the host's sealed sources.
         if let Some(previous) = previous_turn.as_ref().filter(|previous| {
             previous.turn_id == turn.turn_id
@@ -4262,9 +4359,18 @@ impl PersistenceManager {
         let turn = &committed_turn;
         let file = StoredDialogTurnFile::new(turn.clone());
         let write_started_at = Instant::now();
-        self.write_json_atomic(
+        let serialized_json = tokio::task::spawn_blocking(move || serde_json::to_string(&file))
+            .await
+            .map_err(|error| {
+                OpenBitFunError::io(format!(
+                    "Failed to join dialog turn serialization task: {}",
+                    error
+                ))
+            })?
+            .map_err(OpenBitFunError::Serialization)?;
+        self.write_text_atomic(
             &self.turn_path(workspace_path, &turn.session_id, turn.turn_index),
-            &file,
+            &serialized_json,
         )
         .await?;
         let write_duration = write_started_at.elapsed();
@@ -4484,6 +4590,52 @@ impl PersistenceManager {
     ) -> OpenBitFunResult<Vec<DialogTurnData>> {
         self.read_session_turns(workspace_path, session_id, false)
             .await
+    }
+
+    /// Load only the visible tail window of persisted turns without reading or
+    /// parsing earlier `turn-*.json` files outside `[..visible_turn_end]` / `limit`.
+    pub async fn load_session_turns_window(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        visible_turn_end: Option<usize>,
+        limit: Option<usize>,
+        for_display: bool,
+    ) -> OpenBitFunResult<Vec<DialogTurnData>> {
+        Self::validate_session_id(session_id)?;
+        #[cfg(feature = "external-sources")]
+        if let Some(bundle) =
+            Box::pin(self.external_history_snapshot(workspace_path, session_id, false)).await?
+        {
+            let mut turns = bundle.into_bundle().turns;
+            if let Some(end) = visible_turn_end {
+                turns.retain(|turn| turn.turn_index < end);
+            }
+            if let Some(limit) = limit {
+                let start = turns.len().saturating_sub(limit);
+                turns = turns.split_off(start);
+            }
+            return Ok(turns);
+        }
+        #[cfg(feature = "external-sources")]
+        self.ensure_external_session_materialized(workspace_path, session_id)
+            .await?;
+
+        let mut indexed_paths = self
+            .list_indexed_turn_paths(workspace_path, session_id)
+            .await?;
+        if let Some(end) = visible_turn_end {
+            indexed_paths.retain(|(index, _)| *index < end);
+        }
+        if let Some(limit) = limit {
+            let start = indexed_paths.len().saturating_sub(limit);
+            indexed_paths = indexed_paths.split_off(start);
+        }
+        if indexed_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read_result = self.read_turn_paths(indexed_paths, for_display).await?;
+        Ok(read_result.turns)
     }
 
     async fn read_session_turns(

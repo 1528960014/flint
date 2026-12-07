@@ -7,8 +7,6 @@ import { resolveCatalogContextWindow } from './modelContextFallback';
 import { MagpieSourceSection } from './MagpieSourceSection';
 import { isMagpieModel } from '@/infrastructure/config/services/magpieModels';
 import { ModelPoolCardActions } from './ModelPoolCardActions';
-import { ZcodeSubscriptionGroup } from './ZcodeSubscriptionGroup';
-import { SubscriptionProviderPicker } from './SubscriptionProviderPicker';
 import { OpenCodeModelQuota } from './OpenCodeModelQuota';
 import {
   endpointPresetsForFormat,
@@ -18,20 +16,28 @@ import {
   resolveRequestUrl,
 } from './modelRequestUrl';
 import { SubscriptionQuotaPanel } from './SubscriptionQuotaPanel';
-import { SubscriptionAuthorizationExpiry } from './SubscriptionAuthorizationExpiry';
 import { SubscriptionCapsuleList } from './SubscriptionCapsuleList';
 import { SubscriptionProviderBrowser } from './SubscriptionProviderBrowser';
 import { ProductBrandIcon } from '@/shared/ui/ProductBrandIcon';
 import { getProductBrandIcon } from '@/shared/ui/productBrandIcons';
-import { SubscriptionAccountList, SubscriptionServiceGroup } from './SubscriptionServiceGroup';
-import { managedSubscriptionAccounts, modelsUsingSubscriptionAccount, groupSubscriptionServices, isRetiredSubscriptionProvider, isZcodeProvider, preferredZcodeProvider, subscriptionManagerAccounts, subscriptionAccountBadge, subscriptionAccountLabel, countSubscriptionServices, subscriptionLoginPlaceholder, subscriptionRemovalKeys, retainedSubscriptionAccountId } from './subscriptionServices';
-import { aiApi, systemAPI } from '@/infrastructure/api';
+import { modelsUsingSubscriptionAccount, groupSubscriptionServices, isRetiredSubscriptionProvider, isZcodeProvider, preferredZcodeProvider, countSubscriptionServices } from './subscriptionServices';
+import { ModelPoolGrid, type ModelPoolGridActions } from './model-settings/ModelPoolGrid';
+import { ProviderSelectionView } from './model-settings/ProviderSelectionView';
+import { SubscriptionManagerView } from './model-settings/SubscriptionManagerView';
+import {
+  buildDiscoveryModelOptions,
+  useRemoteModelDiscovery,
+} from './model-settings/useRemoteModelDiscovery';
+import { useStreamTimeoutsController } from './model-settings/useStreamTimeoutsController';
+import { useSubscriptionAccountsController } from './model-settings/useSubscriptionAccountsController';
+import { aiApi } from '@/infrastructure/api';
 import type {
   SubscriptionAccount,
   SubscriptionAccountInstance,
 } from '@/infrastructure/api/service-api/AIApi';
 import {
   ConfigActionBar,
+  ConfigDisclosureGroup,
   ConfigLoadingState,
   ConfigCollectionItem,
   ConfigEmptyState,
@@ -44,13 +50,13 @@ import {
   ConfigRetryState,
 } from '@/infrastructure/config/components/common';
 import DefaultModelConfig from '@/infrastructure/config/components/DefaultModelConfig';
+import { openChatWithSettingsPrompt } from '../shared/SettingsPage';
 import { useSettingsStore } from '../../settingsStore';
 import ModelTagsField from '@/infrastructure/config/components/ModelTagsField';
 import {
   configsNeedingAutoTest,
   stableJson,
 } from '@/infrastructure/config/components/modelConnectionTestPlan';
-import { ModelDiscoveryCoordinator } from '@/infrastructure/config/components/modelDiscoveryCoordinator';
 import {
   getModelEditorRequestSettings,
   prepareModelEditorRequestSettingsForSave,
@@ -70,13 +76,6 @@ import {
   selectedAccountIds,
   subscriptionProviderOf,
 } from '@/infrastructure/config/components/modelRouting';
-import {
-  preferredSubscriptionLoginMethod,
-  settleSubscriptionLoginStart,
-  SubscriptionLoginCoordinator,
-  subscriptionLoginRequiresLocalDevice,
-  type SubscriptionLoginOperation,
-} from '@/infrastructure/config/components/subscriptionLoginCoordinator';
 import { resolveProviderTemplates } from '@/infrastructure/config/services/builtinProviderCatalog';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
 import { ConfigConflictError, configManager } from '@/infrastructure/config/services/ConfigManager';
@@ -115,10 +114,7 @@ import { i18nService, useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { ResponsesRequestSettingsFields } from '@/infrastructure/config/components/ResponsesRequestSettingsFields';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { peerHostRefusalMessage } from '@/infrastructure/peer-device/peerHostRefusal';
 import { canEditAccountPoolsOnSurface, canEditChannelRoutingOnSurface, canQuerySubscriptionQuotaOnSurface, canQueryModelQuotaOnSurface, canQueryGrokQuotaOnSurface } from '@/infrastructure/peer-device/peerCapabilityResolution';
-import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
-import { isTauriRuntime } from '@/infrastructure/runtime';
 import { LONG_CONTEXT_WARNING_THRESHOLD_TOKENS } from '@/shared/constants/modelContext';
 import { useNotification } from '@/shared/notification-system';
 import type { ProviderRegion } from '@/shared/types';
@@ -151,6 +147,7 @@ import { captureConfirmationAnchor,
   OverflowText,
   ScrollArea,
   SearchField,
+  SegmentedControl,
   Select,
   StatusPill,
   Switch,
@@ -159,13 +156,12 @@ import { captureConfirmationAnchor,
   Tooltip,
   type ComboboxOption,
 } from '@openbitfun/ui';
-import { AlertTriangle, EyeOff, Loader, Undo2, Wifi } from 'lucide-react';
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, EyeOff, Loader, Sparkles, Wifi } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   COLLAPSED_PROVIDER_COUNT,
   NEW_MODEL_CONTEXT_WINDOW_TOKENS,
-  SUBSCRIPTION_LOGIN_TIMEOUT_MS,
   createModelDraft,
   dedupeSelectedModelDraftsByModelName,
   generateProviderInstanceId,
@@ -174,135 +170,17 @@ import {
   modelDraftHasUnsavedChanges,
   modelNameLookupKey,
   normalizeProviderModelNameList,
-  parseOptionalPositiveIntegerInput,
   providerEditorSnapshot,
   reasoningCatalogBindingsEqual,
-  subscriptionLoginCancelledError,
   uniqModelNames,
   type ActiveConnectionTest,
   type DeleteRequest,
   type PendingEditorOpen,
   type ProviderGroup,
-  type RemoteModelOption,
   type SelectedModelDraft,
-  type SubscriptionLoginPanelState,
-  type SubscriptionLogoutRequest,
 } from './modelSettingsDraftHelpers';
 
 const log = createLogger('ModelSettings');
-
-interface ModelPoolGridActions {
-  onEdit: (config: AIModelConfigType) => void;
-  onTest: (config: AIModelConfigType) => void;
-  onDelete: (config: AIModelConfigType, trigger?: HTMLElement) => void;
-  onToggleEnabled: (config: AIModelConfigType, enabled: boolean) => void;
-}
-
-interface ModelPoolGridProps {
-  models: AIModelConfigType[];
-  poolRoles: ReadonlyArray<{ modelId?: string | null; label: string }>;
-  testingConfigs: Record<string, boolean>;
-  testResults: Record<string, { success: boolean; message: string } | null>;
-  currentActivation: boolean;
-  connectionTestSupported: boolean;
-  testingLabel: string;
-  actionsRef: React.MutableRefObject<ModelPoolGridActions>;
-}
-
-const ModelPoolGrid = memo(function ModelPoolGrid({
-  models,
-  poolRoles,
-  testingConfigs,
-  testResults,
-  currentActivation,
-  connectionTestSupported,
-  testingLabel,
-  actionsRef,
-}: ModelPoolGridProps) {
-  return (
-    <div
-      className="openbitfun-model-settings__pool-grid"
-      data-openbitfun-component="model-settings"
-      data-openbitfun-part="collection"
-      data-testid="settings-model-pool"
-    >
-      {models.map(config => {
-        const testResult = currentActivation && config.id ? testResults[config.id] : null;
-        const isTesting = currentActivation && config.id ? !!testingConfigs[config.id] : false;
-        const providerDisplayName = getProviderDisplayName(config);
-        const modelDisplayName = getModelDisplayName(config);
-        const modelLabel = config.model_name || modelDisplayName;
-        const testStatusLabel = isTesting
-          ? testingLabel
-          : testResult?.message.split('\n', 1)[0];
-        const roles = poolRoles.filter(role => role.modelId && role.modelId === config.id);
-        const roleLabels = new Set(roles.map(role => role.label));
-        const tags = getModelTags(config).filter(tag => !roleLabels.has(tag));
-
-        return (
-          <div
-            key={config.id}
-            className="openbitfun-model-settings__pool-item"
-            data-openbitfun-component="model-settings"
-            data-openbitfun-part="modelItem"
-            data-openbitfun-state={!config.enabled ? 'disabled' : undefined}
-            data-testid="settings-model-row"
-            data-config-id={config.id || ''}
-            data-model-id={config.model_name}
-            data-model-name={config.model_name}
-          >
-            <Card appearance="subtle" padding="md" gap="sm" className="openbitfun-model-settings__pool-card">
-              <CardHeader
-                className="openbitfun-model-settings__pool-card-header"
-                contentAlign="start"
-                title={(
-                  <div className="openbitfun-model-settings__pool-card-title">
-                    <OverflowText>{modelLabel}</OverflowText>
-                    {(isTesting || testResult) && (
-                      <span
-                        data-testid="settings-model-test-status"
-                        data-config-id={config.id || ''}
-                        data-model-id={config.model_name}
-                        data-model-name={config.model_name}
-                        data-status={isTesting ? 'testing' : testResult?.success ? 'success' : 'error'}
-                        className={`openbitfun-model-settings__status-dot ${isTesting ? 'is-testing' : testResult?.success ? 'is-success' : 'is-error'}`}
-                        role="status"
-                        aria-live="polite"
-                        aria-label={testStatusLabel}
-                        title={isTesting ? testStatusLabel : testResult?.message}
-                      />
-                    )}
-                  </div>
-                )}
-                description={(roles.length > 0 || tags.length > 0) ? (
-                  <div className="openbitfun-model-settings__pool-tags">
-                    {roles.map(role => <StatusPill key={role.label} tone="neutral">{role.label}</StatusPill>)}
-                    {tags.map(tag => <StatusPill key={tag} tone="neutral">{tag}</StatusPill>)}
-                  </div>
-                ) : undefined}
-              />
-              <CardFooter align="between" className="openbitfun-model-settings__pool-card-footer">
-                <OverflowText className="openbitfun-model-settings__pool-card-source">
-                  {providerDisplayName}
-                </OverflowText>
-                <ModelPoolCardActions
-                  modelLabel={modelLabel}
-                  enabled={config.enabled}
-                  isTesting={isTesting}
-                  connectionTestSupported={connectionTestSupported}
-                  onEdit={() => actionsRef.current.onEdit(config)}
-                  onTest={() => actionsRef.current.onTest(config)}
-                  onDelete={trigger => actionsRef.current.onDelete(config, trigger)}
-                  onEnabledChange={enabled => actionsRef.current.onToggleEnabled(config, enabled)}
-                />
-              </CardFooter>
-            </Card>
-          </div>
-        );
-      })}
-    </div>
-  );
-});
 
 const ModelSettingsPage: React.FC = () => {
   const accountSelectionId = React.useId();
@@ -310,65 +188,18 @@ const ModelSettingsPage: React.FC = () => {
   const { t: tDefault } = useI18n('settings/default-model');
   const { t: tComponents } = useI18n('components');
   const { t: tMedia } = useI18n('settings/media');
-  const { t: tSettings } = useI18n('settings');
-  const subscriptionName = useCallback((account: SubscriptionAccount): string => {
-    const labels: Record<SubscriptionProvider, string> = {
-      codex: t('subscriptionAuth.products.codex'),
-      antigravity: t('subscriptionAuth.products.antigravity'),
-      opencode: t('subscriptionAuth.products.opencode'),
-      grok: t('subscriptionAuth.products.grok'),
-      hermes: t('subscriptionAuth.products.hermes'),
-      workbuddy: t('subscriptionAuth.products.workbuddy'),
-      workbuddy_ai: t('subscriptionAuth.products.workbuddy_ai'),
-      zcode: t('subscriptionAuth.products.zcode'),
-      zcode_cn: t('subscriptionAuth.products.zcode'),
-    };
-    return labels[account.provider] || account.display_label;
-  }, [t]);
-  const subscriptionRegionName = useCallback((provider: SubscriptionProvider): string => (
-    t(provider === 'zcode_cn' ? 'subscriptionAuth.regions.bigmodel' : 'subscriptionAuth.regions.zai')
-  ), [t]);
-  const subscriptionConnectionName = useCallback((account: SubscriptionAccount): string => (
-    isZcodeProvider(account.provider)
-      ? `${subscriptionName(account)} · ${subscriptionRegionName(account.provider)}`
-      : subscriptionName(account)
-  ), [subscriptionName, subscriptionRegionName]);
-  // A slot's product name alone cannot distinguish a signed-in account from a
-  // signed-out slot that kept the same identity, so every surface that lists a
-  // slot next to a product also has to state its region, slot and state.
-  const subscriptionAccountStateText = useCallback((account: SubscriptionAccount, enabled: boolean) => {
-    switch (subscriptionAccountBadge(account, enabled)) {
-      case 'disabled': return t('subscriptionAuth.pool.disabled');
-      case 'vaultUnavailable': return t('subscriptionAuth.accountState.vaultUnavailable');
-      case 'reauthenticationRequired': return t('subscriptionAuth.accountState.reauthenticationRequired');
-      case 'notSignedIn': return t('subscriptionAuth.notSignedIn');
-      default: return undefined;
-    }
-  }, [t]);
-  const subscriptionAccountDescriptor = useCallback((
-    account: SubscriptionAccount,
-    accountId: string,
-    enabled: boolean,
-  ): string => subscriptionAccountLabel(account, accountId, {
-    region: subscriptionRegionName(account.provider),
-    identity: account.account?.trim() || t('subscriptionAuth.accountIdentityUnavailable'),
-    marker: t('subscriptionAuth.accountMarker', { marker: accountId.slice(-8) }),
-    state: subscriptionAccountStateText(account, enabled),
-  }), [subscriptionAccountStateText, subscriptionRegionName, t]);
 
   const peerDevice = usePeerDeviceModeOptional();
   const modelDiscoverySurface = peerDevice?.peerMode.active ? peerDevice.peerMode.deviceId : 'local';
   const connectionTestSupported = !peerDevice?.peerMode.active
     || peerDevice.currentPeerCapabilities?.hostKind !== 'cli';
   const modelSeed = useConfigSeed(['ai.models', 'ai.default_models']);
-  const timeoutSeed = useConfigSeed(['ai.stream_idle_timeout_secs', 'ai.stream_ttft_timeout_secs']);
-  const initialIdle = timeoutSeed.get<number | null>('ai.stream_idle_timeout_secs', null);
-  const initialTtft = timeoutSeed.get<number | null>('ai.stream_ttft_timeout_secs', null);
   const [aiModels, setAiModels] = useState<AIModelConfigType[]>(modelSeed.get<AIModelConfigType[] | null>('ai.models', null) ?? []);
   const [poolDefaults, setPoolDefaults] = useState<DefaultModelsConfig>(modelSeed.get<DefaultModelsConfig | null>('ai.default_models', null) ?? {});
   const [poolQuery, setPoolQuery] = useState('');
   const [poolCapability, setPoolCapability] = useState<ModelCapability | ''>('');
   const [poolProvider, setPoolProvider] = useState('');
+  const [activeModelTab, setActiveModelTab] = useState<'pool' | 'providers' | 'subscriptions'>('pool');
   const [showTagSyncNotice, setShowTagSyncNotice] = useState(false);
   const [showSubscriptionManager, setShowSubscriptionManager] = useState(false);
   const [subscriptionDialogMode, setSubscriptionDialogMode] = useState<'import' | 'accounts'>('import');
@@ -376,12 +207,8 @@ const ModelSettingsPage: React.FC = () => {
   const [showChannelSync, setShowChannelSync] = useState(false);
   const [lastChannelSync, setLastChannelSync] = useState<{ channelName: string; count: number } | null>(null);
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
-  const [subscriptionLoadError, setSubscriptionLoadError] = useState(false);
-  /** Set when the rendered peer host does not offer subscription accounts at all. */
-  const [subscriptionUnavailable, setSubscriptionUnavailable] = useState<string | null>(null);
   const [isConfigLoading, setIsConfigLoading] = useState(!modelSeed.loaded);
   const [configLoadError, setConfigLoadError] = useState(false);
-  const [streamTimeoutLoadState, setStreamTimeoutLoadState] = useState<'loading' | 'ready' | 'error'>(timeoutSeed.loaded ? 'ready' : 'loading');
   const modelConfigReady = !isConfigLoading && !configLoadError;
   const [modelCatalog, setModelCatalog] = useState<Awaited<ReturnType<typeof aiApi.getModelCatalog>> | null>(null);
   const [isEditing, setIsEditing] = useState(false);
@@ -402,6 +229,22 @@ const ModelSettingsPage: React.FC = () => {
   const [expandedProviderGroupKeys, setExpandedProviderGroupKeys] = useState<Set<string>>(new Set());
   const notification = useNotification();
 
+  const {
+    timeoutSeed,
+    streamTimeoutLoadState,
+    streamIdleTimeoutInput,
+    setStreamIdleTimeoutInput,
+    streamTtftTimeoutInput,
+    setStreamTtftTimeoutInput,
+    isStreamTimeoutInvalid,
+    isStreamTimeoutDirty,
+    isStreamTimeoutSaving,
+    streamTimeoutSaveError,
+    loadStreamTimeouts,
+    handleSaveStreamTimeouts,
+    discardStreamTimeoutDraft,
+  } = useStreamTimeoutsController({ t, notification });
+
   const [creationMode, setCreationMode] = useState<'selection' | 'form' | null>(null);
   const [providerQuery, setProviderQuery] = useState('');
   const [showAllProviders, setShowAllProviders] = useState(false);
@@ -417,17 +260,6 @@ const ModelSettingsPage: React.FC = () => {
   }, [creationMode]);
 
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
-  const [streamIdleTimeoutInput, setStreamIdleTimeoutInput] = useState(initialIdle == null ? '' : String(initialIdle));
-  const [streamTtftTimeoutInput, setStreamTtftTimeoutInput] = useState(initialTtft == null ? '' : String(initialTtft));
-  const [savedStreamTimeouts, setSavedStreamTimeouts] = useState({ idle: initialIdle == null ? '' : String(initialIdle), ttft: initialTtft == null ? '' : String(initialTtft) });
-  const [isStreamTimeoutSaving, setIsStreamTimeoutSaving] = useState(false);
-  const [streamTimeoutSaveError, setStreamTimeoutSaveError] = useState<string | null>(null);
-  const streamTimeoutSavingRef = React.useRef(false);
-  const [remoteModelOptions, setRemoteModelOptions] = useState<RemoteModelOption[]>([]);
-  const [isFetchingRemoteModels, setIsFetchingRemoteModels] = useState(false);
-  const [remoteModelsError, setRemoteModelsError] = useState<string | null>(null);
-  const [hasAttemptedRemoteFetch, setHasAttemptedRemoteFetch] = useState(false);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [selectedModelDrafts, setSelectedModelDrafts] = useState<SelectedModelDraft[]>([]);
   const [showModelValidation, setShowModelValidation] = useState(false);
   useEffect(() => { setShowModelValidation(false); }, [editingTargetKey, isEditing]);
@@ -505,23 +337,6 @@ const ModelSettingsPage: React.FC = () => {
     }
   }, [isEditing, managingSubscriptionProvider]);
   const accountSurface = React.useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
-  const [accountDataKey, setAccountDataKey] = useState<string | null>(null);
-  const [storedSubscriptionAccounts, setSubscriptionAccounts] = useState<SubscriptionAccount[]>([]);
-  const [storedAccountInstances, setAccountInstances] = useState<SubscriptionAccountInstance[]>([]);
-  const accountDataCurrent = accountDataKey === accountSurface.key('subscription-accounts');
-  const subscriptionAccounts = useMemo(
-    () => accountDataCurrent ? storedSubscriptionAccounts : [],
-    [accountDataCurrent, storedSubscriptionAccounts],
-  );
-  const accountInstances = useMemo(
-    () => accountDataCurrent ? storedAccountInstances : [],
-    [accountDataCurrent, storedAccountInstances],
-  );
-  const availableSubscriptionAccounts = useMemo(
-    () => managedSubscriptionAccounts(subscriptionAccounts, accountInstances),
-    [subscriptionAccounts, accountInstances],
-  );
-  const [quotaRefreshVersions, setQuotaRefreshVersions] = useState<Partial<Record<SubscriptionProvider, number>>>({});
   const canQuerySubscriptionQuota = canQuerySubscriptionQuotaOnSurface(
     Boolean(peerDevice?.peerMode.active), peerDevice?.currentPeerCapabilities ?? null,
   );
@@ -534,17 +349,51 @@ const ModelSettingsPage: React.FC = () => {
     Boolean(peerDevice?.peerMode.active),
     peerDevice?.currentPeerCapabilities ?? null,
   );
-  const subscriptionRefreshesRef = React.useRef(new Set<string>());
-  const [refreshingSubscriptionProviders, setRefreshingSubscriptionProviders] = useState<ReadonlySet<string>>(new Set());
-  const [isLoadingSubscriptions, setIsLoadingSubscriptions] = useState(true);
-  const [loggingInProvider, setLoggingInProvider] = useState<SubscriptionProvider | null>(null);
-  const [subscriptionLoginPanel, setSubscriptionLoginPanel] = useState<SubscriptionLoginPanelState | null>(null);
-  const [subscriptionLoginClock, setSubscriptionLoginClock] = useState(() => Date.now());
-  const [subscriptionLoginAccountId, setSubscriptionLoginAccountId] = useState<string | null>(null);
-  const [subscriptionLogoutRequest, setSubscriptionLogoutRequest] = useState<SubscriptionLogoutRequest | null>(null);
+  const {
+    subscriptionAccounts,
+    setSubscriptionAccounts,
+    accountInstances,
+    setAccountInstances,
+    availableSubscriptionAccounts,
+    subscriptionLoadError,
+    subscriptionUnavailable,
+    quotaRefreshVersions,
+    refreshingSubscriptionProviders,
+    isLoadingSubscriptions,
+    loggingInProvider,
+    subscriptionLoginPanel,
+    setSubscriptionLoginPanel,
+    subscriptionLoginClock,
+    subscriptionLoginAccountId,
+    setSubscriptionLoginAccountId,
+    subscriptionLogoutRequest,
+    setSubscriptionLogoutRequest,
+    subscriptionRemovalCopy,
+    subscriptionName,
+    subscriptionRegionName,
+    subscriptionConnectionName,
+    subscriptionAccountDescriptor,
+    refreshSubscriptionAccounts,
+    handleSubscriptionLogin,
+    handleCancelSubscriptionLogin,
+    handleOpenSubscriptionAuthorization,
+    handleCopySubscriptionCode,
+    requestSubscriptionLogout,
+    confirmSubscriptionLogout,
+    handleSubscriptionRefresh,
+  } = useSubscriptionAccountsController({
+    accountSurface,
+    aiModels,
+    showSubscriptionManager,
+    setShowSubscriptionManager,
+    subscriptionDialogMode,
+    setEditingConfig,
+    setManagingSubscriptionProvider,
+    t,
+    notification,
+  });
   const [deleteAnchor, setDeleteAnchor] = useState<ReturnType<typeof captureConfirmationAnchor>>(undefined);
   const [deleteRequest, setDeleteRequest] = useState<DeleteRequest | null>(null);
-  const modelDiscoveryRef = React.useRef(new ModelDiscoveryCoordinator());
   const editorSavingRef = React.useRef(false);
   const pendingEditorOpenRef = React.useRef<PendingEditorOpen | null>(null);
   const activeConnectionTestsRef = React.useRef<Record<string, ActiveConnectionTest>>({});
@@ -596,20 +445,6 @@ const ModelSettingsPage: React.FC = () => {
     ],
     [t]
   );
-
-  const parsedStreamIdleTimeout = useMemo(
-    () => parseOptionalPositiveIntegerInput(streamIdleTimeoutInput),
-    [streamIdleTimeoutInput]
-  );
-  const parsedStreamTtftTimeout = useMemo(
-    () => parseOptionalPositiveIntegerInput(streamTtftTimeoutInput),
-    [streamTtftTimeoutInput]
-  );
-  const isStreamIdleTimeoutInvalid = parsedStreamIdleTimeout === undefined;
-  const isStreamTtftTimeoutInvalid = parsedStreamTtftTimeout === undefined;
-  const isStreamTimeoutInvalid = isStreamIdleTimeoutInvalid || isStreamTtftTimeoutInvalid;
-  const isStreamTimeoutDirty = streamIdleTimeoutInput !== savedStreamTimeouts.idle
-    || streamTtftTimeoutInput !== savedStreamTimeouts.ttft;
 
   const getCustomRequestBodyTrimHint = useCallback((provider?: string): string => {
     switch (provider) {
@@ -687,28 +522,6 @@ const ModelSettingsPage: React.FC = () => {
     }
   }, []);
 
-  const loadStreamTimeouts = useCallback(async () => {
-    const scope = getActiveSurfaceScope();
-    setStreamTimeoutLoadState('loading');
-    try {
-      const [streamIdleTimeoutSecs, streamTtftTimeoutSecs] = await Promise.all([
-        configManager.getConfig<number | null>('ai.stream_idle_timeout_secs'),
-        configManager.getConfig<number | null>('ai.stream_ttft_timeout_secs'),
-      ]);
-      if (!scope.isCurrent()) return;
-      const idle = streamIdleTimeoutSecs != null ? String(streamIdleTimeoutSecs) : '';
-      const ttft = streamTtftTimeoutSecs != null ? String(streamTtftTimeoutSecs) : '';
-      setStreamIdleTimeoutInput(idle);
-      setStreamTtftTimeoutInput(ttft);
-      setSavedStreamTimeouts({ idle, ttft });
-      setStreamTimeoutLoadState('ready');
-    } catch (error) {
-      if (!scope.isCurrent()) return;
-      log.error('Failed to load AI stream timeout config', error);
-      setStreamTimeoutLoadState('error');
-    }
-  }, []);
-
   useEffect(() => {
     const unsubscribeCatalog = aiApi.onModelCatalogUpdated(() => {
       void loadModelCatalog();
@@ -719,73 +532,6 @@ const ModelSettingsPage: React.FC = () => {
     void loadModelCatalog();
     return unsubscribeCatalog;
   }, [loadConfig, loadStreamTimeouts, loadModelCatalog, modelDiscoverySurface, modelSeed, timeoutSeed]);
-
-  const subscriptionAccountsReadRef = React.useRef(0);
-  const refreshSubscriptionAccounts = useCallback(async (forceQuota = false) => {
-    const requestId = ++subscriptionAccountsReadRef.current;
-    const scope = getActiveSurfaceScope();
-    const isCurrent = () => scope.isCurrent() && requestId === subscriptionAccountsReadRef.current;
-    setIsLoadingSubscriptions(true);
-    setSubscriptionLoadError(false);
-    setSubscriptionUnavailable(null);
-    try {
-      const items = await aiApi.listSubscriptionAccounts();
-      if (!isCurrent()) return;
-      // Older hosts lack account slots; the editor then keeps the single
-      // default-account row instead of offering a pool it cannot save.
-      const instances = await aiApi.listSubscriptionAccountInstances().catch((error) => {
-        log.warn('list_subscription_account_instances failed', { error: String(error) });
-        return [] as SubscriptionAccountInstance[];
-      });
-      if (!isCurrent()) return;
-      setSubscriptionAccounts(items);
-      setAccountInstances(instances);
-      setAccountDataKey(scope.key('subscription-accounts'));
-      if (forceQuota) {
-        const connectedProviders = new Set([
-          ...items.filter(account => account.connected).map(account => account.provider),
-          ...instances.filter(instance => instance.enabled && instance.account.connected).map(instance => instance.account.provider),
-        ]);
-        setQuotaRefreshVersions(current => ({
-          ...current,
-          ...Object.fromEntries([...connectedProviders].map(provider => [provider, (current[provider] || 0) + 1])),
-        }));
-      }
-    } catch (e) {
-      if (!isCurrent()) return;
-      // A host that does not offer subscription accounts is not a transient
-      // failure: say so instead of offering a retry that cannot succeed.
-      const unavailable = peerHostRefusalMessage(e, t);
-      if (unavailable) {
-        setSubscriptionAccounts([]);
-        setAccountInstances([]);
-        setSubscriptionUnavailable(unavailable);
-        log.debug('Subscription accounts are unavailable on this host', { error: String(e) });
-        return;
-      }
-      setSubscriptionLoadError(true);
-      log.warn('list_subscription_accounts failed', { error: String(e) });
-    } finally {
-      if (isCurrent()) setIsLoadingSubscriptions(false);
-    }
-  }, [t]);
-
-  useEffect(() => {
-    const refresh = () => { void refreshSubscriptionAccounts(); };
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      window.removeEventListener('focus', refresh);
-      subscriptionAccountsReadRef.current += 1;
-    };
-  }, [refreshSubscriptionAccounts, accountSurface]);
-
-  useEffect(() => {
-    if (!subscriptionLoginPanel || subscriptionLoginPanel.status !== 'pending') return;
-    setSubscriptionLoginClock(Date.now());
-    const timer = window.setInterval(() => setSubscriptionLoginClock(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [subscriptionLoginPanel]);
 
   // Provider options with translations (must be at top level, before any conditional returns)
   const providerTemplates = useMemo(
@@ -909,14 +655,31 @@ const ModelSettingsPage: React.FC = () => {
     }))
   );
 
-  const resetRemoteModelDiscovery = useCallback(() => {
-    setModelPickerOpen(false);
-    setRemoteModelOptions([]);
-    setIsFetchingRemoteModels(false);
-    setRemoteModelsError(null);
-    setHasAttemptedRemoteFetch(false);
-    modelDiscoveryRef.current.reset();
+  const handleDiscoverySurfaceReset = useCallback(() => {
+    setPoolProvider('');
   }, []);
+
+  const {
+    remoteModelOptions,
+    isFetchingRemoteModels,
+    remoteModelsError,
+    hasAttemptedRemoteFetch,
+    modelPickerOpen,
+    setModelPickerOpen,
+    resetRemoteModelDiscovery,
+    buildModelDiscoveryConfig,
+    fetchRemoteModels,
+    handleModelSelectionOpenChange,
+  } = useRemoteModelDiscovery({
+    modelDiscoverySurface,
+    currentTemplate: currentTemplate ?? null,
+    selectedModelDrafts,
+    editingConfig,
+    setSubscriptionAccounts,
+    setAccountInstances,
+    onSurfaceReset: handleDiscoverySurfaceReset,
+    t,
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -943,12 +706,6 @@ const ModelSettingsPage: React.FC = () => {
     });
     return () => { disposed = true; unsubscribe(); };
   }, [modelDiscoverySurface]);
-  useEffect(() => {
-    const coordinator = modelDiscoveryRef.current;
-    resetRemoteModelDiscovery();
-    setPoolProvider('');
-    return () => coordinator.reset();
-  }, [modelDiscoverySurface, resetRemoteModelDiscovery]);
 
   /**
    * Newly quick-added OpenAI-compatible drafts probe the endpoint once so the
@@ -1204,131 +961,6 @@ const ModelSettingsPage: React.FC = () => {
     syncSelectedModelDrafts(nextModelNames, editingConfig || undefined, !!editingConfig?.id);
   };
 
-  const buildModelDiscoveryConfig = (config: Partial<AIModelConfigType>): AIModelConfigType | null => {
-    const resolvedBaseUrl = (config.base_url || currentTemplate?.baseUrl || '').trim();
-    const resolvedProvider = (config.provider || currentTemplate?.format || 'openai').trim();
-    const resolvedAuth = config.auth || { type: 'api_key' };
-    const resolvedApiKey = openCodeApiKey({ ...config, base_url: resolvedBaseUrl });
-    const resolvedModelName = (
-      config.model_name ||
-      selectedModelDrafts[0]?.modelName ||
-      currentTemplate?.models[0] ||
-      'model-discovery'
-    ).trim();
-
-    // Subscription credentials are resolved by the runtime store. Anonymous
-    // Zen discovery uses its public key; other API-key routes require a key.
-    const requiresApiKey = resolvedAuth.type === 'api_key';
-    if (!resolvedBaseUrl || !resolvedProvider || (requiresApiKey && !resolvedApiKey)) {
-      return null;
-    }
-
-    return {
-      id: config.id || 'model_discovery',
-      name: config.name || 'Model Discovery',
-      provider: resolvedProvider,
-      api_key: resolvedApiKey,
-      base_url: resolvedBaseUrl,
-      request_url: config.request_url || resolveRequestUrl(resolvedBaseUrl, resolvedProvider, resolvedModelName),
-      model_name: resolvedModelName,
-      context_window: config.context_window || 300000,
-      max_tokens: config.max_tokens,
-      temperature: config.temperature,
-      top_p: config.top_p,
-      enabled: config.enabled ?? true,
-      category: config.category || 'general_chat',
-      capabilities: config.capabilities || ['text_chat'],
-      recommended_for: config.recommended_for || [],
-      metadata: config.metadata || {},
-      inline_think_in_text: config.inline_think_in_text ?? true,
-      reasoning: canonicalReasoningConfig(config),
-      custom_headers: config.custom_headers,
-      custom_headers_mode: config.custom_headers_mode,
-      skip_ssl_verify: config.skip_ssl_verify ?? false,
-      custom_request_body: config.custom_request_body,
-      custom_request_body_mode: config.custom_request_body_mode,
-      auth: resolvedAuth,
-    };
-  };
-
-  const buildModelDiscoverySignature = (config: AIModelConfigType): string => JSON.stringify({
-    provider: config.provider,
-    base_url: config.base_url,
-    api_key: openCodeApiKey(config),
-    model_name: config.model_name,
-    inline_think_in_text: config.inline_think_in_text ?? true,
-    skip_ssl_verify: config.skip_ssl_verify ?? false,
-    custom_headers_mode: config.custom_headers_mode || null,
-    custom_headers: config.custom_headers || null,
-    custom_request_body: config.custom_request_body || null,
-    custom_request_body_mode: config.custom_request_body_mode || null,
-    auth: config.auth || { type: 'api_key' },
-  });
-
-  const fetchRemoteModels = async (config: Partial<AIModelConfigType> | null, force = false) => {
-    if (!config) return;
-    const discoveryConfig = buildModelDiscoveryConfig(config);
-    if (!discoveryConfig) {
-      setRemoteModelOptions([]);
-      setRemoteModelsError(t('providerSelection.fillApiKeyBeforeFetch'));
-      setHasAttemptedRemoteFetch(true);
-      return;
-    }
-    const coordinator = modelDiscoveryRef.current;
-    const scope = getActiveSurfaceScope();
-    const operation = coordinator.begin(scope.key(buildModelDiscoverySignature(discoveryConfig)), force);
-    if (!operation) return;
-    const subscription = !!subscriptionProviderOf(discoveryConfig.auth);
-    setIsFetchingRemoteModels(true);
-    setRemoteModelsError(null);
-    setHasAttemptedRemoteFetch(true);
-    let succeeded = false;
-    try {
-      let remoteModels: RemoteModelOption[];
-      if (isOpenCodeZenOAuth(discoveryConfig)) {
-        const slot = selectedAccountIds(discoveryConfig.auth)[0] || 'opencode';
-        const account = await aiApi.refreshSubscriptionAccountForSlot('opencode', slot);
-        if (!scope.isCurrent() || !coordinator.isCurrent(operation)) return;
-        if (slot === 'opencode') setSubscriptionAccounts(current => current.map(item => item.provider === 'opencode' ? account : item));
-        setAccountInstances(current => current.map(item => item.account_id === slot ? { ...item, account } : item));
-        remoteModels = openCodeZenModels(account.api_offerings ?? []);
-      } else {
-        remoteModels = await aiApi.listModelsByConfig(discoveryConfig);
-      }
-      if (!scope.isCurrent() || !coordinator.isCurrent(operation)) return;
-      const dedupedModels = remoteModels.filter((model, index, arr) => (
-        !!model.id && arr.findIndex(item => item.id === model.id) === index
-      ));
-      setRemoteModelOptions(dedupedModels);
-      if (dedupedModels.length === 0) {
-        setRemoteModelsError(t(subscription
-          ? 'providerSelection.subscriptionFetchEmpty'
-          : 'providerSelection.fetchEmptyFallback'));
-        return;
-      }
-      succeeded = true;
-    } catch (error) {
-      if (!scope.isCurrent() || !coordinator.isCurrent(operation)) return;
-      log.warn('Failed to fetch remote model list', { error });
-      setRemoteModelOptions([]);
-      setRemoteModelsError(t(subscription
-        ? 'providerSelection.subscriptionFetchFailed'
-        : 'providerSelection.fetchFailedFallback'));
-    } finally {
-      if (coordinator.complete(operation, succeeded) && scope.isCurrent()) setIsFetchingRemoteModels(false);
-    }
-  };
-
-  const handleModelSelectionOpenChange = (isOpen: boolean) => {
-    setModelPickerOpen(isOpen);
-    if (!isOpen || !editingConfig || isFetchingRemoteModels) return;
-    const authType = editingConfig.auth?.type ?? 'api_key';
-    if (authType === 'api_key' && !editingConfig.api_key?.trim()) return;
-    if (hasAttemptedRemoteFetch) return;
-    if (remoteModelOptions.length > 0) return;
-    void fetchRemoteModels(editingConfig);
-  };
-
   const requestEditorOpen = useCallback((targetKey: string, open: () => void) => {
     const matchesSuspendedDraft = editingTargetKey === targetKey
       || (targetKey === 'new-provider' && editingTargetKey?.startsWith('new-provider:'));
@@ -1404,404 +1036,6 @@ const ModelSettingsPage: React.FC = () => {
       setIsEditing(true);
     });
   }, [initializeNewProvider, requestEditorOpen, resetRemoteModelDiscovery, subscriptionConnectionName]);
-
-  const loginCoordinatorRef = React.useRef(new SubscriptionLoginCoordinator());
-  const subscriptionLoginMountedRef = React.useRef(true);
-  useEffect(() => {
-    const coordinator = loginCoordinatorRef.current;
-    const previous = coordinator.current();
-    if (previous) coordinator.complete(previous);
-    setLoggingInProvider(null);
-    setSubscriptionLoginPanel(null);
-    setSubscriptionLoginAccountId(null);
-    setSubscriptionLogoutRequest(null);
-  }, [accountSurface]);
-
-  const pollSubscriptionLogin = useCallback(async (
-    operation: SubscriptionLoginOperation,
-    deadline: number,
-    scope: ReturnType<typeof getActiveSurfaceScope>,
-  ) => {
-    while (Date.now() < deadline) {
-      if (!scope.isCurrent()) throw subscriptionLoginCancelledError();
-      if (!loginCoordinatorRef.current.isCurrent(operation)) {
-        throw subscriptionLoginCancelledError();
-      }
-      const snapshot = await aiApi.getSubscriptionLoginStatus(
-        operation.provider,
-        operation.sessionId,
-      );
-      if (!scope.isCurrent()) throw subscriptionLoginCancelledError();
-      if (snapshot.session_id !== operation.sessionId) {
-        throw new Error('Subscription login status returned a mismatched session');
-      }
-      if (snapshot.status === 'authorized') {
-        return snapshot;
-      }
-      if (snapshot.status === 'failed' || snapshot.status === 'cancelled') {
-        throw new Error(snapshot.error || `Login ${snapshot.status}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-    }
-    throw new Error('Login timed out');
-  }, []);
-
-  // Cancel any in-flight subscription login when the page unmounts so the
-  // backend loopback server / device poll does not linger.
-  useEffect(() => {
-    const coordinator = loginCoordinatorRef.current;
-    const scope = getActiveSurfaceScope();
-    subscriptionLoginMountedRef.current = true;
-    return () => {
-      subscriptionLoginMountedRef.current = false;
-      const pending = coordinator.current();
-      if (pending && !pending.cancelled && scope.isCurrent()) {
-        coordinator.requestCancel(pending.provider);
-        // Cancel immediately when the backend placeholder already exists;
-        // `settleSubscriptionLoginStart` retries after start returns to cover
-        // the opposite command-order race.
-        void aiApi.cancelSubscriptionLogin(pending.provider, pending.sessionId).catch(() => { });
-      }
-    };
-  }, []);
-
-  const handleSubscriptionLogin = useCallback(async (
-    provider: SubscriptionProvider,
-    accountId?: string,
-  ) => {
-    if ((!isTauriRuntime() || isPeerDeviceModeActive()) && subscriptionLoginRequiresLocalDevice(provider)) {
-      notification.error(t('subscriptionAuth.peerLoginRequiresLocalDevice'));
-      return;
-    }
-    // The settings surface intentionally permits one authorization flow at a
-    // time. This prevents a stale provider poll/finally block from clearing a
-    // newer provider's state or leaving an undiscoverable backend session.
-    const scope = getActiveSurfaceScope();
-    const operation = loginCoordinatorRef.current.begin(provider);
-    if (!operation) return;
-    const requestedMethod = preferredSubscriptionLoginMethod(
-      provider,
-      isTauriRuntime() && !isPeerDeviceModeActive(),
-    );
-    setLoggingInProvider(provider);
-    setSubscriptionLoginAccountId(accountId || provider);
-    setSubscriptionLoginPanel({
-      provider,
-      method: requestedMethod,
-      authorizationUrl: '',
-      status: 'starting',
-    });
-    try {
-      // A new slot signs in beside the existing accounts instead of
-      // replacing the provider's default credential.
-      const started = accountId
-        ? await aiApi.startSubscriptionAccountLogin(
-          provider,
-          accountId,
-          operation.sessionId,
-          requestedMethod,
-        )
-        : await aiApi.startSubscriptionLogin(
-          provider,
-          operation.sessionId,
-          requestedMethod,
-        );
-      if (!scope.isCurrent()) return;
-      const settlement = await settleSubscriptionLoginStart(
-        loginCoordinatorRef.current,
-        operation,
-        () => aiApi.cancelSubscriptionLogin(provider, operation.sessionId),
-      );
-      if (!scope.isCurrent()) return;
-      if (settlement.cleanupError) {
-        log.warn('Failed to cancel subscription login after start settled', {
-          provider,
-          error: String(settlement.cleanupError),
-        });
-      }
-      if (!settlement.shouldContinue) {
-        throw subscriptionLoginCancelledError();
-      }
-      if (started.session_id !== operation.sessionId) {
-        throw new Error('Subscription login start returned a mismatched session');
-      }
-      // Older backends ignore the new method request and omit `method` in the
-      // response. Infer their actual flow from the returned device code so a
-      // new UI never shows device instructions for a legacy browser login.
-      const actualMethod = started.method || (started.user_code ? 'device' : 'browser');
-      // Authorization time starts after the provider has returned its URL or
-      // device code; callback binding/device-code acquisition does not consume
-      // the user's five-minute completion window.
-      const deadlineMs = Date.now() + SUBSCRIPTION_LOGIN_TIMEOUT_MS;
-      setSubscriptionLoginPanel({
-        provider,
-        method: actualMethod,
-        authorizationUrl: started.authorization_url,
-        userCode: started.user_code,
-        deadlineMs,
-        status: 'pending',
-      });
-      if (started.authorization_url) {
-        try {
-          await systemAPI.openExternal(started.authorization_url);
-        } catch (openError) {
-          // Keep polling: the backend login session is already running. Surface
-          // the URL so the user can open it manually (relative URLs / opener
-          // policy failures must not abort an otherwise valid login).
-          log.warn('Failed to open subscription authorization URL', {
-            provider,
-            url: started.authorization_url,
-            error: String(openError),
-          });
-          notification.info(
-            t('subscriptionAuth.openUrlManually', { url: started.authorization_url }),
-          );
-        }
-      }
-      if (!loginCoordinatorRef.current.isCurrent(operation)) {
-        throw subscriptionLoginCancelledError();
-      }
-      if (started.user_code) {
-        notification.info(t('subscriptionAuth.userCodeHint', { code: started.user_code }));
-      }
-      await pollSubscriptionLogin(operation, deadlineMs, scope);
-      if (!loginCoordinatorRef.current.isCurrent(operation)) {
-        throw subscriptionLoginCancelledError();
-      }
-      await refreshSubscriptionAccounts();
-      if (!loginCoordinatorRef.current.isCurrent(operation)) {
-        throw subscriptionLoginCancelledError();
-      }
-      setQuotaRefreshVersions(current => ({ ...current, [provider]: (current[provider] || 0) + 1 }));
-      setSubscriptionLoginPanel(null);
-      if (accountId) {
-        // Use the account that was just added in the model being edited.
-        setEditingConfig(prev => {
-          if (!prev || subscriptionProviderOf(prev.auth) !== provider) return prev;
-          const accounts = selectedAccountIds(prev.auth);
-          if (accounts.includes(accountId)) return prev;
-          return { ...prev, auth: authForAccounts(provider, [...accounts, accountId], prev.auth) };
-        });
-        setManagingSubscriptionProvider(null);
-      }
-      if (showSubscriptionManager && subscriptionDialogMode === 'import') setShowSubscriptionManager(false);
-      notification.success(t('subscriptionAuth.loginSuccess'));
-    } catch (e) {
-      if (!scope.isCurrent()) return;
-      if ((e as Error).name === 'SubscriptionLoginCancelled' || operation.cancelled) {
-        // `startSubscriptionLogin` may reject instead of returning after an
-        // early cancellation. Mark that invocation settled and retry the
-        // idempotent backend cancellation so no placeholder/session survives.
-        if (!operation.startSettled && loginCoordinatorRef.current.owns(operation)) {
-          loginCoordinatorRef.current.markStartSettled(operation);
-        }
-        let authorizationAlreadyCompleted = false;
-        try {
-          await aiApi.cancelSubscriptionLogin(provider, operation.sessionId);
-        } catch (cancelError) {
-          log.warn('Failed to finish subscription login cancellation', {
-            provider,
-            error: String(cancelError),
-          });
-        }
-        try {
-          // The backend cancellation command is a commit barrier. Refreshing
-          // now truthfully surfaces the narrow case where authorization had
-          // already crossed its commit boundary before the user cancelled.
-          const accounts = accountId ? await aiApi.listSubscriptionAccountInstances() : null;
-          if (!scope.isCurrent()) return;
-          if (accounts) authorizationAlreadyCompleted = accounts.some(item => item.account_id === accountId && item.account.connected);
-          else {
-            const defaults = await aiApi.listSubscriptionAccounts();
-            if (!scope.isCurrent()) return;
-            authorizationAlreadyCompleted = defaults.some(account => account.provider === provider && account.connected);
-          }
-          await refreshSubscriptionAccounts();
-        } catch (refreshError) {
-          log.warn('Failed to refresh subscription accounts after cancellation', {
-            provider,
-            error: String(refreshError),
-          });
-        }
-        if (
-          loginCoordinatorRef.current.owns(operation)
-          && subscriptionLoginMountedRef.current
-        ) {
-          setSubscriptionLoginPanel(null);
-          notification.info(t(
-            authorizationAlreadyCompleted
-              ? 'subscriptionAuth.loginCompletedBeforeCancel'
-              : 'subscriptionAuth.loginCancelled',
-          ));
-        }
-      } else {
-        // Status/start failures can occur while the backend runner is still
-        // active. Await the session-scoped cancellation barrier before freeing
-        // the coordinator slot or presenting retry UI.
-        if (!operation.startSettled && loginCoordinatorRef.current.owns(operation)) {
-          loginCoordinatorRef.current.markStartSettled(operation);
-        }
-        try {
-          await aiApi.cancelSubscriptionLogin(provider, operation.sessionId);
-        } catch (cancelError) {
-          log.warn('Failed to stop subscription login after an operation error', {
-            provider,
-            sessionId: operation.sessionId,
-            error: String(cancelError),
-          });
-        }
-        if (
-          loginCoordinatorRef.current.isCurrent(operation)
-          && subscriptionLoginMountedRef.current
-        ) {
-          setSubscriptionLoginPanel({
-            provider,
-            method: requestedMethod,
-            authorizationUrl: '',
-            userCode: undefined,
-            status: 'failed',
-            error: String(e),
-          });
-          notification.error(t('subscriptionAuth.loginFailed', { error: String(e) }));
-          // A refused second copy of an already connected account is reported as
-          // a failure, so every failed attempt has to show what the host really
-          // holds instead of keeping a placeholder slot on screen.
-          await refreshSubscriptionAccounts();
-        }
-      }
-    } finally {
-      if (loginCoordinatorRef.current.complete(operation)) {
-        if (subscriptionLoginMountedRef.current) {
-          setLoggingInProvider(null);
-        }
-      }
-    }
-  }, [notification, pollSubscriptionLogin, refreshSubscriptionAccounts, showSubscriptionManager, subscriptionDialogMode, t]);
-
-  const handleCancelSubscriptionLogin = useCallback(async (provider: SubscriptionProvider) => {
-    const operation = loginCoordinatorRef.current.requestCancel(provider);
-    if (!operation) return;
-    // Keep the coordinator slot and loading state reserved until the start
-    // command has settled and any backend session has been cancelled.
-    setSubscriptionLoginPanel((current) => (
-      current?.provider === provider
-        ? { ...current, status: 'cancelling' }
-        : current
-    ));
-    // This first attempt makes cancellation responsive if the backend has
-    // installed its placeholder. The start-settlement path retries, because
-    // desktop command scheduling can deliver this request first.
-    try {
-      await aiApi.cancelSubscriptionLogin(provider, operation.sessionId);
-    } catch (e) {
-      log.warn('cancel_subscription_login failed', { error: String(e) });
-    }
-  }, []);
-
-  const handleOpenSubscriptionAuthorization = useCallback(async (url: string) => {
-    if (!url) return;
-    try {
-      await systemAPI.openExternal(url);
-    } catch (error) {
-      log.warn('Failed to open subscription authorization URL from pending card', {
-        url,
-        error: String(error),
-      });
-      notification.info(t('subscriptionAuth.openUrlManually', { url }));
-    }
-  }, [notification, t]);
-
-  const handleCopySubscriptionCode = useCallback(async (code: string) => {
-    try {
-      await systemAPI.setClipboard(code);
-      notification.success(t('subscriptionAuth.codeCopied'));
-    } catch (error) {
-      log.warn('Failed to copy subscription device code', { error: String(error) });
-      notification.error(t('subscriptionAuth.copyCodeFailed'));
-    }
-  }, [notification, t]);
-
-  const requestSubscriptionLogout = useCallback((account: SubscriptionAccount, accountId = account.provider as string) => {
-    const affectedModels = modelsUsingSubscriptionAccount(aiModels, account.provider, accountId);
-    setSubscriptionLogoutRequest({ account, accountId, affectedModels });
-  }, [aiModels]);
-
-  const confirmSubscriptionLogout = useCallback(async () => {
-    const request = subscriptionLogoutRequest;
-    if (!request) return;
-    const scope = getActiveSurfaceScope();
-    // A slot without a credential is not signed out again: the host forgets it,
-    // which is how a leftover row from an earlier sign-out gets cleared.
-    const forgetting = !request.account.connected;
-    const removal = subscriptionRemovalKeys(forgetting);
-    try {
-      const result = request.accountId === request.account.provider
-        ? await aiApi.logoutSubscriptionAccount(request.account.provider)
-        : await aiApi.logoutSubscriptionAccountInstance(request.account.provider, request.accountId);
-      if (!scope.isCurrent()) return;
-      setAccountInstances(current => current.map(instance => instance.account_id === request.accountId
-        ? { ...instance, account: { ...instance.account, connected: false } } : instance));
-      // Metadata removal is the source of truth for connection state. Reflect
-      // it immediately, then refresh before presenting either outcome notice.
-      setSubscriptionAccounts((current) => current.map((account) => (
-        account.provider === request.account.provider && request.accountId === request.account.provider
-          ? {
-            ...account,
-            connected: false,
-            account: null,
-            expires_at: null,
-            reauthentication_required: false,
-            vault_unavailable: false,
-          }
-          : account
-      )));
-      await refreshSubscriptionAccounts();
-      if (!scope.isCurrent()) return;
-      setSubscriptionLogoutRequest(null);
-      if (result.cleanup_pending) {
-        log.warn('Subscription logout completed with credential cleanup pending', {
-          provider: request.account.provider,
-          warning: result.warning,
-        });
-        notification.warning(t('subscriptionAuth.logoutCleanupPending'));
-      } else {
-        notification.success(t(removal.success));
-      }
-    } catch (e) {
-      if (scope.isCurrent()) notification.error(t('subscriptionAuth.logoutFailed', { error: String(e) }));
-    }
-  }, [notification, refreshSubscriptionAccounts, subscriptionLogoutRequest, t]);
-
-  // The removal dialog has to describe what the confirming click will do.
-  const subscriptionRemovalCopy = subscriptionRemovalKeys(
-    !!subscriptionLogoutRequest && !subscriptionLogoutRequest.account.connected,
-  );
-
-  const handleSubscriptionRefresh = useCallback(async (provider: SubscriptionProvider, accountId: string = provider) => {
-    const scope = getActiveSurfaceScope();
-    const refreshKey = scope.key('subscription-refresh', accountId);
-    if (subscriptionRefreshesRef.current.has(refreshKey)) return;
-    subscriptionRefreshesRef.current.add(refreshKey);
-    setRefreshingSubscriptionProviders(new Set(subscriptionRefreshesRef.current));
-    try {
-      if (accountId === provider) await aiApi.refreshSubscriptionAccount(provider);
-      else await aiApi.refreshSubscriptionAccountInstance(provider, accountId);
-      if (!scope.isCurrent() || !subscriptionLoginMountedRef.current) return;
-      await refreshSubscriptionAccounts();
-      if (!scope.isCurrent() || !subscriptionLoginMountedRef.current) return;
-      setQuotaRefreshVersions(current => ({ ...current, [provider]: (current[provider] || 0) + 1 }));
-      notification.success(t('subscriptionAuth.refreshSuccess'));
-    } catch (e) {
-      if (scope.isCurrent() && subscriptionLoginMountedRef.current) {
-        notification.error(t('subscriptionAuth.refreshFailed', { error: String(e) }));
-      }
-    } finally {
-      subscriptionRefreshesRef.current.delete(refreshKey);
-      if (subscriptionLoginMountedRef.current) {
-        setRefreshingSubscriptionProviders(new Set(subscriptionRefreshesRef.current));
-      }
-    }
-  }, [notification, refreshSubscriptionAccounts, t]);
 
   const handleSelectProvider = (providerId: string) => {
     const template = providerTemplates[providerId];
@@ -2409,54 +1643,6 @@ const ModelSettingsPage: React.FC = () => {
     }
   };
 
-  const handleSaveStreamTimeouts = async (): Promise<boolean> => {
-    if (streamTimeoutLoadState !== 'ready') return false;
-    if (!isStreamTimeoutDirty) return true;
-    if (streamTimeoutSavingRef.current) return false;
-    if (isStreamTimeoutInvalid) {
-      setStreamTimeoutSaveError(t('streamIdleTimeout.invalid'));
-      notification.warning(t('streamIdleTimeout.invalid'));
-      return false;
-    }
-
-    streamTimeoutSavingRef.current = true;
-    setIsStreamTimeoutSaving(true);
-    setStreamTimeoutSaveError(null);
-    try {
-      await Promise.all([
-        configManager.setConfig(
-          'ai.stream_idle_timeout_secs',
-          parsedStreamIdleTimeout ?? null
-        ),
-        configManager.setConfig(
-          'ai.stream_ttft_timeout_secs',
-          parsedStreamTtftTimeout ?? null
-        ),
-      ]);
-      setStreamIdleTimeoutInput(
-        parsedStreamIdleTimeout != null ? String(parsedStreamIdleTimeout) : ''
-      );
-      setStreamTtftTimeoutInput(
-        parsedStreamTtftTimeout != null ? String(parsedStreamTtftTimeout) : ''
-      );
-      setSavedStreamTimeouts({
-        idle: parsedStreamIdleTimeout != null ? String(parsedStreamIdleTimeout) : '',
-        ttft: parsedStreamTtftTimeout != null ? String(parsedStreamTtftTimeout) : '',
-      });
-      setStreamTimeoutSaveError(null);
-      notification.success(t('streamIdleTimeout.saveSuccess'));
-      return true;
-    } catch (error) {
-      log.error('Failed to save stream timeouts', error);
-      setStreamTimeoutSaveError(t('messages.saveFailed'));
-      notification.error(t('messages.saveFailed'));
-      return false;
-    } finally {
-      streamTimeoutSavingRef.current = false;
-      setIsStreamTimeoutSaving(false);
-    }
-  };
-
   const preserveEditingDraftAndClose = () => {
     setDraftCloseConfirmOpen(false);
     setIsEditing(false);
@@ -2502,21 +1688,6 @@ const ModelSettingsPage: React.FC = () => {
     setDraftConflictConfirmOpen(false);
   };
 
-  const discardStreamTimeoutDraft = useCallback(() => {
-    setStreamIdleTimeoutInput(savedStreamTimeouts.idle);
-    setStreamTtftTimeoutInput(savedStreamTimeouts.ttft);
-    setStreamTimeoutSaveError(null);
-  }, [savedStreamTimeouts]);
-
-  useSettingsDraft({
-    id: 'model-stream-timeouts',
-    pageId: 'ai.models',
-    label: t('streamIdleTimeout.title'),
-    dirty: isStreamTimeoutDirty,
-    saving: isStreamTimeoutSaving,
-    save: handleSaveStreamTimeouts,
-    discard: discardStreamTimeoutDraft,
-  });
   useSettingsDraft({
     id: 'model-provider-editor',
     pageId: 'ai.models',
@@ -2698,27 +1869,14 @@ const ModelSettingsPage: React.FC = () => {
         source: model.source,
       }))
   ), [catalogProvider, selectedEndpointId]);
-  const fetchedOrPresetModelOptions = useMemo<ModelDiscoveryOption[]>(() => {
-    if (remoteModelOptions.length > 0) {
-      return remoteModelOptions.map(model => ({
-        label: model.display_name || model.id,
-        value: model.id,
-        description: model.display_name && model.display_name !== model.id ? model.id : undefined,
-        contextWindow: model.context_window ?? resolveCatalogContextWindow(
-          modelCatalog?.provider_catalog,
-          selectedProviderId,
-          model.id,
-        ),
-        isEmbedding: model.is_embedding === true,
-      }));
-    }
-    if (editingSubscriptionProvider) return [];
-    if (catalogModelOptions.length > 0) return catalogModelOptions;
-    return (currentTemplate?.models || []).map(model => ({
-      label: model,
-      value: model,
-    }));
-  }, [
+  const fetchedOrPresetModelOptions = useMemo<ModelDiscoveryOption[]>(() => buildDiscoveryModelOptions({
+    remoteModelOptions,
+    editingSubscriptionProvider,
+    catalogModelOptions,
+    templateModels: currentTemplate?.models,
+    providerCatalog: modelCatalog?.provider_catalog,
+    selectedProviderId,
+  }), [
     catalogModelOptions,
     currentTemplate?.models,
     editingSubscriptionProvider,
@@ -2733,137 +1891,21 @@ const ModelSettingsPage: React.FC = () => {
 
   if (creationMode === 'selection') {
     return (
-      <ConfigPageLayout className="openbitfun-model-settings" data-openbitfun-component="model-settings" data-openbitfun-part="root" data-openbitfun-view="selection">
-        <ConfigPageHeader
-          className="openbitfun-model-settings__selection-header"
-          title={t('providerSelection.title')}
-          extra={(
-            <div className="openbitfun-model-settings__selection-actions" data-openbitfun-component="model-settings" data-openbitfun-part="selectionActions">
-              <Tooltip content={t('actions.back')} trigger="hover-focus">
-                <IconButton
-                  variant="quiet"
-                  size="sm"
-                  aria-label={t('actions.back')}
-                  data-testid="settings-model-provider-back-btn"
-                  icon={<Icon glyph={Undo2} size="sm" />}
-                  onClick={() => setCreationMode(null)}
-                />
-              </Tooltip>
-            </div>
-          )}
-        />
-
-        <ConfigPageContent className="openbitfun-model-settings__content openbitfun-model-settings__content--selection">
-          <div ref={providerSelectionRef} className="openbitfun-model-settings__provider-selection" data-openbitfun-component="model-settings" data-openbitfun-part="providerSelection">
-
-            <button
-              type="button"
-              data-testid="settings-model-custom-config-btn"
-              data-provider-id="custom"
-              className="openbitfun-model-settings__custom-option"
-              onClick={handleSelectCustom}
-            >
-              <div className="openbitfun-model-settings__custom-option-content" data-openbitfun-component="model-settings" data-openbitfun-part="customOption">
-                <Icon name="settings" size="lg" />
-                <div>
-                  <div className="openbitfun-model-settings__custom-option-title" data-openbitfun-component="model-settings" data-openbitfun-part="customOptionTitle">{t('providerSelection.customTitle')}</div>
-                  <div className="openbitfun-model-settings__custom-option-description" data-openbitfun-component="model-settings" data-openbitfun-part="customOptionDescription">{t('providerSelection.customDescription')}</div>
-                </div>
-              </div>
-            </button>
-
-            <div className="openbitfun-model-settings__selection-divider" data-openbitfun-component="model-settings" data-openbitfun-part="selectionDivider">
-              <span>{t('providerSelection.orSelectProvider')}</span>
-            </div>
-
-            <SearchField
-              leadingIcon={<Icon name="search" size="lg" aria-hidden />}
-              size="sm"
-              className="openbitfun-model-settings__provider-search"
-              data-testid="settings-model-provider-search"
-              data-openbitfun-component="model-settings"
-              data-openbitfun-part="providerSearch"
-              value={providerQuery}
-              placeholder={t('providerSelection.searchProviders')}
-              aria-label={t('providerSelection.searchProviders')}
-              onValueChange={setProviderQuery}
-              onSearch={() => {
-                const firstMatch = visibleProviders[0];
-                if (normalizedProviderQuery && firstMatch) handleSelectProvider(firstMatch.id);
-              }}
-            />
-
-            <div className="openbitfun-model-settings__provider-list" data-openbitfun-component="model-settings" data-openbitfun-part="providerList">
-              {visibleProviders.map(provider => (
-                // The help link is a sibling of the select button, not a child:
-                // a button may not contain interactive content.
-                <div
-                  key={provider.id}
-                  className="openbitfun-model-settings__provider-row"
-                  data-openbitfun-component="model-settings"
-                  data-openbitfun-part="providerRow"
-                >
-                  <button
-                    type="button"
-                    data-testid="settings-model-provider-option"
-                    data-provider-id={provider.id}
-                    className="openbitfun-model-settings__provider-select"
-                    data-openbitfun-component="model-settings"
-                    data-openbitfun-part="providerSelect"
-                    onClick={() => handleSelectProvider(provider.id)}
-                  >
-                    <span className="openbitfun-model-settings__provider-name" data-openbitfun-component="model-settings" data-openbitfun-part="providerName">{provider.name}</span>
-                    <span className="openbitfun-model-settings__provider-description" data-openbitfun-component="model-settings" data-openbitfun-part="providerDescription">{provider.description}</span>
-                  </button>
-                  {provider.helpUrl && (
-                    <a
-                      href={provider.helpUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="openbitfun-model-settings__provider-help-link"
-                      onClick={async (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        try {
-                          await systemAPI.openExternal(provider.helpUrl!);
-                        } catch (error) {
-                          console.error('[ModelSettings] Failed to open external URL:', error);
-                        }
-                      }}
-                    >
-                      <Icon name="arrow-up-right" size="xs" />
-                      {t('providerSelection.getApiKey')}
-                    </a>
-                  )}
-                  <Icon name="chevron-right" size="sm" className="openbitfun-model-settings__provider-chevron" aria-hidden="true" />
-                </div>
-              ))}
-
-              {visibleProviders.length === 0 && (
-                <div className="openbitfun-model-settings__provider-empty" data-openbitfun-component="model-settings" data-openbitfun-part="providerEmpty">
-                  {t('providerSelection.noProviderMatches')}
-                </div>
-              )}
-
-              {canToggleProviderList && (
-                <button
-                  type="button"
-                  data-testid="settings-model-provider-expand-btn"
-                  className="openbitfun-model-settings__provider-more"
-                  data-openbitfun-component="model-settings"
-                  data-openbitfun-part="providerMore"
-                  onClick={() => setShowAllProviders(previous => !previous)}
-                >
-                  {isProviderListCollapsed
-                    ? t('providerSelection.showAllProviders', { count: matchedProviders.length })
-                    : t('providerSelection.collapseProviders')}
-                  {isProviderListCollapsed ? <Icon name="chevron-down" size="sm" /> : <Icon name="chevron-up" size="sm" />}
-                </button>
-              )}
-            </div>
-          </div>
-        </ConfigPageContent>
-      </ConfigPageLayout>
+      <ProviderSelectionView
+        providerSelectionRef={providerSelectionRef}
+        providerQuery={providerQuery}
+        normalizedProviderQuery={normalizedProviderQuery}
+        visibleProviders={visibleProviders}
+        matchedProvidersCount={matchedProviders.length}
+        canToggleProviderList={canToggleProviderList}
+        isProviderListCollapsed={isProviderListCollapsed}
+        onBack={() => setCreationMode(null)}
+        onSelectCustom={handleSelectCustom}
+        onProviderQueryChange={setProviderQuery}
+        onSelectProvider={handleSelectProvider}
+        onToggleProviderList={() => setShowAllProviders(previous => !previous)}
+        t={t}
+      />
     );
   }
 
@@ -4152,348 +3194,77 @@ const ModelSettingsPage: React.FC = () => {
     );
   };
 
-  const renderSubscriptionLoginPanel = (loginPanel: SubscriptionLoginPanelState) => {
-    const remainingSeconds = loginPanel?.deadlineMs
-      ? Math.max(0, Math.ceil((loginPanel.deadlineMs - subscriptionLoginClock) / 1000))
-      : 0;
-    const countdown = `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')}`;
-    return (
-      <div
-        className={`openbitfun-model-settings__subscription-login-panel openbitfun-model-settings__subscription-login-panel--${loginPanel.status}`}
-        data-openbitfun-component="model-settings"
-        data-openbitfun-part="subscriptionPanel"
-        data-openbitfun-status={loginPanel.status}
-        role={loginPanel.status === 'failed' ? 'alert' : undefined}
-      >
-        <div className="openbitfun-model-settings__subscription-login-summary" data-openbitfun-component="model-settings" data-openbitfun-part="subscriptionSummary">
-          <strong role={loginPanel.status === 'failed' ? undefined : 'status'}>
-            {loginPanel.status === 'failed'
-              ? t('subscriptionAuth.loginNeedsRetry')
-              : loginPanel.status === 'cancelling'
-                ? t('subscriptionAuth.loginCancelling')
-                : t('subscriptionAuth.loginPending')}
-          </strong>
-          {loginPanel.status === 'pending' && (
-            <>
-              <span>
-                {t(!loginPanel.userCode
-                  ? 'subscriptionAuth.browserInstructions'
-                  : 'subscriptionAuth.deviceInstructions')}
-              </span>
-              <span>{t('subscriptionAuth.timeRemaining', { time: countdown })}</span>
-            </>
-          )}
-          {loginPanel.status === 'failed' && loginPanel.error && (
-            <span>{t('subscriptionAuth.loginFailedInline', { error: loginPanel.error })}</span>
-          )}
-        </div>
-
-        {loginPanel.status === 'pending' && loginPanel.userCode && (
-          <div className="openbitfun-model-settings__subscription-code" data-openbitfun-component="model-settings" data-openbitfun-part="subscriptionCode">
-            <span>{t('subscriptionAuth.verificationCode')}</span>
-            <code>{loginPanel.userCode}</code>
-          </div>
-        )}
-
-        {loginPanel.status === 'pending' && (
-          <div className="openbitfun-model-settings__subscription-login-actions" data-openbitfun-component="model-settings" data-openbitfun-part="subscriptionActions">
-            {loginPanel.userCode && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void handleCopySubscriptionCode(loginPanel.userCode!)}
-              >
-                {t('subscriptionAuth.copyCode')}
-              </Button>
-            )}
-            {loginPanel.authorizationUrl && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void handleOpenSubscriptionAuthorization(loginPanel.authorizationUrl)}
-                leadingIcon={<Icon name="arrow-up-right" size="sm" aria-hidden="true" />}
-              >
-                {t('subscriptionAuth.openAuthorization')}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-    );
+  const handleSwitchZcodeEditorRegion = (
+    region: SubscriptionProvider,
+    group: SubscriptionAccount[],
+    currentProvider: SubscriptionProvider,
+  ) => {
+    const account = group.find(item => item.provider === region);
+    if (!account) return;
+    resetRemoteModelDiscovery();
+    setSelectedModelDrafts([]);
+    setEditingConfig(prev => prev ? ({
+      ...prev,
+      name: prev.name === subscriptionConnectionName(group.find(item => item.provider === currentProvider) || account)
+        ? subscriptionConnectionName(account) : prev.name,
+      provider: account.suggested_format,
+      base_url: account.suggested_base_url,
+      request_url: '',
+      model_name: '',
+      auth: { type: 'subscription', provider: region },
+    }) : prev);
+    setEditingTargetKey(`new-provider:subscription:${region}:default`);
+    setManagingSubscriptionProvider(region);
   };
 
-  const renderSubscriptionManagerContent = (provider?: SubscriptionProvider, filter: SubscriptionProvider | 'all' = 'all') => {
-    const importing = !provider && subscriptionDialogMode === 'import';
-    const browsingAccounts = !provider && !importing;
-    const accounts = subscriptionManagerAccounts(subscriptionAccounts, provider, providerIdentityLocked)
-      .filter(account => !importing || !isRetiredSubscriptionProvider(account.provider))
-      .filter(account => filter === 'all' || (isZcodeProvider(filter) ? isZcodeProvider(account.provider) : account.provider === filter));
-    // An in-flight sign-in owns a placeholder row so the new slot is visible
-    // before the host stores it. Once that attempt has failed the placeholder
-    // must go: the retry panel still targets the same slot, but a stale
-    // "not signed in" row would sit next to the account that is signed in.
-    const managed = managedSubscriptionAccounts(
-      accounts,
-      accountInstances,
-      subscriptionLoginPlaceholder(subscriptionLoginPanel, subscriptionLoginAccountId),
-    );
-    const signedInAccounts = managed.filter(item => item.account.connected);
-    const startAccount = (target: SubscriptionProvider) => {
-      const canAdd = canEditAccountPools && accountInstances.some(instance => instance.account.provider === target && instance.supports_multiple_accounts !== false);
-      const hasAccount = managed.some(item => item.account.provider === target);
-      const retrySlot = importing && subscriptionLoginPanel?.provider === target && subscriptionLoginPanel.status === 'failed'
-        ? subscriptionLoginAccountId : null;
-      // A provider-card login reauthenticates a retained signed-out slot. The
-      // account manager's explicit Add account action remains the path for a
-      // genuinely new slot.
-      const retainedSlot = importing ? retainedSubscriptionAccountId(managed, target) : undefined;
-      void handleSubscriptionLogin(target, retrySlot
-        ? (retrySlot === target ? undefined : retrySlot)
-        : retainedSlot
-          ? (retainedSlot === target ? undefined : retainedSlot)
-          : canAdd && hasAccount ? newAccountSlotId(target) : undefined);
-    };
-    const renderAccount = (account: SubscriptionAccount, groupedRegion = false, slot: string = account.provider, enabled = true) => {
-      const retiredAccount = isRetiredSubscriptionProvider(account.provider);
-      const showQuota = account.connected && enabled && !account.vault_unavailable && !retiredAccount;
-      const authorizationExpiry = !retiredAccount && account.connected && account.expires_at
-        ? account.expires_at
-        : null;
-      const descriptionParts: string[] = browsingAccounts && isZcodeProvider(account.provider) ? [subscriptionRegionName(account.provider)] : [];
-      if (slot !== account.provider) descriptionParts.push(t('subscriptionAuth.accountMarker', { marker: slot.slice(-8) }));
-      if (!enabled) descriptionParts.push(t('subscriptionAuth.pool.disabled'));
-      if (retiredAccount) {
-        descriptionParts.push(t('subscriptionAuth.retiredProvider'));
-      } else if (account.connected) {
-        if (!authorizationExpiry) descriptionParts.push(t('subscriptionAuth.tokenValid'));
-      } else if (account.vault_unavailable) {
-        descriptionParts.push(t('subscriptionAuth.vaultUnavailable'));
-      } else if (account.reauthentication_required) {
-        descriptionParts.push(t('subscriptionAuth.reauthenticationRequired'));
-      } else {
-        descriptionParts.push(t('subscriptionAuth.notSignedIn'));
-      }
-      const isRefreshing = refreshingSubscriptionProviders.has(accountSurface.key('subscription-refresh', slot));
-      const isLoggingIn = loggingInProvider === account.provider && (subscriptionLoginAccountId || account.provider) === slot;
-      const anyLoginInProgress = loggingInProvider !== null || isLoadingSubscriptions || subscriptionLoadError;
-      const loginPanel = subscriptionLoginPanel?.provider === account.provider && (subscriptionLoginAccountId || account.provider) === slot
-        ? subscriptionLoginPanel
-        : null;
-
-      const renderRow = (plan: React.ReactNode = null, quota: React.ReactNode = null, quotaLoading = false) => (
-        <React.Fragment key={slot}>
-          <ConfigPageRow
-            label={<span className="openbitfun-model-settings__cli-account-heading">
-              {browsingAccounts && <span className="openbitfun-model-settings__subscription-provider-logo"
-                role="img" aria-label={subscriptionName(account)} data-provider-logo={account.provider}>
-                {getProductBrandIcon(account.provider)
-                  ? <ProductBrandIcon productId={account.provider} />
-                  : subscriptionName(account).slice(0, 1)}
-              </span>}
-              <span>{`${groupedRegion ? `${subscriptionRegionName(account.provider)} · ` : ''}${account.account || t(loginPanel ? 'subscriptionAuth.newAccount' : 'subscriptionAuth.accountIdentityUnavailable')}`}</span>
-              {plan}
-            </span>}
-            description={<>
-              {(showQuota || authorizationExpiry) && (
-                <div className="openbitfun-model-settings__cli-account-summary">
-                  {quota}
-                  {authorizationExpiry && <SubscriptionAuthorizationExpiry expiresAt={authorizationExpiry}
-                    active={showSubscriptionManager || !!managingSubscriptionProvider} />}
-                </div>
-              )}
-              {descriptionParts.length > 0 && <span className="openbitfun-model-settings__cli-description-line">{descriptionParts.join(' · ')}</span>}
-            </>}
-            className="openbitfun-model-settings__cli-account"
-            align="center"
-          >
-            <div className="openbitfun-model-settings__cli-actions">
-              {account.connected ? (
-                <>
-                  {!retiredAccount && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      loading={isRefreshing || quotaLoading}
-                      disabled={anyLoginInProgress || isRefreshing || quotaLoading}
-                      onClick={() => void handleSubscriptionRefresh(account.provider, slot)}
-                    >
-                      {t('subscriptionAuth.refresh')}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={anyLoginInProgress || !modelConfigReady}
-                    onClick={() => requestSubscriptionLogout(account, slot)}
-                  >
-                    {t('subscriptionAuth.logout')}
-                  </Button>
-                  {!retiredAccount && !provider && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={anyLoginInProgress || !modelConfigReady || !enabled}
-                      onClick={() => handleImportFromSubscription(account, slot)}
-                    >
-                      {t('subscriptionAuth.import')}
-                    </Button>
-                  )}
-                </>
-              ) : account.vault_unavailable ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  loading={isRefreshing}
-                  disabled={anyLoginInProgress || isRefreshing}
-                  onClick={() => void handleSubscriptionRefresh(account.provider, slot)}
-                >
-                  {t('subscriptionAuth.retryVault')}
-                </Button>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={isLoggingIn}
-                    disabled={anyLoginInProgress}
-                    onClick={() => void handleSubscriptionLogin(account.provider, slot === account.provider ? undefined : slot)}
-                  >
-                    {t(loginPanel?.status === 'failed'
-                      ? 'subscriptionAuth.retryLogin'
-                      : 'subscriptionAuth.login')}
-                  </Button>
-                  {!retiredAccount && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={anyLoginInProgress || !modelConfigReady}
-                      onClick={() => requestSubscriptionLogout(account, slot)}
-                    >
-                      {t('subscriptionAuth.forget')}
-                    </Button>
-                  )}
-                </>
-              )}
-              {isLoggingIn && (
-                <Button
-                  size="sm"
-                  variant="fill"
-                  disabled={loginPanel?.status === 'cancelling'}
-                  onClick={() => void handleCancelSubscriptionLogin(account.provider)}
-                >
-                  {t('subscriptionAuth.cancel')}
-                </Button>
-              )}
-            </div>
-          </ConfigPageRow>
-
-          {loginPanel && renderSubscriptionLoginPanel(loginPanel)}
-        </React.Fragment>
-      );
-      return showQuota ? <SubscriptionQuotaPanel
-        key={`${modelDiscoverySurface}:${slot}:quota`}
-        provider={account.provider} accountId={slot}
-        identity={`${account.account || ''}:${account.expires_at || ''}`}
-        active={showSubscriptionManager || !!managingSubscriptionProvider}
-        supported={canQuerySubscriptionQuota && (account.provider !== 'grok' || canQueryGrokQuotaOnSurface(Boolean(peerDevice?.peerMode.active), peerDevice?.currentPeerCapabilities ?? null))}
-        refreshVersion={quotaRefreshVersions[account.provider]}
-        inline
-        renderInline={({ plan, quota, loading }) => renderRow(plan, quota, loading)}
-      /> : renderRow();
-    };
-    return (
-      <div className="openbitfun-model-settings__subscription-content">
-        {subscriptionLoadError && (
-          <ConfigRetryState message={t('acquisition.loadFailed')} retryLabel={t('messages.retry')}
-            loading={isLoadingSubscriptions} onRetry={() => void refreshSubscriptionAccounts()} />
-        )}
-        {subscriptionUnavailable && !isLoadingSubscriptions && (
-          <ConfigEmptyState icon={<Wifi aria-hidden="true" />} description={subscriptionUnavailable} />
-        )}
-        {isLoadingSubscriptions && <p className="openbitfun-model-settings__dialog-status" role="status">{t('messages.loading')}</p>}
-        {!isLoadingSubscriptions && !subscriptionLoadError && !subscriptionUnavailable && (browsingAccounts ? signedInAccounts.length === 0 : accounts.length === 0) && (
-          <ConfigEmptyState icon={<Wifi aria-hidden="true" />} description={t(browsingAccounts ? 'acquisition.noSignedInAccounts' : provider ? 'subscriptionAuth.serviceUnavailable' : 'acquisition.noServices')} />
-        )}
-        {importing ? <SubscriptionProviderPicker
-          key={accountSurface.key('subscription-provider-picker')}
-          options={groupSubscriptionServices(accounts).map(group => ({
-            provider: group[0].provider,
-            title: subscriptionName(group[0]),
-            description: t(`subscriptionAuth.details.${isZcodeProvider(group[0].provider) ? 'zcode' : group[0].provider}`),
-            ...(isZcodeProvider(group[0].provider) ? {
-              regions: group.map(account => ({
-                provider: account.provider,
-                label: subscriptionRegionName(account.provider),
-                shortLabel: t(account.provider === 'zcode_cn' ? 'subscriptionAuth.regionsShort.bigmodel' : 'subscriptionAuth.regionsShort.zai'),
-              })),
-            } : {}),
-          }))}
-          disabled={isLoadingSubscriptions || subscriptionLoadError}
-          loginStatus={subscriptionLoginPanel}
-          onLogin={startAccount}
-          onCancel={target => { void handleCancelSubscriptionLogin(target); }}
-          onBack={() => { setSubscriptionLoginPanel(null); setSubscriptionLoginAccountId(null); }}
-          renderAuthorization={target => subscriptionLoginPanel?.provider === target
-            ? renderSubscriptionLoginPanel(subscriptionLoginPanel) : null}
-        /> : <div className="openbitfun-model-settings__cli-discovery" data-openbitfun-component="model-settings" data-openbitfun-part="subscriptionArea">
-          {browsingAccounts ? signedInAccounts.length > 0 && (
-            <FieldGroup appearance="subtle" dividers={false} className="openbitfun-model-settings__signed-in-accounts">
-              <SubscriptionAccountList accounts={signedInAccounts}
-                renderAccount={item => renderAccount(item.account, false, item.accountId, item.enabled)} />
-            </FieldGroup>
-          )
-            : groupSubscriptionServices(accounts).map(group => isZcodeProvider(group[0].provider) ? (
-            <ZcodeSubscriptionGroup
-              key={`${modelDiscoverySurface}:${provider || 'all'}:zcode`}
-              accounts={group.map(account => ({ ...account, connected: managed.some(item => item.account.provider === account.provider && item.account.connected) }))}
-              canAddAccounts={canEditAccountPools}
-              visibleProviders={managed.map(item => item.account.provider)}
-              accountCount={managed.filter(item => group.some(account => account.provider === item.account.provider)).length}
-              busy={!!loggingInProvider || isLoadingSubscriptions || !!subscriptionLoadError}
-              activeProvider={subscriptionLoginPanel?.provider}
-              renderAccount={account => <SubscriptionAccountList accounts={managed.filter(item => item.account.provider === account.provider)}
-                renderAccount={item => renderAccount(item.account, true, item.accountId, item.enabled)} />}
-              onLogin={region => {
-                if (provider && !providerIdentityLocked && region !== provider) {
-                  const account = group.find(account => account.provider === region);
-                  if (!account) return;
-                  resetRemoteModelDiscovery();
-                  setSelectedModelDrafts([]);
-                  setEditingConfig(prev => prev ? ({
-                    ...prev,
-                    name: prev.name === subscriptionConnectionName(group.find(account => account.provider === provider) || account)
-                      ? subscriptionConnectionName(account) : prev.name,
-                    provider: account.suggested_format,
-                    base_url: account.suggested_base_url,
-                    request_url: '',
-                    model_name: '',
-                    auth: { type: 'subscription', provider: region },
-                  }) : prev);
-                  setEditingTargetKey(`new-provider:subscription:${region}:default`);
-                  setManagingSubscriptionProvider(region);
-                }
-                startAccount(region);
-              }}
-            />
-          ) : (
-            <SubscriptionServiceGroup key={group[0].provider} title={`${subscriptionName(group[0])}${managed.some(item => item.account.provider === group[0].provider)
-              ? ` · ${t('subscriptionAuth.accountsCount', { count: managed.filter(item => item.account.provider === group[0].provider).length })}` : ''}`}
-              description={t(`subscriptionAuth.details.${group[0].provider}`)}
-              actions={isRetiredSubscriptionProvider(group[0].provider) ? undefined : (
-                <Button size="sm" variant="outline"
-                  disabled={!!loggingInProvider || isLoadingSubscriptions || !!subscriptionLoadError}
-                  onClick={() => startAccount(group[0].provider)}>
-                  {t(managed.some(item => item.account.provider === group[0].provider) && canEditAccountPools ? 'subscriptionAuth.pool.addAccount' : 'subscriptionAuth.login')}
-                </Button>
-              )}>
-              <SubscriptionAccountList accounts={managed.filter(item => item.account.provider === group[0].provider)}
-                renderAccount={item => renderAccount(item.account, false, item.accountId, item.enabled)} />
-            </SubscriptionServiceGroup>
-          ))}
-        </div>}
-      </div>
-    );
-  };
+  const renderSubscriptionManagerContent = (
+    provider?: SubscriptionProvider,
+    filter: SubscriptionProvider | 'all' = 'all',
+  ) => (
+    <SubscriptionManagerView
+      provider={provider}
+      filter={filter}
+      subscriptionDialogMode={subscriptionDialogMode}
+      subscriptionAccounts={subscriptionAccounts}
+      accountInstances={accountInstances}
+      providerIdentityLocked={providerIdentityLocked}
+      canEditAccountPools={canEditAccountPools}
+      canQuerySubscriptionQuota={canQuerySubscriptionQuota}
+      peerModeActive={Boolean(peerDevice?.peerMode.active)}
+      currentPeerCapabilities={peerDevice?.currentPeerCapabilities ?? null}
+      accountSurface={accountSurface}
+      modelDiscoverySurface={modelDiscoverySurface}
+      modelConfigReady={modelConfigReady}
+      showSubscriptionManager={showSubscriptionManager}
+      managingSubscriptionProvider={managingSubscriptionProvider}
+      subscriptionLoadError={subscriptionLoadError}
+      subscriptionUnavailable={subscriptionUnavailable}
+      isLoadingSubscriptions={isLoadingSubscriptions}
+      loggingInProvider={loggingInProvider}
+      subscriptionLoginPanel={subscriptionLoginPanel}
+      subscriptionLoginClock={subscriptionLoginClock}
+      subscriptionLoginAccountId={subscriptionLoginAccountId}
+      refreshingSubscriptionProviders={refreshingSubscriptionProviders}
+      quotaRefreshVersions={quotaRefreshVersions}
+      subscriptionName={subscriptionName}
+      subscriptionRegionName={subscriptionRegionName}
+      subscriptionConnectionName={subscriptionConnectionName}
+      onRefreshAccounts={refreshSubscriptionAccounts}
+      onLogin={handleSubscriptionLogin}
+      onCancelLogin={handleCancelSubscriptionLogin}
+      onResetLoginPanel={() => {
+        setSubscriptionLoginPanel(null);
+        setSubscriptionLoginAccountId(null);
+      }}
+      onRefreshAccount={handleSubscriptionRefresh}
+      onRequestLogout={requestSubscriptionLogout}
+      onImportFromSubscription={handleImportFromSubscription}
+      onCopyCode={handleCopySubscriptionCode}
+      onOpenAuthorization={handleOpenSubscriptionAuthorization}
+      onSwitchZcodeEditorRegion={handleSwitchZcodeEditorRegion}
+      t={t}
+    />
+  );
 
   const renderModelCollectionItem = (config: AIModelConfigType, presentation: 'row' | 'card' = 'row') => {
     const isExpanded = expandedIds.has(config.id || '');
@@ -4806,176 +3577,86 @@ const ModelSettingsPage: React.FC = () => {
     ? t('providerSelection.customTitle')
     : editingConfig ? getProviderDisplayName(editingConfig) : t('newProvider');
 
+  const isZh = i18n.language?.startsWith('zh') ?? true;
+  const askAiModelPrompt = isZh
+    ? '帮我管理 AI 模型配置：先列出我当前已配置的模型和默认分配，然后告诉我你想添加或调整哪个模型（我会先让你确认再执行）。'
+    : 'Help me manage my AI models: list my current configured models and default assignments first, then help me add or update models.';
+  const timeoutSummaryParts: string[] = [];
+  if (streamTtftTimeoutInput.trim()) {
+    timeoutSummaryParts.push(`TTFT ${streamTtftTimeoutInput.trim()}s`);
+  }
+  if (streamIdleTimeoutInput.trim()) {
+    timeoutSummaryParts.push(`${isZh ? '空闲' : 'Idle'} ${streamIdleTimeoutInput.trim()}s`);
+  }
+  const advancedSummary = timeoutSummaryParts.length > 0
+    ? timeoutSummaryParts.join(' · ')
+    : (isZh ? '默认超时 · 代理入口' : 'Default timeouts · Proxy');
+
   return (
     <ConfigPageLayout className="openbitfun-model-settings" data-openbitfun-component="model-settings" data-openbitfun-part="root" data-openbitfun-view="settings">
       <ConfigPageHeader
         title={t('title')}
-        subtitle={tSettings('navigation.pages.models.description', { defaultValue: '' }) || undefined}
+        extra={(
+          <div className="openbitfun-model-settings__header-actions">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => openChatWithSettingsPrompt(askAiModelPrompt)}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{isZh ? '让 AI 帮我配' : 'Configure with AI'}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={handleCreateNew}
+              disabled={!modelConfigReady}
+              leadingIcon={<Icon name="plus" size="sm" />}
+            >
+              {t('actions.addModel')}
+            </Button>
+          </div>
+        )}
       />
 
       <ConfigPageContent className="openbitfun-model-settings__content">
-        <ConfigPageSection title={t('sections.acquisition')}>
-          <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
-            label={(
-              <div className="openbitfun-model-settings__import-row">
-                <div className="openbitfun-model-settings__import-heading">
-                  <span>{t('acquisition.api')}</span>
-                  {modelConfigReady && apiProviderGroups.length > 0 && (
-                    <span className="openbitfun-model-settings__pool-caption">
-                      {t('acquisition.configuredSummary', {
-                        providers: i18nService.formatNumber(apiProviderGroups.length),
-                        models: i18nService.formatNumber(aiModels.length - subscriptionModelCount),
-                      })}
-                    </span>
-                  )}
-                </div>
-                <Button size="sm" onClick={handleCreateNew} disabled={!modelConfigReady} leadingIcon={<Icon name="plus" size="sm" />}>
-                  {t('actions.addModel')}
-                </Button>
-              </div>
-            )}
-          >
-            {!modelConfigReady ? pendingConfigSummary : apiProviderGroups.length > 0 ? (
-              <ul className="openbitfun-model-settings__import-summary" aria-label={t('acquisition.api')}>
-                {apiProviderGroups.map(group => (
-                  <li key={group.key} className="openbitfun-model-settings__import-item">
-                    <Capsule size="sm" actionPlacement="reserved" action={(
-                      <Tooltip content={t('actions.deleteProvider')} trigger="hover-focus">
-                        <IconButton
-                          className="openbitfun-model-settings__source-pill-delete"
-                          aria-label={`${t('actions.deleteProvider')}: ${group.providerName}`}
-                          size="xs"
-                          shape="circle"
-                          variant="quiet"
-                          tone="danger"
-                          onClick={() => void requestProviderDelete(group)}
-                          icon={<Icon name="delete" size="xs" />}
-                        />
-                      </Tooltip>
-                    )}>
-                      <Tooltip content={group.models[0].base_url} trigger="hover-focus">
-                        <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
-                          aria-label={t('acquisition.configureProvider', { provider: group.providerName })}
-                          onClick={() => handleEditProvider(group.models[0])}>
-                          {group.providerName}
-                        </Button>
-                      </Tooltip>
-                    </Capsule>
-                  </li>
-                ))}
-              </ul>
-            ) : <span className="openbitfun-model-settings__pool-caption">{t('acquisition.noneConfigured')}</span>}
-          </ConfigPageRow>
-          <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
-            label={(
-              <div className="openbitfun-model-settings__import-row">
-                <div className="openbitfun-model-settings__import-heading">
-                  <span>{t('acquisition.subscriptions')}</span>
-                  {modelConfigReady && subscriptionProviderGroups.length > 0 && (
-                    <span className="openbitfun-model-settings__pool-caption">
-                      {t('acquisition.importedSummary', {
-                        providers: i18nService.formatNumber(subscriptionServiceCount),
-                        models: i18nService.formatNumber(subscriptionModelCount),
-                      })}
-                    </span>
-                  )}
-                </div>
-                <Button size="sm" onClick={() => { setSubscriptionDialogMode('import'); setShowSubscriptionManager(true); }} leadingIcon={<Icon name="plus" size="sm" />}>
-                  {t('acquisition.addSubscription')}
-                </Button>
-              </div>
-            )}
-          >
-            <div className="openbitfun-model-settings__subscription-summary" data-testid="settings-subscription-services">
-              {subscriptionLoadError && (
-                <ConfigRetryState message={t('acquisition.loadFailed')} retryLabel={t('messages.retry')}
-                  loading={isLoadingSubscriptions} onRetry={() => void refreshSubscriptionAccounts()} />
-              )}
-              {subscriptionProviderGroups.length > 0 || unconfiguredSubscriptionAccounts.length > 0 ? (
-                <SubscriptionCapsuleList key={accountSurface.key('subscription-capsules')}
-                  label={t('acquisition.subscriptions')} moreLabel={t('acquisition.more')}
-                  onMore={() => { setSubscriptionDialogMode('accounts'); setShowSubscriptionManager(true); }}>
-                  {subscriptionProviderGroups.map(group => (
-                    <li key={group.key} className="openbitfun-model-settings__import-item">
-                      <Capsule size="sm" actionPlacement="reserved" action={(
-                        <Tooltip content={t('actions.deleteProvider')} trigger="hover-focus">
-                          <IconButton
-                            className="openbitfun-model-settings__source-pill-delete"
-                            aria-label={`${t('actions.deleteProvider')}: ${group.providerName}`}
-                            size="xs"
-                            shape="circle"
-                            variant="quiet"
-                            tone="danger"
-                            onClick={() => void requestProviderDelete(group)}
-                            icon={<Icon name="delete" size="xs" />}
-                          />
-                        </Tooltip>
-                      )}>
-                        <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
-                          aria-label={t('acquisition.configureProvider', { provider: group.label })}
-                          onClick={() => handleEditProvider(group.models[0])}>
-                          {group.label}
-                        </Button>
-                      </Capsule>
-                    </li>
-                  ))}
-                  {unconfiguredSubscriptionAccounts.map(({ account, accountId, enabled }) => (
-                    <li key={`${account.provider}:${accountId}`} className="openbitfun-model-settings__import-item" data-account-id={accountId}>
-                      <Button size="sm" variant="outline" onClick={() => { setSubscriptionDialogMode('accounts'); setShowSubscriptionManager(true); }}>
-                        {subscriptionName(account)} · {subscriptionAccountDescriptor(account, accountId, enabled)}
-                      </Button>
-                    </li>
-                  ))}
-                </SubscriptionCapsuleList>
-              ) : !modelConfigReady ? pendingConfigSummary
-                : isLoadingSubscriptions ? <ConfigLoadingState label={t('subscriptionAuth.loadingAccount')} variant="list" />
-                  : !subscriptionLoadError && <span className="openbitfun-model-settings__pool-caption">{t('acquisition.noneImported')}</span>}
-            </div>
-          </ConfigPageRow>
-          <MagpieSourceSection models={aiModels} ready={modelConfigReady} onModelsChange={setAiModels}
-            onManual={() => requestEditorOpen('new-provider:magpie', () => handleSelectProvider('magpie'))}
-            onRemoveModel={(config, trigger) => { void requestDelete(config, trigger); }} />
-          <ConfigPageRow
-            align="center"
-            label={tMedia('title')}
-            description={t('mediaMovedHint', { defaultValue: '图像生成、语音输入（STT）与实时语音通话已拆分至独立页面管理' })}
-          >
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => useSettingsStore.getState().openPage('ai.media')}
-            >
-              {t('openMediaVoicePage', { defaultValue: '前往语音与媒体' })}
-            </Button>
-          </ConfigPageRow>
-          <ConfigPageRow
-            align="center"
-            label={(
-              <span className="openbitfun-model-settings__channel-sync-heading">
-                <span>{t('channelSync.title')}</span>
-                {lastChannelSync && (
-                  <StatusPill tone="success" shape="pill">
-                    {t('channelSync.rowSyncedSummary', {
-                      channel: lastChannelSync.channelName,
-                      count: i18nService.formatNumber(lastChannelSync.count),
-                    })}
-                  </StatusPill>
-                )}
-              </span>
-            )}
-            description={t('channelSync.rowDescription')}
-          >
-            <Button
-              size="sm"
-              data-testid="settings-model-open-channel-sync-btn"
-              onClick={() => setShowChannelSync(true)}
-            >
-              {t('channelSync.actions.configure')}
-            </Button>
-          </ConfigPageRow>
-        </ConfigPageSection>
+        <div className="openbitfun-model-settings__tabs-bar">
+          <SegmentedControl
+            variant="pills"
+            tone="neutral"
+            size="sm"
+            aria-label={t('title')}
+            value={activeModelTab}
+            onValueChange={value => setActiveModelTab(value as 'pool' | 'providers' | 'subscriptions')}
+            options={[
+              {
+                value: 'pool',
+                label: isZh
+                  ? `默认与模型池${modelConfigReady ? ` (${aiModels.length})` : ''}`
+                  : `Defaults & Models${modelConfigReady ? ` (${aiModels.length})` : ''}`,
+              },
+              {
+                value: 'providers',
+                label: isZh
+                  ? `API 与网关${modelConfigReady ? ` (${apiProviderGroups.length})` : ''}`
+                  : `API & Gateways${modelConfigReady ? ` (${apiProviderGroups.length})` : ''}`,
+              },
+              {
+                value: 'subscriptions',
+                label: isZh
+                  ? `订阅与渠道同步${modelConfigReady && subscriptionServiceCount > 0 ? ` (${subscriptionServiceCount})` : ''}`
+                  : `Subscriptions & Sync${modelConfigReady && subscriptionServiceCount > 0 ? ` (${subscriptionServiceCount})` : ''}`,
+              },
+            ]}
+          />
+        </div>
 
-        <div>
+        <div
+          role="tabpanel"
+          hidden={activeModelTab !== 'pool'}
+          className="openbitfun-model-settings__tab-panel"
+        >
           <ConfigPageSection title={t('sections.pool')} bodySurface={false}>
             <div className="openbitfun-model-settings__pool-slots">
               <DefaultModelConfig compact models={aiModels} defaultModels={poolDefaults}
@@ -5030,76 +3711,260 @@ const ModelSettingsPage: React.FC = () => {
                 actions={<Button size="sm" onClick={() => { setSubscriptionDialogMode('import'); setShowSubscriptionManager(true); }} leadingIcon={<Icon name="plus" size="sm" />}>{t('acquisition.addSubscription')}</Button>} />
             )}
           </ConfigPageSection>
+
+          <ConfigDisclosureGroup
+            title={t('sections.more')}
+            summaryValue={advancedSummary}
+            className="openbitfun-model-settings__more-settings"
+          >
+            <div className="openbitfun-model-settings__advanced-sections">
+              <ConfigPageSection
+                title={t('streamIdleTimeout.title')}
+              >
+                <ConfigPageRow
+                  label={streamTtftTimeoutLabel}
+                  align="center"
+                  compact
+                >
+                  <Input
+                    value={streamTtftTimeoutInput}
+                    onChange={(e) => setStreamTtftTimeoutInput(e.target.value)}
+                    placeholder={streamTimeoutPlaceholder ?? t('streamTtftTimeout.placeholder')}
+                    disabled={streamTimeoutLoadState !== 'ready'}
+                    size="sm"
+                  />
+                </ConfigPageRow>
+                <ConfigPageRow
+                  label={streamIdleTimeoutLabel}
+                  align="center"
+                  compact
+                >
+                  <Input
+                    value={streamIdleTimeoutInput}
+                    onChange={(e) => setStreamIdleTimeoutInput(e.target.value)}
+                    placeholder={streamTimeoutPlaceholder ?? t('streamIdleTimeout.placeholder')}
+                    disabled={streamTimeoutLoadState !== 'ready'}
+                    size="sm"
+                  />
+                </ConfigPageRow>
+                {renderSectionLoadState(streamTimeoutLoadState, loadStreamTimeouts)}
+                {streamTimeoutLoadState === 'ready' && <ConfigActionBar
+                  status={isStreamTimeoutSaving
+                    ? 'saving'
+                    : streamTimeoutSaveError
+                      ? 'error'
+                      : isStreamTimeoutDirty
+                        ? 'unsaved'
+                        : 'saved'}
+                  statusMessage={streamTimeoutSaveError}
+                  saving={isStreamTimeoutSaving}
+                  saveDisabled={isStreamTimeoutInvalid || !isStreamTimeoutDirty}
+                  discardDisabled={!isStreamTimeoutDirty}
+                  saveLabel={t('streamIdleTimeout.save')}
+                  onSave={() => void handleSaveStreamTimeouts()}
+                  onDiscard={discardStreamTimeoutDraft}
+                />}
+              </ConfigPageSection>
+
+              <ConfigPageSection
+                title={tDefault('sections.proxy')}
+              >
+                <ConfigPageRow
+                  label={tDefault('sections.proxy')}
+                  hint={t('proxyMovedHint', { defaultValue: '网络代理已独立到「应用与环境 → 网络与代理」统一配置' })}
+                  align="center"
+                  compact
+                >
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => useSettingsStore.getState().openPage('application.network')}
+                  >
+                    {t('openNetworkProxyPage', { defaultValue: '前往网络与代理' })}
+                  </Button>
+                </ConfigPageRow>
+              </ConfigPageSection>
+            </div>
+          </ConfigDisclosureGroup>
         </div>
 
-        <Disclosure summary={t('sections.more')} className="openbitfun-model-settings__more-settings"
-          contentInnerClassName="openbitfun-model-settings__more-content">
-          <div className="openbitfun-model-settings__advanced-sections">
-            <ConfigPageSection
-              title={t('streamIdleTimeout.title')}
+        <div
+          role="tabpanel"
+          hidden={activeModelTab !== 'providers'}
+          className="openbitfun-model-settings__tab-panel"
+        >
+          <ConfigPageSection title={t('acquisition.api')}>
+            <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
+              label={(
+                <div className="openbitfun-model-settings__import-row">
+                  <div className="openbitfun-model-settings__import-heading">
+                    <span>{t('acquisition.api')}</span>
+                    {modelConfigReady && apiProviderGroups.length > 0 && (
+                      <span className="openbitfun-model-settings__pool-caption">
+                        {t('acquisition.configuredSummary', {
+                          providers: i18nService.formatNumber(apiProviderGroups.length),
+                          models: i18nService.formatNumber(aiModels.length - subscriptionModelCount),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <Button size="sm" onClick={handleCreateNew} disabled={!modelConfigReady} leadingIcon={<Icon name="plus" size="sm" />}>
+                    {t('actions.addProvider')}
+                  </Button>
+                </div>
+              )}
             >
-              <ConfigPageRow
-                label={streamTtftTimeoutLabel}
-                align="center"
+              {!modelConfigReady ? pendingConfigSummary : apiProviderGroups.length > 0 ? (
+                <ul className="openbitfun-model-settings__import-summary" aria-label={t('acquisition.api')}>
+                  {apiProviderGroups.map(group => (
+                    <li key={group.key} className="openbitfun-model-settings__import-item">
+                      <Capsule size="sm" actionPlacement="reserved" action={(
+                        <Tooltip content={t('actions.deleteProvider')} trigger="hover-focus">
+                          <IconButton
+                            className="openbitfun-model-settings__source-pill-delete"
+                            aria-label={`${t('actions.deleteProvider')}: ${group.providerName}`}
+                            size="xs"
+                            shape="circle"
+                            variant="quiet"
+                            tone="danger"
+                            onClick={() => void requestProviderDelete(group)}
+                            icon={<Icon name="delete" size="xs" />}
+                          />
+                        </Tooltip>
+                      )}>
+                        <Tooltip content={group.models[0].base_url} trigger="hover-focus">
+                          <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
+                            aria-label={t('acquisition.configureProvider', { provider: group.providerName })}
+                            onClick={() => handleEditProvider(group.models[0])}>
+                            {group.providerName}
+                          </Button>
+                        </Tooltip>
+                      </Capsule>
+                    </li>
+                  ))}
+                </ul>
+              ) : <span className="openbitfun-model-settings__pool-caption">{t('acquisition.noneConfigured')}</span>}
+            </ConfigPageRow>
+            <MagpieSourceSection models={aiModels} ready={modelConfigReady} onModelsChange={setAiModels}
+              onManual={() => requestEditorOpen('new-provider:magpie', () => handleSelectProvider('magpie'))}
+              onRemoveModel={(config, trigger) => { void requestDelete(config, trigger); }} />
+            <ConfigPageRow
+              align="center"
+              compact
+              label={tMedia('title')}
+              hint={t('mediaMovedHint', { defaultValue: '图像生成、语音输入（STT）与实时语音通话已拆分至独立页面管理' })}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => useSettingsStore.getState().openPage('ai.media')}
               >
-                <Input
-                  value={streamTtftTimeoutInput}
-                  onChange={(e) => setStreamTtftTimeoutInput(e.target.value)}
-                  placeholder={streamTimeoutPlaceholder ?? t('streamTtftTimeout.placeholder')}
-                  disabled={streamTimeoutLoadState !== 'ready'}
-                  size="sm"
-                />
-              </ConfigPageRow>
-              <ConfigPageRow
-                label={streamIdleTimeoutLabel}
-                align="center"
-              >
-                <Input
-                  value={streamIdleTimeoutInput}
-                  onChange={(e) => setStreamIdleTimeoutInput(e.target.value)}
-                  placeholder={streamTimeoutPlaceholder ?? t('streamIdleTimeout.placeholder')}
-                  disabled={streamTimeoutLoadState !== 'ready'}
-                  size="sm"
-                />
-              </ConfigPageRow>
-              {renderSectionLoadState(streamTimeoutLoadState, loadStreamTimeouts)}
-              {streamTimeoutLoadState === 'ready' && <ConfigActionBar
-                status={isStreamTimeoutSaving
-                  ? 'saving'
-                  : streamTimeoutSaveError
-                    ? 'error'
-                    : isStreamTimeoutDirty
-                      ? 'unsaved'
-                      : 'saved'}
-                statusMessage={streamTimeoutSaveError}
-                saving={isStreamTimeoutSaving}
-                saveDisabled={isStreamTimeoutInvalid || !isStreamTimeoutDirty}
-                discardDisabled={!isStreamTimeoutDirty}
-                saveLabel={t('streamIdleTimeout.save')}
-                onSave={() => void handleSaveStreamTimeouts()}
-                onDiscard={discardStreamTimeoutDraft}
-              />}
-            </ConfigPageSection>
+                {t('openMediaVoicePage', { defaultValue: '前往语音与媒体' })}
+              </Button>
+            </ConfigPageRow>
+          </ConfigPageSection>
+        </div>
 
-            <ConfigPageSection
-              title={tDefault('sections.proxy')}
+        <div
+          role="tabpanel"
+          hidden={activeModelTab !== 'subscriptions'}
+          className="openbitfun-model-settings__tab-panel"
+        >
+          <ConfigPageSection title={t('acquisition.subscriptions')}>
+            <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
+              label={(
+                <div className="openbitfun-model-settings__import-row">
+                  <div className="openbitfun-model-settings__import-heading">
+                    <span>{t('acquisition.subscriptions')}</span>
+                    {modelConfigReady && subscriptionProviderGroups.length > 0 && (
+                      <span className="openbitfun-model-settings__pool-caption">
+                        {t('acquisition.importedSummary', {
+                          providers: i18nService.formatNumber(subscriptionServiceCount),
+                          models: i18nService.formatNumber(subscriptionModelCount),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <Button size="sm" onClick={() => { setSubscriptionDialogMode('import'); setShowSubscriptionManager(true); }} leadingIcon={<Icon name="plus" size="sm" />}>
+                    {t('acquisition.addSubscription')}
+                  </Button>
+                </div>
+              )}
             >
-              <ConfigPageRow
-                label={tDefault('sections.proxy')}
-                description={t('proxyMovedHint', { defaultValue: '网络代理已独立到「应用与环境 → 网络与代理」统一配置' })}
-                align="center"
+              <div className="openbitfun-model-settings__subscription-summary" data-testid="settings-subscription-services">
+                {subscriptionLoadError && (
+                  <ConfigRetryState message={t('acquisition.loadFailed')} retryLabel={t('messages.retry')}
+                    loading={isLoadingSubscriptions} onRetry={() => void refreshSubscriptionAccounts()} />
+                )}
+                {subscriptionProviderGroups.length > 0 || unconfiguredSubscriptionAccounts.length > 0 ? (
+                  <SubscriptionCapsuleList key={accountSurface.key('subscription-capsules')}
+                    label={t('acquisition.subscriptions')} moreLabel={t('acquisition.more')}
+                    onMore={() => { setSubscriptionDialogMode('accounts'); setShowSubscriptionManager(true); }}>
+                    {subscriptionProviderGroups.map(group => (
+                      <li key={group.key} className="openbitfun-model-settings__import-item">
+                        <Capsule size="sm" actionPlacement="reserved" action={(
+                          <Tooltip content={t('actions.deleteProvider')} trigger="hover-focus">
+                            <IconButton
+                              className="openbitfun-model-settings__source-pill-delete"
+                              aria-label={`${t('actions.deleteProvider')}: ${group.providerName}`}
+                              size="xs"
+                              shape="circle"
+                              variant="quiet"
+                              tone="danger"
+                              onClick={() => void requestProviderDelete(group)}
+                              icon={<Icon name="delete" size="xs" />}
+                            />
+                          </Tooltip>
+                        )}>
+                          <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
+                            aria-label={t('acquisition.configureProvider', { provider: group.label })}
+                            onClick={() => handleEditProvider(group.models[0])}>
+                            {group.label}
+                          </Button>
+                        </Capsule>
+                      </li>
+                    ))}
+                    {unconfiguredSubscriptionAccounts.map(({ account, accountId, enabled }) => (
+                      <li key={`${account.provider}:${accountId}`} className="openbitfun-model-settings__import-item" data-account-id={accountId}>
+                        <Button size="sm" variant="outline" onClick={() => { setSubscriptionDialogMode('accounts'); setShowSubscriptionManager(true); }}>
+                          {subscriptionName(account)} · {subscriptionAccountDescriptor(account, accountId, enabled)}
+                        </Button>
+                      </li>
+                    ))}
+                  </SubscriptionCapsuleList>
+                ) : !modelConfigReady ? pendingConfigSummary
+                  : isLoadingSubscriptions ? <ConfigLoadingState label={t('subscriptionAuth.loadingAccount')} variant="list" />
+                    : !subscriptionLoadError && <span className="openbitfun-model-settings__pool-caption">{t('acquisition.noneImported')}</span>}
+              </div>
+            </ConfigPageRow>
+            <ConfigPageRow
+              align="center"
+              compact
+              label={(
+                <span className="openbitfun-model-settings__channel-sync-heading">
+                  <span>{t('channelSync.title')}</span>
+                  {lastChannelSync && (
+                    <StatusPill tone="success" shape="pill">
+                      {t('channelSync.rowSyncedSummary', {
+                        channel: lastChannelSync.channelName,
+                        count: i18nService.formatNumber(lastChannelSync.count),
+                      })}
+                    </StatusPill>
+                  )}
+                </span>
+              )}
+              hint={t('channelSync.rowDescription')}
+            >
+              <Button
+                size="sm"
+                data-testid="settings-model-open-channel-sync-btn"
+                onClick={() => setShowChannelSync(true)}
               >
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => useSettingsStore.getState().openPage('application.network')}
-                >
-                  {t('openNetworkProxyPage', { defaultValue: '前往网络与代理' })}
-                </Button>
-              </ConfigPageRow>
-            </ConfigPageSection>
-          </div>
-        </Disclosure>
+                {t('channelSync.actions.configure')}
+              </Button>
+            </ConfigPageRow>
+          </ConfigPageSection>
+        </div>
       </ConfigPageContent>
 
       <Dialog

@@ -61,7 +61,7 @@ it.skipIf(!browser).each(['light','dark'])('keeps actual picker paint inside the
     expect(result).toHaveLength(5);
     const {data,info}=await sharp(pixels).removeAlpha().raw().toBuffer({resolveWithObject:true});
     for(const row of result){
-      if(row.isCard){expect(row.radius).toBe('12px');expect(row.triggerBackground).toBe('rgba(0, 0, 0, 0)');}
+      if(row.isCard){expect(row.radius).toBe('15px');expect(row.triggerBackground).toBe('rgba(0, 0, 0, 0)');}
       else{expect(row.radius).toBe(row.triggerRadius);}
       expect(row.w).toBe(row.tw);expect(row.h).toBe(row.th);
       for(const [x,y] of [[row.x+1,row.y+1],[row.x+row.w-2,row.y+1],[row.x+1,row.y+row.h-2],[row.x+row.w-2,row.y+row.h-2]]){

@@ -3,10 +3,10 @@
 use super::miniapp_blueprints::{build_blueprint, SUPPORTED_TEMPLATES};
 use crate::agentic::tools::framework::{PermissionIntent, Tool, ToolResult, ToolUseContext};
 use crate::infrastructure::events::{emit_global_event, BackendEvent};
-use crate::miniapp::try_get_global_miniapp_manager;
-use crate::miniapp::types::{
-    FsPermissions, MiniAppPermissions, MiniAppSource, NetPermissions, ShellPermissions,
+use crate::spark::model::{
+    FsPermissions, NetPermissions, ShellPermissions, SparkPermissions, SparkSource,
 };
+use crate::spark::try_get_global_spark_manager;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -134,8 +134,8 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
                 "InitSpark returns product-host-local files and cannot be used in a remote workspace. Use OpenBitFunControl get feature.miniapps and its structured create-app operation instead".to_string(),
             ));
         }
-        let manager = try_get_global_miniapp_manager()
-            .ok_or_else(|| OpenBitFunError::tool("MiniAppManager not initialized".to_string()))?;
+        let manager = try_get_global_spark_manager()
+            .ok_or_else(|| OpenBitFunError::tool("SparkManager not initialized".to_string()))?;
 
         let name = input
             .get("name")
@@ -165,7 +165,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
 
         let bundle = build_blueprint(&template, &name, &description);
 
-        let source = MiniAppSource {
+        let source = SparkSource {
             html: bundle.html,
             css: bundle.css,
             ui_js: bundle.ui_js,
@@ -174,7 +174,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
             npm_dependencies: Vec::new(),
         };
 
-        let permissions = MiniAppPermissions {
+        let permissions = SparkPermissions {
             fs: Some(FsPermissions {
                 read: Some(vec!["{appdata}".to_string(), "{workspace}".to_string()]),
                 write: Some(vec!["{appdata}".to_string()]),
@@ -205,8 +205,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
             .await
             .map_err(|e| OpenBitFunError::tool(format!("Failed to create Spark: {}", e)))?;
 
-        let path_manager = manager.path_manager();
-        let app_dir = path_manager.spark_dir(&app.id);
+        let app_dir = manager.spark_dir(&app.id);
         let app_dir_str = app_dir.to_string_lossy().to_string();
         let source_dir = app_dir.join("source");
 
@@ -221,7 +220,7 @@ Returns app_id, Spark root directory, files, and the archetype's DESIGN.md contr
         });
 
         let _ = emit_global_event(BackendEvent::Custom {
-            event_name: "miniapp-created".to_string(),
+            event_name: "spark-created".to_string(),
             payload: json!({ "id": app.id, "name": app.name }),
         })
         .await;

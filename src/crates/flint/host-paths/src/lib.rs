@@ -1,12 +1,65 @@
-//! Minimal host path provider contract for Flint-native crates.
+//! Minimal host path and platform primitive contracts for Flint-native crates.
 //!
 //! Keeps Flint crates (`flint-memory2`, `flint-super-agent`, `flint-items`,
-//! `flint-mcp-orchestration`, etc.) independent from `openbitfun-core`'s
-//! monolithic `PathManager` while letting the desktop/CLI host wire concrete
-//! application paths once at startup.
+//! `flint-mcp-orchestration`, `flint-channel-sync`, `flint-freehand`, etc.)
+//! completely independent from any host-specific monolithic runtime crate.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, OnceLock};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Hidden workspace-local data directory name used by Flint (`.flint`).
+pub const fn hidden_data_directory() -> &'static str {
+    ".flint"
+}
+
+/// Create a synchronous [`Command`] with Windows `CREATE_NO_WINDOW` applied so
+/// background helpers never flash a console window on Windows.
+pub fn create_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let cmd = Command::new(program.as_ref());
+
+    #[cfg(windows)]
+    {
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    cmd
+}
+
+/// Create a Tokio async [`tokio::process::Command`] with Windows
+/// `CREATE_NO_WINDOW` applied.
+#[cfg(feature = "tokio-process")]
+pub fn create_tokio_command<S: AsRef<OsStr>>(program: S) -> tokio::process::Command {
+    let cmd = tokio::process::Command::new(program.as_ref());
+
+    #[cfg(windows)]
+    {
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    cmd
+}
+
+/// Install the workspace-owned `ring` crypto provider for `rustls`.
+///
+/// Safe to call repeatedly: `rustls` retains the first process-wide provider.
+#[cfg(feature = "tls-provider")]
+pub fn ensure_ring_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
 
 /// Read-only view of the host application's standard storage roots.
 pub trait FlintHostPaths: Send + Sync {
@@ -41,7 +94,7 @@ pub fn register_host_paths_resolver(resolver: HostPathsResolver) {
 /// Resolve the active host paths via the registered resolver.
 pub fn try_resolve_host_paths() -> Result<Arc<dyn FlintHostPaths>, String> {
     let resolver = HOST_PATHS_RESOLVER.get().ok_or_else(|| {
-        "Flint host path resolver is not registered; call openbitfun_core::infrastructure::app_paths::register_flint_host_paths() during host startup".to_string()
+        "Flint host path resolver is not registered; call register_host_paths_resolver() during host startup".to_string()
     })?;
     resolver()
 }

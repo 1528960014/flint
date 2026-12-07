@@ -201,17 +201,19 @@ describe('source-informed business operations on a live MiniApp', () => {
   });
 
   it('creates a skeleton whose UI and semantic action share live state', async () => {
-    const init = readSource('crates/assembly/core/src/agentic/tools/implementations/miniapp_init_tool.rs');
-    const source = init.split('const SKELETON_UI_JS: &str = r#"')[1].split('"#;')[0];
-    const rt = await runningApp(false, source, '<main id="app"></main>');
-    const input = rt.doc.querySelector('textarea')!;
+    const blueprints = readSource('crates/assembly/core/src/agentic/tools/implementations/miniapp_blueprints.rs');
+    const source = blueprints.split('const JS_GENERIC: &str = r#"')[1].split('"#;')[0];
+    const rt = await runningApp(false, source, '<main id="app"><input id="main-input" /></main>');
+    const input = rt.doc.querySelector<HTMLInputElement>('#main-input')!;
     input.value = 'user draft';
     input.dispatchEvent(new rt.win.Event('input'));
-    expect(await rt.observe()).toMatchObject({ state: { text: 'user draft' } });
-    await rt.act({ type: 'set-text', text: 'updated draft' });
+    expect(await rt.observe()).toMatchObject({ state: { query: 'user draft' } });
+    await rt.act({ type: 'set-query', query: 'updated draft' });
     expect(input.value).toBe('updated draft');
-    await expect(rt.act({ type: 'set-text', text: 3 })).rejects.toThrow('BRIDGE_REJECTED');
+    await expect(rt.act({ type: 'unknown-action' })).rejects.toThrow();
     expect(input.value).toBe('updated draft');
-    expect(rt.doc.querySelector('textarea')).toBe(input);
+    await rt.act({ type: 'reset' });
+    expect(input.value).toBe('');
+    expect(rt.doc.querySelector('#main-input')).toBe(input);
   });
 });

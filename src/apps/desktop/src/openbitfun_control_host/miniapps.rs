@@ -4,12 +4,13 @@
 //! interpret a product-host path as a workspace or controller-local path.
 
 use openbitfun_core::infrastructure::events::{emit_global_event, BackendEvent};
-use openbitfun_core::miniapp::lifecycle::{
-    miniapp_runtime_event_payload, should_stop_worker_for_runtime_update, MiniAppCreateInput,
-    MiniAppUpdatePatch,
+use openbitfun_core::spark::lifecycle::{
+    should_stop_worker_for_runtime_update, spark_runtime_event_payload, SparkCreateInput,
+    SparkUpdatePatch,
 };
-use openbitfun_core::miniapp::{
-    EsmDep, JsWorkerPool, MiniApp, MiniAppManager, MiniAppPermissions, MiniAppSource, NpmDep,
+use openbitfun_core::spark::{
+    EsmDep, NpmDep, Spark, SparkChrome, SparkManager, SparkPermissions, SparkSource,
+    SparkWorkerPool,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -44,8 +45,8 @@ struct Input {
     icon: Option<String>,
     category: Option<String>,
     tags: Option<Vec<String>>,
-    permissions: Option<MiniAppPermissions>,
-    chrome: Option<openbitfun_product_domains::miniapp::chrome::MiniAppChrome>,
+    permissions: Option<SparkPermissions>,
+    chrome: Option<SparkChrome>,
     html: Option<String>,
     css: Option<String>,
     ui_js: Option<String>,
@@ -55,7 +56,7 @@ struct Input {
 }
 
 impl Input {
-    fn patch_source(&mut self, mut source: MiniAppSource) -> MiniAppSource {
+    fn patch_source(&mut self, mut source: SparkSource) -> SparkSource {
         if let Some(value) = self.html.take() {
             source.html = value;
         }
@@ -78,7 +79,7 @@ impl Input {
     }
 }
 
-fn editable_app(app: &MiniApp) -> Value {
+fn editable_app(app: &Spark) -> Value {
     json!({
         "appId": app.id, "version": app.version, "name": app.name,
         "description": app.description, "icon": app.icon, "category": app.category,
@@ -91,8 +92,8 @@ fn editable_app(app: &MiniApp) -> Value {
 }
 
 pub(super) async fn execute(
-    manager: &MiniAppManager,
-    pool: Option<&JsWorkerPool>,
+    manager: &SparkManager,
+    pool: Option<&SparkWorkerPool>,
     operation: Operation,
     arguments: Option<&Value>,
 ) -> Result<Value, String> {
@@ -147,8 +148,8 @@ pub(super) async fn execute(
             .await
             .map_err(|error| error.to_string())?;
         let delivered = emit_global_event(BackendEvent::Custom {
-            event_name: "miniapp-deleted".into(),
-            payload: json!({ "id": app.id, "reason": "product-control" }),
+            event_name: "spark-deleted".into(),
+            payload: json!({ "id": app.id, "sparkId": app.id, "reason": "product-control" }),
         })
         .await
         .is_ok();
@@ -160,7 +161,7 @@ pub(super) async fn execute(
         previous
             .as_ref()
             .map(|app| app.source.clone())
-            .unwrap_or_else(|| MiniAppSource {
+            .unwrap_or_else(|| SparkSource {
                 html: "<!doctype html><html><body><div id=\"app\"></div></body></html>".into(),
                 ..Default::default()
             }),
@@ -169,7 +170,7 @@ pub(super) async fn execute(
         manager
             .update_with_patch(
                 &previous.id,
-                MiniAppUpdatePatch {
+                SparkUpdatePatch {
                     name: input.name,
                     description: input.description,
                     icon: input.icon,
@@ -186,7 +187,7 @@ pub(super) async fn execute(
     } else {
         manager
             .create_with_input(
-                MiniAppCreateInput {
+                SparkCreateInput {
                     name: input.name.ok_or("name is required")?,
                     description: input.description.unwrap_or_default(),
                     icon: input.icon.unwrap_or_else(|| "app-window".into()),
@@ -208,13 +209,13 @@ pub(super) async fn execute(
         }
     }
     let event_name = if operation == Operation::Create {
-        "miniapp-created"
+        "spark-created"
     } else {
-        "miniapp-updated"
+        "spark-updated"
     };
     let delivered = emit_global_event(BackendEvent::Custom {
         event_name: event_name.into(),
-        payload: miniapp_runtime_event_payload(&app, "product-control"),
+        payload: spark_runtime_event_payload(&app, "product-control"),
     })
     .await
     .is_ok();
@@ -260,7 +261,7 @@ mod tests {
         );
         let paths =
             std::sync::Arc::new(openbitfun_core::infrastructure::PathManager::new().unwrap());
-        let manager = MiniAppManager::new(paths.clone());
+        let manager = SparkManager::new(paths.sparks_dir());
         let created = execute(
             &manager,
             None,

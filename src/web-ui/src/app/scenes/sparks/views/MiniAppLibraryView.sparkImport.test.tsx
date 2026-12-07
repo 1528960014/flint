@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useMiniAppStore } from '../miniAppStore';
 import MiniAppLibraryView from './MiniAppLibraryView';
 
@@ -47,10 +47,9 @@ vi.mock('../hooks/useMiniAppLaunch', () => ({
 }));
 vi.mock('../components/MiniAppSystemAppActions', () => ({ MiniAppSystemAppActions: () => null }));
 vi.mock('@/shared/utils/motionPreference', () => ({ getInteractionMotion: () => 'none' }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: mocks }));
-vi.mock('@/infrastructure/api/service-api/MiniAppPresentationAPI', () => ({
-  hasLocalMiniAppPresentation: () => true,
-  miniAppPresentationAPI: { install: vi.fn() },
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: mocks }));
+vi.mock('@/infrastructure/runtime', () => ({
+  isTauriRuntime: () => true,
 }));
 vi.mock('../utils/miniAppSystemIcon', () => ({ renderMiniAppSystemIcon: () => '<svg />' }));
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: {} }));
@@ -66,7 +65,7 @@ vi.mock('@/features/sparks-runtime/sparkRuntimeApi', () => ({
   },
 }));
 
-const installedApp: MiniAppMeta = {
+const installedApp: SparkMeta = {
   id: 'notes',
   name: 'Notes',
   description: 'Write notes',
@@ -79,7 +78,7 @@ const installedApp: MiniAppMeta = {
   updated_at: 1,
 };
 
-const importedApp: MiniAppMeta = {
+const importedApp: SparkMeta = {
   ...installedApp,
   id: 'imported',
   name: 'Imported Spark',

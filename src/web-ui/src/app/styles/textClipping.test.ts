@@ -102,8 +102,10 @@ describe('Truncated product text line boxes', () => {
     ['scenes/skills/components/SkillCard.scss', '.skills-card__desc'],
   ])('%s gives %s a font-relative, descender-safe line height', (filename, selector) => {
     const lineHeight = selector === '.skills-card__name'
-      ? 'var(--openbitfun-type-heading-card-line-height)'
-      : 'var(--openbitfun-type-body-sm-line-height)';
+      ? 'var(--openbitfun-type-label-lg-line-height)'
+      : selector === '.skills-card__desc'
+        ? 'var(--openbitfun-type-body-xs-line-height)'
+        : 'var(--openbitfun-type-body-sm-line-height)';
     expect(compiledRules(filename)(selector)['line-height']).toBe(lineHeight);
   });
 

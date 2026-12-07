@@ -10,11 +10,9 @@ const PRIMARY_CODE_CHANGE_SURFACES = [
   '../../flow_chat/components/modern/SessionFilesBadge.scss',
   '../../flow_chat/components/modern/SessionFileModificationsBar.scss',
   '../../flow_chat/components/usage/SessionUsageReportCard.scss',
-  '../../flow_chat/tool-cards/SnapshotFullscreenDiffViewer.css',
   '../../tools/editor/components/DiffEditor.scss',
   '../../tools/git/components/BranchQuickSwitch.scss',
   '../../tools/git/components/GitDiffView/GitDiffView.scss',
-  '../../app/components/panels/review-platform/ReviewPlatformPanel.scss',
 ] as const;
 
 describe('code-change color integration', () => {

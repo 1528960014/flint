@@ -6,7 +6,7 @@ import {
   useSparkSurfaceStore,
 } from './sparkSurfaceStore';
 import { sparkSearchProvider } from '@/app/global-search/providers/sparkSearchProvider';
-import { miniAppAPI, type MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 
 describe('Spark 3.0 M1 surface store, command queuing, and global search', () => {
   beforeEach(() => {
@@ -77,7 +77,7 @@ describe('Spark 3.0 M1 surface store, command queuing, and global search', () =>
   });
 
   it('indexes Spark 3.0 declared commands in global search alongside Spark apps', async () => {
-    const sampleApp: MiniAppMeta = {
+    const sampleApp: SparkMeta = {
       id: 'flint-wave',
       name: 'Flint Wave',
       description: 'Ambient music player',
@@ -103,7 +103,7 @@ describe('Spark 3.0 M1 surface store, command queuing, and global search', () =>
         ],
       },
     };
-    vi.spyOn(miniAppAPI, 'listMiniApps').mockResolvedValue([sampleApp]);
+    vi.spyOn(sparkAPI, 'listMiniApps').mockResolvedValue([sampleApp]);
 
     const res = await sparkSearchProvider.search(
       {

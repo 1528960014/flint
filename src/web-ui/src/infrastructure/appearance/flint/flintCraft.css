@@ -661,7 +661,7 @@
   border-radius: calc(var(--openbitfun-control-composer-surface-radius) + 1px);
   pointer-events: none;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
-  animation: flint-plan-ember-breathe 3.6s var(--flint-ease-spring) infinite;
+  opacity: 0.72;
 }
 
 /* ==================== Conversation Tool Cards & AskUser Question Cards ==================== */
@@ -741,6 +741,19 @@
 
 [data-openbitfun-component='button'][data-openbitfun-variant='outline']:not(:disabled) {
   box-shadow: var(--flint-specular-subtle);
+}
+
+/* Without an active wallpaper or video background, full-shell/topbar backdrop-filter
+ * blurs an opaque canvas on every scroll & animation frame in WebView2 with zero visual
+ * gain across ALL themes (Obsidian, Paper, Prism, etc.). */
+:root:not([data-flint-prism-wallpaper='on']):not([data-openbitfun-skin-id]) .openbitfun-app-layout:not([data-openbitfun-background-media='video']) .openbitfun-workspace-body__material,
+:root:not([data-flint-prism-wallpaper='on']):not([data-openbitfun-skin-id]) .openbitfun-app-layout:not([data-openbitfun-background-media='video']) .openbitfun-scene-top-bar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root:not([data-flint-prism-wallpaper='on']):not([data-openbitfun-skin-id]) .openbitfun-app-layout:not([data-openbitfun-background-media='video']) .openbitfun-workspace-body__material {
+  background: var(--openbitfun-color-surface-chrome);
 }
 
 /* ==================== Accessibility: Reduced Transparency, High Contrast, Reduced Motion ==================== */

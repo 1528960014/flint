@@ -18,11 +18,10 @@ browser-web = []
 computer-use = []
 image-analysis = []
 image-generation = []
-office-documents = []
 miniapp = []
 creation = []
 agent-control = []
-product-full = ["basic", "git", "mcp", "browser-web", "computer-use", "image-analysis", "image-generation", "office-documents", "miniapp", "creation", "agent-control"]
+product-full = ["basic", "git", "mcp", "browser-web", "computer-use", "image-analysis", "image-generation", "miniapp", "creation", "agent-control"]
 
 [lints]
 workspace = true

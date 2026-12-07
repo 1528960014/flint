@@ -219,7 +219,6 @@ pub(super) const UNAUDITED_BASELINE: &[&str] = &[
     "upload_image_contexts",
     "validate_config",
     "validate_skill_path",
-    "webdriver_bridge_result",
 ];
 
 /// Commands the CLI peer host answers with an empty or no-op success because

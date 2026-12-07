@@ -9,8 +9,6 @@
   background: var(--openbitfun-color-surface-workbench);
   border: none !important;
   border-radius: 0;
-  backdrop-filter: var(--openbitfun-effect-blur-base);
-  -webkit-backdrop-filter: var(--openbitfun-effect-blur-base);
   box-shadow: none;
   overflow: hidden;
   transition:
@@ -37,8 +35,6 @@
   padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
   background: var(--openbitfun-color-surface-raised);
   border-bottom: none;
-  backdrop-filter: var(--openbitfun-effect-blur-subtle);
-  -webkit-backdrop-filter: var(--openbitfun-effect-blur-subtle);
   min-height: 36px;
   flex-shrink: 0;
   user-select: none;

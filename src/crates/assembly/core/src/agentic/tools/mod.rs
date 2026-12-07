@@ -23,6 +23,7 @@ pub(crate) mod miniapp_context_runtime;
 pub mod miniapp_surface;
 pub mod openbitfun_control_config;
 pub mod openbitfun_control_host;
+pub mod openbitfun_control_models;
 pub mod pipeline;
 #[cfg(feature = "plugin-runtime")]
 #[cfg(feature = "opencode-plugin-host")]

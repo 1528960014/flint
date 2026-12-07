@@ -1,5 +1,4 @@
 import { useDeviceDirectory, resolveDeviceNameFrom } from '@/infrastructure/account/deviceDirectory';
-import { ChatInputAttachments } from './ChatInputAttachments';
 import { readCompactComposerInputWidth } from './compactComposerInputWidth';
 import { getComposerSubmissionText, getImageOnlyPrompt } from './composerSubmission';
 import { useExcerptComposerActions } from '../selection/useExcerptComposerActions';
@@ -15,13 +14,11 @@ import React, { useRef, useCallback, useEffect, useReducer, useState, useMemo, u
 import { sessionAPI, type UsageContextEstimate } from '@/infrastructure/api/service-api/SessionAPI';
 import type { UsageReportUiParams } from '../session-drivers/types';
 import { useTranslation } from 'react-i18next';
-import { CalendarClock, RotateCcw, Loader2, Play, Goal, Square } from 'lucide-react';
-import { ContextDropZone, useContextStore, useContextStoreApi } from '../../shared/context-system';
+import { useContextStore, useContextStoreApi } from '../../shared/context-system';
 import { useConversationViewScope } from '../contexts/conversationViewScope';
 import { useActiveSessionState } from '@/flow_chat/hooks';
 import {
   RichTextInput,
-  type ClipboardFilePaste,
   type ContextTriggerState,
   type InlineTriggerState,
   type RichTextInputElement,
@@ -36,14 +33,13 @@ import {
   useSessionStateMachineActions,
 } from '../hooks/useSessionStateMachine';
 import { SessionExecutionEvent, SessionExecutionState } from '../state-machine/types';
-import { ModelSelector, type ModelSelectorAvailability } from './ModelSelector';
+import type { ModelSelectorAvailability } from './ModelSelector';
 import { FlowChatStore } from '../store/FlowChatStore';
 import { useAcpPlan } from '../hooks/useAcpPlan';
 import { usePromptSuggestionsEnabled } from '../hooks/usePromptSuggestionsEnabled';
 import { filterSlashCommands, useAcpSlashCommands } from '../hooks/useAcpSlashCommands';
 import { acpSessionRef, acpSlashCommandText } from '../utils/acpSession';
 import {
-  AntigravityAccountSwitcherChip,
   AntigravityAuthRecoveryCard,
   isAntigravityAgentType,
 } from '@/features/antigravity';
@@ -59,7 +55,7 @@ import type {
 import { SmartRecommendations } from './smart-recommendations';
 import { useCurrentWorkspace, useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { flowChatSessionConfigForCurrentWorkspace } from '@/app/utils/projectSessionWorkspace';
-import { createImageContextFromFile, createImageContextFromClipboard } from '../utils/imageUtils';
+import { createImageContextFromClipboard } from '../utils/imageUtils';
 import {
   getInlineSkillPickerQuery,
   getInlineSlashCommandPickerQuery,
@@ -80,7 +76,7 @@ import { CHAT_INPUT_CONFIG, composerImageLimit } from '../constants/chatInputCon
 import { useMessageSender } from '../hooks/useMessageSender';
 import { useChatInputState } from '../store/chatInputStateStore';
 import { ExternalHistoryNotice } from './ExternalHistoryNotice';
-import { PrismMascotRig } from '@/features/prism-suite/PrismMascotRig';
+import { LazyPrismMascotRig as PrismMascotRig } from '@/features/prism-suite/lazy';
 import { readComposerPermissionMode } from '../utils/externalHistory';
 import { useInputHistoryStore } from '../store/inputHistoryStore';
 import {
@@ -141,14 +137,13 @@ import { createLogger } from '@/shared/utils/logger';
 import { chatInputSessionSubscriptionKey } from '../utils/chatInputSessionSubscription';
 import { isUnmaterializedSessionDraft } from '../utils/sessionDraft';
 import {
-  isLocalWorkspaceSession,
   sessionProjectWorkspacePath,
   sessionWorkspaceId,
 } from '../utils/sessionWorkspace';
 import { sessionOwningWorkspaceId } from '../utils/sessionOrdering';
 import { findWorkspaceForSession } from '../utils/workspaceScope';
-import { isLinuxDesktopRuntime, isTauriRuntime, isWindowsDesktopRuntime } from '@/infrastructure/runtime';
-import { subscribeOverlayInteraction, createOverlayPortal, OverflowText, Tooltip } from '@openbitfun/ui';
+import { isTauriRuntime } from '@/infrastructure/runtime';
+import { subscribeOverlayInteraction, createOverlayPortal, OverflowText } from '@openbitfun/ui';
 import { useShortcut } from '@/infrastructure/hooks/useShortcut';
 import { confirmDanger, confirmWarning } from '@/infrastructure/confirm-dialog';
 import { PendingQueuePanel } from './PendingQueuePanel';
@@ -194,10 +189,6 @@ import { useResolvedModeSkills } from '../hooks/useResolvedModeSkills';
 import { SubagentAPI, type SubagentInfo } from '@/infrastructure/api/service-api/SubagentAPI';
 import MCPAPI, { type MCPPrompt, type MCPServerInfo } from '@/infrastructure/api/service-api/MCPAPI';
 import type { ChatInputPermissionMode } from './ChatInputWorkspaceStrip';
-import {
-  ComposerContextUsageRing,
-  ComposerEngineOrPermissionBadge,
-} from './composer/ComposerFooterControls';
 import { ThreadGoalStripControl } from './thread-goal/ThreadGoalStripControl';
 import {
   HarnessProfileSelector,
@@ -206,10 +197,8 @@ import {
   type SelectableHarnessProfileId,
 } from './HarnessProfileSelector';
 import { ChatInputApprovalBand } from './ChatInputApprovalBand';
-import { ChatInputBoostSubmenu } from './ChatInputBoostSubmenu';
 import { scrollSelectedSlashCommandIntoView } from './slashCommandSelectionVisibility';
 import { usePermissionRequests } from './modern/usePermissionRequests';
-import { isNonLocalDispatchTarget } from '@/features/dispatch/types';
 import {
   DISPATCH_PERMISSION_MODES,
   dispatchApprovalPolicyFromPermissionMode,
@@ -259,7 +248,7 @@ import type {
   SlashPickerItem,
 } from './composer/slashPickerItems';
 import SlashCommandPicker from './composer/SlashCommandPicker';
-import ComposerPlanToggle, {
+import {
   armPlanToggle,
   disarmPlanToggle,
   isPlanToggleArmed,
@@ -302,29 +291,7 @@ import {
   resolveSubagentCharacterFromMeta,
   resolveSubagentDisplayName,
 } from '@/app/scenes/agents/components/subagentCharacterIdentity';
-import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
-import { useLocalFileDrop } from '@/infrastructure/files/useLocalFileDrop';
-import { useWindowsFileDropPreview } from '@/infrastructure/files/useWindowsFileDropPreview';
 import type { FileDropPreview, FileDropPosition } from '@/shared/types/fileDropPreview';
-import { resolveBrowserDroppedFilePaths } from '@/infrastructure/files/resolveBrowserDroppedFilePaths';
-import {
-  buildControllerFileContexts,
-  buildExternalFileContexts,
-  partitionExternalDropFiles,
-  resolveExternalFileIntakeAvailability,
-  shouldAttemptNativeClipboardImageRead,
-  type ExternalFileIntakeFailure,
-  type ExternalFileSource,
-} from '../utils/externalFileIntake';
-import {
-  MAX_CONTROLLER_ATTACHMENT_BYTES,
-  canUploadControllerFiles,
-  getControllerClipboardFiles,
-  getControllerClipboardImage,
-  getControllerFileMetadata,
-  readControllerImageContext,
-  uploadControllerFileToRuntime,
-} from '../utils/controllerFileTransfer';
 import { selectInterruptedTurnRecovery } from '../utils/interruptedTurnRecovery';
 import {
   chatInputPermissionMode,
@@ -357,19 +324,26 @@ import {
 } from './chatPopupState';
 import { useChatInputTargets } from '../hooks/useChatInputTargets';
 import type { BtwSessionPanelData } from '../services/btwSessionPane';
-import { Menu, MenuItem, MenuSeparator, Icon } from '@openbitfun/ui';
 import {
   ChatComposer,
-  ChatComposerActionButton,
   ChatComposerContent,
   ChatComposerEndActions,
   ChatComposerStartActions,
 } from '@openbitfun/ui/flow-chat';
-import { useVoiceDictation } from '../features/voiceInput/useVoiceDictation';
-import { VoiceInputButton } from '../features/voiceInput/VoiceInputButton';
-import { VoiceRecordingBar } from '../features/voiceInput/VoiceRecordingBar';
-import { VoiceCorrectionNotice } from '../features/voiceInput/VoiceCorrectionNotice';
-import '../features/voiceInput/voiceInput.scss';
+import {
+  ChatInputAttachmentDropZone,
+  ChatInputAttachmentSlot,
+} from './composer/ChatInputAttachmentSlot';
+import { useChatInputAttachmentIntake } from './composer/useChatInputAttachmentIntake';
+import {
+  ChatInputEndToolbar,
+  ChatInputStartToolbar,
+} from './composer/ChatInputToolbar';
+import {
+  ChatInputVoiceBar,
+  ChatInputVoiceNotice,
+  useChatInputVoice,
+} from './composer/ChatInputVoiceSlot';
 
 const log = createLogger('ChatInput');
 
@@ -406,15 +380,6 @@ export interface ChatInputProps {
 
 type BoostSubmenuId = 'skills';
 
-interface ExternalFileIntakeRequest {
-  availability: ReturnType<typeof resolveExternalFileIntakeAvailability>;
-  sessionId: string | null;
-  surfaceEpoch: number;
-  targetKey: string;
-  /** Workspace record the session executes in; scopes staged controller files. */
-  executionWorkspaceId: string;
-}
-
 export const ChatInput: React.FC<ChatInputProps> = ({
   className = '',
   isSceneActive = true,
@@ -450,8 +415,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const externalFileDropTargetRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const [nativeFileDragOver, setNativeFileDragOver] = useState(false);
-  const [contextFileDragOver, setContextFileDragOver] = useState(false);
   const inputAreaAnchorRef = useRef<HTMLDivElement>(null);
   const agentBoostRef = useRef<HTMLDivElement>(null);
   const boostTriggerRef = useRef<HTMLSpanElement>(null);
@@ -462,8 +425,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const inputValueRef = useRef('');
   const pendingLargePastesRef = useRef<PendingLargePasteMap>({});
   const [pendingLargePastes, setPendingLargePastes] = useState<PendingLargePasteMap>({});
-  const externalFileIntakeQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const externalFileIntakeTargetKeyRef = useRef('');
   const chatInputMountedRef = useRef(false);
   const composerMutationRevisionsRef = useRef(new Map<string, number>());
   const isRestoringSessionDraftRef = useRef(false);
@@ -4784,553 +4745,38 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     || isWorkspaceSubmitting
     || (!!effectiveTargetSession?.draft && effectiveTargetSession.draft.phase !== 'editing');
 
-  const externalFileAvailability = resolveExternalFileIntakeAvailability({
-    desktopRuntime: isTauriRuntime(),
-    remoteWorkspace: !isLocalWorkspaceSession(effectiveTargetSession, contextWorkspace),
-    peerDevice: isPeerDeviceModeActive(),
-    detachedDispatch: Boolean(effectiveTargetSession?.config.dispatchJobId)
-      || isNonLocalDispatchTarget(effectiveTargetSession?.config.dispatchTarget),
-  });
-  const externalFileIntakeTargetKey = JSON.stringify([
-    deviceSurfaceScope.epoch,
-    effectiveTargetSessionId ?? '',
-    registration?.registrationId ?? '',
-    sessionBoundWorkspacePath,
-    sessionBoundRemoteConnectionId ?? '',
-    externalFileAvailability.supported ? 'supported' : externalFileAvailability.reason,
-    effectiveTargetSession?.config.dispatchJobId ?? '',
-    effectiveTargetSession?.config.dispatchTarget ?? null,
-    executionWorkspaceId ?? '',
-  ]);
-  externalFileIntakeTargetKeyRef.current = externalFileIntakeTargetKey;
-
-  const captureExternalFileIntakeRequest = useCallback((): ExternalFileIntakeRequest => ({
-    availability: externalFileAvailability,
-    sessionId: effectiveTargetSessionId,
+  const {
+    setContextFileDragOver,
+    handleClipboardFiles,
+    handleHtmlExternalFilesDrop,
+    handleImageInput,
+  } = useChatInputAttachmentIntake({
     surfaceEpoch: deviceSurfaceScope.epoch,
-    targetKey: externalFileIntakeTargetKey,
-    executionWorkspaceId: executionWorkspaceId ?? '',
-  }), [
-    deviceSurfaceScope.epoch,
     effectiveTargetSessionId,
-    executionWorkspaceId,
-    externalFileAvailability,
-    externalFileIntakeTargetKey,
-  ]);
-
-  const isExternalFileIntakeRequestCurrent = useCallback((request: ExternalFileIntakeRequest) => (
-    chatInputMountedRef.current
-    && effectiveTargetSessionIdRef.current === request.sessionId
-    && getActiveSurfaceScope().epoch === request.surfaceEpoch
-    && externalFileIntakeTargetKeyRef.current === request.targetKey
-  ), []);
-
-  const enqueueExternalFileIntake = useCallback((
-    request: ExternalFileIntakeRequest,
-    operation: () => Promise<void>,
-  ): Promise<void> => {
-    const queued = externalFileIntakeQueueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        if (!isExternalFileIntakeRequestCurrent(request)) return;
-        await operation();
-      })
-      .catch((error) => {
-        log.error('External file intake failed', error);
-      });
-    externalFileIntakeQueueRef.current = queued;
-    return queued;
-  }, [isExternalFileIntakeRequestCurrent]);
-
-  const addClipboardImageFiles = useCallback(async (
-    request: ExternalFileIntakeRequest,
-    files: File[],
-  ) => {
-    let limitReached = false;
-    for (const file of files) {
-      if (!isExternalFileIntakeRequestCurrent(request)) return;
-      const imageCount = contextStore.getState().contexts
-        .filter(context => context.type === 'image')
-        .length;
-      if (imageCount >= maxImageCount) {
-        limitReached = true;
-        continue;
-      }
-
-      try {
-        const imageContext = await createImageContextFromClipboard(file);
-        if (!isExternalFileIntakeRequestCurrent(request)) return;
-        const latestImageCount = contextStore.getState().contexts
-          .filter(context => context.type === 'image')
-          .length;
-        if (latestImageCount >= maxImageCount) {
-          limitReached = true;
-          continue;
-        }
-        addContext(imageContext);
-        undoImageStackRef.current.push(imageContext.id);
-      } catch (error) {
-        log.error('Failed to process clipboard image', { fileName: file.name, error });
-        notificationService.error(
-          `${t('input.imagePasteFailed')}: ${error instanceof Error ? error.message : t('error.unknown')}`,
-          { duration: 3000 },
-        );
-      }
-    }
-
-    if (limitReached && isExternalFileIntakeRequestCurrent(request)) {
-      notificationService.warning(
-        t('input.maxImagesWarning', { count: maxImageCount }),
-        { duration: 3000 },
-      );
-    }
-  }, [addContext, contextStore, isExternalFileIntakeRequestCurrent, maxImageCount, t]);
-
-  /**
-   * Host-side clipboard image read for engines that deliver paste events with
-   * empty DataTransfer (WebKitGTK on Linux). Reuses the clipboard-image
-   * intake, so limits and error reporting stay identical to the in-page path.
-   */
-  const readPastedClipboardImage = useCallback(async (request: ExternalFileIntakeRequest) => {
-    try {
-      // The clipboard belongs to this controller even when another device
-      // executes the session.
-      const image = await getControllerClipboardImage();
-      if (!image || !isExternalFileIntakeRequestCurrent(request)) return;
-      const binary = atob(image.base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index++) {
-        bytes[index] = binary.charCodeAt(index);
-      }
-      const extension = image.mimeType === 'image/png' ? 'png' : 'jpg';
-      const file = new File([bytes], `clipboard-image.${extension}`, { type: image.mimeType });
-      await addClipboardImageFiles(request, [file]);
-    } catch (error) {
-      log.warn('Native clipboard image read failed', { error });
-      if (String(error).includes('clipboard_image_unsupported:')) {
-        notificationService.warning(t('input.clipboardImageToolsUnavailable'), {
-          duration: 4000,
-        });
-      }
-    }
-  }, [addClipboardImageFiles, isExternalFileIntakeRequestCurrent, t]);
-
-  const notifyExternalFileFailures = useCallback((
-    failures: ExternalFileIntakeFailure[],
-    addedCount: number,
-    fileUnsupportedMessage?: string,
-  ) => {
-    if (failures.length === 0) return;
-    const only = (reason: ExternalFileIntakeFailure['reason']) =>
-      failures.every(failure => failure.reason === reason);
-    const first = failures[0];
-    const firstName = first.path.split(/[\\/]/).pop() || first.path;
-    let message: string;
-    if (only('image-limit')) {
-      message = t('input.maxImagesWarning', { count: maxImageCount });
-    } else if (only('directory')) {
-      message = t('input.externalFiles.controllerDirectoryUnsupported');
-    } else if (only('file-unsupported') && fileUnsupportedMessage) {
-      message = fileUnsupportedMessage;
-    } else if (failures.length === 1 && first.reason === 'too-large') {
-      message = t('input.externalFiles.controllerFileTooLarge', {
-        name: firstName,
-        limit: Math.round(MAX_CONTROLLER_ATTACHMENT_BYTES / (1024 * 1024)),
-      });
-    } else if (failures.length === 1 && (first.reason === 'upload' || first.reason === 'read')) {
-      message = t('input.externalFiles.controllerUploadFailed', {
-        name: firstName,
-        error: first.detail || t('error.unknown'),
-      });
-    } else {
-      message = t('input.externalFiles.partialFailure', {
-        failed: failures.length,
-        added: addedCount,
-      });
-    }
-    notificationService.warning(message, { duration: 5000 });
-  }, [maxImageCount, t]);
-
-  /**
-   * Attach controller files to a session that executes elsewhere. Images are
-   * sent as pixels; other files are staged on the execution host when it can
-   * receive them. A controller path is never sent as a reference.
-   */
-  const addControllerFiles = useCallback(async (
-    request: ExternalFileIntakeRequest,
-    source: ExternalFileSource,
-    paths: string[],
-  ) => {
-    const scope = getActiveSurfaceScope();
-    if (scope.epoch !== request.surfaceEpoch) return;
-    const reason = request.availability.supported ? undefined : request.availability.reason;
-    const workspaceId = request.executionWorkspaceId;
-    // Why non-image files cannot be staged, checked in the order a user can act on.
-    const fileUnsupportedMessage = reason === 'detached-dispatch'
-      ? t('input.externalFiles.unsupported.detached-dispatch')
-      : !workspaceId
-        ? t('input.externalFiles.controllerFilesNeedWorkspace')
-        : !canUploadControllerFiles(scope)
-          ? t('input.externalFiles.unsupported.peer-device')
-          : undefined;
-    const uploadable = fileUnsupportedMessage === undefined;
-    const isCurrent = () => isExternalFileIntakeRequestCurrent(request);
-    let announcedUpload = false;
-
-    const result = await buildControllerFileContexts({
-      source,
-      paths,
-      existingContexts: contextStore.getState().contexts,
-      maxImageCount,
-      maxFileBytes: MAX_CONTROLLER_ATTACHMENT_BYTES,
-      loadMetadata: getControllerFileMetadata,
-      readImage: (path, name) => readControllerImageContext(path, name),
-      uploadFile: uploadable
-        ? (path, name) => {
-            if (!announcedUpload) {
-              announcedUpload = true;
-              notificationService.info(
-                t('input.externalFiles.controllerUploading', { count: paths.length }),
-                { duration: 2500 },
-              );
-            }
-            return uploadControllerFileToRuntime({
-              path,
-              name,
-              workspaceId,
-              scope,
-              isCurrent,
-            });
-          }
-        : undefined,
-      isCurrent,
-    });
-    if (!isCurrent()) return;
-
-    for (const context of result.contexts) {
-      addContext(context);
-      if (context.type === 'image') {
-        undoImageStackRef.current.push(context.id);
-      } else {
-        richTextInputRef.current?.insertTag?.(context);
-      }
-    }
-    notifyExternalFileFailures(result.failures, result.contexts.length, fileUnsupportedMessage);
-  }, [
-    addContext,
-    contextStore,
-    isExternalFileIntakeRequestCurrent,
-    maxImageCount,
-    notifyExternalFileFailures,
-    t,
-  ]);
-
-  const addExternalPaths = useCallback(async (
-    request: ExternalFileIntakeRequest,
-    source: ExternalFileSource,
-    paths: string[],
-  ) => {
-    if (!request.availability.supported && request.availability.reason === 'web') {
-      notificationService.warning(
-        t(`input.externalFiles.unsupported.${request.availability.reason}`),
-        { duration: 4000 },
-      );
-      return;
-    }
-    if (paths.length === 0) {
-      notificationService.error(
-        t(source === 'clipboard'
-          ? 'input.externalFiles.clipboardPathsUnavailable'
-          : 'input.externalFiles.dropPathsUnavailable'),
-        { duration: 4000 },
-      );
-      return;
-    }
-    if (!request.availability.supported) {
-      await addControllerFiles(request, source, paths);
-      return;
-    }
-
-    const result = await buildExternalFileContexts({
-      source,
-      paths,
-      existingContexts: contextStore.getState().contexts,
-      workspacePath: sessionBoundWorkspacePath || undefined,
-      maxImageCount,
-      loadMetadata: pathToInspect => workspaceAPI.getFileMetadata(pathToInspect),
-    });
-    if (!isExternalFileIntakeRequestCurrent(request)) return;
-
-    for (const context of result.contexts) {
-      addContext(context);
-      if (context.type !== 'image') {
-        richTextInputRef.current?.insertTag?.(context);
-      }
-    }
-
-    notifyExternalFileFailures(result.failures, result.contexts.length);
-  }, [
-    addContext,
-    addControllerFiles,
-    contextStore,
-    isExternalFileIntakeRequestCurrent,
-    notifyExternalFileFailures,
+    effectiveTargetSession,
+    contextWorkspace,
+    registration,
     sessionBoundWorkspacePath,
+    sessionBoundRemoteConnectionId,
+    executionWorkspaceId,
+    isSceneActive,
+    transferInFlight: caps.transferInFlight,
+    isInterruptedTurnRecoveryInFlight,
     maxImageCount,
+    currentImageCount,
+    contextStore,
+    addContext,
+    richTextInputRef,
+    fileDropTargetRef,
+    externalFileDropTargetRef,
+    chatInputMountedRef,
+    effectiveTargetSessionIdRef,
+    undoImageStackRef,
+    onFileDragOverChange,
+    onFileDragPreviewChange,
+    onFileDragPositionChange,
     t,
-  ]);
-
-  /**
-   * Host-side clipboard file read for engines that deliver paste events with
-   * empty DataTransfer (WebKitGTK on Linux). A copied file or folder reaches
-   * the clipboard as a URI list and never as an image payload, so an
-   * image-only fallback silently dropped every file paste.
-   */
-  const readPastedClipboardFiles = useCallback(async (request: ExternalFileIntakeRequest) => {
-    try {
-      const { files } = await getControllerClipboardFiles();
-      if (!isExternalFileIntakeRequestCurrent(request)) return false;
-      if (files.length === 0) return false;
-      await addExternalPaths(request, 'clipboard', files);
-      return true;
-    } catch (error) {
-      log.warn('Native clipboard file read failed', { error });
-      return false;
-    }
-  }, [addExternalPaths, isExternalFileIntakeRequestCurrent]);
-
-  const intakeExternalPaths = useCallback((
-    source: ExternalFileSource,
-    paths: string[],
-  ) => {
-    const request = captureExternalFileIntakeRequest();
-    return enqueueExternalFileIntake(
-      request,
-      () => addExternalPaths(request, source, paths),
-    );
-  }, [addExternalPaths, captureExternalFileIntakeRequest, enqueueExternalFileIntake]);
-
-  const handleClipboardFiles = useCallback((paste: ClipboardFilePaste) => {
-    const request = captureExternalFileIntakeRequest();
-    return enqueueExternalFileIntake(request, async () => {
-      if (!request.availability.supported) {
-        if (request.availability.reason !== 'web') {
-          // The clipboard of this controller, not of the rendered device.
-          try {
-            const { files } = await getControllerClipboardFiles();
-            if (!isExternalFileIntakeRequestCurrent(request)) return;
-            if (files.length > 0) {
-              await addControllerFiles(request, 'clipboard', files);
-              return;
-            }
-          } catch (error) {
-            log.warn('Failed to read controller clipboard file paths', error);
-          }
-        }
-        await addClipboardImageFiles(request, paste.fallbackImages);
-        if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
-          notificationService.warning(
-            t(`input.externalFiles.unsupported.${request.availability.reason}`),
-            { duration: 4000 },
-          );
-        }
-        return;
-      }
-
-      try {
-        const { files } = await getControllerClipboardFiles();
-        if (!isExternalFileIntakeRequestCurrent(request)) return;
-        if (files.length > 0) {
-          await addExternalPaths(request, 'clipboard', files);
-          return;
-        }
-      } catch (error) {
-        log.error('Failed to read clipboard file paths', error);
-      }
-
-      await addClipboardImageFiles(request, paste.fallbackImages);
-      if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
-        notificationService.error(
-          t('input.externalFiles.clipboardPathsUnavailable'),
-          { duration: 4000 },
-        );
-      }
-    });
-  }, [
-    addClipboardImageFiles,
-    addControllerFiles,
-    addExternalPaths,
-    captureExternalFileIntakeRequest,
-    enqueueExternalFileIntake,
-    isExternalFileIntakeRequestCurrent,
-    t,
-  ]);
-
-  const handleHtmlExternalFilesDrop = useCallback((files: File[]) => {
-    const request = captureExternalFileIntakeRequest();
-    return enqueueExternalFileIntake(request, async () => {
-      if (!request.availability.supported && request.availability.reason !== 'web') {
-        // Files with a controller path go through the controller intake, which
-        // de-duplicates against the native drop of the same paths. Pathless
-        // images already carry their pixels.
-        let dropPayload = partitionExternalDropFiles(files, true);
-        if (dropPayload.paths.length !== files.length && files.length > 0) {
-          try {
-            // Controller-local command: resolves paths on this device.
-            const resolvedPaths = await resolveBrowserDroppedFilePaths(files);
-            if (resolvedPaths.length === files.length && resolvedPaths.every(Boolean)) {
-              dropPayload = { paths: resolvedPaths, fallbackImages: [], hasUnavailableFiles: false };
-            }
-          } catch (error) {
-            log.warn('Failed to resolve browser-dropped file paths', error);
-          }
-        }
-        await addClipboardImageFiles(request, dropPayload.fallbackImages);
-        if (dropPayload.paths.length > 0) {
-          await addControllerFiles(request, 'drop', dropPayload.paths);
-        }
-        if (dropPayload.hasUnavailableFiles && isExternalFileIntakeRequestCurrent(request)) {
-          notificationService.warning(
-            t('input.externalFiles.dropPathsUnavailable'),
-            { duration: 4000 },
-          );
-        }
-        return;
-      }
-      const dropPayload = partitionExternalDropFiles(
-        files,
-        request.availability.supported,
-      );
-      let paths = dropPayload.paths;
-      let fallbackImages = dropPayload.fallbackImages;
-      let hasUnavailableFiles = dropPayload.hasUnavailableFiles;
-
-      if (request.availability.supported && paths.length !== files.length && files.length > 0) {
-        try {
-          const resolvedPaths = await resolveBrowserDroppedFilePaths(files);
-          if (resolvedPaths.length === files.length && resolvedPaths.every(Boolean)) {
-            paths = resolvedPaths;
-            fallbackImages = [];
-            hasUnavailableFiles = false;
-          } else {
-            log.warn('Browser drop path resolution returned an incomplete result', {
-              expectedCount: files.length,
-              resolvedCount: resolvedPaths.length,
-            });
-          }
-        } catch (error) {
-          log.warn('Failed to resolve browser-dropped file paths', error);
-        }
-      }
-
-      if (request.availability.supported && paths.length > 0) {
-        await addExternalPaths(request, 'drop', paths);
-      }
-
-      await addClipboardImageFiles(request, fallbackImages);
-
-      if (!isExternalFileIntakeRequestCurrent(request)) return;
-      if (!request.availability.supported && (hasUnavailableFiles || paths.length > 0)) {
-        notificationService.warning(
-          t(`input.externalFiles.unsupported.${request.availability.reason}`),
-          { duration: 4000 },
-        );
-      } else if (request.availability.supported && hasUnavailableFiles) {
-        notificationService.warning(
-          t('input.externalFiles.dropPathsUnavailable'),
-          { duration: 4000 },
-        );
-      }
-    });
-  }, [
-    addClipboardImageFiles,
-    addControllerFiles,
-    addExternalPaths,
-    captureExternalFileIntakeRequest,
-    enqueueExternalFileIntake,
-    isExternalFileIntakeRequestCurrent,
-    t,
-  ]);
-
-  useEffect(() => {
-    const inputElement = richTextInputRef.current;
-    if (!inputElement) return;
-    const handleImagePaste = (event: Event) => {
-      const file = (event as CustomEvent<{ file?: File }>).detail?.file;
-      if (!file) return;
-      const request = captureExternalFileIntakeRequest();
-      void enqueueExternalFileIntake(
-        request,
-        () => addClipboardImageFiles(request, [file]),
-      );
-    };
-    const handlePasteFallback = (event: Event) => {
-      // WebKitGTK does not deliver pasted OS clipboard content in-band: an
-      // image clipboard arrives with no DataTransfer types, and a copied file
-      // arrives as a `text/uri-list` target. Both need the host read.
-      const clipboardData = (event as ClipboardEvent).clipboardData;
-      const types = clipboardData ? Array.from(clipboardData.types ?? []) : [];
-      // An engine that delivered real File objects already ran the in-page file
-      // branch; reading the host clipboard again would attach twice.
-      if (types.includes('Files')) return;
-      if (!externalFileAvailability.supported && externalFileAvailability.reason === 'web') return;
-      const emptyTyped = shouldAttemptNativeClipboardImageRead(types);
-      if (!emptyTyped && !isLinuxDesktopRuntime()) return;
-      const request = captureExternalFileIntakeRequest();
-      void enqueueExternalFileIntake(
-        request,
-        async () => {
-          // A copied file or folder only exists as a clipboard URI list; when
-          // the host finds one it owns the paste.
-          if (await readPastedClipboardFiles(request)) return;
-          // An OS image clipboard is the only payload WebKitGTK starves of
-          // types; a typed paste keeps its in-page text path.
-          if (!emptyTyped) return;
-          await readPastedClipboardImage(request);
-        },
-      );
-    };
-    inputElement.addEventListener('imagePaste', handleImagePaste);
-    inputElement.addEventListener('paste', handlePasteFallback);
-    return () => {
-      inputElement.removeEventListener('imagePaste', handleImagePaste);
-      inputElement.removeEventListener('paste', handlePasteFallback);
-    };
-  }, [
-    addClipboardImageFiles,
-    captureExternalFileIntakeRequest,
-    enqueueExternalFileIntake,
-    externalFileAvailability,
-    readPastedClipboardFiles,
-    readPastedClipboardImage,
-  ]);
-
-  useWindowsFileDropPreview({
-    targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
-    enabled: Boolean(fileDropTargetRef && onFileDragPreviewChange && onFileDragPositionChange)
-      && isSceneActive && !caps.transferInFlight && !isInterruptedTurnRecoveryInFlight,
-    onDragOver: setNativeFileDragOver,
-    onPreview: preview => onFileDragPreviewChange?.(preview),
-    onPosition: position => onFileDragPositionChange?.(position),
-    onDropPaths: paths => intakeExternalPaths('drop', paths),
   });
-
-  useLocalFileDrop({
-    targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
-    enabled: isSceneActive && !isWindowsDesktopRuntime()
-      && !caps.transferInFlight
-      && !isInterruptedTurnRecoveryInFlight,
-    onDropPaths: paths => intakeExternalPaths('drop', paths),
-    onDragOver: setNativeFileDragOver,
-  });
-
-  useEffect(() => {
-    onFileDragOverChange?.(isSceneActive && !caps.transferInFlight
-      && !isInterruptedTurnRecoveryInFlight && (nativeFileDragOver || contextFileDragOver));
-  }, [onFileDragOverChange, isSceneActive, caps.transferInFlight,
-    isInterruptedTurnRecoveryInFlight, nativeFileDragOver, contextFileDragOver]);
-
-  useEffect(() => () => onFileDragOverChange?.(false), [onFileDragOverChange]);
 
   const handleRecoverInterruptedTurn = useCallback(async () => {
     const candidate = interruptedTurnRecovery;
@@ -6197,68 +5643,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     isImeComposingRef.current = false;
   }, []);
 
-  const handleImageInput = useCallback(() => {
-    const remaining = maxImageCount - currentImageCount;
-    if (remaining <= 0) {
-      notificationService.warning(t('input.maxImagesWarning', { count: maxImageCount }), { duration: 3000 });
-      return;
-    }
-
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = CHAT_INPUT_CONFIG.image.acceptedTypes.join(',');
-    input.multiple = true;
-
-    // WebKitGTK never fires `change` on a detached file input after the native
-    // chooser closes, so a detached picker silently dropped every selection on
-    // Linux. Mounting the element offscreen keeps WebKitGTK on the same path as
-    // WebView2 and WKWebView. `display: none` is deliberately avoided because
-    // some WebKit builds refuse to open a chooser for a display:none input.
-    input.style.position = 'fixed';
-    input.style.left = '-9999px';
-    input.style.top = '0';
-    input.style.width = '1px';
-    input.style.height = '1px';
-    input.style.opacity = '0';
-
-    const dismissPicker = () => {
-      window.removeEventListener('focus', dismissPicker);
-      input.onchange = null;
-      input.remove();
-    };
-    // Cancelling the chooser never fires `change`; reclaim the node the next
-    // time the window regains focus.
-    window.addEventListener('focus', dismissPicker);
-
-    input.onchange = async (e) => {
-      dismissPicker();
-      const files = (e.target as HTMLInputElement).files;
-      if (!files || files.length === 0) return;
-
-      const fileArray = Array.from(files).slice(0, remaining);
-      if (files.length > remaining) {
-        notificationService.warning(t('input.maxImagesWarning', { count: maxImageCount }), { duration: 3000 });
-      }
-
-      for (const file of fileArray) {
-        try {
-          const imageContext = await createImageContextFromFile(file);
-          addContext(imageContext);
-        } catch (error) {
-          log.error('Failed to process image', { fileName: file.name, error });
-          notificationService.error(
-            `${file.name}: ${error instanceof Error ? error.message : t('error.processingFailed')}`,
-            { duration: 3000 }
-          );
-        }
-      }
-    };
-
-    document.body.appendChild(input);
-    input.click();
-  }, [addContext, currentImageCount, maxImageCount, t]);
-  
-
   const focusRichTextInputSoon = useCallback(() => {
     window.requestAnimationFrame(() => {
       richTextInputRef.current?.focus();
@@ -6354,182 +5738,51 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const dropZone = containerRef.current?.closest('.openbitfun-chat-input-drop-zone') as HTMLElement | null;
     const el = dropZone ?? containerRef.current;
     if (!el) return;
+    let rafId: number | null = null;
+    let lastHeight = el.offsetHeight;
+    setChatInputHeight(lastHeight);
     const observer = new ResizeObserver(() => {
-      setChatInputHeight(el.offsetHeight);
+      const nextHeight = el.offsetHeight;
+      if (nextHeight === lastHeight) return;
+      lastHeight = nextHeight;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setChatInputHeight(lastHeight);
+      });
     });
     observer.observe(el);
-    setChatInputHeight(el.offsetHeight);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
 
-  const renderActionButton = () => {
-    if (!derivedState) return <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="send" data-openbitfun-state="disabled"><ChatComposerActionButton
-      aria-label={t('input.sendShortcut')}
-      className="openbitfun-chat-input__send-button"
-      disabled
-      icon={<Icon name="arrow-up" size="lg" />}
-      variant="primary"
-    /></span>;
-
-    const { sendButtonMode, hasQueuedInput } = derivedState;
-
-    if (interruptedTurnRecovery) {
-      return (
-        <span
-          className="openbitfun-chat-input__send-action"
-          data-openbitfun-component="chat-input"
-          data-openbitfun-part="sendButton"
-          data-openbitfun-action="continue-interrupted"
-          data-openbitfun-state={isInterruptedTurnRecoveryInFlight ? 'disabled' : undefined}
-        >
-          <Tooltip content={t('input.continueInterrupted')}>
-            <ChatComposerActionButton
-              aria-label={t('input.continueInterrupted')}
-              className="openbitfun-chat-input__send-button"
-              onClick={() => void handleRecoverInterruptedTurn()}
-              disabled={isInterruptedTurnRecoveryInFlight}
-              data-testid="chat-input-continue-interrupted-btn"
-              icon={isInterruptedTurnRecoveryInFlight
-                ? <Loader2 className="openbitfun-spin" />
-                : <Play fill="currentColor" />}
-              variant="primary"
-            />
-          </Tooltip>
-        </span>
-      );
+  const handleToggleBoostDropdown = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!modeState.dropdownOpen && !isAcpTargetSession) {
+      void refreshWorkspaceModeCatalog();
+      if (modeSkillsWarm) retryResolvedModeSkills();
+      else setModeSkillsWarm(true);
     }
-    
-    if (sendButtonMode === 'cancel') {
-      return (
-        <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="cancel">
-          <Tooltip content={t('input.stopGeneration')}>
-            <ChatComposerActionButton
-              aria-label={t('input.stopGeneration')}
-              className="openbitfun-chat-input__send-button"
-              onClick={() => void handleSendOrCancel()}
-              data-testid="chat-input-cancel-btn"
-              icon={<Square fill="currentColor" />}
-              variant="primary"
-            />
-          </Tooltip>
-          {hasQueuedInput && <span className="openbitfun-chat-input__queued-badge" data-openbitfun-component="chat-input" data-openbitfun-part="queuedBadge">1</span>}
-        </span>
-      );
-    }
+    dispatchMode({ type: 'TOGGLE_DROPDOWN' });
+  }, [isAcpTargetSession, modeSkillsWarm, modeState.dropdownOpen, refreshWorkspaceModeCatalog, retryResolvedModeSkills]);
 
-    if (sendButtonMode === 'retry') {
-      return (
-        <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="retry" data-openbitfun-state={isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend ? 'disabled' : undefined}>
-          <Tooltip content={t('input.retry')}>
-            <ChatComposerActionButton
-              aria-label={t('input.retry')}
-              className="openbitfun-chat-input__send-button openbitfun-chat-input__send-button--retry"
-              onClick={() => void handleSendOrCancel()}
-              disabled={isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend}
-              icon={<RotateCcw />}
-              variant="primary"
-            />
-          </Tooltip>
-        </span>
-      );
-    }
-
-    if (sendButtonMode === 'split') {
-      return (
-        <div data-openbitfun-component="chat-input" data-openbitfun-part="sendActions" data-openbitfun-action="split" className="openbitfun-chat-input__split-actions">
-          <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="cancel">
-            <Tooltip content={t('input.stopGeneration')}>
-              <ChatComposerActionButton
-                aria-label={t('input.stopGeneration')}
-                className="openbitfun-chat-input__send-button"
-                onClick={() => void handleCancelCurrentTask()}
-                data-testid="chat-input-cancel-btn"
-                icon={<Square fill="currentColor" />}
-                variant="primary"
-              />
-            </Tooltip>
-          </span>
-          <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="send" data-openbitfun-state={!hasSendableInput || isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend ? 'disabled' : undefined}>
-            <Tooltip content={t('input.sendShortcut')}>
-              <ChatComposerActionButton
-                aria-label={t('input.sendShortcut')}
-                className="openbitfun-chat-input__send-button"
-                onClick={() => void handleSendOrCancel()}
-                disabled={!hasSendableInput || isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend}
-                data-testid="chat-input-send-btn"
-                icon={<Icon name="arrow-up" size="lg" />}
-                variant="primary"
-              />
-            </Tooltip>
-          </span>
-        </div>
-      );
-    }
-    
-    return (
-      <span className="openbitfun-chat-input__send-action" data-openbitfun-component="chat-input" data-openbitfun-part="sendButton" data-openbitfun-action="send" data-openbitfun-state={!hasSendableInput || isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend ? 'disabled' : undefined}>
-        <Tooltip content={t('input.sendShortcut')}>
-          <ChatComposerActionButton
-            aria-label={t('input.sendShortcut')}
-            className="openbitfun-chat-input__send-button"
-            onClick={() => void handleSendOrCancel()}
-            disabled={!hasSendableInput || isModelSwitching || isModeChangePending || caps.transferInFlight || !targetCanSubmit || !modelAvailability.canSend}
-            data-testid="chat-input-send-btn"
-            icon={<Icon name="arrow-up" size="lg" />}
-            variant="primary"
-          />
-        </Tooltip>
-      </span>
-    );
-  };
-
-  const handleOpenVoiceSettings = useCallback(() => {
-    useSettingsStore.getState().openPage('ai.media');
-    openScene('settings');
-  }, [openScene]);
-
-  const handleVoiceInsertText = useCallback((spoken: string) => {
-    const clean = spoken.trim();
-    if (!clean) return;
-    const current = inputValueRef.current || '';
-    const separator = current.length > 0 && !/[\s\n]$/.test(current) ? ' ' : '';
-    const next = `${current}${separator}${clean}`;
-    dispatchInput({ type: 'SET_VALUE', payload: next });
-    inputValueRef.current = next;
-    window.setTimeout(() => richTextInputRef.current?.focus(), 0);
+  const handleCloseBoostDropdown = useCallback(() => {
+    dispatchMode({ type: 'CLOSE_DROPDOWN' });
   }, []);
 
-  const handleVoiceReplaceSpan = useCallback((previousText: string, nextText: string) => {
-    const current = inputValueRef.current || '';
-    const idx = current.lastIndexOf(previousText);
-    if (idx === -1) return;
-    const updated = `${current.slice(0, idx)}${nextText}${current.slice(idx + previousText.length)}`;
-    dispatchInput({ type: 'SET_VALUE', payload: updated });
-    inputValueRef.current = updated;
-    window.setTimeout(() => richTextInputRef.current?.focus(), 0);
-  }, []);
-
-  const handleVoiceSubmitAfterInsert = useCallback((spoken: string) => {
-    const clean = spoken.trim();
-    if (!clean) return;
-    const current = inputValueRef.current || '';
-    const separator = current.length > 0 && !/[\s\n]$/.test(current) ? ' ' : '';
-    const combined = `${current}${separator}${clean}`;
-    void handleSendOrCancel(combined);
-  }, [handleSendOrCancel]);
-
-  const voiceDictation = useVoiceDictation({
+  const { dictation: voiceDictation, isVoiceBarActive } = useChatInputVoice({
     enabled: Boolean(isSceneActive && targetCanCompose && !caps.transferInFlight),
     blocked: !targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight,
-    onInsertText: handleVoiceInsertText,
-    onReplaceSpan: handleVoiceReplaceSpan,
-    onSubmitAfterInsert: handleVoiceSubmitAfterInsert,
-    onOpenSettings: handleOpenVoiceSettings,
+    inputValueRef,
+    richTextInputRef,
+    dispatchInput,
+    onSendOrCancel: handleSendOrCancel,
+    openScene,
   });
-
-  const isVoiceBarActive = voiceDictation.phase !== 'idle';
 
   const footerPermissionControl = useMemo(() => {
     if (!showPermissionModeControl) {
@@ -6639,32 +5892,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   return (
     <>
       {deepReviewConsentDialog}
-      <ContextDropZone
-        extendedTargetRef={fileDropTargetRef}
-        onDragStateChange={setContextFileDragOver}
-        acceptedTypes={['file', 'directory', 'image', 'code-snippet', 'mermaid-diagram']}
-        className={`openbitfun-chat-input-drop-zone${presentation === 'conversation' ? ' openbitfun-chat-input-drop-zone--conversation' : ''}`}
+      <ChatInputAttachmentDropZone
+        fileDropTargetRef={fileDropTargetRef}
+        presentation={presentation}
         disabled={!isSceneActive || caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
-        onExternalFilesDrop={
-          isWindowsDesktopRuntime() && !caps.transferInFlight
-            ? files => { void handleHtmlExternalFilesDrop(files); }
-            : undefined
-        }
-        onContextAdded={(context) => {
-          if (context.type === 'image' && currentImageCount >= maxImageCount) {
-            notificationService.warning(t('input.maxImagesWarning', { count: maxImageCount }), { duration: 3000 });
-            return;
-          }
-          // Images are shown as separate thumbnails outside the editor; they
-          // don't get an inline #img: pill. All other context types do.
-          if (
-            context.type !== 'image' &&
-            richTextInputRef.current &&
-            (richTextInputRef.current as any).insertTag
-          ) {
-            (richTextInputRef.current as any).insertTag(context);
-          }
-        }}
+        transferInFlight={caps.transferInFlight}
+        currentImageCount={currentImageCount}
+        maxImageCount={maxImageCount}
+        richTextInputRef={richTextInputRef}
+        onDragStateChange={setContextFileDragOver}
+        onHtmlExternalFilesDrop={handleHtmlExternalFilesDrop}
+        t={t}
       >
         <div 
           ref={containerRef}
@@ -6727,7 +5965,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             onRestoreToComposer={restoreQueuedMessageToComposer}
           />
           <div ref={externalFileDropTargetRef} className="openbitfun-chat-input__box" data-openbitfun-component="chat-input" data-openbitfun-part="box">
-            <VoiceCorrectionNotice dictation={voiceDictation} />
+            <ChatInputVoiceNotice dictation={voiceDictation} />
             {presentation !== 'conversation' && (
               <PrismMascotRig busy={Boolean(derivedState?.isProcessing || caps.transferInFlight)} />
             )}
@@ -6790,9 +6028,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               </div>
             )}
             <div ref={inputAreaAnchorRef} className="openbitfun-chat-input__input-area" data-openbitfun-component="chat-input" data-openbitfun-part="area">
-              <ChatInputAttachments key={effectiveTargetSessionId ?? 'empty'} contexts={contexts}
-                surfaceEpoch={deviceSurfaceScope.epoch} onRemove={removeContext}
-                onUpdate={(id, comment) => contextStore.getState().updateContext(id, { comment })} />
+              <ChatInputAttachmentSlot
+                sessionKey={effectiveTargetSessionId ?? 'empty'}
+                contexts={contexts}
+                surfaceEpoch={deviceSurfaceScope.epoch}
+                onRemove={removeContext}
+                onUpdateComment={(id, comment) => contextStore.getState().updateContext(id, { comment })}
+              />
               {showPlaceholder && (promptSuggestion ? (
                 <span className="openbitfun-chat-input__placeholder openbitfun-chat-input__prompt-suggestion" data-openbitfun-component="chat-input" data-openbitfun-part="placeholder" data-testid="chat-input-prompt-suggestion" aria-hidden>
                   <span className="openbitfun-chat-input__prompt-suggestion-text">{promptSuggestion}</span>
@@ -6891,275 +6133,94 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
               {isVoiceBarActive ? (
                 <ChatComposerStartActions>
-                  <VoiceRecordingBar
+                  <ChatInputVoiceBar
                     dictation={voiceDictation}
                     canSend={Boolean(targetCanSubmit && modelAvailability.canSend && !isModelSwitching && !isModeChangePending)}
                   />
                 </ChatComposerStartActions>
               ) : presentation !== 'conversation' ? (
                 <ChatComposerStartActions>
-              <div className="openbitfun-chat-input__actions-left" data-openbitfun-component="chat-input" data-openbitfun-part="actionsLeft">
-                <div
-                  className="openbitfun-chat-input__agent-boost"
-                  data-openbitfun-component="chat-input"
-                  data-openbitfun-part="boost"
-                  data-testid="chat-input-agent-boost"
-                  ref={agentBoostRef}
-                >
-                  <span
-                    className="openbitfun-chat-input__agent-boost-trigger"
-                    ref={boostTriggerRef}
-                    onPointerEnter={() => setModeSkillsWarm(true)}
-                    data-openbitfun-component="chat-input"
-                    data-openbitfun-part="boostTrigger"
-                    data-openbitfun-state={modeState.dropdownOpen ? 'open' : undefined}
-                    data-plan-armed={planToggleArmed ? 'true' : undefined}
-                  >
-                    <Tooltip content={t('chatInput.addBoostTooltip')}>
-                      <ChatComposerActionButton
-                        aria-label={t('chatInput.addBoostTooltip')}
-                        className="openbitfun-chat-input__agent-boost-add"
-                        data-testid="chat-input-agent-boost-trigger"
-                        aria-haspopup="menu"
-                        aria-expanded={modeState.dropdownOpen}
-                        onClick={e => {
-                          e.stopPropagation();
-                          if (!modeState.dropdownOpen && !isAcpTargetSession) {
-                            void refreshWorkspaceModeCatalog();
-                            if (modeSkillsWarm) retryResolvedModeSkills();
-                            else setModeSkillsWarm(true);
-                          }
-                          dispatchMode({ type: 'TOGGLE_DROPDOWN' });
-                        }}
-                        icon={<Icon name="plus" size="lg" />}
-                        variant="quiet"
-                      />
-                    </Tooltip>
-                  </span>
-
-                  {modeState.dropdownOpen && createOverlayPortal(
-                    <Menu
-                      ref={boostMenuRef}
-                      className="openbitfun-chat-input__mode-dropdown openbitfun-chat-input__mode-dropdown--agent-boost"
-                      data-openbitfun-component="chat-input"
-                      data-openbitfun-part="boostMenu"
-                      data-openbitfun-state="open"
-                      data-openbitfun-placement={boostMenuLayout?.placement ?? 'top'}
-                      style={{
-                        top: `${boostMenuLayout?.top ?? 0}px`,
-                        left: `${boostMenuLayout?.left ?? 0}px`,
-                        visibility: boostMenuLayout ? 'visible' : 'hidden',
-                      }}
-                      autoFocusFirstItem
-                      aria-label={t('chatInput.addBoostTooltip')}
-                    >
-                      <>
-                        <MenuItem
-                          data-openbitfun-component="chat-input"
-                          data-openbitfun-part="boostItem"
-                          data-openbitfun-boost-item-kind="context"
-                          leading={<Icon name="files" size="sm" aria-hidden />}
-                          onClick={handleBoostOpenAtContext}
-                        >
-                          {t('chatInput.boostAddContext')}
-                        </MenuItem>
-
-                        <MenuItem
-                          data-openbitfun-component="chat-input"
-                          data-openbitfun-part="boostItem"
-                          data-openbitfun-boost-item-kind="context"
-                          leading={<Icon name="image" size="sm" aria-hidden />}
-                          onClick={handleBoostPickImage}
-                        >
-                          {t('input.addImage')}
-                        </MenuItem>
-
-                        {canUseSkillsForTarget && (
-                          <ChatInputBoostSubmenu
-                            label={t('chatInput.boostSkills')}
-                            icon={<Icon name="book-open" size="sm" aria-hidden />}
-                            testId="chat-input-skills"
-                            open={activeBoostSubmenu === 'skills'}
-                            onOpenChange={open => setBoostSubmenuOpen('skills', open)}
-                          >
-                            {resolvedModeSkillsLoading && !resolvedModeSkillsLoaded ? (
-                              <div className="openbitfun-chat-input__boost-submenu-loading" data-openbitfun-component="chat-input" data-openbitfun-part="boostSubmenuState" data-openbitfun-state="loading">
-                                <Icon glyph={Loader2} size="sm" className="openbitfun-chat-input__boost-submenu-spinner" aria-hidden />
-                                <span>{t('chatInput.boostSkillsLoading')}</span>
-                              </div>
-                            ) : resolvedModeSkillsLoadFailed ? (
-                              <MenuItem
-                                data-openbitfun-component="chat-input"
-                                data-openbitfun-part="boostSubmenuState"
-                                leading={<RotateCcw size={13} aria-hidden />}
-                                onClick={event => {
-                                  event.stopPropagation();
-                                  retryResolvedModeSkills();
-                                }}
-                              >
-                                {t('chatInput.boostSkillsLoadFailed')}
-                              </MenuItem>
-                            ) : userInvocableSkills.length === 0 ? (
-                              <div className="openbitfun-chat-input__boost-submenu-empty" data-openbitfun-component="chat-input" data-openbitfun-part="boostSubmenuState" data-openbitfun-state="empty">{t('chatInput.boostSkillsEmpty')}</div>
-                            ) : (
-                              userInvocableSkills.map(skill => (
-                                <MenuItem
-                                  key={skill.key}
-                                  data-openbitfun-component="chat-input"
-                                  data-openbitfun-part="boostSubmenuItem"
-                                  data-openbitfun-boost-item-kind="skill"
-                                  title={skill.description || skill.name}
-                                  leading={<Icon name="book-open" size="xs" aria-hidden />}
-                                  onClick={event => {
-                                    event.stopPropagation();
-                                    insertSkillIntoInput(skill.name);
-                                  }}
-                                >
-                                  {[skill.name, skill.argumentHint?.trim()].filter(Boolean).join(' ')}
-                                </MenuItem>
-                              ))
-                            )}
-                            <MenuSeparator />
-                            <MenuItem
-                              data-openbitfun-component="chat-input"
-                              data-openbitfun-part="boostSubmenuManage"
-                              data-openbitfun-boost-item-kind="manage"
-                              onClick={handleOpenSkillsLibrary}
-                            >
-                              {t('chatInput.openSkillsLibrary')}
-                            </MenuItem>
-                          </ChatInputBoostSubmenu>
-                        )}
-
-                        <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
-                        <MenuItem
-                          role="menuitemcheckbox"
-                          checked={planToggleArmed}
-                          disabled={!canUseSkillsForTarget}
-                          data-openbitfun-component="chat-input"
-                          data-openbitfun-part="boostItem"
-                          data-openbitfun-boost-item-kind="plan"
-                          data-testid="chat-input-boost-plan-toggle"
-                          leading={<CalendarClock size={14} aria-hidden />}
-                          metadata={planToggleArmed ? (
-                            <Icon name="check-line" size="sm" aria-hidden />
-                          ) : null}
-                          onClick={event => {
-                            event.stopPropagation();
-                            if (!canUseSkillsForTarget) return;
-                            handlePlanToggle();
-                            dispatchMode({ type: 'CLOSE_DROPDOWN' });
-                          }}
-                        >
-                          {t('chatInput.planToggle.idle')}
-                        </MenuItem>
-
-                        {canUseThreadGoal && !!effectiveTargetSession?.workspacePath && (
-                          <>
-                            <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
-                            <MenuItem
-                              data-openbitfun-component="chat-input"
-                              data-openbitfun-part="boostItem"
-                              data-openbitfun-boost-item-kind="thread-goal"
-                              data-testid="chat-input-boost-thread-goal"
-                              leading={<Icon glyph={Goal} size="sm" aria-hidden />}
-                              onClick={handleBoostOpenThreadGoal}
-                            >
-                              {t('chatInput.boostThreadGoal')}
-                            </MenuItem>
-                          </>
-                        )}
-
-                        {!isAcpTargetSession && !!currentSessionId && !isBtwSession && (
-                          <>
-                            <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
-                            <MenuItem
-                              data-openbitfun-component="chat-input"
-                              data-openbitfun-part="boostItem"
-                              data-openbitfun-boost-item-kind="context"
-                              data-testid="chat-input-boost-start-btw"
-                              leading={<Icon name="side-chat" size="sm" aria-hidden />}
-                              onClick={handleBoostStartBtw}
-                            >
-                              {t('chatInput.boostStartBtw')}
-                            </MenuItem>
-                          </>
-                        )}
-
-                        {(isAcpTargetSession || !currentSessionId || isBtwSession) && (
-                          <MenuSeparator data-openbitfun-component="chat-input" data-openbitfun-part="boostDivider" />
-                        )}
-                        <MenuItem
-                          data-openbitfun-component="chat-input"
-                          data-openbitfun-part="boostItem"
-                          data-openbitfun-boost-item-kind="context"
-                          data-testid="chat-input-boost-new-session"
-                          leading={<Icon name="plus" size="sm" aria-hidden />}
-                          onClick={handleBoostNewSession}
-                        >
-                          {t('chatInput.boostNewSession')}
-                        </MenuItem>
-                      </>
-                    </Menu>,
-                    getAppearanceOverlayHost(),
-                  )}
-                </div>
-                <ComposerEngineOrPermissionBadge
-                  isExternalEngine={isAcpTargetSession}
-                  externalEngineId={acpClientId}
-                  permissionControl={footerPermissionControl}
-                />
-                {planToggleArmed ? (
-                  <ComposerPlanToggle
-                    armed={planToggleArmed}
-                    disabled={!canUseSkillsForTarget}
-                    onToggle={handlePlanToggle}
-                    t={t}
+                  <ChatInputStartToolbar
+                  agentBoostRef={agentBoostRef}
+                  boostTriggerRef={boostTriggerRef}
+                  boostMenuRef={boostMenuRef}
+                  boostMenuLayout={boostMenuLayout}
+                  dropdownOpen={modeState.dropdownOpen}
+                  planToggleArmed={planToggleArmed}
+                  canUseSkillsForTarget={canUseSkillsForTarget}
+                  isAcpTargetSession={isAcpTargetSession}
+                  acpClientId={acpClientId}
+                  footerPermissionControl={footerPermissionControl}
+                  kernelPresetControl={!isAcpTargetSession ? {
+                    sessionId: effectiveTargetSessionId,
+                    workspacePath: effectiveTargetSession?.workspacePath ?? null,
+                    currentPresetId: 'standard',
+                  } : null}
+                  activeBoostSubmenu={activeBoostSubmenu}
+                  onBoostSubmenuOpenChange={setBoostSubmenuOpen}
+                  resolvedModeSkillsLoading={resolvedModeSkillsLoading}
+                  resolvedModeSkillsLoaded={resolvedModeSkillsLoaded}
+                  resolvedModeSkillsLoadFailed={resolvedModeSkillsLoadFailed}
+                  userInvocableSkills={userInvocableSkills}
+                  onWarmModeSkills={() => setModeSkillsWarm(true)}
+                  onToggleBoostDropdown={handleToggleBoostDropdown}
+                  onCloseBoostDropdown={handleCloseBoostDropdown}
+                  onRetryModeSkills={retryResolvedModeSkills}
+                  onOpenAtContext={handleBoostOpenAtContext}
+                  onPickImage={handleBoostPickImage}
+                  onInsertSkill={insertSkillIntoInput}
+                  onOpenSkillsLibrary={handleOpenSkillsLibrary}
+                  onPlanToggle={handlePlanToggle}
+                  showThreadGoalAction={Boolean(canUseThreadGoal && effectiveTargetSession?.workspacePath)}
+                  onOpenThreadGoal={handleBoostOpenThreadGoal}
+                  showStartBtwAction={Boolean(!isAcpTargetSession && currentSessionId && !isBtwSession)}
+                  onStartBtw={handleBoostStartBtw}
+                  onNewSession={handleBoostNewSession}
+                  t={t}
                   />
-                ) : null}
-              </div>
-
-              </ChatComposerStartActions>
+                </ChatComposerStartActions>
               ) : null}
 
-              {!isVoiceBarActive && <ChatComposerEndActions>
-              <div className="openbitfun-chat-input__actions-right" data-openbitfun-component="chat-input" data-openbitfun-part="actionsRight">
-                {isAntigravityAgentType(acpTargetAgentType) && (
-                  <AntigravityAccountSwitcherChip agentType={acpTargetAgentType} />
-                )}
-                {presentation !== 'conversation' && (
-                  <div className="openbitfun-chat-input__model-action" data-openbitfun-component="chat-input" data-openbitfun-part="model">
-                    <ModelSelector
-                      currentMode={effectiveSendAgentType}
-                      isSceneActive={isSceneActive}
-                      sessionId={effectiveTargetSessionId || undefined}
-                      isSubagentSession={isSubagentInputTarget}
-                      currentTokens={tokenUsage.current}
-                      maxTokens={tokenUsage.max}
-                      contextUsageSource={tokenUsage.source}
-                      onLoadingChange={handleModelLoadingChange}
-                      onAvailabilityChange={setModelAvailability}
-                      externalSelection={dispatchModelSelection}
-                      modeDefaultModelId={targetModeInfo?.model}
-                      persistSharedModeDefault={!isBtwDraftTarget && Boolean(targetModeInfo && targetModeInfo.source !== 'external')}
-                      disabled={modelSelectorDisabled}
-                      disabledReason={btwDraftSettingsInherited ? t('selection.inheritedSettings') : undefined}
-                      openRequest={modelMenuOpenRequest}
-                      onRequestMenuClosed={returnFocusToComposerAfterModelMenu}
-                      reasoningTriggerPresentation="label"
-                    />
-                  </div>
-                )}
-                {footerUsageReport ? (
-                  <ComposerContextUsageRing {...footerUsageReport} />
-                ) : null}
-                <VoiceInputButton
-                  dictation={voiceDictation}
-                  disabled={!targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
-                />
-                {renderActionButton()}
-              </div>
-              </ChatComposerEndActions>}
+              {!isVoiceBarActive && (
+                <ChatComposerEndActions>
+                  <ChatInputEndToolbar
+                  presentation={presentation}
+                  acpTargetAgentType={acpTargetAgentType}
+                  effectiveSendAgentType={effectiveSendAgentType}
+                  isSceneActive={isSceneActive}
+                  effectiveTargetSessionId={effectiveTargetSessionId}
+                  isSubagentInputTarget={isSubagentInputTarget}
+                  tokenUsage={tokenUsage}
+                  onModelLoadingChange={handleModelLoadingChange}
+                  onModelAvailabilityChange={setModelAvailability}
+                  dispatchModelSelection={dispatchModelSelection}
+                  modeDefaultModelId={targetModeInfo?.model}
+                  persistSharedModeDefault={!isBtwDraftTarget && Boolean(targetModeInfo && targetModeInfo.source !== 'external')}
+                  modelSelectorDisabled={modelSelectorDisabled}
+                  modelSelectorDisabledReason={btwDraftSettingsInherited ? t('selection.inheritedSettings') : undefined}
+                  modelMenuOpenRequest={modelMenuOpenRequest}
+                  onModelMenuClosed={returnFocusToComposerAfterModelMenu}
+                  footerUsageReport={footerUsageReport}
+                  voiceDictation={voiceDictation}
+                  voiceDisabled={!targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
+                  sendAction={{
+                    derivedState,
+                    hasInterruptedTurnRecovery: Boolean(interruptedTurnRecovery),
+                    isInterruptedTurnRecoveryInFlight,
+                    hasSendableInput,
+                    isModelSwitching,
+                    isModeChangePending,
+                    transferInFlight: caps.transferInFlight,
+                    targetCanSubmit,
+                    modelCanSend: modelAvailability.canSend,
+                    onRecoverInterruptedTurn: () => { void handleRecoverInterruptedTurn(); },
+                    onSendOrCancel: () => { void handleSendOrCancel(); },
+                    onCancelCurrentTask: () => { void handleCancelCurrentTask(); },
+                    t,
+                  }}
+                  />
+                </ChatComposerEndActions>
+              )}
             </ChatComposer>
           </div>
         </div>
@@ -7170,7 +6231,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           disabled={!effectiveTargetSession.workspacePath}
         />
       ) : null}
-    </ContextDropZone>
+    </ChatInputAttachmentDropZone>
     </>
   );
 };

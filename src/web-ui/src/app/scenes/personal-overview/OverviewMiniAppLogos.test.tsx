@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { OverviewMiniAppLogos } from './OverviewMiniAppLogos';
 
 vi.mock('@/infrastructure/i18n/hooks/useI18n', () => ({
@@ -17,7 +17,7 @@ const resizeListeners = new Set<() => void>();
 const details = vi.fn();
 const launch = vi.fn();
 const viewAll = vi.fn();
-const apps = Array.from({ length: 5 }, (_, index) => ({ id: `app-${index}`, name: `App ${index}`, icon: 'box' })) as MiniAppMeta[];
+const apps = Array.from({ length: 5 }, (_, index) => ({ id: `app-${index}`, name: `App ${index}`, icon: 'box' })) as SparkMeta[];
 const visibleIds = () => [...container.querySelectorAll<HTMLElement>('[data-miniapp-id]')].map(element => element.dataset.miniappId);
 const resize = (nextWidth: number) => act(() => { width = nextWidth; resizeListeners.forEach(listener => listener()); });
 

@@ -6,19 +6,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use openbitfun_core::flint_spark_runtime::{
-    validate_spark_id, FlintBusCapability, FlintBusGrant, FlintBusPermissionChecker,
-    SparkBundleExportRequest, SparkBundleExportResult, SparkBundleExporter, SparkBundleImporter,
-    SparkDbManager, SparkImportResult, SparkImportReview, SparkManifest, SparkMetadataValue,
-    SparkPermission, SparkQueryResult, SparkRollbackResult, SparkSnapshotStore,
-    SparkSnapshotSummary, SparkSnapshotVersion, SparkSqlValue,
+    compile_market_with_request, validate_spark_id, FlintBusCapability, FlintBusGrant,
+    FlintBusPermissionChecker, NodePermissions, SparkBundleExportRequest, SparkBundleExportResult,
+    SparkBundleExporter, SparkBundleImporter, SparkCompileRequest, SparkDbManager,
+    SparkImportResult, SparkImportReview, SparkManifest, SparkMeta, SparkMetadataValue,
+    SparkPermission, SparkPermissions, SparkQueryResult, SparkRollbackResult, SparkRuntimeProfile,
+    SparkSnapshotStore, SparkSnapshotSummary, SparkSnapshotVersion, SparkSqlValue, SparkStorage,
 };
-use openbitfun_product_domains::miniapp::compiler::{
-    compile_market_with_request, MiniAppCompileRequest,
-};
-use openbitfun_product_domains::miniapp::types::{
-    MiniAppMeta, MiniAppPermissions, MiniAppRuntimeProfile, NodePermissions,
-};
-use openbitfun_services_integrations::miniapp::storage::MiniAppStorage;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -176,7 +170,7 @@ fn load_spark_permissions(
 }
 
 #[tauri::command]
-pub async fn spark_db_execute(
+pub async fn flint_spark_db_execute(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     db: State<'_, Arc<SparkDbManager>>,
     request: SparkDbExecuteRequest,
@@ -199,7 +193,7 @@ pub async fn spark_db_execute(
 }
 
 #[tauri::command]
-pub async fn spark_db_query(
+pub async fn flint_spark_db_query(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     db: State<'_, Arc<SparkDbManager>>,
     request: SparkDbQueryRequest,
@@ -222,7 +216,7 @@ pub async fn spark_db_query(
 }
 
 #[tauri::command]
-pub async fn spark_snapshot_list(
+pub async fn flint_spark_snapshot_list(
     store: State<'_, Arc<SparkSnapshotStore>>,
     request: SparkSnapshotListRequest,
 ) -> Result<Vec<SparkSnapshotSummary>, String> {
@@ -234,7 +228,7 @@ pub async fn spark_snapshot_list(
 }
 
 #[tauri::command]
-pub async fn spark_snapshot_capture(
+pub async fn flint_spark_snapshot_capture(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     store: State<'_, Arc<SparkSnapshotStore>>,
     request: SparkSnapshotCaptureRequest,
@@ -253,7 +247,7 @@ pub async fn spark_snapshot_capture(
 }
 
 #[tauri::command]
-pub async fn spark_snapshot_rollback(
+pub async fn flint_spark_snapshot_rollback(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     store: State<'_, Arc<SparkSnapshotStore>>,
     request: SparkSnapshotRollbackRequest,
@@ -328,7 +322,7 @@ async fn install_library_bundle(
     let destination = root.join(&manifest.id);
     let staged_app = staging.path().join(&manifest.id);
     let meta_path = staged_app.join("meta.json");
-    let mut meta: MiniAppMeta = serde_json::from_slice(
+    let mut meta: SparkMeta = serde_json::from_slice(
         &tokio::fs::read(&meta_path)
             .await
             .map_err(|error| error.to_string())?,
@@ -340,7 +334,7 @@ async fn install_library_bundle(
     // The reviewed manifest, not archived legacy metadata, bounds host grants.
     let permissions = meta.permissions;
     let declared = &manifest.permissions;
-    meta.permissions = MiniAppPermissions {
+    meta.permissions = SparkPermissions {
         fs: permissions
             .fs
             .filter(|_| declared.contains(&SparkPermission::Fs)),
@@ -353,13 +347,13 @@ async fn install_library_bundle(
         node: Some(NodePermissions::default()),
         ..Default::default()
     };
-    meta.runtime_profile = MiniAppRuntimeProfile::MarketStrict;
-    let storage = MiniAppStorage::new(staging.path().to_owned());
+    meta.runtime_profile = SparkRuntimeProfile::MarketStrict;
+    let storage = SparkStorage::new(staging.path().to_owned());
     let source = storage
         .load_source_only(&meta.id)
         .await
         .map_err(|error| error.to_string())?;
-    let request = MiniAppCompileRequest::from_paths(&meta.id, &destination, None, "dark");
+    let request = SparkCompileRequest::from_paths(&meta.id, &destination, None, "dark");
     let html =
         compile_market_with_request(&source, &meta.permissions, &request).map_err(|error| {
             format!("This .spark bundle is not supported by the isolated runtime: {error}")
@@ -382,7 +376,7 @@ async fn install_library_bundle(
 }
 
 #[tauri::command]
-pub async fn spark_bundle_export(
+pub async fn flint_spark_bundle_export(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     request: SparkBundleExportCommandRequest,
 ) -> Result<SparkBundleExportResult, String> {
@@ -422,7 +416,7 @@ pub async fn spark_bundle_export(
 }
 
 #[tauri::command]
-pub async fn spark_bundle_inspect(
+pub async fn flint_spark_bundle_inspect(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     request: SparkBundleInspectRequest,
 ) -> Result<SparkBundleInspectResponse, String> {
@@ -437,7 +431,7 @@ pub async fn spark_bundle_inspect(
 }
 
 #[tauri::command]
-pub async fn spark_bundle_import(
+pub async fn flint_spark_bundle_import(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     request: SparkBundleImportRequest,
 ) -> Result<SparkImportResult, String> {
@@ -446,7 +440,7 @@ pub async fn spark_bundle_import(
 }
 
 #[tauri::command]
-pub async fn spark_flint_bus_authorize(
+pub async fn flint_spark_bus_authorize(
     reviews: State<'_, Arc<SparkBundleReviewRegistry>>,
     request: SparkFlintBusAuthorizeRequest,
 ) -> Result<FlintBusGrant, String> {

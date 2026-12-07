@@ -1,4 +1,4 @@
-import type { MiniAppCustomizationMetadata } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkCustomizationMetadata } from '@/infrastructure/api/service-api/SparkAPI';
 
 export interface MiniAppBuiltinUpdateNotice {
   builtinVersion: number;
@@ -6,7 +6,7 @@ export interface MiniAppBuiltinUpdateNotice {
 }
 
 export function getMiniAppBuiltinUpdateNotice(
-  metadata: MiniAppCustomizationMetadata | null | undefined,
+  metadata: SparkCustomizationMetadata | null | undefined,
 ): MiniAppBuiltinUpdateNotice | null {
   if (!metadata?.local_override) {
     return null;

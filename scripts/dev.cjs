@@ -671,18 +671,9 @@ async function main() {
     currentStep++,
     totalSteps,
     desktopMode
-      ? 'Prepare resources (mobile-web first; then parallel: monaco, version, flashgrep, plugin-host)'
+      ? 'Prepare resources (parallel: monaco, version, flashgrep)'
       : 'Prepare resources (parallel: monaco, version)'
   );
-
-  if (desktopMode) {
-    const result = await runCommandPrefixed('mobile-web', 'node', ['scripts/mobile-web-build.cjs', '--install']);
-    if (!result.ok) {
-      printError('Build mobile-web failed');
-      if (result.error?.message) printError(result.error.message);
-      process.exit(1);
-    }
-  }
 
   const prepTasks = [
     {
@@ -701,16 +692,6 @@ async function main() {
   ];
 
   if (desktopMode) {
-    prepTasks.push({
-      name: 'Prepare lightweight MiniApp shell',
-      hint: 'Hint: run `pnpm run prepare:miniapp-shell`',
-      promise: runCommandPrefixed('miniapp-shell', 'node', ['scripts/prepare-miniapp-shell.mjs']),
-    });
-    prepTasks.push({
-      name: 'Prepare OpenCode extension Host',
-      hint: 'Hint: install Bun, then run `pnpm run plugin-host:prepare`',
-      promise: runCommandPrefixed('plugin-host', 'pnpm', ['run', 'plugin-host:prepare']),
-    });
     prepTasks.push({
       name: 'Prepare workspace search daemon',
       promise: (async () => {

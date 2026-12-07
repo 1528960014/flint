@@ -141,7 +141,7 @@ impl OpenAiEmbeddingClient {
                 reason: "cloud embedding API key is not configured".to_string(),
             });
         }
-        openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+        flint_host_paths::ensure_ring_crypto_provider();
         let timeout = Duration::from_millis(settings.timeout_ms.max(500));
         let endpoint = normalize_endpoint(&settings.endpoint);
         let client = reqwest::Client::builder()

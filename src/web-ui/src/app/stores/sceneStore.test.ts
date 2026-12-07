@@ -298,19 +298,19 @@ describe('sceneStore transition snapshots', () => {
     useSceneStore.getState().openScene('settings');
     useSceneStore.getState().openScene('terminal');
     useSceneStore.getState().openScene('git');
-    useSceneStore.getState().openScene('miniapps');
-    useSceneStore.getState().openScene('miniapp:first');
-    useSceneStore.getState().openScene('miniapp:second');
+    useSceneStore.getState().openScene('sparks');
+    useSceneStore.getState().openScene('spark:first');
+    useSceneStore.getState().openScene('spark:second');
 
     expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual([
       'settings',
       'terminal',
       'git',
-      'miniapps',
-      'miniapp:first',
-      'miniapp:second',
+      'sparks',
+      'spark:first',
+      'spark:second',
     ]);
-    expect(useSceneStore.getState().activeTabId).toBe('miniapp:second');
+    expect(useSceneStore.getState().activeTabId).toBe('spark:second');
   });
 
   it('activates an existing tab without changing its order or duplicating it', () => {

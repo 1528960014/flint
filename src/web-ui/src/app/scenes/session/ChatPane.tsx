@@ -13,6 +13,7 @@ import { flowChatWidthStore } from '@/infrastructure/appearance/preferences/flow
 import { ChatFileDropOverlay } from './ChatFileDropOverlay';
 import type { FileDropPreview, FileDropPosition } from '@/shared/types/fileDropPreview';
 import { ModernFlowChatContainer as FlowChatContainer } from '../../../flow_chat/components/modern/ModernFlowChatContainer';
+import { KeepAliveFlowChatHost } from './KeepAliveFlowChatHost';
 import { ChatInput } from '../../../flow_chat/components/ChatInput';
 import { FlowChatWidthBoundary } from '@/flow_chat/components/FlowChatWidthBoundary';
 import type { ChatInputRegistration } from '../../../flow_chat/components/chatInputRegistration';
@@ -29,7 +30,7 @@ import { openWorkbenchContent } from '@/shared/services/workbenchContentService'
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import type { ConversationSessionRef } from '@/flow_chat/contexts/conversationViewScope';
 import { ConversationTextVisibilityContext } from '@/flow_chat/contexts/conversationViewScope';
-import { PrismWorkbenchEnhancer } from '@/features/prism-suite/PrismWorkbenchEnhancer';
+import { LazyPrismWorkbenchEnhancer as PrismWorkbenchEnhancer } from '@/features/prism-suite/lazy';
 
 const log = createLogger('ChatPane');
 interface ChatPaneProps {
@@ -133,6 +134,10 @@ const ChatPaneInner: React.FC<ChatPaneProps> = ({
     createTab({ ...tabInfo, title: tabInfo.title || 'New Tab', mode: 'agent' });
   }, [sessionRef, workspacePath]);
 
+  const handleOpenVisualization = useCallback((type: string, data: any) => {
+    log.info('Opening visualization', { type, data });
+  }, []);
+
   return (
     <div data-openbitfun-component="chat-pane" data-openbitfun-part="root"
       data-openbitfun-surface="chat" data-openbitfun-skin-slot="chat-background"
@@ -143,20 +148,33 @@ const ChatPaneInner: React.FC<ChatPaneProps> = ({
       data-testid="chat-pane"
     >
       <VisualSkinSurfacePaint />
-      <FlowChatContainer
-        className="openbitfun-chat-pane__chat-container"
-        isViewportActive={isSceneActive}
-        resizeSuspended={resizeSuspended || isColumnResizing}
-        contentWidth={contentWidth}
-        isRightPanelOpen={isRightPanelOpen}
-        onToggleRightPanel={onToggleRightPanel}
-        emptyState={emptyState}
-        onOpenVisualization={(type, data) => {
-          log.info('Opening visualization', { type, data });
-        }}
-        onFileViewRequest={handleFileViewRequest}
-        onTabOpen={handleTabOpen}
-      />
+      {sessionRef ? (
+        <FlowChatContainer
+          className="openbitfun-chat-pane__chat-container"
+          isViewportActive={isSceneActive}
+          resizeSuspended={resizeSuspended || isColumnResizing}
+          contentWidth={contentWidth}
+          isRightPanelOpen={isRightPanelOpen}
+          onToggleRightPanel={onToggleRightPanel}
+          emptyState={emptyState}
+          onOpenVisualization={handleOpenVisualization}
+          onFileViewRequest={handleFileViewRequest}
+          onTabOpen={handleTabOpen}
+        />
+      ) : (
+        <KeepAliveFlowChatHost
+          className="openbitfun-chat-pane__chat-container"
+          isSceneActive={isSceneActive}
+          resizeSuspended={resizeSuspended || isColumnResizing}
+          contentWidth={contentWidth}
+          isRightPanelOpen={isRightPanelOpen}
+          onToggleRightPanel={onToggleRightPanel}
+          emptyState={emptyState}
+          onOpenVisualization={handleOpenVisualization}
+          onFileViewRequest={handleFileViewRequest}
+          onTabOpen={handleTabOpen}
+        />
+      )}
       {showChatInput && (
         <SplitViewPrimaryDock>
           <ChatInput

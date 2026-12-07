@@ -964,8 +964,8 @@ mod tests {
     use crate::agentic::tools::{ToolPathPolicy, ToolRuntimeRestrictions};
     use crate::agentic::WorkspaceBinding;
     #[cfg(feature = "tools-miniapp")]
-    use crate::miniapp::agent_context::{
-        publish_agent_context_snapshot, remove_agent_context_snapshot, MiniAppAgentContextInput,
+    use crate::spark::agent_context::{
+        publish_agent_context_snapshot, remove_agent_context_snapshot, SparkAgentContextInput,
     };
     use async_trait::async_trait;
     use openbitfun_runtime_ports::ToolRuntimeHandles;
@@ -1268,7 +1268,7 @@ mod tests {
             "read-virtual-app",
             "read-virtual-session",
             "read-virtual-turn",
-            vec![MiniAppAgentContextInput {
+            vec![SparkAgentContextInput {
                 name: "stocks.ndjson".to_string(),
                 content: "host-owned row".to_string(),
             }],

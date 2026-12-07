@@ -348,9 +348,11 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
   const [projectContinuousHistory] = useState(createSessionVirtualItemProjector);
   const [projectHistory] = useState(createSessionVirtualItemProjector);
   const surfaceScope = getActiveSurfaceScope();
-  useLayoutEffect(() => activeSession?.sessionId
+  const isViewportActiveRef = useRef(isViewportActive);
+  isViewportActiveRef.current = isViewportActive;
+  useLayoutEffect(() => (isViewportActive && activeSession?.sessionId)
     ? flowChatStore.retainSessionHistory(activeSession.sessionId)
-    : undefined, [activeSession?.sessionId, surfaceScope.epoch]);
+    : undefined, [isViewportActive, activeSession?.sessionId, surfaceScope.epoch]);
   const submittedPreviews = useSyncExternalStore(
     subscribeSubmittedMessagePreviews,
     () => getSubmittedMessagePreviews(surfaceScope, activeSession?.sessionId ?? ''),
@@ -943,6 +945,9 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
     const handleHistorySessionOpenIntent = (event: Event) => {
       const detail = (event as CustomEvent<HistorySessionOpenIntentDetail>).detail;
       if (!detail?.sessionId) {
+        return;
+      }
+      if (!isViewportActiveRef.current && detail.sessionId !== activeSessionIdRef.current) {
         return;
       }
 
@@ -2794,7 +2799,7 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
         }
       })();
     },
-    { priority: 10, description: 'keyboard.shortcuts.chat.newSession' }
+    { priority: 10, description: 'keyboard.shortcuts.chat.newSession', enabled: isViewportActive }
   );
 
   useShortcut(
@@ -2805,7 +2810,7 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
       const message = selected ? `/btw Explain this:\n\n${selected}` : '/btw ';
       window.dispatchEvent(new CustomEvent('fill-chat-input', { detail: { message, sessionId: activeSession?.sessionId } }));
     },
-    { priority: 20, description: 'keyboard.shortcuts.chat.btwFill' }
+    { priority: 20, description: 'keyboard.shortcuts.chat.btwFill', enabled: isViewportActive }
   );
 
   useShortcut(
@@ -2814,7 +2819,7 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
     () => {
       setSearchOpenRequest(prev => prev + 1);
     },
-    { priority: 15, description: 'keyboard.shortcuts.chat.search' }
+    { priority: 15, description: 'keyboard.shortcuts.chat.search', enabled: isViewportActive }
   );
 
   useShortcut(
@@ -2823,7 +2828,7 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
     () => {
       document.execCommand('insertLineBreak');
     },
-    { priority: 25, description: 'keyboard.shortcuts.chat.insertNewline' }
+    { priority: 25, description: 'keyboard.shortcuts.chat.insertNewline', enabled: isViewportActive }
   );
 
   return (
@@ -2846,6 +2851,7 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
         <FlowChatHeader
           visible={showSessionTranscript}
           sessionId={activeSession?.sessionId}
+          showKernelBranchTree={Boolean(activeSession && !isAcpFlowSession(activeSession))}
           isRightPanelOpen={isRightPanelOpen}
           onToggleRightPanel={onToggleRightPanel}
           onTrajectoryOpen={openTrajectory}

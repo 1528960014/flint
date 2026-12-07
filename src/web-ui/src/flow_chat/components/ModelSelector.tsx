@@ -96,7 +96,7 @@ import { useModelRouting } from '../hooks/useModelRouting';
 import { ModelRouterSettings } from '@/infrastructure/config/components/ModelRouterSettings';
 import { NativeModelSelectionPanel, type ModelRole } from './NativeModelSelectionPanel';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismPeriodicModelPicker } from '@/features/prism-suite/PrismPeriodicModelPicker';
+import { LazyPrismPeriodicModelPicker as PrismPeriodicModelPicker } from '@/features/prism-suite/lazy';
 import './ModelSelector.scss';
 
 const log = createLogger('ModelSelector');

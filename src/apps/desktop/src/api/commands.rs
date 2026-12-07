@@ -844,7 +844,7 @@ async fn clear_active_workspace_context(
         }
     }
 
-    if let Some(ref pool) = state.js_worker_pool {
+    if let Some(ref pool) = state.spark_worker_pool {
         let step_started = Instant::now();
         pool.stop_all().await;
         if let Some(trace) = startup_trace {
@@ -1968,6 +1968,12 @@ pub async fn close_workspace(
         .workspace_service
         .get_workspace(&request.workspace_id)
         .await;
+    let was_active = state
+        .workspace_id
+        .read()
+        .await
+        .as_deref()
+        == Some(request.workspace_id.as_str());
 
     match state
         .workspace_service
@@ -1982,13 +1988,23 @@ pub async fn close_workspace(
                             .unregister_remote_workspace_entry(&rw.connection_id, &rw.remote_path)
                             .await;
                     }
+                } else {
+                    // Always release search indexers and directory watchers for
+                    // the closed workspace, even when closing a non-active tab.
+                    state
+                        .workspace_search_service
+                        .schedule_repo_release(ws.root_path.clone());
+                    let _ = file_watch::stop_file_watch(ws.root_path.to_string_lossy().to_string())
+                        .await;
                 }
             }
 
-            if let Some(workspace_info) = state.workspace_service.get_current_workspace().await {
-                apply_active_workspace_context(&state, &app, &workspace_info, None).await;
-            } else {
-                clear_active_workspace_context(&state, &app, None).await;
+            if was_active {
+                if let Some(workspace_info) = state.workspace_service.get_current_workspace().await {
+                    apply_active_workspace_context(&state, &app, &workspace_info, None).await;
+                } else {
+                    clear_active_workspace_context(&state, &app, None).await;
+                }
             }
 
             info!("Workspace closed: workspace_id={}", request.workspace_id);

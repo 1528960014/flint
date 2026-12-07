@@ -12,14 +12,14 @@ use crate::agentic::tools::miniapp_surface::{
     refresh_bridge_capabilities, resolve_target, sessions_snapshot, sessions_snapshot_all,
     MiniAppWebCommand, MiniAppWebOpenRequest, MiniAppWebSessionSnapshot,
 };
-use openbitfun_product_domains::miniapp::web_surface::{
-    match_installed_app, validate_bridge_payload_size, MiniAppWebAppMatch, MiniAppWebAppSummary,
-    MiniAppWebCapability, MiniAppWebCapture, MiniAppWebErrorCode, MiniAppWebLocator,
-    MINIAPP_WEB_DEFAULT_CAPTURE_EDGE, MINIAPP_WEB_DEFAULT_WAIT_MS, MINIAPP_WEB_DEFAULT_WATCH_MS,
-    MINIAPP_WEB_DEFAULT_WATCH_POLL_MS, MINIAPP_WEB_MAX_CAPTURE_EDGE, MINIAPP_WEB_MAX_DEPTH,
-    MINIAPP_WEB_MAX_KEY_HOLD_MS, MINIAPP_WEB_MAX_NODES, MINIAPP_WEB_MAX_WAIT_MS,
-    MINIAPP_WEB_MAX_WATCH_MS, MINIAPP_WEB_MAX_WATCH_SAMPLES, MINIAPP_WEB_MAX_WATCH_SAMPLE_BYTES,
-    MINIAPP_WEB_MIN_WATCH_POLL_MS,
+use crate::spark::web_surface::{
+    match_installed_app, validate_bridge_payload_size, MiniAppWebAppMatch, SparkWebAppSummary,
+    MiniAppWebCapability, MiniAppWebCapture, SparkWebErrorCode, MiniAppWebLocator,
+    SPARK_WEB_DEFAULT_CAPTURE_EDGE, SPARK_WEB_DEFAULT_WAIT_MS, SPARK_WEB_DEFAULT_WATCH_MS,
+    SPARK_WEB_DEFAULT_WATCH_POLL_MS, SPARK_WEB_MAX_CAPTURE_EDGE, SPARK_WEB_MAX_DEPTH,
+    SPARK_WEB_MAX_KEY_HOLD_MS, SPARK_WEB_MAX_NODES, SPARK_WEB_MAX_WAIT_MS,
+    SPARK_WEB_MAX_WATCH_MS, SPARK_WEB_MAX_WATCH_SAMPLES, SPARK_WEB_MAX_WATCH_SAMPLE_BYTES,
+    SPARK_WEB_MIN_WATCH_POLL_MS,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -198,7 +198,7 @@ async fn session_for(
         .ok_or_else(|| {
             err_response(
                 "session",
-                MiniAppWebErrorCode::UnknownSession,
+                SparkWebErrorCode::UnknownSession,
                 format!("No MiniApp Web session '{session_id}'."),
                 &["Open the MiniApp first, then reuse the returned sessionId."],
             )
@@ -231,7 +231,7 @@ fn dom_gate(action: Action, session: &MiniAppWebSessionSnapshot) -> Option<Vec<T
     };
     Some(err_response(
         action.as_str(),
-        MiniAppWebErrorCode::CapabilityMissing,
+        SparkWebErrorCode::CapabilityMissing,
         message,
         hints,
     ))
@@ -334,7 +334,7 @@ async fn installed_apps() -> Vec<ToolResult> {
     ok_response(
         action,
         json!({
-            "apps": apps.iter().map(MiniAppWebAppSummary::to_value).collect::<Vec<_>>(),
+            "apps": apps.iter().map(SparkWebAppSummary::to_value).collect::<Vec<_>>(),
         }),
         summary,
     )
@@ -359,7 +359,7 @@ async fn resolve_app_reference(action: &str, input: &Value) -> Result<String, Ve
         MiniAppWebAppMatch::Single(app_id) => Ok(app_id),
         MiniAppWebAppMatch::Ambiguous(ids) => Err(err_response(
             action,
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             format!(
                 "'{requested}' matches {} MiniApps: {}.",
                 ids.len(),
@@ -372,7 +372,7 @@ async fn resolve_app_reference(action: &str, input: &Value) -> Result<String, Ve
             let hints = hints.iter().map(String::as_str).collect::<Vec<_>>();
             Err(err_response(
                 action,
-                MiniAppWebErrorCode::UnknownApp,
+                SparkWebErrorCode::UnknownApp,
                 format!("No installed MiniApp matches '{requested}'."),
                 &hints,
             ))
@@ -380,7 +380,7 @@ async fn resolve_app_reference(action: &str, input: &Value) -> Result<String, Ve
     }
 }
 
-fn available_app_hints(apps: &[MiniAppWebAppSummary]) -> Vec<String> {
+fn available_app_hints(apps: &[SparkWebAppSummary]) -> Vec<String> {
     if apps.is_empty() {
         return vec!["No MiniApps are installed in this profile.".to_string()];
     }
@@ -410,7 +410,7 @@ async fn open(input: &Value, owner_id: Option<&str>) -> Vec<ToolResult> {
         Err(error) => {
             return err_response(
                 action,
-                MiniAppWebErrorCode::SurfaceUnavailable,
+                SparkWebErrorCode::SurfaceUnavailable,
                 error,
                 &["Controlling a MiniApp requires an active Desktop product surface."],
             )
@@ -513,8 +513,8 @@ async fn inspect(session: &MiniAppWebSessionSnapshot, _input: &Value) -> Vec<Too
         session,
         "inspect",
         Some(json!({
-            "maxNodes": MINIAPP_WEB_MAX_NODES,
-            "maxDepth": MINIAPP_WEB_MAX_DEPTH,
+            "maxNodes": SPARK_WEB_MAX_NODES,
+            "maxDepth": SPARK_WEB_MAX_DEPTH,
         })),
     )
     .await
@@ -528,7 +528,7 @@ async fn inspect(session: &MiniAppWebSessionSnapshot, _input: &Value) -> Vec<Too
         Err(_) => {
             return err_response(
                 action,
-                MiniAppWebErrorCode::HostError,
+                SparkWebErrorCode::HostError,
                 "The surface returned an unreadable page structure.",
                 &["Re-run inspect; if it repeats, the MiniApp frame is not ready."],
             )
@@ -578,7 +578,7 @@ async fn find(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<ToolRes
     if locator.is_empty() {
         return err_response(
             action,
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             "find requires a locator with at least one of testId, role, name, text, or selector.",
             &[],
         );
@@ -719,14 +719,14 @@ fn click_position(
     if !valid {
         return Err(err_response(
             "click",
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             "position requires numeric x and y fractions in [0, 1).",
             &[],
         ));
     }
     if !session.has_capability(MiniAppWebCapability::ElementPositionClick) {
         return Err(err_response(
-            "click", MiniAppWebErrorCode::CapabilityMissing,
+            "click", SparkWebErrorCode::CapabilityMissing,
             "This MiniApp host does not advertise element-position-click-v1; the positioned click was not sent.",
             &["Use existing element/bridge controls or update the owning host. Do not retry this as a plain click: that changes the intended target position."],
         ));
@@ -789,7 +789,7 @@ async fn press_key(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<To
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(|value| value as u64)
         .unwrap_or(0)
-        .min(MINIAPP_WEB_MAX_KEY_HOLD_MS);
+        .min(SPARK_WEB_MAX_KEY_HOLD_MS);
     match surface_call(
         Action::Key,
         session,
@@ -817,7 +817,7 @@ async fn scroll(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<ToolR
     if delta_x == 0.0 && delta_y == 0.0 {
         return err_response(
             action,
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             "scroll requires a non-zero deltaX or deltaY.",
             &[],
         );
@@ -858,8 +858,8 @@ async fn wait(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<ToolRes
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| value as u64)
-        .unwrap_or(MINIAPP_WEB_DEFAULT_WAIT_MS)
-        .min(MINIAPP_WEB_MAX_WAIT_MS);
+        .unwrap_or(SPARK_WEB_DEFAULT_WAIT_MS)
+        .min(SPARK_WEB_MAX_WAIT_MS);
     tokio::time::sleep(Duration::from_millis(requested)).await;
     ok_response(
         Action::Wait.as_str(),
@@ -882,8 +882,8 @@ async fn screenshot(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<T
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| value as u32)
-        .unwrap_or(MINIAPP_WEB_DEFAULT_CAPTURE_EDGE)
-        .clamp(320, MINIAPP_WEB_MAX_CAPTURE_EDGE);
+        .unwrap_or(SPARK_WEB_DEFAULT_CAPTURE_EDGE)
+        .clamp(320, SPARK_WEB_MAX_CAPTURE_EDGE);
     let payload = match surface_call(
         Action::Screenshot,
         session,
@@ -943,7 +943,7 @@ async fn observe_bridge(session: &MiniAppWebSessionSnapshot) -> Vec<ToolResult> 
     if session.bridge_announced() && !can_observe {
         return err_response(
             action,
-            MiniAppWebErrorCode::BridgeUnavailable,
+            SparkWebErrorCode::BridgeUnavailable,
             "This MiniApp announced no observation capability.",
             &[
                 "Only the MiniApp decides which internal state is Agent-visible; the host will not guess variable names.",
@@ -1054,17 +1054,17 @@ async fn watch_state(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<
     if session.bridge_announced() && !can_observe {
         return err_response(
             action,
-            MiniAppWebErrorCode::BridgeUnavailable,
+            SparkWebErrorCode::BridgeUnavailable,
             "This MiniApp announced no observation capability.",
             &["Without observable state there is nothing to sample; use screenshot for pixels."],
         );
     }
     let duration_ms = read_u64(input, "durationMs")
-        .unwrap_or(MINIAPP_WEB_DEFAULT_WATCH_MS)
-        .clamp(MINIAPP_WEB_MIN_WATCH_POLL_MS, MINIAPP_WEB_MAX_WATCH_MS);
+        .unwrap_or(SPARK_WEB_DEFAULT_WATCH_MS)
+        .clamp(SPARK_WEB_MIN_WATCH_POLL_MS, SPARK_WEB_MAX_WATCH_MS);
     let poll_ms = read_u64(input, "pollMs")
-        .unwrap_or(MINIAPP_WEB_DEFAULT_WATCH_POLL_MS)
-        .clamp(MINIAPP_WEB_MIN_WATCH_POLL_MS, duration_ms);
+        .unwrap_or(SPARK_WEB_DEFAULT_WATCH_POLL_MS)
+        .clamp(SPARK_WEB_MIN_WATCH_POLL_MS, duration_ms);
 
     let started = std::time::Instant::now();
     let mut samples: Vec<Value> = Vec::new();
@@ -1132,11 +1132,11 @@ async fn watch_state(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<
             last_key = key;
             budget += value.to_string().len();
             samples.push(json!({ "t": started.elapsed().as_millis() as u64, "state": value }));
-            if samples.len() >= MINIAPP_WEB_MAX_WATCH_SAMPLES {
+            if samples.len() >= SPARK_WEB_MAX_WATCH_SAMPLES {
                 stop_reason = "cap";
                 break;
             }
-            if budget >= MINIAPP_WEB_MAX_WATCH_SAMPLE_BYTES {
+            if budget >= SPARK_WEB_MAX_WATCH_SAMPLE_BYTES {
                 stop_reason = "size";
                 break;
             }
@@ -1194,7 +1194,7 @@ async fn act_bridge(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<T
     if session.bridge_announced() && !session.has_bridge_capability("act") {
         return err_response(
             action,
-            MiniAppWebErrorCode::BridgeUnavailable,
+            SparkWebErrorCode::BridgeUnavailable,
             "This MiniApp does not declare the 'act' agent bridge capability.",
             &[],
         );
@@ -1210,7 +1210,7 @@ async fn act_bridge(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<T
     if !has_type {
         return err_response(
             action,
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             "act_bridge requires bridgeAction.type.",
             &[],
         );
@@ -1218,7 +1218,7 @@ async fn act_bridge(session: &MiniAppWebSessionSnapshot, input: &Value) -> Vec<T
     if validate_bridge_payload_size(&bridge_action).is_err() {
         return err_response(
             action,
-            MiniAppWebErrorCode::InvalidParams,
+            SparkWebErrorCode::InvalidParams,
             "The bridge action payload is too large.",
             &[],
         );
@@ -1361,10 +1361,10 @@ mod tests {
         async fn open(
             &self,
             request: crate::agentic::tools::miniapp_surface::MiniAppWebOpenRequest,
-        ) -> Result<openbitfun_product_domains::miniapp::web_surface::MiniAppWebSurfaceInfo, String>
+        ) -> Result<crate::spark::web_surface::SparkWebSurfaceInfo, String>
         {
-            use openbitfun_product_domains::miniapp::web_surface::MiniAppWebSurfaceInfo;
-            Ok(MiniAppWebSurfaceInfo {
+            use crate::spark::web_surface::SparkWebSurfaceInfo;
+            Ok(SparkWebSurfaceInfo {
                 app_id: request.app_id,
                 ..Default::default()
             })
@@ -1558,7 +1558,7 @@ mod tests {
     #[test]
     fn app_hints_stay_bounded_and_actionable() {
         let apps = (0..14)
-            .map(|index| MiniAppWebAppSummary {
+            .map(|index| SparkWebAppSummary {
                 app_id: format!("app-{index}"),
                 name: format!("App {index}"),
                 ..Default::default()

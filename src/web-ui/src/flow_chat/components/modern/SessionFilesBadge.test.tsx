@@ -119,6 +119,10 @@ vi.mock('../../store/FlowChatStore', () => ({
       mocks.flowListeners.add(listener);
       return () => mocks.flowListeners.delete(listener);
     },
+    subscribeSelector: (_selector: unknown, listener: () => void) => {
+      mocks.flowListeners.add(listener);
+      return () => mocks.flowListeners.delete(listener);
+    },
   },
 }));
 

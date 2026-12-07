@@ -156,7 +156,7 @@ describe('Mini App card presentation', () => {
   it('imports and creates locally without marketplace install or update actions', () => {
     const source = readRelative('../views/MiniAppLibraryView.tsx');
 
-    expect(source).toContain('miniAppAPI.importFromPath(path, workspacePath || undefined)');
+    expect(source).toContain('sparkAPI.importFromPath(path, workspacePath || undefined)');
     expect(source).toContain('createMiniApp()');
     expect(source).not.toContain('setMarketOrigin');
     expect(source).not.toContain('market');

@@ -112,7 +112,7 @@ fn snap_window_to_corner(win: &WebviewWindow, corner: PipCorner) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn spark_pip_open(
+pub fn flint_spark_pip_open(
     app: AppHandle,
     spark_protocol: State<'_, SparkProtocol>,
     request: SparkPipOpenRequest,
@@ -191,7 +191,7 @@ pub fn spark_pip_open(
 }
 
 #[tauri::command]
-pub fn spark_pip_snap(app: AppHandle, request: SparkPipSnapRequest) -> Result<(), String> {
+pub fn flint_spark_pip_snap(app: AppHandle, request: SparkPipSnapRequest) -> Result<(), String> {
     let Some(win) = app.get_webview_window(SPARK_PIP_WINDOW_LABEL) else {
         return Ok(());
     };
@@ -199,7 +199,7 @@ pub fn spark_pip_snap(app: AppHandle, request: SparkPipSnapRequest) -> Result<()
 }
 
 #[tauri::command]
-pub fn spark_pip_close(app: AppHandle) -> Result<(), String> {
+pub fn flint_spark_pip_close(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(SPARK_PIP_WINDOW_LABEL) {
         win.close().map_err(|e| e.to_string())?;
     }

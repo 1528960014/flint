@@ -8,7 +8,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import en from '@/locales/en-US/flow-chat.json';
 import type { FlowToolItem, ToolCardProps } from '../types/flow-chat';
 import { getToolItemCardConfig } from './toolCardMetadata';
-import { ComputerUseToolCard } from './ComputerUseToolCard';
 import { SessionControlToolCard } from './SessionControlToolCard';
 import { SessionMessageToolCard } from './SessionMessageToolCard';
 import { GrepSearchDisplay } from './GrepSearchDisplay';
@@ -63,25 +62,6 @@ describe('collapsed tool information', () => {
     }
   });
 
-  it('keeps the computer action, target and application without generic success prose', () => {
-    const call = item('ComputerUse', { action: 'type_text', text: 'Release notes' },
-      JSON.stringify({ computer_use_context: { foreground_application: { name: 'Editor' } } }));
-    const html = render(ComputerUseToolCard, call);
-    expect(html).toContain('Type text');
-    expect(html).toContain('Release notes · Editor');
-    expect(html).not.toContain('Action completed');
-    expect(html).not.toContain('Controlling');
-  });
-
-  it.each(['cancelled', 'rejected', 'error'] as const)('preserves the computer target when %s', status => {
-    const call = { ...item('ComputerUse', { action: 'open_url', url: 'https://example.com' }), status };
-    const html = render(ComputerUseToolCard, call);
-    expect(html).toContain('https://example.com');
-    expect(html).toContain(`data-openbitfun-status="${status}"`);
-    expect(html).not.toContain('Action completed');
-    expect(html).not.toContain('Controlling');
-  });
-
   it.each([
     ['LS', LSDisplay, { path: '/work' }, { entries: [] }, '0 entries'],
     ['Grep', GrepSearchDisplay, { pattern: 'needle' }, { total_matches: 0, file_count: 0 }, '0 matches'],
@@ -100,17 +80,6 @@ describe('collapsed tool information', () => {
     expect(html).toContain('report.md');
     expect(html).toContain('aria-label="Cancelled');
     expect(html).not.toContain('report.md · Cancelled');
-  });
-
-  it('does not treat a completed computer tool failure as a completed action', () => {
-    const call = item('ComputerUse', { action: 'open_url', url: 'https://example.com' });
-    call.toolResult = { success: false, error: 'Access denied' };
-    const html = render(ComputerUseToolCard, call);
-    expect(html).toContain('data-openbitfun-status="error"');
-    expect(html).toContain('https://example.com');
-    expect(html).toContain('aria-label="Access denied. Expand details"');
-    expect(html).not.toContain('https://example.com · Access denied');
-    expect(html).not.toContain('Action completed');
   });
 
   it.each([SessionControlToolCard, SessionMessageToolCard])('honors nested session failures after transport completion', Component => {

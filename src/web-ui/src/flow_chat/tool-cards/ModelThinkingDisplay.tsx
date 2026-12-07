@@ -98,7 +98,22 @@ const ThinkingElapsedChip: React.FC<{ active: boolean; identity: string }> = Rea
   return <span className="thinking-meta-chip">{elapsedSeconds.toFixed(1)}s</span>;
 });
 
-export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
+function countUnicodeCodePoints(str: string): number {
+  let count = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = React.memo(({
   thinkingItem,
   isLastItem = true,
   forceExpanded = false,
@@ -118,11 +133,7 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
   const isSummary = thinkingItem.reasoningKind === 'summary';
   const isActive = isStreaming || status === 'streaming';
   const surface = getActiveSurfaceScope();
-  const streamIdentity = JSON.stringify([
-    surface.surfaceId, surface.epoch,
-    sessionId, sourceSessionId, workspaceId, remoteConnectionId,
-    thinkingItem.id, thinkingItem.attemptId, thinkingItem.attemptIndex,
-  ]);
+  const streamIdentity = `${surface.surfaceId}:${surface.epoch}:${sessionId ?? ''}:${sourceSessionId ?? ''}:${workspaceId ?? ''}:${remoteConnectionId ?? ''}:${thinkingItem.id}:${thinkingItem.attemptId ?? ''}:${thinkingItem.attemptIndex ?? ''}`;
   const [retainedContent, setRetainedContent] = useState(() => ({
     identity: streamIdentity,
     mounted: (isActive && !isSummary) || forceExpanded || revealStreamingContent,
@@ -228,8 +239,9 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
   }, [isVisuallyStreaming, streamingViewportExpanded, revealStreamingContent, streamIdentity, resume]);
 
   const contentLengthText = useMemo(() => {
-    return t('toolCards.think.thinkingCharacters', { count: Array.from(content).length });
-  }, [content, t]);
+    if (!isContentExpanded || content.length === 0) return '';
+    return t('toolCards.think.thinkingCharacters', { count: countUnicodeCodePoints(content) });
+  }, [content, isContentExpanded, t]);
 
   const headerMeta = useMemo(() => (
     <>
@@ -316,4 +328,5 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = ({
         className="thinking-markdown" />
     </ThinkingBlock>
   );
-};
+});
+ModelThinkingDisplay.displayName = 'ModelThinkingDisplay';

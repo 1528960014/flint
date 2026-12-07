@@ -91,32 +91,59 @@ function classifyMutations(
   const initialPreCount = pendingPres.size;
 
   for (const record of records) {
-    if (isIgnoredMutationTarget(record.target)) continue;
-
+    // Streaming text/markdown updates produce high-frequency childList mutations
+    // whose addedNodes/removedNodes contain only text or inline formatting nodes.
+    // Fast-path skip records that neither touch element nodes nor mutate inside a <pre>.
     const targetEl = record.target instanceof HTMLElement
       ? record.target
       : record.target.parentElement;
+    if (!targetEl) continue;
 
-    if (targetEl) {
+    let hasAddedElement = false;
+    for (let i = 0; i < record.addedNodes.length; i += 1) {
+      if (record.addedNodes[i].nodeType === Node.ELEMENT_NODE) {
+        hasAddedElement = true;
+        break;
+      }
+    }
+    let hasRemovedElement = false;
+    if (!turnsDirty) {
+      for (let i = 0; i < record.removedNodes.length; i += 1) {
+        if (record.removedNodes[i].nodeType === Node.ELEMENT_NODE) {
+          hasRemovedElement = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasAddedElement && !hasRemovedElement && targetEl.tagName !== 'PRE' && targetEl.tagName !== 'CODE') {
+      continue;
+    }
+
+    if (isIgnoredMutationTarget(targetEl)) continue;
+
+    if (targetEl.tagName === 'PRE' || targetEl.tagName === 'CODE') {
       const enclosingPre = targetEl.closest<HTMLElement>(UNENHANCED_PRE_SELECTOR);
       if (enclosingPre && !enclosingPre.closest('.prism-workbench-outline')) {
         pendingPres.add(enclosingPre);
       }
-      if (!turnsDirty && targetEl.closest(USER_TURN_SELECTOR)) {
-        turnsDirty = true;
+    }
+    if (!turnsDirty && targetEl.closest(USER_TURN_SELECTOR)) {
+      turnsDirty = true;
+    }
+
+    if (hasAddedElement) {
+      for (let i = 0; i < record.addedNodes.length; i += 1) {
+        const added = record.addedNodes[i];
+        if (added.nodeType !== Node.ELEMENT_NODE) continue;
+        collectCandidatePresFromNode(added, pendingPres);
+        if (!turnsDirty && nodeAffectsUserTurns(added)) {
+          turnsDirty = true;
+        }
       }
     }
 
-    for (let i = 0; i < record.addedNodes.length; i += 1) {
-      const added = record.addedNodes[i];
-      if (added.nodeType !== Node.ELEMENT_NODE) continue;
-      collectCandidatePresFromNode(added, pendingPres);
-      if (!turnsDirty && nodeAffectsUserTurns(added)) {
-        turnsDirty = true;
-      }
-    }
-
-    if (!turnsDirty) {
+    if (!turnsDirty && hasRemovedElement) {
       for (let i = 0; i < record.removedNodes.length; i += 1) {
         const removed = record.removedNodes[i];
         if (removed.nodeType !== Node.ELEMENT_NODE) continue;
@@ -341,7 +368,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
       const { turnsDirty, hasWork } = classifyMutations(records, pendingPres);
       if (turnsDirty) pendingTurnsDirty = true;
       if (!hasWork) return;
-      if (timer !== null) window.clearTimeout(timer);
+      if (timer !== null) return;
       timer = window.setTimeout(() => {
         timer = null;
         flushPending();

@@ -36,7 +36,7 @@ it('refreshes on re-entry and visible focus, without subscribing to unrelated na
   expect(renders).toBe(1);
   act(() => useSceneStore.setState({ activeTabId: 'skills' }));
   const inactiveRenders = renders;
-  act(() => useSceneStore.setState({ activeTabId: 'miniapps' }));
+  act(() => useSceneStore.setState({ activeTabId: 'sparks' }));
   expect(renders).toBe(inactiveRenders);
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
   act(() => document.dispatchEvent(new Event('visibilitychange')));

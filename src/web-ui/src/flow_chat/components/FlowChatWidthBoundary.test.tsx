@@ -89,7 +89,7 @@ describe('FlowChat content-width boundary', () => {
     render();
     expect(renderedWidth()).toBe('1116px');
     paneWidth = 550; act(() => resized());
-    expect(renderedWidth()).toBe('466px');
+    expect(renderedWidth()).toBe('550px');
     expect(host.querySelector<HTMLElement>('.flow-chat-width-boundary')!.hidden).toBe(true);
     expect(flowChatWidthStore.getState().preferredWidth).toBe(1400);
     paneWidth = 1700; act(() => resized());

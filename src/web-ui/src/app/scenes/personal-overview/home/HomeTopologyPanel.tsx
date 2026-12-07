@@ -501,14 +501,31 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
 
     let rafId = 0;
     let lastTs = 0;
+    let lastDrawTs = 0;
+    let windowFocused = typeof document === 'undefined' || typeof document.hasFocus !== 'function'
+      ? true
+      : document.hasFocus();
+    const MIN_FRAME_INTERVAL_MS = 33;
+
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const tick = (ts: number) => {
-      rafId = window.requestAnimationFrame(tick);
-      if (document.hidden) {
-        lastTs = ts;
+      rafId = 0;
+      if (document.hidden || !windowFocused) {
+        lastTs = 0;
         return;
       }
-      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      rafId = window.requestAnimationFrame(tick);
+      if (lastDrawTs > 0 && ts - lastDrawTs < MIN_FRAME_INTERVAL_MS) {
+        return;
+      }
+      lastDrawTs = ts;
+      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.033;
       lastTs = ts;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -638,8 +655,33 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
       ctx.restore();
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    const syncPlayback = () => {
+      if (document.hidden || !windowFocused) {
+        pauseLoop();
+      } else if (!rafId) {
+        lastTs = 0;
+        lastDrawTs = 0;
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    const onBlur = () => {
+      windowFocused = false;
+      syncPlayback();
+    };
+    const onFocus = () => {
+      windowFocused = true;
+      syncPlayback();
+    };
+    document.addEventListener('visibilitychange', syncPlayback);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    syncPlayback();
+    return () => {
+      pauseLoop();
+      document.removeEventListener('visibilitychange', syncPlayback);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [isActive]);
 
   const maxChannelTokens = useMemo(() => {

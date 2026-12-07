@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activateSurface, resetDeviceSurfaceForTest } from '@/infrastructure/peer-device/deviceSurface';
 import { TokenUsageStatisticsUnavailableError, type UsageStatistics } from '@/infrastructure/api/tokenUsageStatisticsApi';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import type { SkillInfo, SkillScanReport } from '@/infrastructure/config/types';
 import { usePersonalOverview } from './usePersonalOverview';
 
@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   workspace: { id: 'same-workspace' },
 }));
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({ api: { invoke: vi.fn(), listen: vi.fn(() => vi.fn()) } }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: { listMiniApps: mocks.miniApps, workerListRunning: mocks.workers } }));
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: { listMiniApps: mocks.miniApps, workerListRunning: mocks.workers } }));
 vi.mock('@/infrastructure/api/service-api/ConfigAPI', () => ({ configAPI: { getSkillScanReport: mocks.skills } }));
 vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({ workspaceAPI: { getFileMetadata: mocks.fileMetadata, getWorkspaceFileMetadata: mocks.workspaceFileMetadata } }));
 vi.mock('@/infrastructure/api/tokenUsageStatisticsApi', async importOriginal => ({
@@ -142,7 +142,7 @@ describe('personal overview data isolation', () => {
     await render();
     const previous = latest;
     const usage = deferred<UsageStatistics>();
-    const apps = deferred<MiniAppMeta[]>();
+    const apps = deferred<SparkMeta[]>();
     const skills = deferred<SkillScanReport>();
     mocks.usage.mockReturnValueOnce(usage.promise);
     mocks.miniApps.mockReturnValueOnce(apps.promise);
@@ -171,7 +171,7 @@ describe('personal overview data isolation', () => {
     expect(latest.miniApps.status).toBe('ready');
   });
 
-  it('does not present failed MiniApp or Skill reads as empty catalogs, and retries independently of usage', async () => {
+  it('does not present failed Spark or Skill reads as empty catalogs, and retries independently of usage', async () => {
     mocks.miniApps.mockRejectedValue(new Error('Peer offline'));
     mocks.skills.mockRejectedValue(new Error('Remote workspace unavailable'));
     await render();
@@ -185,8 +185,8 @@ describe('personal overview data isolation', () => {
     expect(latest.skills).toEqual({ status: 'ready', data: { skills: [], diagnostics: [], diagnosticsAvailable: false } });
   });
 
-  it('drops late MiniApp and Skill results from the previous device', async () => {
-    const apps = deferred<MiniAppMeta[]>();
+  it('drops late Spark and Skill results from the previous device', async () => {
+    const apps = deferred<SparkMeta[]>();
     const skills = deferred<SkillScanReport>();
     mocks.miniApps.mockReturnValueOnce(apps.promise).mockRejectedValue(new Error('Peer offline'));
     mocks.skills.mockReturnValueOnce(skills.promise).mockRejectedValue(new Error('Peer offline'));

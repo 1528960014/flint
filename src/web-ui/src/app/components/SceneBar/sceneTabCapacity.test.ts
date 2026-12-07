@@ -34,7 +34,7 @@ describe('sceneTabCapacity', () => {
       makeSessionTab('oldest-idle', 3, false),
       makeSessionTab('second-idle', 4, false),
       makeSessionTab('active', 5, false),
-      { id: 'miniapp:timer', lastUsed: 1 },
+      { id: 'spark:timer', lastUsed: 1 },
       { id: 'content:doc-1', contentId: 'doc-1', lastUsed: 1 },
     ];
 

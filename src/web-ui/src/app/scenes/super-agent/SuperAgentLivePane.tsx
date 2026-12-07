@@ -93,11 +93,21 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   const [storeVersion, setStoreVersion] = useState(0);
   const sendingRef = useRef(false);
 
-  // Re-evaluate latest workspace session when FlowChatStore updates
+  // Re-evaluate latest workspace session only when session membership or status changes
+  // (not on every streaming text chunk across unrelated sessions).
   useEffect(() => {
-    return flowChatStore.subscribe(() => {
-      setStoreVersion((v) => v + 1);
-    });
+    return flowChatStore.subscribeSelector(
+      (state) => {
+        const parts: string[] = [state.activeSessionId ?? '', String(state.sessions.size)];
+        state.sessions.forEach((s, id) => {
+          parts.push(`${id}:${s.status}:${s.workspaceId ?? ''}:${s.projectWorkspaceId ?? ''}:${s.createdAt ?? 0}`);
+        });
+        return parts.join('|');
+      },
+      () => {
+        setStoreVersion((v) => v + 1);
+      },
+    );
   }, []);
 
   const resolved = useMemo(() => {

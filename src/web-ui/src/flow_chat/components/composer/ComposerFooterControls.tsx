@@ -19,7 +19,7 @@ import { formatCompactTokenCount, type ContextUsageSource } from '../../utils/to
 import { resolveExternalEngineDisplayName } from '../../utils/composerEngineBadge';
 import { ContextUsagePopover } from '../usage/ContextUsagePopover';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismContextVialGlyph } from '@/features/prism-suite/PrismContextVial';
+import { LazyPrismContextVialGlyph as PrismContextVialGlyph } from '@/features/prism-suite/lazy';
 import { resolveContextUsageRing } from '../usage/contextUsageRing';
 
 const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'reject'>> = [

@@ -20,7 +20,12 @@ export function ConversationViewProvider({ scope, children }: PropsWithChildren<
       if (projection.getState().activeSession !== session) projection.getState().setActiveSession(session);
     };
     sync();
-    const unsubscribe = flowChatStore.subscribe(sync);
+    const unsubscribe = typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => (getActiveSurfaceId() === scope.surfaceId ? state.sessions.get(scope.sessionId) ?? null : null),
+          () => sync(),
+        )
+      : flowChatStore.subscribe(sync);
     const stopSurface = onSurfaceActivated(sync);
     return () => { unsubscribe(); stopSurface(); };
   }, [selectSession, projection]);

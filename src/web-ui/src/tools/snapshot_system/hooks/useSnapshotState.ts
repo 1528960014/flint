@@ -42,9 +42,21 @@ export const useSnapshotState = (sessionId?: string): UseSnapshotStateReturn => 
   );
   const identity = surfaceScope.key(surfaceScope.epoch, sessionId);
   const [boundIdentity, setBoundIdentity] = useState(identity);
-  const snapshotsAvailable = useSyncExternalStore(
-    (callback) => flowChatStore.subscribe(() => callback()),
+  const subscribeSnapshotsAvailable = useCallback(
+    (callback: () => void) =>
+      flowChatStore.subscribeSelector(
+        (state) => hasSessionFileSnapshots(sessionId ? state.sessions.get(sessionId) : undefined, sessionId),
+        () => callback(),
+      ),
+    [sessionId],
+  );
+  const getSnapshotsAvailable = useCallback(
     () => hasSessionFileSnapshots(sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined, sessionId),
+    [sessionId],
+  );
+  const snapshotsAvailable = useSyncExternalStore(
+    subscribeSnapshotsAvailable,
+    getSnapshotsAvailable,
     () => false,
   );
   const [sessionState, setSessionState] = useState<SessionState | null>(null);
@@ -301,24 +313,26 @@ export const useSnapshotState = (sessionId?: string): UseSnapshotStateReturn => 
       refreshSession();
     }
 
-    const unsubscribeFlowChat = flowChatStore.subscribe((state) => {
-      if (!surfaceScope.isCurrent()) return;
-      const nextCanRefresh = shouldRefreshSnapshotForSession(state.sessions.get(sessionId), sessionId);
-      if (nextCanRefresh && !canRefresh) {
-        canRefresh = true;
-        refreshSession();
-        return;
-      }
+    const unsubscribeFlowChat = flowChatStore.subscribeSelector(
+      (state) => shouldRefreshSnapshotForSession(state.sessions.get(sessionId), sessionId),
+      (nextCanRefresh) => {
+        if (!surfaceScope.isCurrent()) return;
+        if (nextCanRefresh && !canRefresh) {
+          canRefresh = true;
+          refreshSession();
+          return;
+        }
 
-      if (!nextCanRefresh && canRefresh) {
-        canRefresh = false;
-        refreshGenerationRef.current += 1;
-        setLoading(false);
-        setError(null);
-        setFiles([]);
-        setSessionState(null);
-      }
-    });
+        if (!nextCanRefresh && canRefresh) {
+          canRefresh = false;
+          refreshGenerationRef.current += 1;
+          setLoading(false);
+          setError(null);
+          setFiles([]);
+          setSessionState(null);
+        }
+      },
+    );
 
     return () => {
       refreshGenerationRef.current += 1;

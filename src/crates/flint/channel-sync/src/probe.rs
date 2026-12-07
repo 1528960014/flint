@@ -53,7 +53,7 @@ pub struct ChannelProbe {
 
 impl ChannelProbe {
     pub fn new() -> Result<Self, ChannelSyncError> {
-        openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+        flint_host_paths::ensure_ring_crypto_provider();
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .user_agent(concat!("FlintChannelSync/", env!("CARGO_PKG_VERSION")))

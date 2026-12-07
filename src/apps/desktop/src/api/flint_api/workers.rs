@@ -1,5 +1,6 @@
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -13,7 +14,7 @@ use openbitfun_core::{
         MissionStatus, SuperAgentStore, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
         DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
     },
-    service::workspace::WorkspaceInfo,
+    service::workspace::{WorkspaceInfo, WorkspaceService},
     service::worktree::{WorktreeCreateRequest, WorktreeService},
 };
 use openbitfun_runtime_ports::SessionStorePort;
@@ -111,6 +112,8 @@ pub struct Dispatch {
     #[serde(default)]
     worker_id: Option<String>,
     title: String,
+    #[serde(default)]
+    prompt: Option<String>,
     item_id: Option<String>,
     worktree_path: Option<String>,
     branch: Option<String>,
@@ -137,6 +140,7 @@ impl Dispatch {
         Self {
             worker_id: Some(record.id.clone()),
             title: record.title.clone(),
+            prompt: None,
             item_id: record.item_id.clone(),
             worktree_path: Some(path),
             branch: None,
@@ -181,6 +185,58 @@ pub(crate) fn is_background_worker_session(app: &AppHandle, session_id: &str) ->
         .is_background_worker_session(session_id)
 }
 
+/// Resolves a worker's target workspace path from the catalog, or silently
+/// registers an existing local directory via `register_local_workspace_record`
+/// without opening it in the desktop sidebar, adding it to recent workspaces,
+/// or changing the active workspace.
+///
+/// Relative paths, paths containing `..`, non-existent paths, files, and
+/// remote paths remain rejected.
+async fn resolve_worker_workspace(
+    workspace_service: &WorkspaceService,
+    path: &str,
+) -> Result<Option<WorkspaceInfo>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(existing) = workspace_service
+        .resolve_legacy_workspace_reference(None, trimmed, None, None)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(Some(existing));
+    }
+    let Some(local_dir) =
+        super::canonical_workspace_root(Path::new(trimmed)).filter(|dir| dir.is_dir())
+    else {
+        return Ok(None);
+    };
+    workspace_service
+        .register_local_workspace_record(local_dir)
+        .await
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+async fn ensure_worktree_workspace_id(
+    workspace_service: &WorkspaceService,
+    workspace_id: Option<String>,
+    worktree_path: &str,
+) -> Result<String, String> {
+    if let Some(id) = workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return Ok(id.to_owned());
+    }
+    resolve_worker_workspace(workspace_service, worktree_path)
+        .await?
+        .map(|workspace| workspace.id)
+        .ok_or_else(|| "Managed worktree has no registered workspace".to_owned())
+}
+
 #[tauri::command]
 pub async fn flint_worker_dispatch(
     app: AppHandle,
@@ -210,11 +266,7 @@ pub async fn flint_worker_dispatch(
         item.as_ref()
             .and_then(|item| item.workspace_path.as_deref())
     }) {
-        app_state
-            .workspace_service
-            .resolve_legacy_workspace_reference(None, path, None, None)
-            .await
-            .map_err(|e| e.to_string())?
+        resolve_worker_workspace(&app_state.workspace_service, path).await?
     } else if let Some(session) = item.as_ref().and_then(|item| item.session_id.as_deref()) {
         let (_, binding) = turns::session_route(&app, session).await?;
         match binding.workspace_id {
@@ -285,7 +337,16 @@ pub async fn flint_worker_dispatch(
     let mut prompt = request
         .mandate
         .as_ref()
-        .map_or_else(|| view.title.clone(), WorkerMandate::execution_prompt);
+        .map(WorkerMandate::execution_prompt)
+        .or_else(|| {
+            request
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| view.title.clone());
     if let Some(item) = item {
         use std::fmt::Write;
         write!(
@@ -503,9 +564,12 @@ async fn launch(
     let mut project_root = None;
     let mut target: Option<SessionExecutionTarget> = None;
     if let Some(worktree) = reused_worktree {
-        workspace_id = worktree
-            .workspace_id
-            .ok_or("Managed worktree has no registered workspace")?;
+        workspace_id = ensure_worktree_workspace_id(
+            &app.state::<AppState>().workspace_service,
+            worktree.workspace_id,
+            &worktree.path,
+        )
+        .await?;
         root = worktree.path;
         worker.view.worktree_path = Some(root.clone());
         worker.view.branch = worktree.branch;
@@ -571,8 +635,12 @@ async fn launch(
             .map_err(|e| e.to_string())?;
             emit(app, SUPER_AGENT_UPDATED_EVENT, &worker.view).await;
         }
-        workspace_id =
-            registered_workspace_id.ok_or("Managed worktree has no registered workspace")?;
+        workspace_id = ensure_worktree_workspace_id(
+            &app.state::<AppState>().workspace_service,
+            registered_workspace_id,
+            &root,
+        )
+        .await?;
     }
     let project_workspace_id = if target.is_some() {
         let state = app.state::<AppState>();
@@ -1439,5 +1507,139 @@ mod tests {
         let listed = manager.list_views();
         let ids: Vec<_> = listed.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids, vec!["wrk_1", "dlg_1"]);
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_worker_workspace_auto_registers_local_dir_without_opening_sidebar() {
+        let temp = TempDirGuard::new("flint-worker-ws-auto");
+        let user_root = temp.0.join("user-root");
+        let opened_dir = temp.0.join("opened-project");
+        let unregistered_dir = temp.0.join("unregistered-repo");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(&opened_dir).unwrap();
+        std::fs::create_dir_all(&unregistered_dir).unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+        let opened = service
+            .open_workspace(opened_dir)
+            .await
+            .expect("open existing project");
+
+        let unregistered_str = unregistered_dir.to_string_lossy().into_owned();
+        let resolved = resolve_worker_workspace(&service, &unregistered_str)
+            .await
+            .expect("unregistered local dir should auto-register")
+            .expect("resolved workspace info");
+        assert_eq!(resolved.workspace_kind, WorkspaceKind::Normal);
+        assert_ne!(resolved.id, opened.id);
+        assert_eq!(
+            resolved.root_path,
+            dunce::canonicalize(&unregistered_dir).unwrap()
+        );
+
+        // Sidebar opened list, recent list, and current workspace must remain untouched.
+        let opened_ids: Vec<String> = service
+            .get_opened_workspaces()
+            .await
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(opened_ids, vec![opened.id.clone()]);
+        assert_eq!(
+            service.get_current_workspace().await.map(|w| w.id),
+            Some(opened.id.clone())
+        );
+        assert!(service
+            .get_recent_workspaces()
+            .await
+            .into_iter()
+            .all(|w| w.id != resolved.id));
+
+        // Second dispatch hits the already-registered stable record.
+        let resolved_again = resolve_worker_workspace(&service, &unregistered_str)
+            .await
+            .expect("second lookup should succeed")
+            .expect("same workspace record");
+        assert_eq!(resolved_again.id, resolved.id);
+    }
+
+    #[tokio::test]
+    async fn resolve_worker_workspace_rejects_invalid_relative_missing_and_file_paths() {
+        let temp = TempDirGuard::new("flint-worker-ws-invalid");
+        let user_root = temp.0.join("user-root");
+        let file_path = temp.0.join("not-a-dir.txt");
+        let missing_path = temp.0.join("does-not-exist");
+        let parent_traversal = temp.0.join("..").join("escaped");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::write(&file_path, b"hello").unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+
+        assert!(resolve_worker_workspace(&service, "").await.unwrap().is_none());
+        assert!(resolve_worker_workspace(&service, "   ").await.unwrap().is_none());
+        assert!(resolve_worker_workspace(&service, "relative/path")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            resolve_worker_workspace(&service, &parent_traversal.to_string_lossy())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_worker_workspace(&service, &missing_path.to_string_lossy())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_worker_workspace(&service, &file_path.to_string_lossy())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_worktree_workspace_id_registers_when_missing() {
+        let temp = TempDirGuard::new("flint-worker-wt-fallback");
+        let user_root = temp.0.join("user-root");
+        let worktree_dir = temp.0.join("managed-worktree");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(&worktree_dir).unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+        let id = ensure_worktree_workspace_id(&service, None, &worktree_dir.to_string_lossy())
+            .await
+            .expect("should silently register local worktree dir");
+        assert!(!id.is_empty());
+        assert!(service.get_opened_workspaces().await.is_empty());
+        assert_eq!(
+            ensure_worktree_workspace_id(
+                &service,
+                Some("existing-id".into()),
+                &worktree_dir.to_string_lossy(),
+            )
+            .await
+            .unwrap(),
+            "existing-id"
+        );
     }
 }

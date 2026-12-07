@@ -4,7 +4,6 @@ import { resetGitTrustDecisions } from '@/shared/services/gitTrustService';
 import type { ReviewTeamRunManifest } from '@/shared/services/reviewTeamService';
 import {
   launchPreparedReviewSession,
-  prepareReviewLaunchFromPullRequest,
   prepareReviewLaunchFromSessionFiles,
   prepareReviewLaunchFromSlashCommand,
 } from './ReviewService';
@@ -492,74 +491,6 @@ describe('ReviewService', () => {
       'remote-1', 'workspace-1',
     )).rejects.toThrow('Remote Git range Review is not supported yet');
     expect(mocks.buildDeepReviewLaunchFromSlashCommand).not.toHaveBeenCalled();
-  });
-
-  it('prepares a provider-bound pull request review without embedding the diff', async () => {
-    const prepared = await prepareReviewLaunchFromPullRequest({
-      workspaceId: 'workspace-1', workspacePath: 'D:/workspace/project',
-      remote: {
-        id: 'origin|https://github.com/example/repo.git',
-        name: 'origin',
-        url: 'https://github.com/example/repo.git',
-        platform: 'github',
-        host: 'github.com',
-        owner: 'example',
-        repositoryName: 'repo',
-        projectPath: 'example/repo',
-        webUrl: 'https://github.com/example/repo',
-        supported: true,
-        authState: 'connected',
-        authSource: 'stored',
-      },
-      repository: {
-        providerId: 'origin|https://github.com/example/repo.git',
-        platform: 'github',
-        host: 'github.com',
-        owner: 'example',
-        name: 'repo',
-        projectPath: 'example/repo',
-        defaultBranch: 'main',
-        workspaceId: 'workspace-1', workspacePath: 'D:/workspace/project',
-        webUrl: 'https://github.com/example/repo',
-      },
-      reviewTarget: {
-        pullRequest: {
-          id: '42',
-          number: 42,
-          title: 'Fix review target',
-          state: 'open',
-          author: 'alice',
-          sourceBranch: 'feature',
-          targetBranch: 'main',
-          baseRevision: '1'.repeat(40),
-          headRevision: '2'.repeat(40),
-          updatedAt: '2026-07-11T00:00:00Z',
-          webUrl: 'https://github.com/example/repo/pull/42',
-          additions: 3,
-          deletions: 1,
-          changedFiles: 1,
-          comments: 0,
-          reviewDecision: 'pending',
-          checks: { total: 0, passed: 0, failed: 0, pending: 0 },
-        },
-        files: [{
-          path: 'src/lib.rs',
-          status: 'modified',
-          additions: 3,
-          deletions: 1,
-          diffAvailable: true,
-        }],
-        omittedFileCount: 0,
-        limitations: [],
-      },
-    });
-
-    expect(prepared.mode).toBe('standard');
-    expect(prepared.targetEvidence.source).toBe('pull_request');
-    expect(prepared.targetEvidence.pullRequest?.pullRequestId).toBe('42');
-    expect(prepared.prompt).not.toContain('@@');
-    expect(prepared.prompt).not.toContain('Fix review target');
-    expect(prepared.prompt).not.toContain('https://github.com/example/repo/pull/42');
   });
 
   it('blocks remote workspace Review before spending reviewer capacity', async () => {

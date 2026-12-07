@@ -1,7 +1,7 @@
 import { Icon, MenuPopover, type StatusPillTone } from '@openbitfun/ui';
 import { ExternalLink, Image as ImageIcon, Info, MonitorDown, MoreHorizontal, Pencil, Pin, RotateCcw } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
@@ -20,7 +20,7 @@ export interface MiniAppLibraryStatus {
 }
 
 interface MiniAppInstalledCardProps {
-  app: MiniAppMeta;
+  app: SparkMeta;
   itemKey: string;
   statuses: MiniAppLibraryStatus[];
   viewMode?: SparkViewMode;
@@ -32,9 +32,9 @@ interface MiniAppInstalledCardProps {
   onLaunchWindow?: (trigger?: HTMLElement) => void;
   onRename?: (nextName: string | null) => Promise<void> | void;
   onChangeIcon?: () => void;
-  onAddToSystem: () => Promise<void>;
+  onAddToSystem?: () => Promise<void>;
   onDelete: (trigger?: HTMLElement) => void;
-  systemAppSupported: boolean;
+  systemAppSupported?: boolean;
   launchDisabled?: boolean;
   launchDisabledReason?: string;
   busy?: boolean;
@@ -119,7 +119,7 @@ export default function MiniAppInstalledCard({
   };
 
   const addToSystem = async () => {
-    if (!systemAppSupported || busy || addingToSystemRef.current) return;
+    if (!onAddToSystem || !systemAppSupported || busy || addingToSystemRef.current) return;
     addingToSystemRef.current = true;
     setAddingToSystem(true);
     try {
@@ -325,13 +325,13 @@ export default function MiniAppInstalledCard({
             icon: <Icon name="pin" size="sm" />,
             onSelect: toggle,
           },
-          {
+          ...(onAddToSystem ? [{
             id: 'install',
             label: t('presentation.install'),
             icon: <Icon glyph={MonitorDown} size="sm" />,
             disabled: !systemAppSupported || actionsDisabled,
             onSelect: () => void addToSystem(),
-          },
+          }] : []),
           {
             id: 'delete',
             label: t('card.delete'),

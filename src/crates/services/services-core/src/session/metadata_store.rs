@@ -12,18 +12,62 @@ use super::page::{build_session_metadata_page_with_query, SessionCatalogQuery};
 use super::types::{SessionMetadata, StoredSessionIndexFile, StoredSessionMetadataFile};
 use super::SessionMetadataPage;
 use crate::file_lock::{FileLock, FileLockError, FileLockMode};
-use crate::json_store::{JsonFileStore, JsonFileStoreError};
+use crate::json_store::{JsonFileRevision, JsonFileStore, JsonFileStoreError};
 use log::warn;
 use openbitfun_core_types::validate_session_id;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::fs;
 use tokio::sync::Mutex;
 
 static SESSION_INDEX_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+const MAX_CACHED_SESSION_INDEXES: usize = 64;
+
+#[derive(Debug, Clone)]
+struct CachedSessionIndex {
+    revision: JsonFileRevision,
+    index: StoredSessionIndexFile,
+}
+
+static SESSION_INDEX_CACHE: OnceLock<StdMutex<HashMap<PathBuf, CachedSessionIndex>>> =
+    OnceLock::new();
+
+fn session_index_cache() -> &'static StdMutex<HashMap<PathBuf, CachedSessionIndex>> {
+    SESSION_INDEX_CACHE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn get_cached_index(path: &Path, revision: &JsonFileRevision) -> Option<StoredSessionIndexFile> {
+    let guard = session_index_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .get(path)
+        .filter(|entry| &entry.revision == revision)
+        .map(|entry| entry.index.clone())
+}
+
+fn put_cached_index(path: PathBuf, revision: JsonFileRevision, index: StoredSessionIndexFile) {
+    let mut guard = session_index_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() >= MAX_CACHED_SESSION_INDEXES && !guard.contains_key(&path) {
+        if let Some(evict_key) = guard.keys().next().cloned() {
+            guard.remove(&evict_key);
+        }
+    }
+    guard.insert(path, CachedSessionIndex { revision, index });
+}
+
+fn invalidate_cached_index(path: &Path) {
+    let mut guard = session_index_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.remove(path);
+}
 
 #[derive(Debug, Error)]
 pub enum SessionMetadataStoreError {
@@ -250,13 +294,29 @@ impl SessionMetadataStore {
         Ok(count)
     }
 
+    async fn write_index_locked(
+        &self,
+        index: &StoredSessionIndexFile,
+    ) -> Result<(), SessionMetadataStoreError> {
+        let index_path = self.index_path();
+        if let Err(error) = self.write_json_atomic(&index_path, index).await {
+            invalidate_cached_index(&index_path);
+            return Err(error);
+        }
+        match self.json_store.revision(&index_path).await {
+            Ok(Some(revision)) => put_cached_index(index_path, revision, index.clone()),
+            _ => invalidate_cached_index(&index_path),
+        }
+        Ok(())
+    }
+
     async fn rebuild_index_snapshot_locked(
         &self,
     ) -> Result<(StoredSessionIndexFile, Vec<SessionMetadata>), SessionMetadataStoreError> {
         let metadata_list = self.scan_metadata_dirs().await?;
         let (index, visible_sessions) =
             build_session_index_snapshot(metadata_list, current_unix_ms());
-        self.write_json_atomic(&self.index_path(), &index).await?;
+        self.write_index_locked(&index).await?;
         Ok((index, visible_sessions))
     }
 
@@ -279,16 +339,37 @@ impl SessionMetadataStore {
         &self,
     ) -> Result<(StoredSessionIndexFile, bool), SessionMetadataStoreError> {
         let index_path = self.index_path();
+        let disk_revision = self
+            .json_store
+            .revision(&index_path)
+            .await
+            .map_err(SessionMetadataStoreError::from)?;
+        if let Some(ref revision) = disk_revision {
+            if let Some(cached) = get_cached_index(&index_path, revision) {
+                return Ok((cached, false));
+            }
+        } else {
+            invalidate_cached_index(&index_path);
+        }
+
         match self
             .read_json_optional::<StoredSessionIndexFile>(&index_path)
             .await
         {
-            Ok(Some(index)) => Ok((index, false)),
-            Ok(None) => self
-                .rebuild_index_snapshot_locked()
-                .await
-                .map(|(index, _)| (index, true)),
+            Ok(Some(index)) => {
+                if let Some(revision) = disk_revision {
+                    put_cached_index(index_path, revision, index.clone());
+                }
+                Ok((index, false))
+            }
+            Ok(None) => {
+                invalidate_cached_index(&index_path);
+                self.rebuild_index_snapshot_locked()
+                    .await
+                    .map(|(index, _)| (index, true))
+            }
             Err(error) if error.is_deserialization() => {
+                invalidate_cached_index(&index_path);
                 warn!(
                     "Session index is unreadable; rebuilding from per-session metadata: path={}, error={}",
                     index_path.display(),
@@ -298,7 +379,10 @@ impl SessionMetadataStore {
                     .await
                     .map(|(index, _)| (index, true))
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                invalidate_cached_index(&index_path);
+                Err(error)
+            }
         }
     }
 
@@ -318,7 +402,7 @@ impl SessionMetadataStore {
             0,
             current_unix_ms(),
         );
-        self.write_json_atomic(&self.index_path(), &index).await
+        self.write_index_locked(&index).await
     }
 
     async fn remove_index_entry_locked(
@@ -338,7 +422,7 @@ impl SessionMetadataStore {
         ) else {
             return Ok(());
         };
-        self.write_json_atomic(&self.index_path(), &index).await
+        self.write_index_locked(&index).await
     }
 
     /// Snapshot of the native navigation index without a directory scan. This
@@ -1479,5 +1563,36 @@ mod tests {
             .expect("parent")
             .join("outside")
             .exists());
+    }
+
+    #[tokio::test]
+    async fn index_cache_hits_on_matching_revision_and_invalidates_on_external_change() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionMetadataStore::new(dir.path());
+        store
+            .save_metadata(&metadata("session-cache-1", 100))
+            .await
+            .expect("save first session");
+
+        let index_path = store.index_path();
+        let rev_after_save = store
+            .json_store
+            .revision(&index_path)
+            .await
+            .expect("revision")
+            .expect("index exists");
+        let cached = get_cached_index(&index_path, &rev_after_save)
+            .expect("index cache should be populated immediately after save");
+        assert_eq!(cached.sessions.len(), 1);
+        assert_eq!(cached.sessions[0].session_id, "session-cache-1");
+
+        // Simulate an external writer corrupting index.json (changes size/mtime revision).
+        std::fs::write(&index_path, b"{").expect("corrupt index externally");
+        let listed = store
+            .list_indexed_metadata()
+            .await
+            .expect("list should invalidate stale cache and rebuild from metadata.json");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].session_id, "session-cache-1");
     }
 }

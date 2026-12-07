@@ -50,6 +50,10 @@ const flowChatStoreMocks = vi.hoisted(() => {
       subscribers.add(callback);
       return () => subscribers.delete(callback);
     }),
+    subscribeSelector: vi.fn((_selector: unknown, callback: () => void) => {
+      subscribers.add(callback);
+      return () => subscribers.delete(callback);
+    }),
     markBtwModelSelectionExplicit: vi.fn(),
     updateSessionModelName: vi.fn((sessionId: string, modelName: string) => {
       const session = sessions.get(sessionId);
@@ -460,7 +464,6 @@ describe('ModelSelector external transport reuse', () => {
     await act(async () => {
       trigger?.click();
     });
-    await clickChannel('external:parallels-ubuntu');
 
     const modelB = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="chat-model-selector-option"][data-model-id="model-b"]',
@@ -756,9 +759,7 @@ describe('ModelSelector external transport reuse', () => {
     await clickControl('chat-model-selector-settings-model');
 
     expect(document.body.querySelector('[data-testid="chat-model-selector-provider"]')).toBeNull();
-    await clickChannel('model-a');
     expect(document.body.querySelector('[data-model-id="model-a"]')).not.toBeNull();
-    await clickChannel('external:a100');
     expect(document.body.querySelector('[data-model-id="remote-model"]')?.getAttribute('aria-checked')).toBe('true');
     const model = document.body.querySelector<HTMLButtonElement>('[data-model-id="remote-plain"]');
     expect(model).not.toBeNull();

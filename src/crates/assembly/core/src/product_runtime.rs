@@ -556,17 +556,9 @@ async fn load_visible_persisted_session_turns(
     visible_turn_end: Option<usize>,
     limit: Option<usize>,
 ) -> OpenBitFunResult<Vec<DialogTurnData>> {
-    let mut turns = persistence
-        .load_session_turns(storage_path, session_id)
-        .await?;
-    if let Some(end) = visible_turn_end {
-        turns.retain(|turn| turn.turn_index < end);
-    }
-    if let Some(limit) = limit {
-        let start = turns.len().saturating_sub(limit);
-        turns = turns.split_off(start);
-    }
-    Ok(turns)
+    persistence
+        .load_session_turns_window(storage_path, session_id, visible_turn_end, limit, false)
+        .await
 }
 
 fn runtime_lineage_snapshot(

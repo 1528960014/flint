@@ -12,6 +12,10 @@ use crate::api::app_state::AppState;
 use crate::api::session_storage_path::{
     desktop_effective_session_storage_path, desktop_session_storage_root,
 };
+use crate::kernel_host::{
+    DesktopKernelManager, EngineRoute, EnvEngineOverride, OpenKernelSessionRequest,
+    RouteDecisionInput, SessionEngineRouter, TurnStartMetadata,
+};
 use crate::runtime::{
     DesktopRuntimeContext, DesktopSessionApplicationError, DesktopSessionScopeRequest,
 };
@@ -1568,9 +1572,14 @@ pub fn subscribe_permission_requests(
 #[tauri::command]
 pub async fn respond_permission(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: PermissionResponseRequest,
 ) -> Result<(), String> {
     let request_id = request.request_id.clone();
+    let allow = !matches!(request.reply, PermissionReplyKind::Reject);
+    if kernel_manager.resolve_permission(&request_id, allow, request.feedback.clone()) {
+        return Ok(());
+    }
     let reply = permission_reply(request)?;
     runtime
         .agent_runtime()
@@ -1582,9 +1591,14 @@ pub async fn respond_permission(
 #[tauri::command]
 pub async fn respond_permission_batch(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: PermissionResponseRequest,
 ) -> Result<Vec<String>, String> {
     let request_id = request.request_id.clone();
+    let allow = !matches!(request.reply, PermissionReplyKind::Reject);
+    if kernel_manager.resolve_permission(&request_id, allow, request.feedback.clone()) {
+        return Ok(vec![request_id]);
+    }
     let reply = permission_reply(request)?;
     runtime
         .agent_runtime()
@@ -1996,14 +2010,6 @@ pub(crate) async fn create_desktop_session(
         ))
         .await
     {
-        #[cfg(feature = "opencode-plugin-host")]
-        openbitfun_core::plugin_host::report_configured_plugin_activation_failure(
-            "Desktop session creation",
-            request.workspace_id.as_deref(),
-            error,
-        )
-        .await;
-        #[cfg(not(feature = "opencode-plugin-host"))]
         log::warn!("Desktop session creation plugin check failed: {}", error);
     }
 
@@ -2783,10 +2789,120 @@ pub async fn manage_dialog_queue(
 
 #[tauri::command]
 pub async fn start_dialog_turn(
-    _app: AppHandle,
+    app: AppHandle,
     runtime: State<'_, DesktopRuntimeContext>,
+    app_state: State<'_, AppState>,
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: StartDialogTurnRequest,
 ) -> Result<StartDialogTurnResponse, String> {
+    let effective_workspace_path = request
+        .project_workspace_path
+        .as_deref()
+        .or(request.workspace_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let requested_preset_override = request
+        .user_message_metadata
+        .as_ref()
+        .and_then(|v| v.get("kernelPreset").or_else(|| v.get("kernel_preset")))
+        .and_then(|v| v.as_str());
+    let active_legacy_turn = coordinator
+        .get_session_manager()
+        .get_session(&request.session_id)
+        .is_some_and(|session| matches!(&session.state, SessionState::Processing { .. }));
+    let config_use_flint_kernel = kernel_manager.is_config_enabled().await;
+    let route = SessionEngineRouter::resolve(&RouteDecisionInput {
+        agent_type: &request.agent_type,
+        workspace_path: effective_workspace_path,
+        config_use_flint_kernel,
+        env_override: EnvEngineOverride::from_process_env(),
+        already_open_in_kernel: kernel_manager.has_session(&request.session_id),
+        active_legacy_turn,
+        requested_preset_override,
+    });
+
+    if let EngineRoute::FlintKernel { preset_id } = route {
+        if let Some(ws_path) = effective_workspace_path {
+            let legacy_session_dir = desktop_session_storage_root(
+                &coordinator,
+                request.workspace_id.as_deref(),
+                Some(ws_path),
+                request.remote_connection_id.as_deref(),
+                request.remote_ssh_host.as_deref(),
+            )
+            .await
+            .ok()
+            .map(|root| root.join(&request.session_id).to_string_lossy().into_owned());
+
+            let ssh_manager = app_state.ssh_manager.read().await.clone();
+            let remote_file_service = app_state.remote_file_service.read().await.clone();
+            let open_req = OpenKernelSessionRequest {
+                session_id: request.session_id.clone(),
+                workspace_path: ws_path.to_string(),
+                workspace_id: request.workspace_id.clone(),
+                remote_connection_id: request.remote_connection_id.clone(),
+                preset_id: Some(preset_id),
+                model_id: None,
+                permission_policy: None,
+                assistant_id: None,
+                is_assistant_workspace: None,
+                inject_chief_context: None,
+                legacy_session_dir,
+            };
+
+            match kernel_manager
+                .open_session(open_req, app, ssh_manager, remote_file_service)
+                .await
+            {
+                Ok(_) => {
+                    kernel_manager.prepare_turn_context(
+                        &request.session_id,
+                        TurnStartMetadata {
+                            user_input: request.user_input.clone(),
+                            original_user_input: request.original_user_input.clone(),
+                            user_message_metadata: request.user_message_metadata.clone(),
+                            workspace_path: Some(ws_path.to_string()),
+                            workspace_id: request.workspace_id.clone(),
+                            remote_connection_id: request.remote_connection_id.clone(),
+                        },
+                    );
+                    let images: Vec<serde_json::Value> = request
+                        .image_contexts
+                        .as_ref()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|img| {
+                                    img.data_url.as_deref().map(|url| {
+                                        serde_json::json!({
+                                            "type": "input_image",
+                                            "image_url": url,
+                                        })
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    kernel_manager.submit_turn(
+                        &request.session_id,
+                        request.user_input,
+                        images,
+                    )?;
+                    return Ok(StartDialogTurnResponse {
+                        success: true,
+                        message: "Dialog turn started (flint-kernel)".to_string(),
+                    });
+                }
+                Err(err) => {
+                    warn!(
+                        "flint-kernel open_session fell back to legacy engine: session_id={}, error={}",
+                        request.session_id, err
+                    );
+                }
+            }
+        }
+    }
+
     let runtime_request = desktop_dialog_turn_request(request)?;
 
     runtime
@@ -3433,8 +3549,13 @@ pub(super) fn resolve_missing_image_payloads(
 pub async fn cancel_dialog_turn(
     runtime: State<'_, DesktopRuntimeContext>,
     app_state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: CancelDialogTurnRequest,
 ) -> Result<(), String> {
+    if kernel_manager.has_session(&request.session_id) {
+        return kernel_manager.cancel_turn(&request.session_id);
+    }
+
     if let Some(acp_client_service) = app_state.acp_client_service.as_ref() {
         match acp_client_service
             .cancel_openbitfun_session(&request.session_id)
@@ -3573,6 +3694,7 @@ pub async fn recover_interrupted_dialog_turn(
 #[tauri::command]
 pub async fn steer_dialog_turn(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: SteerDialogTurnRequest,
 ) -> Result<SteerDialogTurnResponse, String> {
     let SteerDialogTurnRequest {
@@ -3594,6 +3716,14 @@ pub async fn steer_dialog_turn(
     // neither text nor attachments is empty.
     if content.trim().is_empty() && attachments.is_empty() {
         return Err("Steering content cannot be empty".to_string());
+    }
+
+    if kernel_manager.has_session(&session_id) {
+        let steering_id = kernel_manager.steer_turn(&session_id, content, Vec::new())?;
+        return Ok(SteerDialogTurnResponse {
+            success: true,
+            steering_id,
+        });
     }
 
     let metadata = desktop_user_message_metadata(user_message_metadata);
@@ -4493,23 +4623,7 @@ pub async fn get_available_modes(
             .ensure_configured_plugin_instance(scope)
             .await
         {
-            #[cfg(feature = "opencode-plugin-host")]
-            openbitfun_core::plugin_host::report_configured_plugin_activation_failure(
-                "Desktop mode catalog",
-                workspace.as_ref().map(|record| record.id.as_str()),
-                error,
-            )
-            .await;
-            #[cfg(not(feature = "opencode-plugin-host"))]
             log::warn!("Desktop mode catalog plugin check failed: {}", error);
-        }
-        if let Err(error) =
-            openbitfun_core::external_sources::ensure_external_source_workspace_snapshot(
-                workspace.as_ref().map(|record| record.id.as_str()),
-            )
-            .await
-        {
-            warn!("Failed to initialize external agent sources for mode selector: {error}");
         }
     }
     let mode_infos = state

@@ -449,6 +449,6 @@ describe('activateGlobalSearchTarget', () => {
       kind: 'spark',
       appId: 'flint-notes',
     }, context);
-    expect(mocks.sceneState.openScene).toHaveBeenCalledWith('miniapp:flint-notes');
+    expect(mocks.sceneState.openScene).toHaveBeenCalledWith('spark:flint-notes');
   });
 });

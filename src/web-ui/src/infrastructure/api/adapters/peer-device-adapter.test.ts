@@ -253,17 +253,10 @@ describe('isPeerLocalOnlyCommand', () => {
     expect(isPeerLocalOnlyCommand('report_ide_control_result')).toBe(true);
   });
 
-  it('keeps controller webview/devtools/diagnostics on the controller device', () => {
+  it('keeps controller devtools/diagnostics on the controller device', () => {
     // These previously hit the local Tauri host via dynamic invoke(); routing
     // them to a peer would regress (peer host does not implement them, and
     // they drive the controller's own embedded surfaces).
-    expect(isPeerLocalOnlyCommand('browser_webview_create')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_get_url')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_webview_capture_preview')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_webview_eval')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_webview_navigate')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_webview_reload')).toBe(true);
-    expect(isPeerLocalOnlyCommand('browser_webview_set_bounds')).toBe(true);
     expect(isPeerLocalOnlyCommand('debug_devtools_available')).toBe(true);
     expect(isPeerLocalOnlyCommand('debug_open_devtools')).toBe(true);
     expect(isPeerLocalOnlyCommand('append_flow_chat_diagnostics')).toBe(true);
@@ -285,8 +278,6 @@ describe('isPeerLocalOnlyCommand', () => {
     expect(isPeerLocalOnlyCommand('computer_use_get_status')).toBe(false);
     expect(isPeerLocalOnlyCommand('computer_use_request_permissions')).toBe(false);
     expect(isPeerLocalOnlyCommand('computer_use_open_system_settings')).toBe(false);
-    // But the embedded browser_webview_* surface stays controller-local.
-    expect(isPeerLocalOnlyCommand('browser_webview_create')).toBe(true);
   });
 
   it('keeps file-tree path checks routed to the peer surface', () => {

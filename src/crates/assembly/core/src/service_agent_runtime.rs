@@ -3445,18 +3445,10 @@ impl RemoteDialogRuntimeHost for CoreRemoteDialogRuntimeHost<'_> {
 impl RemoteWorkspaceFileRuntimeHost for CoreRemoteWorkspaceFileRuntimeHost {
     async fn store_session_attachment(
         &self,
-        session_id: &str,
-        attachment: openbitfun_runtime_ports::RemoteSessionAttachment,
+        _session_id: &str,
+        _attachment: openbitfun_runtime_ports::RemoteSessionAttachment,
     ) -> Result<openbitfun_runtime_ports::RemoteStoredAttachment, String> {
-        let target = CoreServiceAgentRuntime::remote_file_target(".", Some(session_id)).await?;
-        let session_id = session_id.to_owned();
-        // Once admitted, storage finishes on the execution host even if its
-        // controller disconnects. A retry with the same attachment id is safe.
-        tokio::spawn(async move {
-            openbitfun_services_integrations::remote_connect::bot::inbound_files::store_session_attachment(
-                &target, &session_id, attachment,
-            ).await.map_err(|error| error.to_string())
-        }).await.map_err(|error| error.to_string())?
+        Err("Remote session attachment storage is disabled in this Flint desktop build".to_string())
     }
 
     async fn resolve_remote_file_workspace_root(

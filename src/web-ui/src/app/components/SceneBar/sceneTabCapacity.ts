@@ -57,7 +57,7 @@ export function isTabProtectedFromArchive(
   if (context.isClosable && !context.isClosable(tab.id)) return true;
   // Never evict live MiniApps or content editor resources automatically; closing
   // those has runtime lifecycle side effects beyond hiding a tab.
-  if (tab.id.startsWith('miniapp:') || tab.contentId) return true;
+  if (tab.id.startsWith('spark:') || tab.contentId) return true;
   if (tab.session && context.runningSessionIds.has(tab.session.sessionId)) return true;
   if (tab.contentId && context.dirtyContentIds?.has(tab.contentId)) return true;
   return false;

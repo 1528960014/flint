@@ -10,7 +10,7 @@ import {
 import type {
   SubmitDialogTurnBody,
   SubmitDialogTurnResponse,
-} from '@/generated/api';
+} from './websocket-adapter';
 
 describe('resolveWsMethod', () => {
   it('maps every app-server agent command to its agent/* surface method', () => {

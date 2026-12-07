@@ -10,12 +10,12 @@ import {
 } from '@openbitfun/ui';
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
-import type { MiniAppPermissionDiff } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkPermissionDiff } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 
 interface MiniAppPermissionDiffDialogProps {
   isOpen: boolean;
-  diff: MiniAppPermissionDiff | null;
+  diff: SparkPermissionDiff | null;
   applying?: boolean;
   onCancel: () => void;
   onConfirm: () => void;

@@ -12,9 +12,8 @@ crate-type = ["rlib"]
 [dependencies]
 chrono = { workspace = true }
 dirs = { workspace = true }
+flint-host-paths = { path = "../host-paths", features = ["tls-provider"] }
 hex = { workspace = true }
-openbitfun-config-contracts = { path = "../../contracts/config-contracts" }
-openbitfun-services-core = { path = "../../services/services-core", features = ["tls-provider"] }
 regex = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

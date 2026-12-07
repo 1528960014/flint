@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useWindowResizeLayout } from '@/app/layout/windowResizeScheduler';
+import { useSceneStore } from '@/app/stores/sceneStore';
 import {
   PRISM_HABITAT_LABELS,
   PRISM_HABITAT_MODES,
@@ -88,6 +89,14 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   const stageRef = useRef<HTMLDivElement>(null);
   const rigRef = useRef<any>(null);
   const isVisibleRef = useRef(true);
+  const windowFocusedRef = useRef(
+    typeof document === 'undefined' || typeof document.hasFocus !== 'function'
+      ? true
+      : document.hasFocus(),
+  );
+  const pageVisibleRef = useRef(
+    typeof document === 'undefined' ? true : !document.hidden,
+  );
   const resizeSuspendedRef = useRef(resizeSuspended);
   resizeSuspendedRef.current = resizeSuspended;
   const habitatModeRef = useRef<PrismHabitatMode>(habitatMode);
@@ -141,8 +150,18 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   const syncRigRunState = () => {
     const rig = rigRef.current;
     if (!rig) return;
+    const stageEl = stageRef.current;
+    const effectivelyHidden =
+      !stageEl
+      || (typeof window !== 'undefined' && window.getComputedStyle(stageEl).visibility === 'hidden');
     try {
-      if (isVisibleRef.current && !resizeSuspendedRef.current) {
+      if (
+        !effectivelyHidden
+        && isVisibleRef.current
+        && windowFocusedRef.current
+        && pageVisibleRef.current
+        && !resizeSuspendedRef.current
+      ) {
         rig.resume?.();
       } else {
         rig.park?.(true);
@@ -182,6 +201,32 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
       isVisibleRef.current = visible;
       syncRigRunState();
     };
+    const onWindowBlur = () => {
+      windowFocusedRef.current = false;
+      syncRigRunState();
+    };
+    const onWindowFocus = () => {
+      windowFocusedRef.current = true;
+      syncRigRunState();
+    };
+    const onVisibilityChange = () => {
+      pageVisibleRef.current = !document.hidden;
+      syncRigRunState();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', onWindowBlur);
+      window.addEventListener('focus', onWindowFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    // IntersectionObserver does not fire when an ancestor SceneViewport or
+    // KeepAlive slot hides via `visibility: hidden`; re-check when active tab changes.
+    const unsubScene = useSceneStore.subscribe((state, prev) => {
+      if (state.activeTabId !== prev.activeTabId) {
+        requestAnimationFrame(() => syncRigRunState());
+      }
+    });
 
     if (typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(
@@ -209,6 +254,14 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     return () => {
       cancelled = true;
       observer?.disconnect();
+      unsubScene();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onWindowBlur);
+        window.removeEventListener('focus', onWindowFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       if (badgeTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(badgeTimerRef.current);
         badgeTimerRef.current = null;

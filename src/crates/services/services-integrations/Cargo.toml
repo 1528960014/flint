@@ -20,7 +20,6 @@ log = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 openbitfun-agent-runtime = { path = "../../execution/agent-runtime", optional = true }
-openbitfun-agent-workflows = { path = "../../execution/agent-workflows", optional = true }
 openbitfun-agent-tools = { path = "../../execution/tool-contracts", optional = true }
 openbitfun-events = { path = "../../contracts/events" }
 openbitfun-core-types = { path = "../../contracts/core-types", optional = true }
@@ -107,13 +106,6 @@ models-dev = [
     "windows",
 ]
 browser-control = ["anyhow", "openbitfun-services-core/process-runtime", "openbitfun-services-core/tls-provider", "dirs", "reqwest", "reqwest/json", "reqwest/rustls-no-provider", "thiserror", "tokio/rt", "tokio/time"]
-deep-research = [
-    "anyhow",
-    "async-trait",
-    "dep:openbitfun-agent-workflows",
-    "dep:openbitfun-core-types",
-    "openbitfun-runtime-ports/workspace-ports",
-]
 git = [
     "async-trait",
     "openbitfun-runtime-ports/git-port",
@@ -161,35 +153,6 @@ mcp = [
     "tokio/time",
     "url",
     "process-tree",
-]
-miniapp-storage = [
-    "openbitfun-services-core/json-io",
-    "dep:openbitfun-product-domains",
-    "openbitfun-product-domains/miniapp",
-    "tokio/fs",
-    "tokio/time",
-    "uuid",
-]
-miniapp-runtime = [
-    "miniapp-storage",
-    "base64",
-    "openbitfun-product-domains/miniapp",
-    "openbitfun-services-core/process-runtime",
-    "openbitfun-services-core/tls-provider",
-    "dep:openbitfun-product-domains",
-    "dirs",
-    "reqwest",
-    "reqwest/rustls-no-provider",
-    "reqwest/stream",
-    "tokio/fs",
-    "tokio/io-util",
-    "tokio/net",
-    "tokio/process",
-    "tokio/rt",
-    "tokio/sync",
-    "tokio/time",
-    "uuid",
-    "which",
 ]
 account-identity = [
     "dep:openbitfun-product-domains",
@@ -350,25 +313,6 @@ remote-persistence = [
     "sha2",
     "windows",
 ]
-review-platform = [
-    "async-trait",
-    "openbitfun-services-core/process-runtime",
-    "openbitfun-services-core/tls-provider",
-    "chrono",
-    "futures",
-    "reqwest",
-    "reqwest/json",
-    "reqwest/query",
-    "reqwest/rustls-no-provider",
-    "reqwest/stream",
-    "sha2",
-    "thiserror",
-    "tokio/fs",
-    "tokio/io-util",
-    "tokio/sync",
-    "urlencoding",
-    "windows",
-]
 workspace-search = [
     "async-trait",
     "openbitfun-services-core/filesystem",
@@ -419,18 +363,15 @@ web-tools = [
 product-full = [
     "models-dev",
     "browser-control",
-    "deep-research",
     "file-watch",
     "function-agents",
     "git",
     "hook-import",
-    "miniapp-runtime",
     "mcp",
     "plugin-source",
     "remote-connect",
     "remote-ssh",
     "remote-ssh-concrete",
-    "review-platform",
     "script-tool-runtime",
     "web-tools",
     "workspace-search",

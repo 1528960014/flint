@@ -1,5 +1,3 @@
-import type { ReviewPlatformRemote } from '@/infrastructure/api';
-
 export interface PullRequestLinkTarget {
   webUrl: string;
   host: string;
@@ -13,14 +11,6 @@ function cleanSegment(segment: string): string {
   } catch {
     return segment;
   }
-}
-
-function normalizeProjectPath(value: string): string {
-  return value
-    .replace(/\\/g, '/')
-    .replace(/\.git$/i, '')
-    .replace(/^\/+|\/+$/g, '')
-    .toLowerCase();
 }
 
 export function parsePullRequestUrl(value: string): PullRequestLinkTarget | null {
@@ -70,24 +60,4 @@ export function parsePullRequestUrl(value: string): PullRequestLinkTarget | null
   }
 
   return null;
-}
-
-export function remoteMatchesPullRequestLink(remote: ReviewPlatformRemote, target: PullRequestLinkTarget): boolean {
-  if (remote.host.toLowerCase() !== target.host) {
-    return false;
-  }
-
-  const targetProject = normalizeProjectPath(target.projectPath);
-  const remoteProject = normalizeProjectPath(remote.projectPath);
-  if (targetProject === remoteProject) {
-    return true;
-  }
-
-  try {
-    const remoteUrl = new URL(remote.webUrl || remote.url);
-    const remoteUrlProject = normalizeProjectPath(remoteUrl.pathname);
-    return targetProject === remoteUrlProject;
-  } catch {
-    return false;
-  }
 }

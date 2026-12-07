@@ -30,7 +30,7 @@ import { useChatInputState } from '../store/chatInputStateStore';
 import { computeFlowChatInputOverlayInsetPx } from '../utils/flowChatScrollLayout';
 import { WelcomeWorkspaceChanges } from './WelcomeWorkspaceChanges';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismHomeStudio } from '@/features/prism-suite/PrismHomeStudio';
+import { LazyPrismHomeStudio as PrismHomeStudio } from '@/features/prism-suite/lazy';
 import './WelcomePanel.css';
 
 const log = createLogger('WelcomePanel');

@@ -76,7 +76,7 @@ export function getSnapMemberTone(memberId: SnapMemberId): string {
   if (viewId === 'terminal' || viewId === 'shell') return 'terminal';
   if (viewId === 'git') return 'git';
   if (String(viewId).startsWith('content:')) return 'code';
-  if (String(viewId).startsWith('miniapp:')) return 'miniapp';
+  if (String(viewId).startsWith('spark:')) return 'miniapp';
   return 'default';
 }
 

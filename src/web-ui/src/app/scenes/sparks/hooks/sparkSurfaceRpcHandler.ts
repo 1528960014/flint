@@ -2,7 +2,7 @@
  * Handles Spark 3.0 multi-surface & bidirectional AI host RPC methods
  * (`surface.*`, `host.sendToActiveChat`, `host.saveMemory`) coming from a Spark iframe.
  */
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   useSparkSurfaceStore,
   type SparkPipCorner,
@@ -58,7 +58,7 @@ function parsePipCorner(value: unknown): SparkPipCorner | undefined {
 }
 
 export interface SparkSurfaceRpcContext {
-  app: MiniApp;
+  app: Spark;
   method: string;
   params: Record<string, unknown>;
   reply: (result: unknown) => void;

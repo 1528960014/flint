@@ -70,10 +70,10 @@ export const sidebarRegistry = createSidebarRegistry([
     },
   },
   {
-    ...productPage('builtin.miniapps', 'common:nav.items.miniApps', 'mini-app', 'miniapps', 'surface.miniapps.open'),
+    ...productPage('builtin.miniapps', 'common:nav.items.miniApps', 'mini-app', 'sparks', 'surface.miniapps.open'),
     isActive: context =>
-      context.activeSceneId === 'miniapps'
-      || (typeof context.activeSceneId === 'string' && context.activeSceneId.startsWith('miniapp:')),
+      context.activeSceneId === 'sparks'
+      || (typeof context.activeSceneId === 'string' && context.activeSceneId.startsWith('spark:')),
   },
   skillsPage('installed'),
   productPage(tasksModule.id, 'common:nav.items.todos', tasksModule.icon, 'todos', 'surface.todos.open'),

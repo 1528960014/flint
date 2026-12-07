@@ -5,11 +5,41 @@ use std::sync::Arc;
 
 use openbitfun_core::flint_channel_sync::{
     ApplyRequest, ApplyResponse, ChannelSyncService, ConnectionTestResult, FetchModelsRequest,
-    FetchModelsResponse, ListTargetsRequest, ListTargetsResponse, PreviewRequest, PreviewResponse,
+    FetchModelsResponse, FlintModelConfigPatch, ListTargetsRequest, ListTargetsResponse,
+    PreviewRequest, PreviewResponse,
 };
+use openbitfun_core::service::config::types::{AIModelConfig, ModelCapability, ModelCategory};
 use tauri::State;
 
 use crate::api::AppState;
+
+fn into_ai_model_config(patch: FlintModelConfigPatch, api_key: String) -> AIModelConfig {
+    let category = serde_json::from_value(serde_json::Value::String(patch.category))
+        .unwrap_or(ModelCategory::GeneralChat);
+    let capabilities: Vec<ModelCapability> = patch
+        .capabilities
+        .into_iter()
+        .filter_map(|cap| serde_json::from_value(serde_json::Value::String(cap)).ok())
+        .collect();
+    AIModelConfig {
+        id: patch.id,
+        name: patch.name,
+        provider: patch.provider,
+        model_name: patch.model_name,
+        base_url: patch.base_url,
+        api_key,
+        context_window: patch.context_window,
+        enabled: patch.enabled,
+        category,
+        capabilities: if capabilities.is_empty() {
+            vec![ModelCapability::TextChat]
+        } else {
+            capabilities
+        },
+        metadata: patch.metadata,
+        ..AIModelConfig::default()
+    }
+}
 
 #[tauri::command]
 pub async fn flint_channel_sync_list_targets(
@@ -83,8 +113,8 @@ pub async fn flint_channel_sync_apply(
             .map(|model| model.id)
             .collect();
 
-        for mut model in patch.models {
-            model.api_key = secret.clone();
+        for model_patch in patch.models {
+            let model = into_ai_model_config(model_patch, secret.clone());
             let model_id = model.id.clone();
             if registered.contains(&model_id) {
                 state

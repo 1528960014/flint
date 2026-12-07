@@ -2525,7 +2525,8 @@
             "kind": "delegate",
             "tools": [
               "Glob",
-              "Grep"
+              "Grep",
+              "FileStats"
             ],
             "workflowZh": [
               "用 Glob 按路径或文件名模式查找候选文件，再用 Grep 搜索正文、正则和上下文",
@@ -3595,123 +3596,6 @@
             "command:control_deep_review_queue",
             "source:src/web-ui/src/flow_chat/deep-review/launch/DeepReviewService.ts#DeepReviewService",
             "command:get_default_review_team_definition"
-          ]
-        },
-        {
-          "id": "pull-request",
-          "titleZh": "分页读取 Pull Request / Merge Request 的描述、评论讨论与关联代码改动",
-          "titleEn": "Read pull-request descriptions, review threads, and paged file changes directly in context",
-          "descriptionZh": "即使面对包含上百个文件的大号 PR，也会按页有序读取概览与关键改动，不会一次性撑爆模型上下文窗口。",
-          "descriptionEn": "Loads PR overviews, review comments, and file diffs in clean pages so even large pull requests stay fast and within context budgets.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "调用 get_pull_request 或 get_pull_request_detail_page 读取 PR 概览、分页详情与改动"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Call get_pull_request or get_pull_request_detail_page to inspect PR overview, paged detail, and changes"
-            ]
-          },
-          "evidence": [
-            "command:review_platform_get_pull_request_detail",
-            "command:review_platform_get_pull_request_detail_page"
-          ]
-        },
-        {
-          "id": "ci-logs",
-          "titleZh": "一键拉取 PR 失败或运行中的 CI 任务日志，快速定位构建与测试报错",
-          "titleEn": "Fetch CI run logs for a pull request to pinpoint build, lint, or test failures",
-          "descriptionZh": "智能体会先列出该 PR 下的各项 CI 检查状态，再只拉取失败那一项的日志正文，迅速帮你复现并修好问题。",
-          "descriptionEn": "Lists check statuses on the PR first, then fetches the specific failing job log so the Agent can reproduce and fix the root cause.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "先读取 PR/CI 条目，再用 get_pull_request_ci_log 获取对应运行日志"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Read the PR/CI entries first, then use get_pull_request_ci_log for the selected run log"
-            ]
-          },
-          "evidence": [
-            "command:review_platform_get_pull_request_ci_log"
-          ]
-        },
-        {
-          "id": "workspace-context",
-          "titleZh": "自动识别当前仓库的 Git 远端地址、分支快照与对应的评审平台目标",
-          "titleEn": "Detect the active repository’s remotes, branch snapshot, and matching review-platform target automatically",
-          "descriptionZh": "不用每次手贴完整仓库 URL，只要当前分支已经关联了远端仓库，就能自动匹配对应的 GitHub、GitLab、GitCode 或 Gitee 项目。",
-          "descriptionEn": "Resolves your current checkout’s `origin`/`upstream` remotes and branch automatically so you can refer to PRs by number.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "调用 get_workspace_snapshot 或 list_remotes 读取当前仓库、远端与评审目标"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "Call get_workspace_snapshot or list_remotes to load the current repository, remotes, and review target"
-            ]
-          },
-          "evidence": [
-            "command:review_platform_get_workspace_context",
-            "command:review_platform_get_workspace_snapshot",
-            "command:review_platform_get_pull_request_review_target",
-            "command:review_platform_get_pull_request_review_target_by_identity"
-          ]
-        },
-        {
-          "id": "issues",
-          "titleZh": "读取关联 Issue 的需求背景、验收标准与讨论上下文",
-          "titleEn": "Load linked Issue titles, descriptions, acceptance criteria, and discussion context",
-          "descriptionZh": "评审代码是否「漏实现了需求」时，可结合关联 Issue 原文逐项核对，确保代码实现与最初诉求严丝合缝。",
-          "descriptionEn": "Cross-check code changes against the original Issue description and acceptance criteria to catch missing requirements early.",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「读取关联 Issue 的需求背景、验收标准与讨论上下文」与评审面板中选定的仓库及 Issue 编号联动，可在查看 PR 与评审详情时一并展开核对。",
-            "reasonEn": "“Load linked Issue titles, descriptions, acceptance criteria, and discussion context” connects to the selected repository and issue reference inside your review workflow."
-          },
-          "evidence": [
-            "command:review_platform_get_issue"
-          ]
-        },
-        {
-          "id": "authentication",
-          "titleZh": "对接本机 GitHub CLI（`gh`）登录态，或安全保存/清除 GitLab、GitCode 与 Gitee 访问令牌",
-          "titleEn": "Reuse local GitHub CLI (`gh`) login or securely store and clear GitLab, GitCode, and Gitee access tokens",
-          "descriptionZh": "GitHub 仓库优先直接复用你本机已登录的 `gh` 凭据（需要时还会贴心打开终端引导对应域名的 `gh auth login`）；GitLab、GitCode 与 Gitee 则支持单独保存和随时清除私有访问令牌。",
-          "descriptionEn": "GitHub repositories reuse your local `gh` CLI authentication (and can open a terminal session for host-matched `gh auth login`), while GitLab, GitCode, and Gitee support dedicated token management.",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ReviewPlatform"
-            ],
-            "workflowZh": [
-              "若 ReviewPlatform 是延迟工具，先用 GetToolSpec 加载其动作契约",
-              "GitHub 使用本机 gh 登录；仅在用户明确提供时，才用 update_auth_token/clear_auth_token 管理 GitLab、GitCode 或 Gitee 凭据"
-            ],
-            "workflowEn": [
-              "If ReviewPlatform is deferred, load its action contract with GetToolSpec first",
-              "GitHub uses local gh authentication; only use update_auth_token/clear_auth_token for GitLab, GitCode, or Gitee when the user explicitly provides or clears credentials"
-            ]
-          },
-          "evidence": [
-            "command:review_platform_update_auth_token",
-            "command:review_platform_clear_auth_token"
           ]
         },
         {
@@ -6847,6 +6731,22 @@
             "source:src/web-ui/src/locales/zh-CN/settings/application.json#notifications.permissionRequest.label",
             "command:send_system_notification"
           ]
+        },
+        {
+          "id": "remote-devices",
+          "titleZh": "管理已保存的 SSH 远程主机、端口转发与跨设备远控开关",
+          "titleEn": "Manage saved SSH hosts, port forwards, and remote device control",
+          "descriptionZh": "集中查看并维护已保存的 SSH 连接、活动端口转发与远程设备访问开关。",
+          "descriptionEn": "Review and manage saved SSH connections, active port forwards, and remote device access toggles in one place.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "unstructuredInteraction",
+            "reasonZh": "远程主机与设备连接管理涉及交互式凭据和连接状态确认，直接打开“远程与设备”设置页操作。",
+            "reasonEn": "Remote host and device management involves interactive credentials and connection status checks; open the Remote & Devices settings page directly."
+          },
+          "evidence": [
+            "source:src/web-ui/src/app/scenes/settings/pages/application/RemoteDevicesSettingsPage.tsx#RemoteDevicesSettingsPage"
+          ]
         }
       ],
       "stepsZh": [
@@ -7033,10 +6933,16 @@
           "descriptionZh": "内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在“编程与开发 → 编辑器”中独立调节。",
           "descriptionEn": "Offers Compact, Small, Default, Medium, and Large presets plus custom 12–20 px sizing with a live preview box. Controls UI and chat text independently from code editor font size.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览”适合边看实时预览边微调最顺眼的阅读比例；智能体会为你打开外观页字号区域。",
-            "reasonEn": "“Adjust global UI font-size presets or set a custom 12–20 px size with live preview” works best with visual inspection against the live preview card; the Agent opens the Appearance font-size section for you."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "ui-font-size-level"
+              },
+              {
+                "id": "ui-font-size-custom-px"
+              }
+            ]
           },
           "evidence": [
             "source:src/web-ui/src/locales/zh-CN/settings/application.json#appearance.fontSize.uiSizeLabel"
@@ -7173,6 +7079,20 @@
           "titleEn": "Interface language",
           "descriptionZh": "在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形界面入口位于“应用与界面 → 通用”）。",
           "descriptionEn": "Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Application & Interface → General)."
+        },
+        {
+          "id": "ui-font-size-level",
+          "titleZh": "界面字号档位",
+          "titleEn": "UI font size preset",
+          "descriptionZh": "选择全局界面字号档位：compact（紧凑）、small（小）、default（默认）、medium（中等）、large（大）或 custom（自定义像素）。",
+          "descriptionEn": "Choose the global UI font-size preset: `compact`, `small`, `default`, `medium`, `large`, or `custom`."
+        },
+        {
+          "id": "ui-font-size-custom-px",
+          "titleZh": "自定义界面字号（px）",
+          "titleEn": "Custom UI font size (px)",
+          "descriptionZh": "设置 12–20 px 的自定义全局界面字号（设置非空值时会自动切换为 custom 档位；设为 null 清除自定义像素）。",
+          "descriptionEn": "Set a custom global UI font size from 12 to 20 px (setting a non-null pixel value selects the `custom` level; `null` clears it)."
         }
       ]
     },
@@ -7990,10 +7910,14 @@
           "descriptionZh": "除主流厂商与兼容端点外，还支持一键探测 Magpie 网关批量导入模型，以及按 OpenAI Images 或阿里云百炼（DashScope Native）方言配置独立生图服务（含分辨率、质量、透明背景、水印与提示词扩展）。",
           "descriptionEn": "Supports built-in vendors, custom compatible endpoints, one-click Magpie gateway discovery, and standalone image services using OpenAI Images or DashScope Native dialects (with resolution, quality, background, watermark, and prompt extension controls).",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Add built-in or custom providers, probe Magpie gateways, and set up standalone image services” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [
+              "list-models",
+              "add-model",
+              "update-model",
+              "delete-model"
+            ],
+            "options": []
           },
           "evidence": [
             "command:get_model_configs",
@@ -8047,10 +7971,11 @@
           "descriptionZh": "主模型承担主力编码与推理，快速模型负责自动标题与即时交互，经济模型承接轻量后台或智能路由分流；主模型不含对应多模态能力时，可单独指定视觉、生图与语音模型。",
           "descriptionEn": "Primary drives core coding and reasoning, Fast powers snappy helpers like session titles, and Economy handles lightweight background or routed turns, complemented by dedicated vision, image-generation, and speech slots.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [
+              "set-default-models"
+            ],
+            "options": []
           },
           "evidence": [
             "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#core.primary.label",
@@ -8099,10 +8024,11 @@
           "descriptionZh": "随时验证供应商密钥与网络连通性；注意对独立图像生成服务点击测试会真实调用生图接口生成图片，可能消耗对应平台的额度。",
           "descriptionEn": "Verify provider credentials and network reachability anytime; note that testing a standalone image service generates a real sample image and may consume provider quota.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“测试模型连接或实测图像生成服务，并刷新运行时客户端”需要用户在具体配置卡片中主动发起；图像生成测试会实际调用远端接口并可能产生费用，智能体只会打开对应设置入口。",
-            "reasonEn": "“Test model connections or standalone image generation and refresh the runtime client” requires starting the check on a chosen configuration; image-service tests generate an actual image and may consume quota, so the Agent only opens the settings entry."
+            "kind": "direct",
+            "operations": [
+              "test-model-connection"
+            ],
+            "options": []
           },
           "evidence": [
             "command:test_ai_connection",
@@ -8141,10 +8067,16 @@
           "descriptionZh": "仅作用于模型请求流量，支持认证凭据与免代理域名列表（如内网网关或本地地址），在“更多设置”填写后点击代理区块的“保存”生效。",
           "descriptionEn": "Applies specifically to AI model traffic with optional proxy credentials and bypass hosts (such as localhost or intranet gateways); click Save in the proxy section under More settings after editing.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "proxy-enabled"
+              },
+              {
+                "id": "proxy-url"
+              }
+            ]
           },
           "evidence": [
             "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#sections.proxy"
@@ -8212,6 +8144,22 @@
             "command:refresh_models_dev_catalog_now",
             "command:reveal_models_dev_cache_directory"
           ]
+        },
+        {
+          "id": "media-voice",
+          "titleZh": "配置图像生成、语音输入与多媒体模型通道",
+          "titleEn": "Configure image generation, speech input, and media model endpoints",
+          "descriptionZh": "集中管理默认图像生成服务、语音识别（STT）和语音播报偏好。",
+          "descriptionEn": "Manage default image generation providers, speech-to-text recognition, and voice preferences.",
+          "control": {
+            "kind": "open",
+            "reasonCode": "visualSelection",
+            "reasonZh": "图像生成和语音输入配置包含设备测试与多模态模型选择，直接打开“语音与多媒体”设置页查看和调整。",
+            "reasonEn": "Image generation and voice input involve device testing and multimodal provider selection; open the Media & Voice settings page directly."
+          },
+          "evidence": [
+            "source:src/web-ui/src/app/scenes/settings/pages/ai/MediaVoiceSettingsPage.tsx#MediaVoiceSettingsPage"
+          ]
         }
       ],
       "stepsZh": [
@@ -8239,14 +8187,16 @@
         "Clicking Test on a standalone image-generation service produces a real sample image and may consume provider quota."
       ],
       "agentExamplesZh": [
-        "打开模型设置帮我配置默认模型",
+        "帮我添加一个 DeepSeek 模型并设为主模型，顺便测下连通性",
+        "列出我当前配置的所有模型和默认模型分配",
         "深度思考模型经常断流，把首次响应超时调到 900 秒",
-        "我想查看并配置 AI 网络代理"
+        "把 AI 网络代理改成 http://127.0.0.1:7890 并启用"
       ],
       "agentExamplesEn": [
-        "Open model settings so I can pick default models",
+        "Add a DeepSeek model, set it as Primary, and test its connection",
+        "List all configured models and my current default model slots",
         "Raise the first response timeout to 900 seconds for reasoning models",
-        "Take me to the AI network proxy settings"
+        "Enable the AI network proxy and point it to http://127.0.0.1:7890"
       ],
       "relatedIds": [
         "feature.ai-assistant",
@@ -8258,7 +8208,50 @@
         "kind": "settings",
         "pageId": "ai.models"
       },
-      "operations": [],
+      "operations": [
+        {
+          "id": "list-models",
+          "titleZh": "列出已配置模型与默认槽位",
+          "titleEn": "List configured models and default slots",
+          "descriptionZh": "只读返回当前宿主已配置的模型清单及默认槽位分配；API Key 严格脱敏，仅返回 hasApiKey 状态。",
+          "descriptionEn": "Read-only listing of configured models and default slot assignments; API keys are never echoed, returning only `hasApiKey`."
+        },
+        {
+          "id": "add-model",
+          "titleZh": "添加 AI 模型配置",
+          "titleEn": "Add an AI model configuration",
+          "descriptionZh": "向当前宿主添加一条模型配置（支持 openai / responses / anthropic / gemini 格式及可选主/快/经济默认分配），写入后自动刷新模型客户端缓存且不回显密钥。",
+          "descriptionEn": "Add a model configuration on the executing host (`openai`, `responses`, `anthropic`, or `gemini`, with optional default-slot assignment), refreshing AI client caches without echoing secrets."
+        },
+        {
+          "id": "update-model",
+          "titleZh": "更新已有模型配置",
+          "titleEn": "Update an existing model configuration",
+          "descriptionZh": "按 modelId 局部更新模型名称、端点、格式、能力或启用状态；未传入的字段与既有 API Key 会原样保留。",
+          "descriptionEn": "Patch fields of an existing model by `modelId`; omitted fields and any existing API key are preserved intact."
+        },
+        {
+          "id": "delete-model",
+          "titleZh": "删除已有模型配置",
+          "titleEn": "Delete a model configuration",
+          "descriptionZh": "按 modelId 删除指定模型配置，并自动清理指向该模型的默认槽位引用（破坏性操作，需用户显式确认）。",
+          "descriptionEn": "Delete a model configuration by `modelId` and clear any default-model slots referencing it (destructive operation requiring explicit confirmation)."
+        },
+        {
+          "id": "set-default-models",
+          "titleZh": "设置默认模型槽位",
+          "titleEn": "Set default model slots",
+          "descriptionZh": "更新主模型、快速模型、经济模型以及搜索、视觉、生图、语音等默认槽位绑定（传入 null 可清空对应槽位）。",
+          "descriptionEn": "Assign or clear (`null`) Primary, Fast, Economy, Search, Vision, Image Generation, and Speech Recognition default slots."
+        },
+        {
+          "id": "test-model-connection",
+          "titleZh": "测试模型连通性",
+          "titleEn": "Test model connectivity",
+          "descriptionZh": "按 modelId 对已配置的模型发起一次真实连通性探测，返回是否成功、耗时毫秒数与错误诊断。",
+          "descriptionEn": "Run a live connectivity probe against a configured model by `modelId`, returning reachability, latency in ms, and error diagnostics."
+        }
+      ],
       "options": [
         {
           "id": "stream-ttft-timeout-seconds",
@@ -8273,6 +8266,20 @@
           "titleEn": "Response idle timeout",
           "descriptionZh": "响应开始后等待下一段数据块的最长秒数（默认 600 秒）；设为 null（或界面留空）表示不限时。",
           "descriptionEn": "Maximum seconds to wait for the next data chunk after streaming starts (600s default); null (or blank in UI) disables the timeout."
+        },
+        {
+          "id": "proxy-enabled",
+          "titleZh": "启用 AI 网络代理",
+          "titleEn": "Enable AI network proxy",
+          "descriptionZh": "开启或关闭模型请求的 HTTP / HTTPS / SOCKS5 网络代理。",
+          "descriptionEn": "Enable or disable the HTTP, HTTPS, or SOCKS5 network proxy for AI model requests."
+        },
+        {
+          "id": "proxy-url",
+          "titleZh": "AI 网络代理地址",
+          "titleEn": "AI network proxy URL",
+          "descriptionZh": "设置模型请求使用的代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）。",
+          "descriptionEn": "Proxy endpoint URL for AI model requests (for example `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`)."
         }
       ]
     },
@@ -10773,10 +10780,13 @@
           "descriptionZh": "当智能体判断本地仓库信息不足、需要核实最新外部文档或网页事实时会自动调用所选服务；切换后记得点击页面上的“保存更改”。",
           "descriptionEn": "Powers the `WebSearch` tool whenever an agent needs fresh documentation, release notes, or online facts; remember to click Save changes after switching.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务”与所选服务商的端点及密钥就绪状态联动，需在网页搜索设置页核对后点击保存；智能体会直接为你打开该页面。",
-            "reasonEn": "“Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service” depends on provider-specific endpoint and credential readiness that must be reviewed and saved together on the Web Search settings page; the Agent opens the exact entry for you."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "provider"
+              }
+            ]
           },
           "evidence": [
             "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#providers"
@@ -10808,10 +10818,19 @@
           "descriptionZh": "支持无需认证、Bearer Token 或自定义请求头（自动拦截覆盖 Host / Content-Length 等危险保留头），确保自建搜索网关接入规范安全。",
           "descriptionEn": "Supports unauthenticated, Bearer token, or custom header auth (automatically blocking unsafe reserved HTTP headers) for custom search gateways.",
           "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名”包含端点 URL、安全限制与鉴权头等关联字段，需要在设置页一起校验并明确保存；智能体会打开对应入口而不猜测端点配置。",
-            "reasonEn": "“Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol” combines endpoint URL, transport restrictions, and authentication fields that must be validated and explicitly saved together in Settings; the Agent opens the entry without guessing."
+            "kind": "direct",
+            "operations": [],
+            "options": [
+              {
+                "id": "http-endpoint"
+              },
+              {
+                "id": "http-auth-mode"
+              },
+              {
+                "id": "http-header-name"
+              }
+            ]
           },
           "evidence": [
             "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#fields.endpoint",
@@ -10878,7 +10897,36 @@
         "pageId": "tools.webSearch"
       },
       "operations": [],
-      "options": []
+      "options": [
+        {
+          "id": "provider",
+          "titleZh": "网页搜索服务商",
+          "titleEn": "Web search provider",
+          "descriptionZh": "切换智能体 WebSearch 工具使用的搜索服务商（exa_mcp_free / exa_search_api / tavily / deepseek / keenable / openbitfun_search_http）。",
+          "descriptionEn": "Select the runtime provider backing the `WebSearch` tool (`exa_mcp_free`, `exa_search_api`, `tavily`, `deepseek`, `keenable`, or `openbitfun_search_http`)."
+        },
+        {
+          "id": "http-endpoint",
+          "titleZh": "自定义搜索 HTTP 端点",
+          "titleEn": "Custom search HTTP endpoint",
+          "descriptionZh": "Flint Search HTTP Protocol v1 的请求 URL（选择 openbitfun_search_http 时生效）。",
+          "descriptionEn": "Endpoint URL for the Flint Search HTTP Protocol v1 adapter (used when `openbitfun_search_http` is selected)."
+        },
+        {
+          "id": "http-auth-mode",
+          "titleZh": "自定义搜索鉴权方式",
+          "titleEn": "Custom search auth mode",
+          "descriptionZh": "Flint Search HTTP Protocol v1 的请求鉴权方式：none（无认证）、bearer（Bearer Token）或 header（自定义请求头）。",
+          "descriptionEn": "Authentication mode for Flint Search HTTP Protocol v1: `none`, `bearer`, or `header`."
+        },
+        {
+          "id": "http-header-name",
+          "titleZh": "自定义搜索鉴权请求头名称",
+          "titleEn": "Custom search auth header name",
+          "descriptionZh": "当鉴权方式为 header 时使用的 HTTP Header 名称。",
+          "descriptionEn": "HTTP header name used when `http-auth-mode` is set to `header`."
+        }
+      ]
     },
     {
       "id": "setting.tools.mcp",
@@ -11380,6 +11428,27 @@
           "evidence": [
             "command:install_acp_client_cli",
             "command:predownload_acp_client_adapter"
+          ]
+        },
+        {
+          "id": "accounts-pool",
+          "titleZh": "在“账号池”页签管理外部智能体 OAuth 账号、额度与自动切号",
+          "titleEn": "Manage external-agent OAuth accounts, quotas, and automatic rotation on the Accounts tab",
+          "descriptionZh": "集中查看已登录的 Antigravity 等外部账号余额、添加新账号或切换活跃凭据。",
+          "descriptionEn": "Review quotas, add accounts, or switch active OAuth credentials for external agents in one place.",
+          "destination": {
+            "kind": "settings",
+            "pageId": "tools.acp",
+            "viewId": "accounts"
+          },
+          "control": {
+            "kind": "open",
+            "reasonCode": "externalAuth",
+            "reasonZh": "外部智能体账号池涉及浏览器 OAuth 授权与敏感凭据管理，直接打开“外部智能体 → 账号池”页签操作。",
+            "reasonEn": "External-agent account pools involve browser OAuth sign-in and credential management; open External Agents → Accounts directly."
+          },
+          "evidence": [
+            "source:src/web-ui/src/locales/zh-CN/settings/acp-agents.json#antigravity.title"
           ]
         },
         {
@@ -12482,7 +12551,6 @@
     "surface.ecosystemCompatibility.open": "feature.ecosystem-compatibility",
     "surface.miniapps.open": "feature.miniapps",
     "surface.todos.open": "feature.tasks-automation",
-    "surface.itemsInbox.open": "feature.tasks-automation",
     "settings.open": "setting.application.general",
     "settings.memory-workbench.open": "setting.ai.memory",
     "settings.shortcuts.open": "setting.application.shortcuts"
@@ -12498,11 +12566,11 @@
     "agents": "feature.agents",
     "skills": "feature.skills",
     "ecosystem-compatibility": "feature.ecosystem-compatibility",
-    "miniapps": "feature.miniapps",
+    "sparks": "feature.miniapps",
+    "super-agent": "feature.agents",
     "browser": "feature.browser",
     "assistant": "feature.personal-assistants",
     "todos": "feature.tasks-automation",
-    "items-inbox": "feature.tasks-automation",
     "shell": "feature.terminal"
   },
   "implementationOwners": {

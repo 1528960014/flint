@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 
 export type SparkPipCorner = 'tl' | 'tr' | 'bl' | 'br';
 

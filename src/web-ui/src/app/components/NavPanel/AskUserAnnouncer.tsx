@@ -67,10 +67,23 @@ export default function AskUserAnnouncer() {
       prevWaitingRef.current = current;
     };
 
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleUpdate = () => {
+      if (pendingTimer !== null) return;
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        update();
+      }, 200);
+    };
+
     update();
-    const unsubStore = flowChatStore.subscribe(update);
+    const unsubStore = flowChatStore.subscribe(scheduleUpdate);
     const unsubMachines = stateMachineManager.subscribeGlobal(update);
     return () => {
+      if (pendingTimer !== null) {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
       unsubStore();
       unsubMachines();
     };

@@ -5,14 +5,14 @@
 import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import React, { Suspense } from 'react';
 
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import GallerySkeleton from '@/app/components/GalleryLayout/GallerySkeleton';
 import './MiniAppGalleryScene.scss';
 
 const MiniAppLibraryView = lazyWithRecovery(() => import('./views/MiniAppLibraryView'));
 
 interface MiniAppGallerySceneProps {
-  initialDetailApp?: MiniAppMeta;
+  initialDetailApp?: SparkMeta;
   onDetailBack?: () => void;
   detailBackLabel?: string;
 }

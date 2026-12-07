@@ -26,7 +26,6 @@ use uuid::Uuid;
 
 use super::probe::{timeout_from_ms, ChannelProbe, DEFAULT_FETCH_TIMEOUT, DEFAULT_TEST_TIMEOUT};
 use super::types::*;
-use openbitfun_config_contracts::{AIModelConfig, ModelCapability, ModelCategory};
 
 /// One external ACP client configuration format.
 pub trait AcpProviderConfigAdapter: Send + Sync {
@@ -1027,8 +1026,8 @@ fn flint_model_config(
     provider_id: &str,
     channel: &ChannelDraft,
     model: &RemoteModelInfo,
-) -> AIModelConfig {
-    AIModelConfig {
+) -> FlintModelConfigPatch {
+    FlintModelConfigPatch {
         id: model_registry_id(provider_id, &model.id),
         name: model.label().to_string(),
         provider: channel.protocol.flint_provider().to_string(),
@@ -1038,13 +1037,12 @@ fn flint_model_config(
         api_key: String::new(),
         context_window: model.context_window,
         enabled: true,
-        category: ModelCategory::GeneralChat,
-        capabilities: vec![ModelCapability::TextChat],
+        category: "general_chat".to_string(),
+        capabilities: vec!["text_chat".to_string()],
         metadata: Some(json!({
             "flint_channel_id": channel.id,
             "flint_provider_id": provider_id,
         })),
-        ..AIModelConfig::default()
     }
 }
 

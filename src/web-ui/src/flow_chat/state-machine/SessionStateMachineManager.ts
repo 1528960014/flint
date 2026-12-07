@@ -92,6 +92,16 @@ export class SessionStateMachineManager {
     return machine ? machine.getSnapshot() : null;
   }
 
+  getReadonlySnapshot(sessionId: string): SessionStateMachine | null {
+    const machine = this.surfaceMachines(getActiveSurfaceId(), false)?.get(sessionId);
+    return machine ? machine.getReadonlySnapshot() : null;
+  }
+
+  recordTextChunk(sessionId: string, chars: number): boolean {
+    const machine = this.surfaceMachines(getActiveSurfaceId(), false)?.get(sessionId);
+    return machine ? machine.recordTextChunk(chars) : false;
+  }
+
   delete(sessionId: string): void {
     this.surfaceMachines(getActiveSurfaceId(), false)?.delete(sessionId);
   }

@@ -16,7 +16,6 @@ chrono = { workspace = true }
 flint-host-paths = { path = "../host-paths" }
 flint-memory2 = { path = "../memory2" }
 log = { workspace = true }
-openbitfun-services-core = { path = "../../services/services-core", features = ["credential-vault", "tls-provider"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

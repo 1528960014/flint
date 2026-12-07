@@ -14,7 +14,7 @@ import { OverflowText,
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Cpu, Database, FolderKanban, Image as ImageIcon, Pencil, Play, RotateCcw, ShieldCheck, Square } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { getMiniAppShowcaseAsset, isSkeuoIcon, renderMiniAppIcon } from '../utils/miniAppIcons';
 import { MiniAppDetailPage } from './MiniAppDetailPage';
@@ -31,7 +31,7 @@ import './MiniAppDetailModal.scss';
 
 interface MiniAppDetailModalProps {
   presentation?: 'dialog' | 'page';
-  app: MiniAppMeta | null;
+  app: SparkMeta | null;
   isActive: boolean;
   isCustomizing: boolean;
   onClose: () => void;
@@ -41,11 +41,11 @@ interface MiniAppDetailModalProps {
   onDelete: (appId: string, trigger?: HTMLElement) => void;
   onStop?: (appId: string) => void | Promise<void>;
   onRename?: (appId: string, nextName: string | null) => void | Promise<void>;
-  onChangeIcon?: (app: MiniAppMeta) => void;
+  onChangeIcon?: (app: SparkMeta) => void;
 }
 
 interface DetailSnapshot {
-  app: MiniAppMeta;
+  app: SparkMeta;
   isActive: boolean;
   isCustomizing: boolean;
 }

@@ -4,7 +4,7 @@
 //! backed by the shared Flint Items store, Background Worker supervisor, and
 //! Memory 2.0 engine (`memory_search`, `memory_remember`, `memory_forget`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +32,7 @@ use openbitfun_core::flint_mcp_orchestration::{
     WorkerStopRequest, WorkerView,
 };
 use openbitfun_core::flint_orchestration::FlintBackgroundWorker;
+use openbitfun_core::flint_super_agent::SuperAgentStore;
 use openbitfun_core_types::WorkspaceKind;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -40,54 +41,117 @@ use crate::api::AppState;
 
 use super::{canonical_workspace_root, jobs, workers};
 
-/// Canonical root of the workspace that owns `raw`, after proving it belongs
-/// to the same project as the MCP server's bound workspace. A worktree of the
-/// same project is in scope; any other workspace is not.
+/// Canonical root of the workspace that owns `raw`.
+///
+/// For project-scoped MCP servers (`is_assistant_workspace == false`), `raw`
+/// must either equal `bound_root` or resolve to a registered local workspace
+/// owned by the same `project_workspace_id` (e.g., a managed worktree of that
+/// project).
+///
+/// For assistant-scoped MCP servers (`is_assistant_workspace == true`), the
+/// bound root is the assistant's persona/memory home rather than a code repo,
+/// so targeting any valid local directory is permitted; unregistered local
+/// directories are silently registered without polluting the desktop sidebar,
+/// recent list, or active workspace selection. Remote workspaces, relative
+/// paths, `..` traversal, missing paths, and files remain rejected.
+async fn scoped_workspace_root_with_service(
+    workspace_service: &openbitfun_core::service::workspace::WorkspaceService,
+    bound_root: &Path,
+    project_workspace_id: Option<&str>,
+    is_assistant_workspace: bool,
+    raw: &str,
+) -> Result<PathBuf, McpToolError> {
+    let requested = canonical_workspace_root(Path::new(raw))
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| {
+            McpToolError::forbidden(format!("workspace {raw} is not an accessible local path"))
+        })?;
+    if requested == bound_root {
+        return Ok(requested);
+    }
+    let existing = workspace_service
+        .resolve_legacy_workspace_reference(None, raw, None, None)
+        .await
+        .map_err(|error| McpToolError::forbidden(error.to_string()))?;
+    if let Some(info) = existing {
+        if info.workspace_kind == WorkspaceKind::Remote {
+            return Err(McpToolError::forbidden(
+                "Flint orchestration is unsupported for remote workspaces",
+            ));
+        }
+        if is_assistant_workspace {
+            return Ok(info.root_path);
+        }
+        let owner = info
+            .project_workspace_id()
+            .map_err(McpToolError::forbidden)?;
+        if project_workspace_id != Some(owner) {
+            return Err(McpToolError::forbidden(format!(
+                "workspace {raw} is outside this MCP server's workspace"
+            )));
+        }
+        return Ok(info.root_path);
+    }
+    if is_assistant_workspace {
+        let registered = workspace_service
+            .register_local_workspace_record(requested)
+            .await
+            .map_err(|error| McpToolError::forbidden(error.to_string()))?;
+        return Ok(registered.root_path);
+    }
+    Err(McpToolError::forbidden(format!(
+        "workspace {raw} is not a registered local workspace"
+    )))
+}
+
 async fn scoped_workspace_root(
     app: &AppHandle,
     bound_root: &Path,
     project_workspace_id: Option<&str>,
+    is_assistant_workspace: bool,
     raw: &str,
 ) -> Result<PathBuf, McpToolError> {
-    let requested = canonical_workspace_root(Path::new(raw)).ok_or_else(|| {
-        McpToolError::forbidden(format!("workspace {raw} is not an accessible local path"))
-    })?;
-    if requested == bound_root {
-        return Ok(requested);
-    }
     let state = app.state::<AppState>();
-    let info = state
-        .workspace_service
-        .resolve_legacy_workspace_reference(None, raw, None, None)
-        .await
-        .map_err(|error| McpToolError::forbidden(error.to_string()))?
-        .ok_or_else(|| {
-            McpToolError::forbidden(format!(
-                "workspace {raw} is not a registered local workspace"
-            ))
-        })?;
-    if info.workspace_kind == WorkspaceKind::Remote {
-        return Err(McpToolError::forbidden(
-            "Flint orchestration is unsupported for remote workspaces",
-        ));
-    }
-    let owner = info
-        .project_workspace_id()
-        .map_err(McpToolError::forbidden)?;
-    if project_workspace_id != Some(owner) {
-        return Err(McpToolError::forbidden(format!(
-            "workspace {raw} is outside this MCP server's workspace"
-        )));
-    }
-    Ok(info.root_path)
+    scoped_workspace_root_with_service(
+        &state.workspace_service,
+        bound_root,
+        project_workspace_id,
+        is_assistant_workspace,
+        raw,
+    )
+    .await
 }
 
 async fn worker_in_scope(
     app: &AppHandle,
     bound_root: &Path,
     project_workspace_id: Option<&str>,
+    assistant_owner_ids: &[String],
+    owned_worker_ids: &Arc<Mutex<HashSet<String>>>,
     worker: &FlintBackgroundWorker,
 ) -> bool {
+    if owned_worker_ids
+        .lock()
+        .ok()
+        .is_some_and(|ids| ids.contains(&worker.id))
+    {
+        return true;
+    }
+    if worker.id.starts_with("wrk_") && !assistant_owner_ids.is_empty() {
+        let worker_id = worker.id.clone();
+        let owner_ids = assistant_owner_ids.to_vec();
+        let owned = tokio::task::spawn_blocking(move || {
+            SuperAgentStore::product()
+                .ok()
+                .and_then(|store| store.get_worker(&worker_id).ok().flatten())
+                .is_some_and(|record| owner_ids.iter().any(|id| id == &record.lead_assistant_id))
+        })
+        .await
+        .unwrap_or(false);
+        if owned {
+            return true;
+        }
+    }
     let Some(path) = worker
         .worktree_path
         .as_deref()
@@ -96,7 +160,7 @@ async fn worker_in_scope(
     else {
         return false;
     };
-    scoped_workspace_root(app, bound_root, project_workspace_id, path)
+    scoped_workspace_root(app, bound_root, project_workspace_id, false, path)
         .await
         .is_ok()
 }
@@ -105,6 +169,8 @@ async fn scoped_worker(
     app: &AppHandle,
     bound_root: &Path,
     project_workspace_id: Option<&str>,
+    assistant_owner_ids: &[String],
+    owned_worker_ids: &Arc<Mutex<HashSet<String>>>,
     worker_id: &str,
 ) -> Result<FlintBackgroundWorker, McpToolError> {
     let worker = workers::flint_worker_list(app.clone())
@@ -112,7 +178,16 @@ async fn scoped_worker(
         .into_iter()
         .find(|worker| worker.id == worker_id)
         .ok_or_else(|| McpToolError::not_found(format!("Worker not found: {worker_id}")))?;
-    if !worker_in_scope(app, bound_root, project_workspace_id, &worker).await {
+    if !worker_in_scope(
+        app,
+        bound_root,
+        project_workspace_id,
+        assistant_owner_ids,
+        owned_worker_ids,
+        &worker,
+    )
+    .await
+    {
         return Err(McpToolError::forbidden(format!(
             "Worker {worker_id} belongs to another workspace"
         )));
@@ -124,15 +199,27 @@ struct DesktopOrchestrationBackend {
     app: AppHandle,
     workspace_root: PathBuf,
     project_workspace_id: Option<String>,
+    is_assistant_workspace: bool,
+    assistant_owner_ids: Vec<String>,
+    owned_worker_ids: Arc<Mutex<HashSet<String>>>,
     board_locks: Mutex<HashMap<String, String>>,
 }
 
 impl DesktopOrchestrationBackend {
-    fn new(app: AppHandle, workspace_root: PathBuf, project_workspace_id: Option<String>) -> Self {
+    fn new(
+        app: AppHandle,
+        workspace_root: PathBuf,
+        project_workspace_id: Option<String>,
+        is_assistant_workspace: bool,
+        assistant_owner_ids: Vec<String>,
+    ) -> Self {
         Self {
             app,
             workspace_root,
             project_workspace_id,
+            is_assistant_workspace,
+            assistant_owner_ids,
+            owned_worker_ids: Arc::new(Mutex::new(HashSet::new())),
             board_locks: Mutex::new(HashMap::new()),
         }
     }
@@ -141,16 +228,6 @@ impl DesktopOrchestrationBackend {
         Ok(ItemStore::product()
             .map_err(|error| McpToolError::internal(error.to_string()))?
             .for_workspace(self.workspace_root.clone()))
-    }
-
-    async fn resolve_workspace_arg(&self, raw: &str) -> Result<PathBuf, McpToolError> {
-        scoped_workspace_root(
-            &self.app,
-            &self.workspace_root,
-            self.project_workspace_id.as_deref(),
-            raw,
-        )
-        .await
     }
 }
 
@@ -250,7 +327,10 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         let app = self.app.clone();
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let is_assistant_workspace = self.is_assistant_workspace;
+        let owned_worker_ids = Arc::clone(&self.owned_worker_ids);
         let requested_root = request.worktree_path.or(request.workspace_root);
+        let prompt = (!request.prompt.trim().is_empty()).then_some(request.prompt.clone());
         let title = if request.title.trim().is_empty() {
             request.prompt
         } else {
@@ -263,13 +343,20 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         let worker = block_on_tauri(async move {
             let root = match requested_root.as_deref() {
                 Some(raw) => {
-                    scoped_workspace_root(&app, &bound_root, project_workspace_id.as_deref(), raw)
-                        .await?
+                    scoped_workspace_root(
+                        &app,
+                        &bound_root,
+                        project_workspace_id.as_deref(),
+                        is_assistant_workspace,
+                        raw,
+                    )
+                    .await?
                 }
                 None => bound_root,
             };
             let dispatch_request: workers::Dispatch = serde_json::from_value(serde_json::json!({
                 "title": title,
+                "prompt": prompt,
                 "itemId": item_id,
                 "worktreePath": root.to_string_lossy(),
                 "branch": branch,
@@ -281,6 +368,9 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
                 .await
                 .map_err(McpToolError::internal)
         })??;
+        if let Ok(mut owned) = owned_worker_ids.lock() {
+            owned.insert(worker.id.clone());
+        }
         Ok(map_worker_view(worker))
     }
 
@@ -294,11 +384,15 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let assistant_owner_ids = self.assistant_owner_ids.clone();
+        let owned_worker_ids = Arc::clone(&self.owned_worker_ids);
         let worker = block_on_tauri(async move {
             scoped_worker(
                 &app,
                 &bound_root,
                 project_workspace_id.as_deref(),
+                &assistant_owner_ids,
+                &owned_worker_ids,
                 &worker_id,
             )
             .await?;
@@ -314,6 +408,8 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
                 &app,
                 &bound_root,
                 project_workspace_id.as_deref(),
+                &assistant_owner_ids,
+                &owned_worker_ids,
                 &worker_id,
             )
             .await
@@ -325,6 +421,8 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         let app = self.app.clone();
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let assistant_owner_ids = self.assistant_owner_ids.clone();
+        let owned_worker_ids = Arc::clone(&self.owned_worker_ids);
         let workers = block_on_tauri(async move {
             let mut scoped = Vec::new();
             for worker in workers::flint_worker_list(app.clone()).await {
@@ -341,8 +439,15 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
                         continue;
                     }
                 }
-                if worker_in_scope(&app, &bound_root, project_workspace_id.as_deref(), &worker)
-                    .await
+                if worker_in_scope(
+                    &app,
+                    &bound_root,
+                    project_workspace_id.as_deref(),
+                    &assistant_owner_ids,
+                    &owned_worker_ids,
+                    &worker,
+                )
+                .await
                 {
                     scoped.push(worker);
                 }
@@ -357,11 +462,15 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         let worker_id = request.worker_id.clone();
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let assistant_owner_ids = self.assistant_owner_ids.clone();
+        let owned_worker_ids = Arc::clone(&self.owned_worker_ids);
         let worker = block_on_tauri(async move {
             scoped_worker(
                 &app,
                 &bound_root,
                 project_workspace_id.as_deref(),
+                &assistant_owner_ids,
+                &owned_worker_ids,
                 &worker_id,
             )
             .await
@@ -383,11 +492,15 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let assistant_owner_ids = self.assistant_owner_ids.clone();
+        let owned_worker_ids = Arc::clone(&self.owned_worker_ids);
         let worker = block_on_tauri(async move {
             scoped_worker(
                 &app,
                 &bound_root,
                 project_workspace_id.as_deref(),
+                &assistant_owner_ids,
+                &owned_worker_ids,
                 &worker_id,
             )
             .await?;
@@ -403,6 +516,8 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
                 &app,
                 &bound_root,
                 project_workspace_id.as_deref(),
+                &assistant_owner_ids,
+                &owned_worker_ids,
                 &worker_id,
             )
             .await
@@ -554,6 +669,7 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
         let agent_type = request.agent_id.unwrap_or_else(|| "Standard".to_string());
         let bound_root = self.workspace_root.clone();
         let project_workspace_id = self.project_workspace_id.clone();
+        let is_assistant_workspace = self.is_assistant_workspace;
         let requested_root = request.workspace_root;
         let workspace_path = match requested_root.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() => {
@@ -566,6 +682,7 @@ impl OrchestrationBackend for DesktopOrchestrationBackend {
                         &resolve_app,
                         &resolve_root,
                         resolve_project.as_deref(),
+                        is_assistant_workspace,
                         &raw,
                     )
                     .await
@@ -686,14 +803,35 @@ impl FlintMcpServerState {
         let assistant_id = workspace_info
             .as_ref()
             .and_then(|info| info.assistant_id.clone());
+        let mut assistant_owner_ids = Vec::new();
+        if is_assistant_workspace {
+            if let Some(id) = assistant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                assistant_owner_ids.push(id.to_owned());
+            }
+            if let Some(ws_id) = workspace_info
+                .as_ref()
+                .map(|info| info.id.trim())
+                .filter(|id| !id.is_empty() && !assistant_owner_ids.iter().any(|seen| seen == id))
+            {
+                assistant_owner_ids.push(ws_id.to_owned());
+            }
+        }
         let workspace_root_path = workspace_info
             .as_ref()
             .map(|info| info.root_path.clone())
             .unwrap_or_else(|| PathBuf::from(&workspace));
+        let bound_workspace_root = canonical_workspace_root(Path::new(&workspace))
+            .unwrap_or_else(|| workspace_root_path.clone());
         let backend = DesktopOrchestrationBackend::new(
             app.clone(),
-            PathBuf::from(&workspace),
+            bound_workspace_root,
             project_workspace_id,
+            is_assistant_workspace,
+            assistant_owner_ids,
         );
         let memory = Arc::new(Memory2McpBackend::from_workspace_context(
             Some(workspace_root_path),
@@ -949,5 +1087,185 @@ impl BackgroundJobBackend for DesktopBackgroundJobBackend {
                 .map_err(McpToolError::not_found)
         })??;
         serde_json::to_value(&view).map_err(|error| McpToolError::internal(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openbitfun_core::service::workspace::WorkspaceService;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn assistant_workspace_auto_registers_unregistered_local_repo_without_sidebar_pollution()
+    {
+        let temp = TempDirGuard::new("flint-mcp-assistant-ws");
+        let user_root = temp.0.join("user-root");
+        let assistant_dir = temp.0.join("assistant-home");
+        let opened_project = temp.0.join("opened-project");
+        let external_repo = temp.0.join("flint-desktop-preview-build");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(&assistant_dir).unwrap();
+        std::fs::create_dir_all(&opened_project).unwrap();
+        std::fs::create_dir_all(&external_repo).unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+        let opened = service
+            .open_workspace(opened_project.clone())
+            .await
+            .expect("open project");
+        let bound_root = canonical_workspace_root(&assistant_dir).unwrap();
+
+        // Assistant targeting an unregistered external repo should succeed and
+        // silently register it without polluting opened/recent/current state.
+        let external_raw = external_repo.to_string_lossy().into_owned();
+        let resolved = scoped_workspace_root_with_service(
+            &service,
+            &bound_root,
+            None,
+            true,
+            &external_raw,
+        )
+        .await
+        .expect("assistant should resolve unregistered local repo");
+        assert_eq!(resolved, dunce::canonicalize(&external_repo).unwrap());
+
+        let opened_ids: Vec<String> = service
+            .get_opened_workspaces()
+            .await
+            .into_iter()
+            .map(|ws| ws.id)
+            .collect();
+        assert_eq!(opened_ids, vec![opened.id.clone()]);
+        assert_eq!(
+            service.get_current_workspace().await.map(|ws| ws.id),
+            Some(opened.id.clone())
+        );
+
+        // Assistant targeting an already-registered project should also succeed.
+        let opened_raw = opened_project.to_string_lossy().into_owned();
+        let resolved_opened = scoped_workspace_root_with_service(
+            &service,
+            &bound_root,
+            None,
+            true,
+            &opened_raw,
+        )
+        .await
+        .expect("assistant should resolve registered local project");
+        assert_eq!(resolved_opened, dunce::canonicalize(&opened_project).unwrap());
+    }
+
+    #[tokio::test]
+    async fn project_workspace_still_blocks_unregistered_and_foreign_workspaces() {
+        let temp = TempDirGuard::new("flint-mcp-project-ws");
+        let user_root = temp.0.join("user-root");
+        let project_a = temp.0.join("project-a");
+        let project_b = temp.0.join("project-b");
+        let unregistered = temp.0.join("unregistered");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(&project_a).unwrap();
+        std::fs::create_dir_all(&project_b).unwrap();
+        std::fs::create_dir_all(&unregistered).unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+        let ws_a = service.open_workspace(project_a.clone()).await.unwrap();
+        let _ws_b = service.open_workspace(project_b.clone()).await.unwrap();
+        let bound_root = canonical_workspace_root(&project_a).unwrap();
+
+        // Bound root itself is always allowed.
+        let same = scoped_workspace_root_with_service(
+            &service,
+            &bound_root,
+            Some(&ws_a.id),
+            false,
+            &project_a.to_string_lossy(),
+        )
+        .await
+        .expect("bound root should be allowed");
+        assert_eq!(same, bound_root);
+
+        // Unregistered directory is still rejected for project-scoped servers.
+        let err_unregistered = scoped_workspace_root_with_service(
+            &service,
+            &bound_root,
+            Some(&ws_a.id),
+            false,
+            &unregistered.to_string_lossy(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_unregistered
+                .message
+                .contains("is not a registered local workspace"),
+            "unexpected error: {}",
+            err_unregistered.message
+        );
+
+        // Foreign registered project is still rejected for project-scoped servers.
+        let err_foreign = scoped_workspace_root_with_service(
+            &service,
+            &bound_root,
+            Some(&ws_a.id),
+            false,
+            &project_b.to_string_lossy(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_foreign
+                .message
+                .contains("is outside this MCP server's workspace"),
+            "unexpected error: {}",
+            err_foreign.message
+        );
+    }
+
+    #[tokio::test]
+    async fn assistant_workspace_rejects_files_missing_and_traversal_paths() {
+        let temp = TempDirGuard::new("flint-mcp-assistant-invalid");
+        let user_root = temp.0.join("user-root");
+        let assistant_dir = temp.0.join("assistant-home");
+        let file_path = temp.0.join("not-a-dir.txt");
+        let missing = temp.0.join("missing-dir");
+        let traversal = temp.0.join("..").join("escaped");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::create_dir_all(&assistant_dir).unwrap();
+        std::fs::write(&file_path, b"hello").unwrap();
+
+        let service = WorkspaceService::new_isolated_for_tests(user_root).await;
+        let bound_root = canonical_workspace_root(&assistant_dir).unwrap();
+
+        for invalid in [
+            "relative/path".to_string(),
+            file_path.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+            traversal.to_string_lossy().into_owned(),
+        ] {
+            let err = scoped_workspace_root_with_service(&service, &bound_root, None, true, &invalid)
+                .await
+                .unwrap_err();
+            assert!(
+                err.message.contains("is not an accessible local path"),
+                "expected accessible local path error for {invalid}, got: {}",
+                err.message
+            );
+        }
     }
 }

@@ -11,7 +11,7 @@ import {
 } from '@openbitfun/ui';
 import { Check, Search, Sparkles, X } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
@@ -31,7 +31,7 @@ import {
 import './SparkIconPickerDialog.scss';
 
 interface SparkIconPickerDialogProps {
-  app: MiniAppMeta | null;
+  app: SparkMeta | null;
   saving?: boolean;
   onClose: () => void;
   onConfirm: (appId: string, nextIcon: string) => void | Promise<void>;

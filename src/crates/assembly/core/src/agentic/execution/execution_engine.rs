@@ -6298,35 +6298,6 @@ impl ExecutionEngine {
                 "repeated_tool_failures" | "repeated_tool_calls" | "user_steering"
             );
 
-        // Post-processing hook: when a DeepResearch dialog turn finishes
-        // successfully, renumber `cit_XXX` references in the final report
-        // into consecutive `[N]` display IDs. Two gates apply (agent type +
-        // dialog success) so other agents and failed turns are unaffected.
-        #[cfg(feature = "deep-research")]
-        {
-            if openbitfun_agent_workflows::deep_research::should_post_process_research_report(
-                &agent_type,
-                success && effective_finish_reason != "user_steering",
-            ) {
-                if let Some(workspace) = context.workspace.as_ref() {
-                    if let Some(workspace_services) = context.workspace_services.as_ref() {
-                        openbitfun_services_integrations::deep_research::run_for_session_workspace(
-                            workspace_services.fs.as_ref(),
-                            &workspace.root_path().to_string_lossy(),
-                            &context.session_id,
-                        )
-                        .await;
-                    } else {
-                        warn!(
-                            "citation_renumber: skipped because workspace filesystem services are unavailable: session_id={}, workspace={}",
-                            context.session_id,
-                            workspace.root_path().display()
-                        );
-                    }
-                }
-            }
-        }
-
         let background_delivery = if let Some(initial) = context
             .context
             .get(super::background_delivery::BACKGROUND_DELIVERY_CONTEXT_KEY)

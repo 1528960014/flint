@@ -864,20 +864,6 @@ $model-mode-dust-sizes: ();
     min-inline-size: 0;
     padding: 2px 0 6px;
     scroll-padding-top: 28px;
-    scrollbar-width: thin;
-
-    &::-webkit-scrollbar {
-      width: 5px;
-    }
-
-    &::-webkit-scrollbar-thumb {
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--openbitfun-color-content-muted) 35%, transparent);
-    }
-
-    &::-webkit-scrollbar-button {
-      display: none;
-    }
 
     > .openbitfun-model-selector__level {
       display: flex;

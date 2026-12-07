@@ -27,8 +27,6 @@ export type PanelContentType =
   | 'tool-definitions'
   | 'thinking-detail'
   | 'background-command-output'
-  | 'review-platform'
-  | 'review-platform-pr-detail'
   | 'terminal'
   | 'generative-widget'
   | 'browser'

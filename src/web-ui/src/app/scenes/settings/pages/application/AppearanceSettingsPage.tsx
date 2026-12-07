@@ -1,7 +1,10 @@
 import '@/app/scenes/settings/pages/application/AppearanceSettingsPage.scss';
-import { Button, Disclosure } from '@openbitfun/ui';
-import { Paintbrush } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Button } from '@openbitfun/ui';
+import { Paintbrush, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useSidebarNavigation } from '@/app/navigation/useSidebarNavigation';
+import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
+import { openChatWithSettingsPrompt } from '@/app/scenes/settings/pages/shared/SettingsPage';
 import { flowChatSessionConfigForWorkspace, pickPrimaryAssistantWorkspace } from '@/app/utils/projectSessionWorkspace';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { pendingQueueManager } from '@/flow_chat/services/flow-chat-manager/PendingQueueModule';
@@ -14,6 +17,7 @@ import { compareSessionsForNavStable, sessionBelongsToWorkspaceNavRow } from '@/
 import { AppearancePackageConfigSection } from '@/infrastructure/config/components/AppearancePackageConfigSection';
 import { VisualSkinConfigSection } from '@/infrastructure/config/components/VisualSkinConfigSection';
 import {
+  ConfigDisclosureGroup,
   ConfigPageContent,
   ConfigPageHeader,
   ConfigPageLayout,
@@ -59,10 +63,26 @@ function findSkinDesignSession(workspaceId: string, surfaceId: DeviceSurfaceId) 
 }
 
 function AppearanceSettingsPage() {
-  const { t } = useI18n('settings/appearance');
-  const { t: tSettings } = useI18n('settings');
+  const { t, currentLanguage } = useI18n('settings/appearance');
+  const activeSectionId = useSettingsStore(state => state.activeSectionId);
+  const { pinnedIds } = useSidebarNavigation();
   const creationPending = useRef(false);
   const [creatingSkin, setCreatingSkin] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => activeSectionId === 'sidebar-navigation');
+  const [personalizationOpen, setPersonalizationOpen] = useState(() => activeSectionId === 'desktop-cards');
+
+  useEffect(() => {
+    if (activeSectionId === 'sidebar-navigation') setSidebarOpen(true);
+    if (activeSectionId === 'desktop-cards') setPersonalizationOpen(true);
+  }, [activeSectionId]);
+
+  const isZh = currentLanguage?.startsWith('zh') ?? true;
+  const visiblePinnedCount = pinnedIds.filter(id => !id.startsWith('plugin.')).length + 1;
+  const sidebarSummary = isZh ? `已固定 ${visiblePinnedCount} 项` : `${visiblePinnedCount} pinned`;
+  const personalizationSummary = isZh ? '皮肤 · 角色 · 面板布局' : 'Skins · Characters · Layout';
+  const askAiPrompt = isZh
+    ? '帮我调整一下界面外观，比如切换主题或调整全局字号。'
+    : 'Help me adjust the app appearance, such as switching themes or changing the UI font size.';
 
   async function handleCreateSkin() {
     if (creationPending.current) return;
@@ -111,7 +131,17 @@ function AppearanceSettingsPage() {
     >
       <ConfigPageHeader
         title={t('title')}
-        subtitle={tSettings('navigation.pages.appearance.description', { defaultValue: '' }) || undefined}
+        extra={(
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => openChatWithSettingsPrompt(askAiPrompt)}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            <span>{isZh ? '让 AI 帮我配' : 'Configure with AI'}</span>
+          </Button>
+        )}
       />
       <ConfigPageContent
         className="openbitfun-appearance-settings__content"
@@ -122,8 +152,20 @@ function AppearanceSettingsPage() {
           <AppearancePackageConfigSection />
           <FontPreferencePanel />
           <FlowChatWidthSettingsSection />
-          <SidebarSettingsSection />
-          <Disclosure summary="个性化、皮肤包、角色体系与小卡片">
+          <ConfigDisclosureGroup
+            title={t('sidebar.title')}
+            summaryValue={sidebarSummary}
+            open={sidebarOpen}
+            onOpenChange={setSidebarOpen}
+          >
+            <SidebarSettingsSection />
+          </ConfigDisclosureGroup>
+          <ConfigDisclosureGroup
+            title={isZh ? '个性化、皮肤包、角色体系与小卡片' : 'Skins, Characters & Desktop Cards'}
+            summaryValue={personalizationSummary}
+            open={personalizationOpen}
+            onOpenChange={setPersonalizationOpen}
+          >
             <ConfigPageSectionStack>
               <VisualSkinConfigSection createAction={(
                 <Button
@@ -141,7 +183,7 @@ function AppearanceSettingsPage() {
               <SessionPanelSettingsSection />
               {typeof window !== 'undefined' && '__TAURI__' in window && <DesktopCardsSettingsSection />}
             </ConfigPageSectionStack>
-          </Disclosure>
+          </ConfigDisclosureGroup>
         </ConfigPageSectionStack>
       </ConfigPageContent>
     </ConfigPageLayout>

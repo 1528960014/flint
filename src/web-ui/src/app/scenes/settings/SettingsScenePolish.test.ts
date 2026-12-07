@@ -39,7 +39,7 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
   it('provides compact left-sidebar rhythm, hairline group dividers, and left active indicator bar', () => {
     const navSource = readText(navScssPath);
 
-    expect(navSource).toContain('--openbitfun-layout-navigation-panel-item-height: 26px;');
+    expect(navSource).toContain('--openbitfun-layout-navigation-panel-item-height: 28px;');
     expect(navSource).toContain("[data-openbitfun-part='section'] + [data-openbitfun-part='section']");
     expect(navSource).toContain('border-block-start: 1px solid');
     expect(navSource).toContain('@keyframes openbitfun-settings-nav-indicator');

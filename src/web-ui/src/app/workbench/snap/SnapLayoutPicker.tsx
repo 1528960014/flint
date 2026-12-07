@@ -7,7 +7,8 @@
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createOverlayPortal } from '@openbitfun/ui';
+import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useI18n } from '@/infrastructure/i18n';
 import {
   computeSnapCells,
@@ -96,7 +97,7 @@ export const SnapLayoutPicker: React.FC<SnapLayoutPickerProps> = ({
 
   if (!open || !coords || typeof document === 'undefined') return null;
 
-  return createPortal(
+  return createOverlayPortal(
     <div
       ref={popoverRef}
       role="dialog"
@@ -156,6 +157,6 @@ export const SnapLayoutPicker: React.FC<SnapLayoutPickerProps> = ({
         })}
       </div>
     </div>,
-    document.body,
+    getAppearanceOverlayHost(),
   );
 };

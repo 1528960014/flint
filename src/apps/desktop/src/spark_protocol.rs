@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use openbitfun_product_domains::miniapp::storage::MiniAppStorageLayout;
+use openbitfun_core::spark::SparkStorageLayout;
 use serde_json::json;
 
 pub const SPARK_PROTOCOL_SCHEME: &str = "spark";
@@ -124,7 +124,7 @@ impl SparkProtocol {
         }
 
         if path == "/" || path == "/index.html" || path.is_empty() {
-            let layout = MiniAppStorageLayout::new(&self.sparks_root, spark_id);
+            let layout = SparkStorageLayout::new(&self.sparks_root, spark_id);
             let compiled_path = layout.compiled_path();
             let bytes = match fs::read(&compiled_path) {
                 Ok(bytes) if !bytes.is_empty() => bytes,
@@ -162,7 +162,7 @@ impl SparkProtocol {
     fn health(&self, spark_id: Option<&str>) -> SparkProtocolResponse {
         let payload = match spark_id {
             Some(id) => {
-                let exists = MiniAppStorageLayout::new(&self.sparks_root, id)
+                let exists = SparkStorageLayout::new(&self.sparks_root, id)
                     .compiled_path()
                     .is_file();
                 json!({
@@ -185,7 +185,7 @@ impl SparkProtocol {
         if relative.is_empty() || relative.contains('\0') || relative.contains('\\') {
             return bad_request("invalid asset path");
         }
-        let assets_root = MiniAppStorageLayout::new(&self.sparks_root, spark_id)
+        let assets_root = SparkStorageLayout::new(&self.sparks_root, spark_id)
             .app_dir()
             .join("assets");
         let mut target = assets_root.clone();
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn serves_compiled_spark_html_with_isolated_origin_headers_and_blocks_private_files() {
         let root = tempfile::tempdir().unwrap();
-        let layout = MiniAppStorageLayout::new(root.path(), "my-spark-1");
+        let layout = SparkStorageLayout::new(root.path(), "my-spark-1");
         fs::create_dir_all(layout.app_dir().join("assets")).unwrap();
         fs::write(
             layout.compiled_path(),

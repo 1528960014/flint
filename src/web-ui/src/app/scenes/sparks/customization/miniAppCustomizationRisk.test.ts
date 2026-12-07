@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { requiresPermissionConfirmation } from './miniAppCustomizationRisk';
-import type { MiniAppPermissionDiff } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkPermissionDiff } from '@/infrastructure/api/service-api/SparkAPI';
 
 describe('requiresPermissionConfirmation', () => {
   it('requires a second confirmation for high-risk permission changes', () => {
-    const diff: MiniAppPermissionDiff = {
+    const diff: SparkPermissionDiff = {
       high_risk: true,
       added: ['fs.write:{workspace}'],
       expanded: [],
@@ -15,7 +15,7 @@ describe('requiresPermissionConfirmation', () => {
   });
 
   it('does not require a second confirmation for removed-only changes', () => {
-    const diff: MiniAppPermissionDiff = {
+    const diff: SparkPermissionDiff = {
       high_risk: false,
       added: [],
       expanded: [],

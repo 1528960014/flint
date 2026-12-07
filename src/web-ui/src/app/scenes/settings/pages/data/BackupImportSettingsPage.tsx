@@ -12,7 +12,6 @@ import type { ConfigExport } from '@/infrastructure/config/types';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
-import ExternalImportSection from '../../../ecosystem-compatibility/EcosystemCompatibilityScene';
 import { SettingsPage } from '../shared/SettingsPage';
 import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
@@ -22,7 +21,6 @@ const BackupImportSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings');
   const notification = useNotification();
   const backupAnchor = useSettingsSectionAnchor('backup');
-  const externalImportAnchor = useSettingsSectionAnchor('external-import');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<'export' | 'import' | 'validate' | 'reset' | null>(null);
 
@@ -182,10 +180,6 @@ const BackupImportSettingsPage: React.FC = () => {
             </Button>
           </ConfigPageRow>
         </ConfigPageSection>
-
-        <div id={externalImportAnchor}>
-          <ExternalImportSection />
-        </div>
       </ConfigPageSectionStack>
     </SettingsPage>
   );

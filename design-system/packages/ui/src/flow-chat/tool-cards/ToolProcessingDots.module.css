@@ -60,6 +60,9 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .bar {
+      block-size: 86%;
+      transform-origin: center bottom;
+      will-change: transform, opacity;
       animation: openbitfun-rhythm-bar-wave 1.05s ease-in-out infinite;
     }
 
@@ -75,12 +78,12 @@
   @keyframes openbitfun-rhythm-bar-wave {
     0%,
     100% {
-      block-size: 28%;
+      transform: scaleY(0.32);
       opacity: 0.38;
     }
 
     50% {
-      block-size: 86%;
+      transform: scaleY(1);
       opacity: 1;
     }
   }

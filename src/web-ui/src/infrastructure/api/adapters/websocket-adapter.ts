@@ -11,28 +11,36 @@ import {
   WebSocketMessageTransport,
   type JsonRpcNotification,
 } from '../../../../../crates/adapters/transport/typescript/src/index.js';
-import type {
-  AgentSessionArchiveStateRequest,
-  AgentSessionForkAtTurnRequest,
-  ConfigUpdate,
-  ForkSessionResponse,
-  GitBranch,
-  GitRepositoryPathRequest,
-  GitTrustReport,
-  ListSessionsResponse,
-  PermissionGrant,
-  PermissionReply,
-  RemoveProjectPermissionGrantResponse,
-  ResetAgentProfileConfigMessage,
-  ResetAgentProfileConfigResponse,
-  RunResponse,
-  SearchSessionContentMessage,
-  SearchSessionContentResponse,
-  SetAgentProfileConfigMessage,
-  SetAgentProfileConfigResponse,
-  SubmitDialogTurnBody,
-  SubmitDialogTurnResponse,
-} from '@/generated/api';
+export type AgentSessionArchiveStateRequest = Record<string, unknown>;
+export type AgentSessionForkAtTurnRequest = Record<string, unknown>;
+export type ConfigUpdate = Record<string, unknown>;
+export type ForkSessionResponse = Record<string, unknown>;
+export type GitBranch = Record<string, unknown>;
+export type GitRepositoryPathRequest = Record<string, unknown>;
+export type GitTrustReport = Record<string, unknown>;
+export type ListSessionsResponse = Record<string, unknown>;
+export type PermissionGrant = Record<string, unknown>;
+export type PermissionReply = string | Record<string, unknown>;
+export type RemoveProjectPermissionGrantResponse = Record<string, unknown>;
+export type ResetAgentProfileConfigMessage = Record<string, unknown>;
+export type ResetAgentProfileConfigResponse = Record<string, unknown>;
+export type RunResponse = Record<string, unknown>;
+export type SearchSessionContentMessage = Record<string, unknown>;
+export type SearchSessionContentResponse = Record<string, unknown>;
+export type SetAgentProfileConfigMessage = Record<string, unknown>;
+export type SetAgentProfileConfigResponse = Record<string, unknown>;
+export interface SubmitDialogTurnBody {
+  sessionId: string;
+  message: string;
+  agentType: string;
+  [key: string]: unknown;
+}
+export interface SubmitDialogTurnResponse {
+  status: string;
+  sessionId: string;
+  turnId: string;
+  [key: string]: unknown;
+}
 
 const log = createLogger('WebSocketAdapter');
 

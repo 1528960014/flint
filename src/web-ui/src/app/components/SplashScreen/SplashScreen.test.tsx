@@ -43,8 +43,8 @@ describe('SplashScreen', () => {
     expect(logo?.tagName.toLowerCase()).toBe('svg');
     expect(logo?.getAttribute('aria-hidden')).toBe('true');
     expect(container.querySelectorAll('img')).toHaveLength(0);
-    expect(logo?.querySelectorAll('linearGradient')).toHaveLength(2);
-    expect(logo?.innerHTML).toContain('#FAFAFA');
+    expect(logo?.querySelectorAll('linearGradient')).toHaveLength(4);
+    expect(logo?.innerHTML).toContain('#FFFDF9');
     expect(logo?.innerHTML).toContain('#FB923C');
   });
 

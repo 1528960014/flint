@@ -3,7 +3,7 @@ import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
 import { SubagentAPI } from '@/infrastructure/api/service-api/SubagentAPI';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { configAPI } from '@/infrastructure/api/service-api/ConfigAPI';
-import { miniAppAPI, type MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import type { SkillScanReport } from '@/infrastructure/config/types';
 import {
   tokenUsageStatisticsApi,
@@ -23,7 +23,7 @@ interface OverviewSnapshot {
   key: string;
   usage: LoadState<{ stats: UsageStatistics; now: Date }>;
   agents: LoadState<OverviewAgent[]>;
-  miniApps: LoadState<{ apps: MiniAppMeta[]; runningWorkerIds: string[] }>;
+  miniApps: LoadState<{ apps: SparkMeta[]; runningWorkerIds: string[] }>;
   skills: LoadState<SkillScanReport>;
 }
 const loading = { status: 'loading' } as const;
@@ -50,11 +50,11 @@ export function usePersonalOverview(timeZone: string, isActive: boolean) {
     if (!isActive) return;
     const refresh = () => { if (scope.isCurrent()) setRevision(value => value + 1); };
     const unlisten = [
-      api.listen('miniapp-created', refresh),
-      api.listen('miniapp-updated', refresh),
-      api.listen('miniapp-deleted', refresh),
-      api.listen('miniapp-worker-restarted', refresh),
-      api.listen('miniapp-worker-stopped', refresh),
+      api.listen('spark-created', refresh),
+      api.listen('spark-updated', refresh),
+      api.listen('spark-deleted', refresh),
+      api.listen('spark-worker-restarted', refresh),
+      api.listen('spark-worker-stopped', refresh),
     ];
     return () => { unlisten.forEach(remove => remove()); };
   }, [isActive, scope]);
@@ -93,7 +93,7 @@ export function usePersonalOverview(timeZone: string, isActive: boolean) {
         ? { ...state, agents: { status: 'failed' } } : state);
     });
 
-    void Promise.all([miniAppAPI.listMiniApps(), miniAppAPI.workerListRunning()])
+    void Promise.all([sparkAPI.listMiniApps(), sparkAPI.workerListRunning()])
       .then(([apps, runningWorkerIds]) => {
         if (current()) setSnapshot(state => state?.key === key
           ? { ...state, miniApps: { status: 'ready', data: { apps, runningWorkerIds } } } : state);

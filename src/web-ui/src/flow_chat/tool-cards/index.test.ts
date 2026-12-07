@@ -132,7 +132,6 @@ describe('tool card registry', () => {
       'CreatePlan',
       'InitSpark',
       'InitMiniApp',
-      'ComputerUse',
       'OpenBitFunControl',
     ]);
     expect(standardNames.some((toolName) => productOwnedNames.includes(toolName))).toBe(false);

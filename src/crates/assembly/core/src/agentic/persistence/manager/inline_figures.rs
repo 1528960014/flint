@@ -389,6 +389,7 @@ impl PersistenceManager {
             if root.file_name().and_then(|s| s.to_str()) == Some(file.turn.session_id.as_str()) {
                 self.restore_figure_receipts(root, &mut file.turn).await;
             }
+            super::compact_oversized_tool_payloads(&mut file.turn);
         }
         Ok(file)
     }

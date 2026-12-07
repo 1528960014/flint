@@ -613,7 +613,7 @@ fn with_peer_turn_origin(command: &str, mut args: Value) -> Value {
 
     if !matches!(
         command,
-        "start_dialog_turn" | "btw_ask_stream" | "miniapp_agent_run"
+        "start_dialog_turn" | "btw_ask_stream" | "flint_spark_agent_run"
     ) {
         return args;
     }
@@ -623,7 +623,7 @@ fn with_peer_turn_origin(command: &str, mut args: Value) -> Value {
         &mut args
     };
     if let Some(request) = request.as_object_mut() {
-        if command == "miniapp_agent_run" {
+        if command == "flint_spark_agent_run" {
             request.insert("peerDeviceControl".to_string(), Value::Bool(true));
             return args;
         }
@@ -709,11 +709,11 @@ mod tests {
         let original = serde_json::json!({"request": {
             "appId": "builtin-app", "prompt": "Create a card"
         }});
-        let local: super::super::miniapp_agent_api::MiniAppAgentRunRequest =
+        let local: super::super::flint_spark_agent_api::SparkAgentRunRequest =
             serde_json::from_value(original["request"].clone()).unwrap();
         assert!(!local.peer_device_control);
-        let marked = with_peer_turn_origin("miniapp_agent_run", original);
-        let peer: super::super::miniapp_agent_api::MiniAppAgentRunRequest =
+        let marked = with_peer_turn_origin("flint_spark_agent_run", original);
+        let peer: super::super::flint_spark_agent_api::SparkAgentRunRequest =
             serde_json::from_value(marked["request"].clone()).unwrap();
         assert!(peer.peer_device_control);
         assert_eq!(peer.app_id, local.app_id);

@@ -153,7 +153,8 @@ describe('ComposerFooterControls', () => {
     const popover = document.body.querySelector('[data-testid="context-usage-popover"]');
     expect(popover).not.toBeNull();
     expect(popover?.querySelector('[data-testid="context-usage-estimated-breakdown"]')).not.toBeNull();
-    expect(popover?.textContent).toContain('usage.context.estimatedUsed');
+    expect(popover?.textContent).toContain('usage.context.categories.systemPrompt');
+    expect(popover?.textContent).toContain('usage.context.unused');
     expect(popover?.textContent).toContain('usage.context.estimatedFallbackNote');
     expect(popover?.textContent).not.toContain('Not implemented');
   });

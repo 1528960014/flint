@@ -1,5 +1,5 @@
 import { productControlAPI } from '@/infrastructure/api/service-api/ProductControlAPI';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
 import { createCreationCapabilities } from '@/infrastructure/creation/creationCapabilities';
 import type { ProductControlCapabilityId, ProductControlOperationId, ProductControlOptionId } from '@/infrastructure/api/generated/productControl';
@@ -72,9 +72,9 @@ export function createCreationUiApi(signal: AbortSignal) {
     },
     async openMiniApp(appId: string) {
       assertActive();
-      await miniAppAPI.getMiniApp(appId);
+      await sparkAPI.getMiniApp(appId);
       assertActive();
-      useSceneStore.getState().openScene(`miniapp:${appId}`);
+      useSceneStore.getState().openScene(`spark:${appId}`);
     },
     control: Object.freeze({
       get(id: ProductControlCapabilityId) { assertActive(); return productControlAPI.get(id); },

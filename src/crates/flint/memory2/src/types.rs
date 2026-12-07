@@ -322,7 +322,7 @@ pub struct CloudEmbeddingTestResult {
 }
 
 /// Resolved directories for one memory client.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemoryRoots {
     pub global_root: PathBuf,
     pub project_root: Option<PathBuf>,

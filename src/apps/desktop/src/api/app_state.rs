@@ -6,8 +6,9 @@ use crate::api::workspace_activation::{
 use openbitfun_core::agentic::side_question::SideQuestionRuntime;
 use openbitfun_core::agentic::{agents, tools};
 use openbitfun_core::infrastructure::ai::{AIClient, AIClientFactory};
-use openbitfun_core::miniapp::{
-    initialize_global_miniapp_manager, seed_builtin_miniapps, JsWorkerPool, MiniAppManager,
+use openbitfun_core::spark::{
+    initialize_global_spark_manager, new_core_spark_worker_pool, seed_builtin_sparks, SparkManager,
+    SparkWorkerPool,
 };
 use openbitfun_core::service::remote_ssh::{
     global_port_forward_manager, init_remote_workspace_manager, PortForwardManager,
@@ -75,8 +76,8 @@ pub struct AppState {
     pub mcp_service: Option<Arc<mcp::MCPService>>,
     pub acp_client_service: Option<Arc<openbitfun_acp::AcpClientService>>,
     pub token_usage_service: Arc<token_usage::TokenUsageService>,
-    pub miniapp_manager: Arc<MiniAppManager>,
-    pub js_worker_pool: Option<Arc<JsWorkerPool>>,
+    pub spark_manager: Arc<SparkManager>,
+    pub spark_worker_pool: Option<Arc<SparkWorkerPool>>,
     pub statistics: Arc<RwLock<AppStatistics>>,
     pub macos_edit_menu_mode: Arc<RwLock<crate::macos_menubar::EditMenuMode>>,
     pub start_time: std::time::Instant,
@@ -150,24 +151,24 @@ impl AppState {
                 })?,
         );
 
-        let miniapp_manager = Arc::new(MiniAppManager::new(path_manager.clone()));
-        initialize_global_miniapp_manager(miniapp_manager.clone());
-        match miniapp_manager.mark_stale_drafts_for_cleanup().await {
+        let spark_manager = Arc::new(SparkManager::new(path_manager.sparks_dir()));
+        initialize_global_spark_manager(spark_manager.clone());
+        match spark_manager.mark_stale_drafts_for_cleanup().await {
             Ok(cleanup_targets) if !cleanup_targets.is_empty() => {
-                let cleanup_manager = miniapp_manager.clone();
+                let cleanup_manager = spark_manager.clone();
                 tokio::spawn(async move {
                     if let Err(e) = cleanup_manager.cleanup_marked_drafts(cleanup_targets).await {
-                        log::warn!("Failed to clean marked miniapp drafts: {}", e);
+                        log::warn!("Failed to clean marked spark drafts: {}", e);
                     }
                 });
             }
             Ok(_) => {}
             Err(e) => {
-                log::warn!("Failed to mark stale miniapp drafts for cleanup: {}", e);
+                log::warn!("Failed to mark stale spark drafts for cleanup: {}", e);
             }
         }
-        if let Err(e) = seed_builtin_miniapps(&miniapp_manager).await {
-            log::warn!("Failed to seed built-in miniapps: {}", e);
+        if let Err(e) = seed_builtin_sparks(&spark_manager).await {
+            log::warn!("Failed to seed built-in sparks: {}", e);
         }
 
         let worker_host_path = match resolve_worker_host_path() {
@@ -178,16 +179,17 @@ impl AppState {
             None => {
                 log::warn!(
                     "worker_host.js not found in any candidate location; \
-                     MiniApp Workers will not start"
+                     Spark Workers will not start"
                 );
                 std::path::PathBuf::from("worker_host.js")
             }
         };
-        let js_worker_pool = JsWorkerPool::new(path_manager, worker_host_path)
-            .ok()
-            .map(Arc::new);
-        if js_worker_pool.is_none() {
-            log::warn!("JsWorkerPool not initialized (missing worker_host.js or no Bun/Node)");
+        let spark_worker_pool =
+            new_core_spark_worker_pool(path_manager.sparks_dir(), worker_host_path)
+                .ok()
+                .map(Arc::new);
+        if spark_worker_pool.is_none() {
+            log::warn!("SparkWorkerPool not initialized (missing worker_host.js or no Bun/Node)");
         }
 
         let statistics = Arc::new(RwLock::new(AppStatistics {
@@ -326,8 +328,8 @@ impl AppState {
             mcp_service,
             acp_client_service,
             token_usage_service,
-            miniapp_manager,
-            js_worker_pool,
+            spark_manager,
+            spark_worker_pool,
             statistics,
             macos_edit_menu_mode: Arc::new(RwLock::new(crate::macos_menubar::EditMenuMode::System)),
             start_time,

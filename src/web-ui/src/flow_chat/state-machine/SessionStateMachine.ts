@@ -44,6 +44,8 @@ function createInitialContext(): SessionStateMachineContext {
   };
 }
 
+const EMPTY_TRANSITION_HISTORY: ReadonlyArray<StateTransition> = Object.freeze([]);
+
 export class SessionStateMachineImpl {
   private static readonly MAX_HISTORY_LENGTH = 100;
 
@@ -72,6 +74,38 @@ export class SessionStateMachineImpl {
       },
       transitionHistory: this.transitionHistory.slice(-SessionStateMachineImpl.MAX_HISTORY_LENGTH),
     };
+  }
+
+  /**
+   * Zero-allocation read-only view for hot-path consumers (e.g. sessionNavStatusService)
+   * that only inspect `currentState` and `context.currentDialogTurnId` without mutating.
+   */
+  getReadonlySnapshot(): SessionStateMachine {
+    return {
+      sessionId: this.sessionId,
+      currentState: this.currentState,
+      context: this.context,
+      transitionHistory: EMPTY_TRANSITION_HISTORY as StateTransition[],
+    };
+  }
+
+  /**
+   * Synchronous fast path for streaming text chunks when already in PROCESSING + STREAMING.
+   * Avoids allocating Promises, microtasks, and transitionHistory entries per token.
+   */
+  recordTextChunk(chars: number): boolean {
+    if (
+      this.currentState === SessionExecutionState.PROCESSING &&
+      this.context.processingPhase === ProcessingPhase.STREAMING
+    ) {
+      this.context.version += 1;
+      this.context.lastUpdateTime = Date.now();
+      if (chars > 0) {
+        this.context.stats.textCharsGenerated += chars;
+      }
+      return true;
+    }
+    return false;
   }
 
   getCurrentState(): SessionExecutionState {
@@ -178,12 +212,16 @@ export class SessionStateMachineImpl {
       this.transitionHistory = this.transitionHistory.slice(-SessionStateMachineImpl.MAX_HISTORY_LENGTH);
     }
 
+    const recordedPayload = event === SessionExecutionEvent.TEXT_CHUNK_RECEIVED && payload?.content
+      ? { contentLength: String(payload.content).length }
+      : payload;
+
     this.transitionHistory.push({
       from: fromState,
       event,
       to: toState,
       timestamp: Date.now(),
-      payload,
+      payload: recordedPayload,
       success: true,
     });
 

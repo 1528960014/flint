@@ -44,6 +44,12 @@
     &--inactive-editor {
       visibility: hidden;
       opacity: 0;
+
+      *,
+      *::before,
+      *::after {
+        animation-play-state: paused !important;
+      }
     }
 
     // FlexiblePanel overrides

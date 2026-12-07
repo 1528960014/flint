@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import type * as SparkRuntimeApiModule from '@/features/sparks-runtime/sparkRuntimeApi';
 import { SparkRuntimePanel } from './SparkRuntimePanel';
 
@@ -25,8 +25,8 @@ vi.mock('@/infrastructure/i18n', () => ({
 }));
 vi.mock('@/shared/notification-system', () => ({ useNotification: () => mocks }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mocks.save }));
-vi.mock('@/infrastructure/api/service-api/MiniAppPresentationAPI', () => ({
-  hasLocalMiniAppPresentation: () => true,
+vi.mock('@/infrastructure/runtime', () => ({
+  isTauriRuntime: () => true,
 }));
 vi.mock('@/features/sparks-runtime/sparkRuntimeApi', async importOriginal => {
   const actual = await importOriginal<typeof SparkRuntimeApiModule>();
@@ -41,7 +41,7 @@ vi.mock('@/features/sparks-runtime/sparkRuntimeApi', async importOriginal => {
   };
 });
 
-const app: MiniAppMeta = {
+const app: SparkMeta = {
   id: 'notes',
   name: 'Notes',
   description: 'Write notes',

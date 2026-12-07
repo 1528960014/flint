@@ -4127,5 +4127,25 @@
     "conversationOnlyUnsupported": "此主機不支援僅回溯對話",
     "cancel": "取消",
     "confirm": "回溯"
+  },
+  "kernelPreset": {
+    "title": "Flint 模式預設",
+    "hotSwapHint": "工作階段內可熱切",
+    "readonlyBadge": "唯讀"
+  },
+  "kernelBranchTree": {
+    "title": "工作階段分支樹",
+    "tooltip": "檢視並切換 Flint 核心工作階段分支",
+    "stats": "{{entries}} 節點 · {{branches}} 分支",
+    "refresh": "重新整理分支樹",
+    "loading": "正在載入工作階段分支樹…",
+    "empty": "目前尚無分支記錄。",
+    "notKernelSession": "僅活躍的 Flint 核心工作階段支援樹狀分支管理。",
+    "forkPoint": "分支分叉點",
+    "currentLeaf": "目前",
+    "summaryPlaceholder": "選填：輸入帶入新分支的摘要說明…",
+    "cancel": "取消",
+    "switchHere": "切換到此處",
+    "switchFailed": "切換工作階段分支失敗"
   }
 }

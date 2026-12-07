@@ -1,7 +1,5 @@
-import { hasLocalMiniAppPresentation } from '@/infrastructure/api/service-api/MiniAppPresentationAPI';
-import { useMiniAppPresentationStore } from "../miniAppPresentationStore";
 /**
- * useMiniAppBridge — handles postMessage JSON-RPC from the MiniApp iframe:
+ * useMiniAppBridge — handles postMessage JSON-RPC from the Spark iframe:
  * worker.call → JS Worker, dialog.open/save/message → Tauri dialog,
  * ai.* → Host AI client, agent.* → Host agent bridge (hidden subagent runs),
  * deck.renderPage → hidden host WebView slide rasterization (export),
@@ -10,9 +8,9 @@ import { useMiniAppPresentationStore } from "../miniAppPresentationStore";
  * Also handles openbitfun/request-appearance and pushes Appearance changes to the iframe.
  */
 import { useLayoutEffect, useRef, useEffect, useState, RefObject } from 'react';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { open as dialogOpen, save as dialogSave, message as dialogMessage } from '@tauri-apps/plugin-dialog';
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useAppearance } from '@/infrastructure/appearance';
 import { buildMiniAppAppearancePayload } from '../utils/buildMiniAppAppearancePayload';
@@ -61,7 +59,7 @@ let composerTokenSeq = 0;
 
 export function useMiniAppBridge(
   iframeRef: RefObject<HTMLIFrameElement>,
-  app: MiniApp,
+  app: Spark,
   runScope: MiniAppRunScope,
   strictRuntime = false,
   boundWorkspacePath?: string | null,
@@ -138,7 +136,7 @@ export function useMiniAppBridge(
         );
 
       if (!surfaceScope.isCurrent() || isMiniAppClosing(appId, surfaceScope)) {
-        replyError('MiniApp is closing or its device surface is no longer active.');
+        replyError('Spark is closing or its device surface is no longer active.');
         return;
       }
 
@@ -154,7 +152,7 @@ export function useMiniAppBridge(
       }
 
       if (method === 'openbitfun/request-locale') {
-        // Reply with the current locale id (e.g. "zh-CN" / "en-US"). The MiniApp
+        // Reply with the current locale id (e.g. "zh-CN" / "en-US"). The Spark
         // can use this both as the initial value and to look up its own i18n bundle.
         reply({ locale: localeRef.current });
         if (iframeRef.current?.contentWindow) {
@@ -177,7 +175,7 @@ export function useMiniAppBridge(
           const isStorage = ns === 'storage';
 
           if (strictRuntimeRef.current && ns === 'os' && hostPermissionsRef.current?.system_info !== true) {
-            replyError(`MiniApp '${appId}' does not have host.system_info permission.`);
+            replyError(`Spark '${appId}' does not have host.system_info permission.`);
             return;
           }
           if (strictRuntimeRef.current && ns === 'shell') {
@@ -199,14 +197,14 @@ export function useMiniAppBridge(
           if (nodeDisabledRef.current) {
             if (isHostPrimitive) {
               const result = scope.kind === 'draft'
-                ? await miniAppAPI.draftHostCall(
+                ? await sparkAPI.draftHostCall(
                   appId,
                   scope.draftId,
                   innerMethod,
                   innerParams,
                   workspacePathRef.current || undefined,
                 )
-                : await miniAppAPI.hostCall(
+                : await sparkAPI.hostCall(
                   appId,
                   innerMethod,
                   innerParams,
@@ -220,20 +218,16 @@ export function useMiniAppBridge(
               const key = String(innerParams.key ?? '');
               if (subName === 'get') {
                 const value = scope.kind === 'draft'
-                  ? await miniAppAPI.getDraftStorage(appId, scope.draftId, key)
-                  : await api.invoke('get_miniapp_storage', { appId, key });
+                  ? await sparkAPI.getDraftStorage(appId, scope.draftId, key)
+                  : await sparkAPI.getStorage(appId, key);
                 reply(value ?? null);
                 return;
               }
               if (subName === 'set') {
                 if (scope.kind === 'draft') {
-                  await miniAppAPI.setDraftStorage(appId, scope.draftId, key, innerParams.value ?? null);
+                  await sparkAPI.setDraftStorage(appId, scope.draftId, key, innerParams.value ?? null);
                 } else {
-                  await api.invoke('set_miniapp_storage', {
-                    appId,
-                    key,
-                    value: innerParams.value ?? null,
-                  });
+                  await sparkAPI.setStorage(appId, key, innerParams.value ?? null);
                 }
                 reply(null);
                 return;
@@ -244,21 +238,21 @@ export function useMiniAppBridge(
             // Custom user RPC for an app without a worker — fail loudly so the dev
             // sees what's wrong instead of getting a generic worker-pool error.
             replyError(
-              `MiniApp '${appId}' has node.enabled=false; cannot call custom worker method '${innerMethod}'. ` +
+              `Spark '${appId}' has node.enabled=false; cannot call custom worker method '${innerMethod}'. ` +
                 `Either set node.enabled=true and ship a worker.js, or use a host primitive (fs.*/shell.*/os.*/net.*).`,
             );
             return;
           }
 
           const result = scope.kind === 'draft'
-            ? await miniAppAPI.draftWorkerCall(
+            ? await sparkAPI.draftWorkerCall(
               appId,
               scope.draftId,
               innerMethod,
               innerParams,
               workspacePathRef.current || undefined,
             )
-            : await miniAppAPI.workerCall(
+            : await sparkAPI.workerCall(
               appId,
               innerMethod,
               innerParams,
@@ -269,7 +263,7 @@ export function useMiniAppBridge(
         }
         if (method === 'dialog.open') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.dialog !== true) {
-            replyError(`MiniApp '${appId}' does not have host.dialog permission.`);
+            replyError(`Spark '${appId}' does not have host.dialog permission.`);
             return;
           }
           reply(await dialogOpen(params as unknown as Parameters<typeof dialogOpen>[0]));
@@ -277,7 +271,7 @@ export function useMiniAppBridge(
         }
         if (method === 'dialog.save') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.dialog !== true) {
-            replyError(`MiniApp '${appId}' does not have host.dialog permission.`);
+            replyError(`Spark '${appId}' does not have host.dialog permission.`);
             return;
           }
           reply(await dialogSave(params as unknown as Parameters<typeof dialogSave>[0]));
@@ -285,7 +279,7 @@ export function useMiniAppBridge(
         }
         if (method === 'dialog.message') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.dialog !== true) {
-            replyError(`MiniApp '${appId}' does not have host.dialog permission.`);
+            replyError(`Spark '${appId}' does not have host.dialog permission.`);
             return;
           }
           reply(await dialogMessage(params as unknown as Parameters<typeof dialogMessage>[0]));
@@ -295,10 +289,10 @@ export function useMiniAppBridge(
         // ── AI commands ──────────────────────────────────────────────────────
         if (method === 'ai.complete') {
           if (strictRuntimeRef.current && !aiEnabledRef.current) {
-            replyError(`MiniApp '${appId}' does not have AI permission.`);
+            replyError(`Spark '${appId}' does not have AI permission.`);
             return;
           }
-          const result = await miniAppAPI.aiComplete(appId, (params.prompt as string) ?? '', {
+          const result = await sparkAPI.aiComplete(appId, (params.prompt as string) ?? '', {
             systemPrompt: params.systemPrompt as string | undefined,
             model: params.model as string | undefined,
             maxTokens: params.maxTokens as number | undefined,
@@ -309,11 +303,11 @@ export function useMiniAppBridge(
         }
         if (method === 'ai.chat') {
           if (strictRuntimeRef.current && !aiEnabledRef.current) {
-            replyError(`MiniApp '${appId}' does not have AI permission.`);
+            replyError(`Spark '${appId}' does not have AI permission.`);
             return;
           }
           trackMiniAppStream(appId, String(params.streamId ?? ''), surfaceScope, true);
-          const result = await miniAppAPI.aiChat(
+          const result = await sparkAPI.aiChat(
             appId,
             (params.messages as { role: 'user' | 'assistant'; content: string }[]) ?? [],
             (params.streamId as string) ?? '',
@@ -328,16 +322,16 @@ export function useMiniAppBridge(
           return;
         }
         if (method === 'ai.cancel') {
-          await miniAppAPI.aiCancel(appId, (params.streamId as string) ?? '');
+          await sparkAPI.aiCancel(appId, (params.streamId as string) ?? '');
           reply(null);
           return;
         }
         if (method === 'ai.getModels') {
           if (strictRuntimeRef.current && !aiEnabledRef.current) {
-            replyError(`MiniApp '${appId}' does not have AI permission.`);
+            replyError(`Spark '${appId}' does not have AI permission.`);
             return;
           }
-          const models = await miniAppAPI.aiListModels(appId);
+          const models = await sparkAPI.aiListModels(appId);
           reply(models);
           return;
         }
@@ -345,18 +339,18 @@ export function useMiniAppBridge(
         // ── Agent bridge commands ────────────────────────────────────────────
         if (method.startsWith('agent.')) {
           if (!agentEnabledRef.current) {
-            replyError(`MiniApp '${appId}' does not have agent permission (permissions.agent.enabled).`);
+            replyError(`Spark '${appId}' does not have agent permission (permissions.agent.enabled).`);
             return;
           }
           if (method === 'agent.ensureSession') {
-            const result = await miniAppAPI.agentEnsureSession(appId, {
+            const result = await sparkAPI.agentEnsureSession(appId, {
               sessionId: params.sessionId as string | undefined,
               sessionName: params.sessionName as string | undefined,
               appDataWorkspace: String(params.appDataWorkspace ?? ''),
               enableTools: params.enableTools as boolean | undefined,
               model: typeof params.model === 'string' ? params.model : undefined,
             });
-            surfaceScope.assertCurrent('bind MiniApp session');
+            surfaceScope.assertCurrent('bind Spark session');
             const sessionWasRegistered = flowChatStore
               .getState()
               .sessions
@@ -366,7 +360,7 @@ export function useMiniAppBridge(
                 result.sessionId,
                 typeof params.sessionName === 'string' && params.sessionName.trim()
                   ? params.sessionName.trim()
-                  : `MiniApp: ${appId}`,
+                  : `Spark: ${appId}`,
                 'Standard',
                 result.workspacePath,
                 {
@@ -382,7 +376,7 @@ export function useMiniAppBridge(
               // session was registered. Never acknowledge an empty history as
               // a successful topic restore or overwrite its durable pointer.
               await flowChatStore.loadSessionHistory(result.sessionId, { includeInternal: true });
-              surfaceScope.assertCurrent('restore MiniApp session history');
+              surfaceScope.assertCurrent('restore Spark session history');
             }
             hydratedAgentSessionIdsRef.current.add(result.sessionId);
             agentSessionIdsRef.current.add(result.sessionId);
@@ -420,8 +414,8 @@ export function useMiniAppBridge(
             )) {
               await openMainSession(requestedSessionId);
             }
-            surfaceScope.assertCurrent('run MiniApp Agent');
-            const result = await miniAppAPI.agentRun(
+            surfaceScope.assertCurrent('run Spark Agent');
+            const result = await sparkAPI.agentRun(
               appId,
               (params.prompt as string) ?? '',
               workspacePathRef.current || undefined,
@@ -448,7 +442,7 @@ export function useMiniAppBridge(
             return;
           }
           if (method === 'agent.cancel') {
-            await miniAppAPI.agentCancel(
+            await sparkAPI.agentCancel(
               appId,
               (params.sessionId as string) ?? '',
               (params.turnId as string) ?? '',
@@ -457,7 +451,7 @@ export function useMiniAppBridge(
             return;
           }
           if (method === 'agent.turnText') {
-            const result = await miniAppAPI.agentTurnText(
+            const result = await sparkAPI.agentTurnText(
               appId,
               (params.sessionId as string) ?? '',
               (params.turnId as string) ?? '',
@@ -466,11 +460,7 @@ export function useMiniAppBridge(
             return;
           }
           if (method === 'agent.cancelStaleRuns') {
-            if (hasLocalMiniAppPresentation() && runScopeRef.current.kind === 'active' && useMiniAppPresentationStore.getState().tabs[appId]) {
-              replyError('This instance survives view reloads. Cancel a specific Agent turn, or stop the instance explicitly in OpenBitFun.');
-              return;
-            }
-            const result = await miniAppAPI.agentCancelStaleRuns(appId);
+            const result = await sparkAPI.agentCancelStaleRuns(appId);
             reply(result);
             return;
           }
@@ -481,14 +471,14 @@ export function useMiniAppBridge(
         // ── Floating bubble chat commands ────────────────────────────────────
         // Gated on agent permission: the composer claim exists so agentic
         // MiniApps can reuse the bubble as their input surface, and
-        // focusSession only ever exposes sessions the MiniApp itself started.
+        // focusSession only ever exposes sessions the Spark itself started.
         if (method.startsWith('chat.')) {
           if (!agentEnabledRef.current) {
-            replyError(`MiniApp '${appId}' does not have agent permission (permissions.agent.enabled).`);
+            replyError(`Spark '${appId}' does not have agent permission (permissions.agent.enabled).`);
             return;
           }
           if (strictRuntimeRef.current && hostPermissionsRef.current?.chat_composer !== true) {
-            replyError(`MiniApp '${appId}' does not have host.chat_composer permission.`);
+            replyError(`Spark '${appId}' does not have host.chat_composer permission.`);
             return;
           }
           if (method === 'chat.claimComposer') {
@@ -507,7 +497,7 @@ export function useMiniAppBridge(
           if (method === 'chat.releaseComposer') {
             rejectPendingMiniAppComposerMessages(
               composerTokenRef.current,
-              'MiniApp released the floating chat composer before the message completed',
+              'Spark released the floating chat composer before the message completed',
             );
             useMiniAppStore.getState().releaseComposer(appId, composerTokenRef.current);
             reply(null);
@@ -523,7 +513,7 @@ export function useMiniAppBridge(
             // bubble open — a background runner must not steal focus.
             const claim = useMiniAppStore.getState().composerClaims[appId];
             if (claim?.token !== composerTokenRef.current) {
-              replyError('chat.setComposerDraft: this MiniApp does not hold the bubble composer.');
+              replyError('chat.setComposerDraft: this Spark does not hold the bubble composer.');
               return;
             }
             window.dispatchEvent(
@@ -542,13 +532,13 @@ export function useMiniAppBridge(
             const sessionId = String(params.sessionId ?? '');
             if (!sessionId || !agentSessionIdsRef.current.has(sessionId)) {
               replyError(
-                'chat.focusSession: unknown session. Only sessions this MiniApp started via agent.run can be focused.',
+                'chat.focusSession: unknown session. Only sessions this Spark started via agent.run can be focused.',
               );
               return;
             }
             const claim = useMiniAppStore.getState().composerClaims[appId];
             if (claim?.token !== composerTokenRef.current) {
-              replyError('chat.focusSession: this MiniApp does not hold the bubble composer.');
+              replyError('chat.focusSession: this Spark does not hold the bubble composer.');
               return;
             }
             // Binding and revealing are separate: focusing the same session must
@@ -585,10 +575,10 @@ export function useMiniAppBridge(
         // ── Deck export commands ─────────────────────────────────────────────
         if (method === 'deck.renderPage') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.deck_render !== true) {
-            replyError(`MiniApp '${appId}' does not have host.deck_render permission.`);
+            replyError(`Spark '${appId}' does not have host.deck_render permission.`);
             return;
           }
-          const result = await miniAppAPI.renderSlidePage(appId, {
+          const result = await sparkAPI.renderSlidePage(appId, {
             html: String(params.html ?? ''),
             format: String(params.format ?? 'png'),
             width: params.width as number | undefined,
@@ -601,7 +591,7 @@ export function useMiniAppBridge(
         // ── Clipboard commands ───────────────────────────────────────────────
         if (method === 'clipboard.writeText') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.clipboard_write !== true) {
-            replyError(`MiniApp '${appId}' does not have host.clipboard_write permission.`);
+            replyError(`Spark '${appId}' does not have host.clipboard_write permission.`);
             return;
           }
           await navigator.clipboard.writeText((params.text as string) ?? '');
@@ -610,7 +600,7 @@ export function useMiniAppBridge(
         }
         if (method === 'clipboard.readText') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.clipboard_read !== true) {
-            replyError(`MiniApp '${appId}' does not have host.clipboard_read permission.`);
+            replyError(`Spark '${appId}' does not have host.clipboard_read permission.`);
             return;
           }
           const text = await navigator.clipboard.readText();
@@ -620,7 +610,7 @@ export function useMiniAppBridge(
 
         if (method === 'system.openExternal') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.open_external !== true) {
-            replyError(`MiniApp '${appId}' does not have host.open_external permission.`);
+            replyError(`Spark '${appId}' does not have host.open_external permission.`);
             return;
           }
           const url = String(params.url ?? '');
@@ -642,7 +632,7 @@ export function useMiniAppBridge(
 
         if (method === 'system.revealInFolder') {
           if (strictRuntimeRef.current && hostPermissionsRef.current?.reveal_in_folder !== true) {
-            replyError(`MiniApp '${appId}' does not have host.reveal_in_folder permission.`);
+            replyError(`Spark '${appId}' does not have host.reveal_in_folder permission.`);
             return;
           }
           // When `path` is omitted, open the system Downloads folder.
@@ -662,7 +652,7 @@ export function useMiniAppBridge(
 
         if (method === 'notifications.system') {
           if (!systemNotificationsAllowedRef.current) {
-            replyError(`MiniApp '${appId}' does not have notifications.system permission.`);
+            replyError(`Spark '${appId}' does not have notifications.system permission.`);
             return;
           }
           await systemAPI.sendSystemNotification(
@@ -713,7 +703,7 @@ export function useMiniAppBridge(
   }, [bridgeReady, currentLanguage, iframeRef]);
 
   // Forward submissions from the shared floating ChatInput into the iframe as
-  // `chat:userMessage` (consumed via app.chat.onUserMessage). The MiniApp gets
+  // `chat:userMessage` (consumed via app.chat.onUserMessage). The Spark gets
   // the standard composer's display text and contexts as well as normalized
   // model text; it never owns a parallel input implementation.
   useEffect(() => {
@@ -723,7 +713,7 @@ export function useMiniAppBridge(
       // draft preview share an ID, and both listen here.
       if (!detail || detail.token !== composerTokenRef.current) return;
       if (!surfaceScope.isCurrent() || isMiniAppClosing(app.id, surfaceScope)) {
-        rejectPendingMiniAppComposerMessages(composerTokenRef.current, 'MiniApp is closing or its device surface is no longer active');
+        rejectPendingMiniAppComposerMessages(composerTokenRef.current, 'Spark is closing or its device surface is no longer active');
         return;
       }
       if (typeof detail.text !== 'string') return;
@@ -734,7 +724,7 @@ export function useMiniAppBridge(
           completeMiniAppComposerMessage(
             composerTokenRef.current,
             detail.requestId,
-            'The MiniApp conversation changed before the message was delivered',
+            'The Spark conversation changed before the message was delivered',
           );
         }
         return;
@@ -770,7 +760,7 @@ export function useMiniAppBridge(
     return () => {
       rejectPendingMiniAppComposerMessages(
         token,
-        'MiniApp closed before the floating chat message completed',
+        'Spark closed before the floating chat message completed',
       );
       useMiniAppStore.getState().releaseComposer(currentAppId, token);
     };
@@ -779,7 +769,7 @@ export function useMiniAppBridge(
   // Listen for AI stream events from Tauri and forward them to the iframe.
   useEffect(() => {
     const currentAppId = app.id;
-    const unlisten = api.listen<AiStreamPayload>('miniapp://ai-stream', (payload) => {
+    const unlisten = api.listen<AiStreamPayload>('spark://ai-stream', (payload) => {
       if (payload.appId === app.id && (payload.type === 'done' || payload.type === 'error')) {
         trackMiniAppStream(app.id, payload.streamId, surfaceScope, false);
       }
@@ -804,7 +794,7 @@ export function useMiniAppBridge(
     };
   }, [app.id, iframeRef, surfaceScope]);
 
-  // Forward agentic:// events for MiniApp-owned hidden agent sessions into the
+  // Forward agentic:// events for Spark-owned hidden agent sessions into the
   // iframe as 'agent:event' (consumed via app.agent.onEvent in the SDK).
   useEffect(() => {
     if (app.permissions?.agent?.enabled !== true) return;
@@ -866,7 +856,7 @@ export function useMiniAppBridge(
   // Listen for Worker push events and forward them to the iframe.
   useEffect(() => {
     const currentAppId = app.id;
-    const eventName = `miniapp://worker-event:${currentAppId}`;
+    const eventName = `spark://worker-event:${currentAppId}`;
     const unlisten = api.listen<{ appId: string; event: string; data: unknown }>(
       eventName,
       (payload) => {

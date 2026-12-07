@@ -3,7 +3,7 @@ name = "flint-freehand"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-description = "Flint-Freehand: Rust-native minimal high-autonomy agent harness with native wire transcripts, prompt caching, Windows Job Object shell isolation, zero-tax MCP CLI, and built-in ACP server"
+description = "Flint-Freehand: Thin CLI & ACP v1 adapter shell over flint-kernel + flint-harness FreehandPreset"
 
 [lib]
 name = "flint_freehand"
@@ -22,12 +22,12 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 dashmap = { workspace = true }
-eventsource-stream = { workspace = true }
-flint-host-paths = { path = "../host-paths" }
+flint-harness = { path = "../harness" }
+flint-host-paths = { path = "../host-paths", features = ["tls-provider"] }
+flint-kernel = { path = "../kernel" }
 fs2 = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
-openbitfun-services-core = { path = "../../services/services-core", features = ["system-proxy", "tls-provider"] }
 rand = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider", "socks", "stream"] }
@@ -42,13 +42,6 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 which = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-win32job = { workspace = true }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }

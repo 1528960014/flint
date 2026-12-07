@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 
 export const STREAMING_TEXT_REVEAL_MS = 160;
+/** Skip per-frame TreeWalker + CSS.highlights scanning on long streaming sections. */
+const MAX_STREAM_REVEAL_SOURCE_CHARS = 2400;
 const LEVELS = 32;
 const NAME = 'openbitfun-stream-reveal-';
 const ACTIVE_ATTRIBUTE = 'data-stream-reveal-active';
@@ -122,9 +124,10 @@ export function useStreamingTextReveal(
     const registry = api?.CSS?.highlights;
     const Highlight = api?.Highlight;
     const reduced = view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    // Settled history never creates arrival ranges. Do not walk/copy a whole
-    // document on each virtual remount, or when this browser cannot paint them.
+    // Settled history or long streaming blocks skip full-document DOM traversal
+    // and CSS.highlights churn to keep WebView2 frame times flat.
     if ((!streaming && arrivals.current.length === 0)
+      || source.length > MAX_STREAM_REVEAL_SOURCE_CHARS
       || !view || !registry || !Highlight || reduced || root.ownerDocument.hidden) {
       stopRef.current();
       arrivals.current = [];

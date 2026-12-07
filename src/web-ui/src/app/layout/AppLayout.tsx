@@ -48,7 +48,7 @@ import SparkIsland from '../scenes/sparks/components/SparkIsland';
 import SparkKeepAliveHost from '../scenes/sparks/components/SparkKeepAliveHost';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { AppearanceBackgroundMediaLayer, appearanceRuntime, useAppearance } from '@/infrastructure/appearance';
-import { PrismWallpaperLayer } from '@/features/prism-suite/PrismWallpaperLayer';
+import { LazyPrismWallpaperLayer as PrismWallpaperLayer } from '@/features/prism-suite/lazy';
 import { useSceneStore } from '../stores/sceneStore';
 import { standaloneSettingsPane } from '../workbench/scenePaneModel';
 import { selectWorkbenchPaneHasSession, workbenchPaneLayoutStore } from '../workbench/workbenchPaneLayoutStore';
@@ -99,6 +99,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     recentWorkspaces,
     loading,
   } = useWorkspaceContext();
+  const currentWorkspaceRef = useRef(currentWorkspace);
+  currentWorkspaceRef.current = currentWorkspace;
   const sshContext = useContext(SSHContext);
   /** When SSH finishes connecting, re-run FlowChat init (first run may have skipped while disconnected). */
   const remoteSshFlowChatKey =
@@ -284,7 +286,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   React.useEffect(() => {
     let cancelled = false;
     const initializeFlowChat = async () => {
-      if (!currentWorkspace?.rootPath) return;
+      const workspace = currentWorkspaceRef.current;
+      if (!workspace?.rootPath) return;
       const explicitOpen = getDeviceOpenIntent();
       const hadPendingLocalActivation = hasPendingMainSessionActivation(getActiveSurfaceId());
 
@@ -299,12 +302,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         }
 
         const initializationPreferredMode =
-          currentWorkspace.workspaceKind === WorkspaceKind.Assistant
+          workspace.workspaceKind === WorkspaceKind.Assistant
             ? 'Claw'
             : explicitPreferredMode;
 
         const flowChatManager = FlowChatManager.getInstance();
-        const hasHistoricalSessions = await flowChatManager.initialize(currentWorkspace, initializationPreferredMode);
+        const hasHistoricalSessions = await flowChatManager.initialize(workspace, initializationPreferredMode);
         if (cancelled) {
           return;
         }
@@ -322,11 +325,11 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         }
         if (!hasHistoricalSessions) {
           const initialSessionMode =
-            currentWorkspace.workspaceKind === WorkspaceKind.Assistant
+            workspace.workspaceKind === WorkspaceKind.Assistant
               ? 'Claw'
               : explicitPreferredMode;
           sessionId = await flowChatManager.createChatDraft(
-            flowChatSessionConfigForWorkspace(currentWorkspace),
+            flowChatSessionConfigForWorkspace(workspace),
             initialSessionMode,
           );
           if (cancelled) {
@@ -406,7 +409,6 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
       cancelled = true;
     };
   }, [
-    currentWorkspace,
     currentWorkspace?.id,
     currentWorkspace?.rootPath,
     currentWorkspace?.workspaceKind,
@@ -583,18 +585,19 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   // Create one unified project session using the user's default Harness policy.
   const handleCreateFlowChatSession = React.useCallback(async () => {
     try {
-      if (!currentWorkspace?.id) {
+      const workspace = currentWorkspaceRef.current;
+      if (!workspace?.id) {
         log.warn('Cannot create FlowChat session without an active workspace');
         return;
       }
       const flowChatManager = FlowChatManager.getInstance();
-      const sessionConfig = flowChatSessionConfigForWorkspace(currentWorkspace);
+      const sessionConfig = flowChatSessionConfigForWorkspace(workspace);
       const sessionId = await flowChatManager.createChatDraft(sessionConfig);
       await openMainSession(sessionId);
     } catch (error) {
       log.error('Failed to create FlowChat session', error);
     }
-  }, [currentWorkspace]);
+  }, []);
 
   React.useEffect(() => {
     const handler = () => {
@@ -608,7 +611,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     const handler = (e: Event) => {
       const clientId = (e as CustomEvent<{ clientId?: string }>).detail?.clientId?.trim();
       if (!clientId) return;
-      const config = currentWorkspace ? flowChatSessionConfigForWorkspace(currentWorkspace) : {};
+      const workspace = currentWorkspaceRef.current;
+      const config = workspace ? flowChatSessionConfigForWorkspace(workspace) : {};
       void FlowChatManager.getInstance()
         .createAcpChatSession(clientId, config)
         .then(sessionId => openMainSession(sessionId))
@@ -616,7 +620,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     };
     window.addEventListener('openbitfun:create-acp-session', handler);
     return () => window.removeEventListener('openbitfun:create-acp-session', handler);
-  }, [currentWorkspace]);
+  }, []);
 
   // Global drag-and-drop
   React.useEffect(() => {

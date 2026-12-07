@@ -1,17 +1,8 @@
 //! Remote Connect service module.
 //!
-//! Provides phone-to-desktop remote connection capabilities with E2E encryption.
-//! Account-authenticated Relay connections over official or LAN URLs, plus IM bots.
-//!
-//! Bot connections (Telegram / Feishu / Weixin) run independently of relay connections
-//! (LAN / OpenBitFun Server). Calling `stop()` only
-//! tears down the relay side; bots keep running.  Use `stop_bot()` or
-//! `stop_all()` to shut everything down.
+//! Provides account-authenticated Relay device routing with E2E encryption.
 
 pub mod account_runtime;
-pub mod bot;
-pub mod control;
-pub mod embedded_relay_host;
 pub mod lan;
 mod permission_publication;
 pub mod remote_server;
@@ -74,8 +65,6 @@ pub use relay_client::RelayClient;
 pub use remote_server::RemoteServer;
 
 use anyhow::Result;
-use embedded_relay_host::EmbeddedRelayHost;
-use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -90,9 +79,6 @@ pub enum ConnectionMethod {
     },
     #[serde(rename = "openbitfun_server")]
     OpenBitFunServer,
-    BotFeishu,
-    BotTelegram,
-    BotWeixin,
 }
 
 /// Configuration for Remote Connect.
@@ -100,9 +86,6 @@ pub enum ConnectionMethod {
 pub struct RemoteConnectConfig {
     pub lan_port: u16,
     pub openbitfun_server_url: String,
-    pub bot_feishu: Option<bot::BotConfig>,
-    pub bot_telegram: Option<bot::BotConfig>,
-    pub bot_weixin: Option<bot::BotConfig>,
     pub mobile_web_dir: Option<String>,
 }
 
@@ -112,9 +95,6 @@ impl Default for RemoteConnectConfig {
             lan_port: 9700,
             openbitfun_server_url: openbitfun_product_domains::account::DEFAULT_RELAY_URL
                 .to_string(),
-            bot_feishu: None,
-            bot_telegram: None,
-            bot_weixin: None,
             mobile_web_dir: None,
         }
     }
@@ -132,59 +112,12 @@ pub struct ConnectionResult {
     pub pairing_state: PairingState,
 }
 
-/// Handle to a running bot (Telegram, Feishu, or Weixin).
-struct BotHandle {
-    stop_tx: tokio::sync::watch::Sender<bool>,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl BotHandle {
-    fn is_running(&self) -> bool {
-        self.task.as_ref().is_some_and(|task| !task.is_finished())
-    }
-
-    async fn stop(mut self) {
-        let _ = self.stop_tx.send(true);
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for BotHandle {
-    fn drop(&mut self) {
-        let _ = self.stop_tx.send(true);
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
-}
-
-/// Unified Remote Connect service that orchestrates all connection methods.
+/// Unified Remote Connect service that orchestrates relay connection methods.
 pub struct RemoteConnectService {
     config: RemoteConnectConfig,
     device_identity: DeviceIdentity,
     active_method: Arc<RwLock<Option<ConnectionMethod>>>,
-    embedded_relay_host: Arc<dyn EmbeddedRelayHost>,
     relay_lifecycle: Arc<Mutex<()>>,
-    // Bot handles live independently of relay connections
-    bot_lifecycle: Arc<Mutex<()>>,
-    bot_account_identity_epoch: Arc<AtomicU64>,
-    bot_account_user_id: RwLock<Option<String>>,
-    bot_telegram_slot: Arc<bot::BotSlotFence>,
-    bot_feishu_slot: Arc<bot::BotSlotFence>,
-    bot_weixin_slot: Arc<bot::BotSlotFence>,
-    bot_telegram_handle: Arc<RwLock<Option<BotHandle>>>,
-    bot_feishu_handle: Arc<RwLock<Option<BotHandle>>>,
-    bot_weixin_handle: Arc<RwLock<Option<BotHandle>>>,
-    // Keep Arc references to bots for send_message etc.
-    telegram_bot: Arc<RwLock<Option<Arc<bot::telegram::TelegramBot>>>>,
-    feishu_bot: Arc<RwLock<Option<Arc<bot::feishu::FeishuBot>>>>,
-    weixin_bot: Arc<RwLock<Option<Arc<bot::weixin::WeixinBot>>>>,
-    /// Independent bot connection state.
-    /// Stores the peer description (e.g. "Telegram(7096812005)") when a bot is active.
-    bot_connected_info: Arc<RwLock<Option<String>>>,
     /// The single account-authenticated transport for every Relay endpoint.
     device_relay_client: Arc<RwLock<Option<Arc<RelayClient>>>>,
     host_stream_hub: Arc<RwLock<Option<Arc<host_stream::HostStreamHub>>>>,
@@ -199,31 +132,14 @@ pub struct RemoteConnectService {
 }
 
 impl RemoteConnectService {
-    pub fn new(
-        config: RemoteConnectConfig,
-        embedded_relay_host: Arc<dyn EmbeddedRelayHost>,
-    ) -> Result<Self> {
+    pub fn new(config: RemoteConnectConfig) -> Result<Self> {
         let device_identity = DeviceIdentity::from_current_machine()?;
 
         Ok(Self {
             config,
             device_identity,
             active_method: Arc::new(RwLock::new(None)),
-            embedded_relay_host,
             relay_lifecycle: Arc::new(Mutex::new(())),
-            bot_lifecycle: Arc::new(Mutex::new(())),
-            bot_account_identity_epoch: Arc::new(AtomicU64::new(0)),
-            bot_account_user_id: RwLock::new(None),
-            bot_telegram_slot: Arc::new(bot::BotSlotFence::default()),
-            bot_feishu_slot: Arc::new(bot::BotSlotFence::default()),
-            bot_weixin_slot: Arc::new(bot::BotSlotFence::default()),
-            bot_telegram_handle: Arc::new(RwLock::new(None)),
-            bot_feishu_handle: Arc::new(RwLock::new(None)),
-            bot_weixin_handle: Arc::new(RwLock::new(None)),
-            telegram_bot: Arc::new(RwLock::new(None)),
-            feishu_bot: Arc::new(RwLock::new(None)),
-            weixin_bot: Arc::new(RwLock::new(None)),
-            bot_connected_info: Arc::new(RwLock::new(None)),
             device_relay_client: Arc::new(RwLock::new(None)),
             host_stream_hub: Arc::new(RwLock::new(None)),
             device_relay_lifecycle: Arc::new(Mutex::new(())),
@@ -236,67 +152,14 @@ impl RemoteConnectService {
         })
     }
 
-    /// Account identity is supplied only by the authenticated host adapter.
-    /// Replacing or removing it retires every IM channel before new work starts.
-    pub async fn set_bot_account(&self, user_id: Option<String>) {
-        let _lifecycle = self.bot_lifecycle.lock().await;
-        if *self.bot_account_user_id.read().await == user_id {
-            return;
-        }
-        self.bot_account_identity_epoch
-            .fetch_add(1, Ordering::AcqRel);
-        self.stop_bots_inner().await;
-        *self.bot_account_user_id.write().await = user_id;
-    }
-
-    pub async fn clear_bot_delegated_identities(&self) {
-        self.set_bot_account(None).await;
-        openbitfun_services_integrations::remote_connect::bot::clear_persisted_bot_account_contexts(
-        );
-    }
-
-    /// Used to reject QR completions from a retired account without exposing credentials.
-    pub async fn bot_account_scope(&self) -> Option<(String, u64)> {
-        let account = self.bot_account_user_id.read().await.clone()?;
-        Some((
-            account,
-            self.bot_account_identity_epoch.load(Ordering::Acquire),
-        ))
-    }
-
     pub fn device_identity(&self) -> &DeviceIdentity {
         &self.device_identity
-    }
-
-    pub fn update_bot_config(&mut self, bot_config: bot::BotConfig) {
-        match bot_config {
-            bot::BotConfig::Feishu { app_id, app_secret } => {
-                self.config.bot_feishu = Some(bot::BotConfig::Feishu { app_id, app_secret });
-            }
-            bot::BotConfig::Telegram { bot_token } => {
-                self.config.bot_telegram = Some(bot::BotConfig::Telegram { bot_token });
-            }
-            bot::BotConfig::Weixin {
-                ilink_token,
-                base_url,
-                bot_account_id,
-            } => {
-                self.config.bot_weixin = Some(bot::BotConfig::Weixin {
-                    ilink_token,
-                    base_url,
-                    bot_account_id,
-                });
-            }
-        }
     }
 
     pub async fn available_methods(&self) -> Vec<ConnectionMethod> {
         vec![
             ConnectionMethod::Lan { ip: None },
             ConnectionMethod::OpenBitFunServer,
-            ConnectionMethod::BotFeishu,
-            ConnectionMethod::BotTelegram,
-            ConnectionMethod::BotWeixin,
         ]
     }
 
@@ -319,12 +182,7 @@ impl RemoteConnectService {
                 None => lan::build_lan_relay_url(self.config.lan_port)?,
             },
             ConnectionMethod::OpenBitFunServer => self.config.openbitfun_server_url.clone(),
-            _ => anyhow::bail!("connection method does not use a relay"),
         };
-        // A restored sign-in connects device routing before any invitation is
-        // asked for, so no method is active yet. The official endpoint needs
-        // no local host: when routing already serves it, it is adopted as it
-        // is instead of being torn down and connected again.
         if matches!(method, ConnectionMethod::OpenBitFunServer)
             && self.active_method.read().await.is_none()
             && self.device_routing_serves(&url).await
@@ -335,31 +193,15 @@ impl RemoteConnectService {
         }
         self.stop_relay_inner().await;
         if matches!(method, ConnectionMethod::Lan { .. }) {
-            if let Err(error) = self
-                .embedded_relay_host
-                .start(self.config.lan_port, self.config.mobile_web_dir.clone())
-                .await
-            {
-                self.embedded_relay_host.stop().await;
-                return Err(error);
-            }
+            anyhow::bail!("Embedded LAN relay is disabled in this Flint desktop build");
         }
         *self.prepared_relay_url.write().await = Some(url.clone());
         *self.active_method.write().await = Some(method.clone());
         Ok(url)
     }
 
-    /// Build an invitation for the authenticated route. URL selection is the
-    /// only difference between official and locally hosted Relay connections.
+    /// Build an invitation for the authenticated route.
     pub async fn start(&self, method: ConnectionMethod) -> Result<ConnectionResult> {
-        if matches!(
-            method,
-            ConnectionMethod::BotFeishu
-                | ConnectionMethod::BotTelegram
-                | ConnectionMethod::BotWeixin
-        ) {
-            return self.start_bot_connection(&method).await;
-        }
         let _lifecycle = self.device_relay_lifecycle.lock().await;
         device::require_remote_control()?;
         let device_id = self
@@ -407,455 +249,6 @@ impl RemoteConnectService {
         })
     }
 
-    async fn start_bot_connection(&self, method: &ConnectionMethod) -> Result<ConnectionResult> {
-        let _lifecycle = self.bot_lifecycle.lock().await;
-        device::require_remote_control()?;
-        let account_user_id = self
-            .bot_account_user_id
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Sign in with GitHub before connecting a bot"))?;
-        let pairing_code = pairing::generate_bot_pairing_code();
-
-        let bot_link = match method {
-            ConnectionMethod::BotTelegram => {
-                match &self.config.bot_telegram {
-                    Some(bot::BotConfig::Telegram { bot_token }) if !bot_token.is_empty() => {
-                        // Stop any existing Telegram bot
-                        let generation = self.bot_telegram_slot.advance();
-                        if let Some(handle) = self.bot_telegram_handle.write().await.take() {
-                            handle.stop().await;
-                        }
-                        let lease = bot::BotListenerLease::acquire("telegram")?;
-
-                        let tg_bot = Arc::new(bot::telegram::TelegramBot::new_fenced(
-                            bot::telegram::TelegramConfig {
-                                bot_token: bot_token.clone(),
-                            },
-                            bot::BotRuntimeFence::new(
-                                self.bot_account_identity_epoch.clone(),
-                                self.bot_telegram_slot.clone(),
-                                generation,
-                            )
-                            .with_account(account_user_id.clone()),
-                        ));
-                        tg_bot.register_pairing(&pairing_code).await?;
-
-                        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-
-                        let bot_connected_info = self.bot_connected_info.clone();
-                        let bot_for_pair = tg_bot.clone();
-                        let bot_for_loop = tg_bot.clone();
-                        let tg_bot_ref = self.telegram_bot.clone();
-                        let bot_lifecycle = self.bot_lifecycle.clone();
-                        let bot_slot = self.bot_telegram_slot.clone();
-
-                        *tg_bot_ref.write().await = Some(tg_bot.clone());
-
-                        let task = tokio::spawn(async move {
-                            let _listener_lease = lease;
-                            let mut stop_rx = stop_rx;
-                            match bot_for_pair.wait_for_pairing(&mut stop_rx).await {
-                                Ok(chat_id) => {
-                                    let lifecycle = bot_lifecycle.lock().await;
-                                    // Guard against the race where stop_bots() cleared
-                                    // bot_connected_info between pairing completing and
-                                    // this task running.
-                                    if !*stop_rx.borrow() && bot_slot.is_current(generation) {
-                                        *bot_connected_info.write().await =
-                                            Some(format!("Telegram({chat_id})"));
-                                        drop(lifecycle);
-                                        info!("Telegram bot paired, starting message loop");
-                                        bot_for_loop.run_message_loop(stop_rx).await;
-                                    } else {
-                                        info!("Telegram pairing completed but bot was stopped; discarding");
-                                    }
-                                }
-                                Err(e) => {
-                                    info!("Telegram pairing ended: {e}");
-                                }
-                            }
-                        });
-
-                        *self.bot_telegram_handle.write().await = Some(BotHandle {
-                            stop_tx,
-                            task: Some(task),
-                        });
-
-                        "https://t.me/BotFather".to_string()
-                    }
-                    _ => {
-                        return Err(anyhow::anyhow!(
-                            "Telegram bot token not configured. Please set bot token first."
-                        ));
-                    }
-                }
-            }
-            ConnectionMethod::BotFeishu => {
-                match &self.config.bot_feishu {
-                    Some(bot::BotConfig::Feishu { app_id, app_secret })
-                        if !app_id.is_empty() && !app_secret.is_empty() =>
-                    {
-                        let generation = self.bot_feishu_slot.advance();
-                        if let Some(handle) = self.bot_feishu_handle.write().await.take() {
-                            handle.stop().await;
-                        }
-                        let lease = bot::BotListenerLease::acquire("feishu")?;
-
-                        let fs_bot = Arc::new(bot::feishu::FeishuBot::new_fenced(
-                            bot::feishu::FeishuConfig {
-                                app_id: app_id.clone(),
-                                app_secret: app_secret.clone(),
-                            },
-                            bot::BotRuntimeFence::new(
-                                self.bot_account_identity_epoch.clone(),
-                                self.bot_feishu_slot.clone(),
-                                generation,
-                            )
-                            .with_account(account_user_id.clone()),
-                        ));
-                        fs_bot.register_pairing(&pairing_code).await?;
-
-                        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-
-                        let bot_connected_info = self.bot_connected_info.clone();
-                        let bot_for_pair = fs_bot.clone();
-                        let bot_for_loop = fs_bot.clone();
-                        let fs_bot_ref = self.feishu_bot.clone();
-                        let bot_lifecycle = self.bot_lifecycle.clone();
-                        let bot_slot = self.bot_feishu_slot.clone();
-
-                        *fs_bot_ref.write().await = Some(fs_bot.clone());
-
-                        let task = tokio::spawn(async move {
-                            let _listener_lease = lease;
-                            let mut stop_rx = stop_rx;
-                            match bot_for_pair.wait_for_pairing(&mut stop_rx).await {
-                                Ok(chat_id) => {
-                                    let lifecycle = bot_lifecycle.lock().await;
-                                    // Guard against the race where stop_bots() cleared
-                                    // bot_connected_info between pairing completing and
-                                    // this task running.
-                                    if !*stop_rx.borrow() && bot_slot.is_current(generation) {
-                                        *bot_connected_info.write().await =
-                                            Some(format!("Feishu({chat_id})"));
-                                        drop(lifecycle);
-                                        info!("Feishu bot paired, starting message loop");
-                                        bot_for_loop.run_message_loop(stop_rx).await;
-                                    } else {
-                                        info!("Feishu pairing completed but bot was stopped; discarding");
-                                    }
-                                }
-                                Err(e) => {
-                                    info!("Feishu pairing ended: {e}");
-                                }
-                            }
-                        });
-
-                        *self.bot_feishu_handle.write().await = Some(BotHandle {
-                            stop_tx,
-                            task: Some(task),
-                        });
-
-                        "https://open.feishu.cn/app".to_string()
-                    }
-                    _ => {
-                        return Err(anyhow::anyhow!(
-                            "Feishu bot credentials not configured. \
-                             Please set App ID and App Secret first."
-                        ));
-                    }
-                }
-            }
-            ConnectionMethod::BotWeixin => {
-                match &self.config.bot_weixin {
-                    Some(bot::BotConfig::Weixin {
-                        ilink_token,
-                        base_url,
-                        bot_account_id,
-                    }) if !ilink_token.is_empty() && !bot_account_id.is_empty() => {
-                        let generation = self.bot_weixin_slot.advance();
-                        if let Some(handle) = self.bot_weixin_handle.write().await.take() {
-                            handle.stop().await;
-                        }
-                        let lease = bot::BotListenerLease::acquire("weixin")?;
-                        if let Some(previous_bot) = self.weixin_bot.write().await.take() {
-                            if let Err(err) = previous_bot.notify_stop().await {
-                                warn!("Weixin notify-stop failed during replacement: {err}");
-                            }
-                        }
-
-                        let wx_cfg = bot::weixin::WeixinConfig {
-                            ilink_token: ilink_token.clone(),
-                            base_url: if base_url.trim().is_empty() {
-                                "https://ilinkai.weixin.qq.com".to_string()
-                            } else {
-                                base_url.clone()
-                            },
-                            bot_account_id: bot_account_id.clone(),
-                        };
-
-                        let wx_bot = Arc::new(bot::weixin::WeixinBot::new_fenced(
-                            wx_cfg,
-                            bot::BotRuntimeFence::new(
-                                self.bot_account_identity_epoch.clone(),
-                                self.bot_weixin_slot.clone(),
-                                generation,
-                            )
-                            .with_account(account_user_id.clone()),
-                        ));
-                        wx_bot.register_pairing(&pairing_code).await?;
-
-                        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-
-                        let bot_connected_info = self.bot_connected_info.clone();
-                        let bot_for_pair = wx_bot.clone();
-                        let bot_for_loop = wx_bot.clone();
-                        let wx_bot_ref = self.weixin_bot.clone();
-                        let bot_lifecycle = self.bot_lifecycle.clone();
-                        let bot_slot = self.bot_weixin_slot.clone();
-
-                        *wx_bot_ref.write().await = Some(wx_bot.clone());
-
-                        let task = tokio::spawn(async move {
-                            let _listener_lease = lease;
-                            if let Err(err) = bot_for_pair.notify_start().await {
-                                warn!("Weixin notify-start failed; continuing: {err}");
-                            }
-                            let mut stop_rx = stop_rx;
-                            match bot_for_pair.wait_for_pairing(&mut stop_rx).await {
-                                Ok(peer_id) => {
-                                    let lifecycle = bot_lifecycle.lock().await;
-                                    if !*stop_rx.borrow() && bot_slot.is_current(generation) {
-                                        *bot_connected_info.write().await =
-                                            Some(format!("Weixin({peer_id})"));
-                                        drop(lifecycle);
-                                        info!("Weixin bot paired, starting message loop");
-                                        bot_for_loop.run_message_loop(stop_rx).await;
-                                    } else {
-                                        info!("Weixin pairing completed but bot was stopped; discarding");
-                                    }
-                                }
-                                Err(e) => {
-                                    info!("Weixin pairing ended: {e}");
-                                }
-                            }
-                            if bot_slot.is_current(generation) {
-                                if let Err(err) = bot_for_pair.notify_stop().await {
-                                    warn!("Weixin notify-stop failed: {err}");
-                                }
-                            }
-                        });
-
-                        *self.bot_weixin_handle.write().await = Some(BotHandle {
-                            stop_tx,
-                            task: Some(task),
-                        });
-
-                        "https://www.wechat.com".to_string()
-                    }
-                    _ => {
-                        return Err(anyhow::anyhow!(
-                            "Weixin not linked. Complete WeChat QR login in Remote Connect first."
-                        ));
-                    }
-                }
-            }
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "start_bot_connection: unsupported method {method:?}"
-                ));
-            }
-        };
-
-        Ok(ConnectionResult {
-            method: method.clone(),
-            qr_data: None,
-            qr_svg: None,
-            qr_url: None,
-            bot_pairing_code: Some(pairing_code),
-            bot_link: Some(bot_link),
-            pairing_state: PairingState::WaitingForScan,
-        })
-    }
-
-    /// Restore a previously paired bot from persistence.
-    /// Skips the pairing step and directly starts the message loop.
-    pub async fn restore_bot(&self, saved: &bot::SavedBotConnection) -> Result<()> {
-        let _lifecycle = self.bot_lifecycle.lock().await;
-        device::require_remote_control()?;
-        let account_user_id = self
-            .bot_account_user_id
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Sign in with GitHub before restoring a bot"))?;
-        if saved.account_user_id.is_empty() || saved.account_user_id != account_user_id {
-            anyhow::bail!("Saved bot belongs to a different account or requires pairing again");
-        }
-        match saved.config {
-            bot::BotConfig::Telegram { ref bot_token } => {
-                let generation = self.bot_telegram_slot.advance();
-                if let Some(handle) = self.bot_telegram_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                let lease = bot::BotListenerLease::acquire("telegram")?;
-
-                let tg_bot = Arc::new(bot::telegram::TelegramBot::new_fenced(
-                    bot::telegram::TelegramConfig {
-                        bot_token: bot_token.clone(),
-                    },
-                    bot::BotRuntimeFence::new(
-                        self.bot_account_identity_epoch.clone(),
-                        self.bot_telegram_slot.clone(),
-                        generation,
-                    )
-                    .with_account(account_user_id.clone()),
-                ));
-
-                let chat_id: i64 = saved.chat_id.parse().map_err(|_| {
-                    anyhow::anyhow!("invalid saved telegram chat_id: {}", saved.chat_id)
-                })?;
-                tg_bot
-                    .restore_chat_state(chat_id, saved.chat_state.clone())
-                    .await;
-
-                let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-                *self.telegram_bot.write().await = Some(tg_bot.clone());
-                *self.bot_connected_info.write().await = Some(format!("Telegram({chat_id})"));
-
-                let bot_for_loop = tg_bot.clone();
-                let task = tokio::spawn(async move {
-                    let _listener_lease = lease;
-                    info!("Telegram bot restored from persistence, starting message loop");
-                    bot_for_loop.run_message_loop(stop_rx).await;
-                });
-
-                *self.bot_telegram_handle.write().await = Some(BotHandle {
-                    stop_tx,
-                    task: Some(task),
-                });
-                info!("Telegram bot restored for chat_id={chat_id}");
-            }
-            bot::BotConfig::Feishu {
-                ref app_id,
-                ref app_secret,
-            } => {
-                let generation = self.bot_feishu_slot.advance();
-                if let Some(handle) = self.bot_feishu_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                let lease = bot::BotListenerLease::acquire("feishu")?;
-
-                let fs_bot = Arc::new(bot::feishu::FeishuBot::new_fenced(
-                    bot::feishu::FeishuConfig {
-                        app_id: app_id.clone(),
-                        app_secret: app_secret.clone(),
-                    },
-                    bot::BotRuntimeFence::new(
-                        self.bot_account_identity_epoch.clone(),
-                        self.bot_feishu_slot.clone(),
-                        generation,
-                    )
-                    .with_account(account_user_id.clone()),
-                ));
-
-                fs_bot
-                    .restore_chat_state(&saved.chat_id, saved.chat_state.clone())
-                    .await;
-
-                let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-                *self.feishu_bot.write().await = Some(fs_bot.clone());
-
-                let cid = saved.chat_id.clone();
-                *self.bot_connected_info.write().await = Some(format!("Feishu({cid})"));
-
-                let bot_for_loop = fs_bot.clone();
-                let task = tokio::spawn(async move {
-                    let _listener_lease = lease;
-                    info!("Feishu bot restored from persistence, starting message loop");
-                    bot_for_loop.run_message_loop(stop_rx).await;
-                });
-
-                *self.bot_feishu_handle.write().await = Some(BotHandle {
-                    stop_tx,
-                    task: Some(task),
-                });
-                info!("Feishu bot restored for chat_id={}", saved.chat_id);
-            }
-            bot::BotConfig::Weixin {
-                ref ilink_token,
-                ref base_url,
-                ref bot_account_id,
-            } => {
-                let generation = self.bot_weixin_slot.advance();
-                if let Some(handle) = self.bot_weixin_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                let lease = bot::BotListenerLease::acquire("weixin")?;
-                if let Some(previous_bot) = self.weixin_bot.write().await.take() {
-                    if let Err(err) = previous_bot.notify_stop().await {
-                        warn!("Weixin notify-stop failed during restore replacement: {err}");
-                    }
-                }
-
-                let wx_cfg = bot::weixin::WeixinConfig {
-                    ilink_token: ilink_token.clone(),
-                    base_url: if base_url.trim().is_empty() {
-                        "https://ilinkai.weixin.qq.com".to_string()
-                    } else {
-                        base_url.clone()
-                    },
-                    bot_account_id: bot_account_id.clone(),
-                };
-
-                let wx_bot = Arc::new(bot::weixin::WeixinBot::new_fenced(
-                    wx_cfg,
-                    bot::BotRuntimeFence::new(
-                        self.bot_account_identity_epoch.clone(),
-                        self.bot_weixin_slot.clone(),
-                        generation,
-                    )
-                    .with_account(account_user_id.clone()),
-                ));
-                wx_bot
-                    .restore_chat_state(&saved.chat_id, saved.chat_state.clone())
-                    .await;
-
-                let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-                *self.weixin_bot.write().await = Some(wx_bot.clone());
-
-                let cid = saved.chat_id.clone();
-                *self.bot_connected_info.write().await = Some(format!("Weixin({cid})"));
-
-                let bot_for_loop = wx_bot.clone();
-                let bot_for_notify = wx_bot.clone();
-                let bot_slot = self.bot_weixin_slot.clone();
-                let task = tokio::spawn(async move {
-                    let _listener_lease = lease;
-                    if let Err(err) = bot_for_notify.notify_start().await {
-                        warn!("Weixin notify-start failed during restore; continuing: {err}");
-                    }
-                    info!("Weixin bot restored from persistence, starting message loop");
-                    bot_for_loop.run_message_loop(stop_rx).await;
-                    if bot_slot.is_current(generation) {
-                        if let Err(err) = bot_for_notify.notify_stop().await {
-                            warn!("Weixin notify-stop failed after restored loop: {err}");
-                        }
-                    }
-                });
-
-                *self.bot_weixin_handle.write().await = Some(BotHandle {
-                    stop_tx,
-                    task: Some(task),
-                });
-                info!("Weixin bot restored for chat_id={}", saved.chat_id);
-            }
-        }
-        Ok(())
-    }
-
     pub async fn pairing_state(&self) -> PairingState {
         if self.is_device_connected().await {
             PairingState::Connected
@@ -874,93 +267,16 @@ impl RemoteConnectService {
         self.stop_device_connection().await;
         *self.active_method.write().await = None;
         *self.prepared_relay_url.write().await = None;
-        self.embedded_relay_host.stop().await;
     }
 
-    /// Stop all bot connections.
-    pub async fn stop_bots(&self) {
-        let _lifecycle = self.bot_lifecycle.lock().await;
-        self.stop_bots_inner().await;
-    }
-
-    /// Stop only this provider; other bots and Relay routes keep running.
-    pub async fn stop_bot(&self, bot_type: &str) -> Result<()> {
-        let _lifecycle = self.bot_lifecycle.lock().await;
-        match bot_type {
-            "telegram" => {
-                self.bot_telegram_slot.advance();
-                if let Some(handle) = self.bot_telegram_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                *self.telegram_bot.write().await = None;
-            }
-            "feishu" => {
-                self.bot_feishu_slot.advance();
-                if let Some(handle) = self.bot_feishu_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                *self.feishu_bot.write().await = None;
-            }
-            "weixin" => {
-                self.bot_weixin_slot.advance();
-                if let Some(handle) = self.bot_weixin_handle.write().await.take() {
-                    handle.stop().await;
-                }
-                if let Some(bot) = self.weixin_bot.write().await.take() {
-                    if let Err(error) = bot.notify_stop().await {
-                        warn!("Weixin notify-stop failed: {error}");
-                    }
-                }
-            }
-            _ => anyhow::bail!("Unknown bot type"),
-        }
-        let mut info = self.bot_connected_info.write().await;
-        if info
-            .as_deref()
-            .is_some_and(|info| info.to_ascii_lowercase().starts_with(bot_type))
-        {
-            *info = None;
-        }
-        Ok(())
-    }
-
-    async fn stop_bots_inner(&self) {
-        self.bot_telegram_slot.advance();
-        if let Some(handle) = self.bot_telegram_handle.write().await.take() {
-            handle.stop().await;
-        }
-        *self.telegram_bot.write().await = None;
-
-        self.bot_feishu_slot.advance();
-        if let Some(handle) = self.bot_feishu_handle.write().await.take() {
-            handle.stop().await;
-        }
-        *self.feishu_bot.write().await = None;
-
-        self.bot_weixin_slot.advance();
-        if let Some(handle) = self.bot_weixin_handle.write().await.take() {
-            handle.stop().await;
-        }
-        if let Some(weixin_bot) = self.weixin_bot.write().await.take() {
-            if let Err(err) = weixin_bot.notify_stop().await {
-                warn!("Weixin notify-stop failed during bot shutdown: {err}");
-            }
-        }
-        *self.bot_connected_info.write().await = None;
-
-        info!("Bot connections stopped");
-    }
-
-    /// Legacy `stop()` — only stops relay for backward compatibility.
-    /// Bot connections persist independently.
+    /// Legacy `stop()` — stops relay routing.
     pub async fn stop(&self) {
         self.stop_relay().await;
     }
 
-    /// Stop everything (relay + bots).
+    /// Stop everything.
     pub async fn stop_all(&self) {
         self.stop_relay().await;
-        self.stop_bots().await;
     }
 
     pub async fn is_connected(&self) -> bool {
@@ -1012,47 +328,6 @@ impl RemoteConnectService {
                 openbitfun_product_domains::account::relay_endpoint_base(connected)
                     == openbitfun_product_domains::account::relay_endpoint_base(url)
             })
-    }
-
-    /// Check whether a specific bot type is currently running.
-    pub async fn is_bot_running(&self, bot_type: &str) -> bool {
-        match bot_type {
-            "telegram" => self
-                .bot_telegram_handle
-                .read()
-                .await
-                .as_ref()
-                .is_some_and(BotHandle::is_running),
-            "feishu" => self
-                .bot_feishu_handle
-                .read()
-                .await
-                .as_ref()
-                .is_some_and(BotHandle::is_running),
-            "weixin" => self
-                .bot_weixin_handle
-                .read()
-                .await
-                .as_ref()
-                .is_some_and(BotHandle::is_running),
-            _ => false,
-        }
-    }
-
-    pub async fn bot_requires_login(&self, bot_type: &str) -> bool {
-        match bot_type {
-            "weixin" => self
-                .weixin_bot
-                .read()
-                .await
-                .as_ref()
-                .is_some_and(|bot| bot.requires_login()),
-            _ => false,
-        }
-    }
-
-    pub async fn bot_connected_info(&self) -> Option<String> {
-        self.bot_connected_info.read().await.clone()
     }
 
     // ── P2: Account-authenticated device routing ───────────────────────────
@@ -1335,8 +610,6 @@ impl RemoteConnectService {
 }
 
 #[cfg(test)]
-mod host_lifecycle_tests;
-#[cfg(test)]
 mod host_stream_command_tests;
 
 /// Create the account-scoped host stream owner and bridge runtime invalidation
@@ -1543,54 +816,5 @@ pub fn notify_session_catalog_event(event: &openbitfun_events::AgenticEvent) {
             | AgenticEvent::DialogTurnCancelled { .. }
     ) {
         crate::service::session::SessionMetadataStore::notify_catalog_changed();
-    }
-}
-
-#[cfg(test)]
-mod listener_lifecycle_tests {
-    use super::BotHandle;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
-
-    struct Released(Arc<AtomicBool>);
-    impl Drop for Released {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
-    async fn stop_waits_for_listener_release_before_restart() {
-        let released = Arc::new(AtomicBool::new(false));
-        let guard = Released(released.clone());
-        let (stop_tx, _stop_rx) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(async move {
-            let _guard = guard;
-            std::future::pending::<()>().await;
-        });
-        let handle = BotHandle {
-            stop_tx,
-            task: Some(task),
-        };
-        assert!(handle.is_running());
-        handle.stop().await;
-        assert!(released.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn completed_listener_is_reported_stopped() {
-        let (stop_tx, _stop_rx) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(async {});
-        while !task.is_finished() {
-            tokio::task::yield_now().await;
-        }
-        let handle = BotHandle {
-            stop_tx,
-            task: Some(task),
-        };
-        assert!(!handle.is_running());
-        handle.stop().await;
     }
 }

@@ -82,7 +82,7 @@ async fn open_local_memory_engine(state: &AppState) -> Result<MemoryEngine, Stri
             assistant_id.as_deref(),
             None,
         )?;
-        MemoryEngine::open(roots)
+        MemoryEngine::open_cached(roots)
     })
     .await
     .map_err(|error| error.to_string())?

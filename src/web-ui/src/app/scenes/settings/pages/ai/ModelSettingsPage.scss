@@ -9,6 +9,29 @@
   color: var(--openbitfun-color-content-primary);
   font-family: var(--openbitfun-type-body-sm-font-family);
 
+  &__header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  &__tab-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--config-page-section-gap, 24px);
+    min-width: 0;
+
+    &[hidden] {
+      display: none !important;
+    }
+  }
+
   &__import-row,
   &__import-heading,
   &__import-summary,
@@ -1764,25 +1787,9 @@
 
   &__form,
   &__form--modal {
-    .resolved-url__value {
-      min-height: 35px;
-      border-radius: var(--openbitfun-radius-sm);
-      box-sizing: border-box;
-    }
-
-    .resolved-url__value {
-      padding-inline: 12px;
-    }
-
     .openbitfun-model-settings__resolved-url {
       width: 100%;
       min-width: 0;
-    }
-
-    .resolved-url__value {
-      font-size: var(--openbitfun-type-label-md-font-size);
-      font-family: var(--openbitfun-type-body-sm-font-family);
-      line-height: var(--openbitfun-type-body-sm-line-height);
     }
   }
 
@@ -1960,11 +1967,6 @@
 
     .openbitfun-model-settings__resolved-url-value {
       min-width: 0;
-    }
-
-    .resolved-url__hint {
-      font-size: var(--openbitfun-type-meta-font-size);
-      color: var(--openbitfun-color-content-muted);
     }
   }
 

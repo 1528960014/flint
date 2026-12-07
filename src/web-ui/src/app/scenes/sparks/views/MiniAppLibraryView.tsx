@@ -28,12 +28,10 @@ import {
 } from '@/app/components/GalleryLayout';
 import { useGallerySceneAutoRefresh } from '@/app/hooks/useGallerySceneAutoRefresh';
 import { useSceneManager } from '@/app/hooks/useSceneManager';
-import type { MiniAppMeta, MiniAppPermissions } from '@/infrastructure/api/service-api/MiniAppAPI';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
-import {
-  hasLocalMiniAppPresentation,
-  miniAppPresentationAPI,
-} from '@/infrastructure/api/service-api/MiniAppPresentationAPI';
+import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
+import { isTauriRuntime } from '@/infrastructure/runtime';
+import { LOCAL_SURFACE_ID } from '@/infrastructure/peer-device/deviceSurface';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useI18n } from '@/infrastructure/i18n';
@@ -53,7 +51,6 @@ import MiniAppInstalledCard, { type MiniAppLibraryStatus } from '../components/M
 import { SparkBundleImportDialog } from '../components/SparkBundleImportDialog';
 import { SparkIconPickerDialog } from '../components/SparkIconPickerDialog';
 import { MiniAppLaunchActions } from '../components/MiniAppLaunchActions';
-import { MiniAppSystemAppActions } from '../components/MiniAppSystemAppActions';
 import { SparkPinnedDock } from '../components/SparkPinnedDock';
 import { SparkRecentStrip } from '../components/SparkRecentStrip';
 import { useMiniAppActivity } from '../hooks/useMiniAppActivity';
@@ -61,10 +58,8 @@ import { useMiniAppCreation } from '../hooks/useMiniAppCreation';
 import { useMiniAppIconChange } from '../hooks/useMiniAppIconChange';
 import { useMiniAppLaunch } from '../hooks/useMiniAppLaunch';
 import { useMiniAppRename } from '../hooks/useMiniAppRename';
-import { useMiniAppSystemInstallation } from '../hooks/useMiniAppSystemInstallation';
 import { getMiniAppSceneId, stopMiniAppActivity } from '../miniAppActivity';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
-import { useMiniAppPresentationStore } from '../miniAppPresentationStore';
 import { useMiniAppStore } from '../miniAppStore';
 import { useSparkSurfaceStore } from '../sparkSurfaceStore';
 import { closeSparkPipWindow } from '../sparkPipClient';
@@ -88,7 +83,7 @@ const EMPTY_OPENED: Record<string, number> = {};
 const MAX_CONTINUE_APPS = 4;
 
 interface MiniAppLibraryViewProps {
-  initialDetailApp?: MiniAppMeta;
+  initialDetailApp?: SparkMeta;
   onDetailBack?: () => void;
   detailBackLabel?: string;
 }
@@ -97,7 +92,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   initialDetailApp, onDetailBack, detailBackLabel,
 }) => {
   const [surfaceScope] = useState(getActiveSurfaceScope);
-  const canImportSparkBundle = hasLocalMiniAppPresentation();
+  const canImportSparkBundle = isTauriRuntime() && surfaceScope.surfaceId === LOCAL_SURFACE_ID;
   const apps = useMiniAppStore((state) => state.apps);
   const catalogSurfaceId = useMiniAppStore((state) => state.catalogSurfaceId);
   const loading = useMiniAppStore((state) => state.loading);
@@ -124,21 +119,18 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const { t, currentLanguage } = useI18n('scenes/spark');
   const miniAppActivities = useMiniAppActivity();
   const launch = useMiniAppLaunch();
-  const systemInstallation = useMiniAppSystemInstallation(launch.supported);
-  const presentationSnapshot = useMiniAppPresentationStore((state) => state.snapshot);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<MiniAppCategory>('all');
   const [deleteAnchor, setDeleteAnchor] = useState<ReturnType<typeof captureConfirmationAnchor>>(undefined);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [selectedApp, setSelectedApp] = useState<MiniAppMeta | null>(initialDetailApp ?? null);
-  const selectedInstance = presentationSnapshot?.instances.find((instance) => instance.appId === selectedApp?.id);
+  const [selectedApp, setSelectedApp] = useState<SparkMeta | null>(initialDetailApp ?? null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [importInspection, setImportInspection] = useState<SparkBundleInspectResponse | null>(null);
   const [importingBundle, setImportingBundle] = useState(false);
-  const [iconPickerApp, setIconPickerApp] = useState<MiniAppMeta | null>(null);
+  const [iconPickerApp, setIconPickerApp] = useState<SparkMeta | null>(null);
   const { creating, createMiniApp } = useMiniAppCreation();
-  const syncSelectedApp = useCallback((updated: MiniAppMeta) => {
+  const syncSelectedApp = useCallback((updated: SparkMeta) => {
     setSelectedApp((current) => (current?.id === updated.id ? updated : current));
   }, []);
   const { renameApp } = useMiniAppRename(syncSelectedApp);
@@ -194,7 +186,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     onDetailBack?.();
   };
 
-  const openInstalledDetail = (app: MiniAppMeta) => {
+  const openInstalledDetail = (app: SparkMeta) => {
     rememberCatalogPosition();
     setSelectedApp(app);
   };
@@ -243,10 +235,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     () => new Map(miniAppActivities.map((activity) => [activity.app.id, activity])),
     [miniAppActivities],
   );
-  const activeIdSet = useMemo(() => new Set([
-    ...activityById.keys(),
-    ...(hasLocalMiniAppPresentation() ? presentationSnapshot?.instances.map((instance) => instance.appId) ?? [] : []),
-  ]), [activityById, presentationSnapshot]);
+  const activeIdSet = useMemo(() => new Set(activityById.keys()), [activityById]);
   const customizingIdSet = useMemo(() => new Set(customizingAppIds), [customizingAppIds]);
 
   const handleOpenApp = (appId: string, kind: 'tab' | 'window' = 'tab', trigger?: HTMLElement) => {
@@ -255,21 +244,15 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     void launch.openApp(appId, kind, icon, captureConfirmationAnchor(trigger));
   };
 
-  const handleAddToSystem = async (app: MiniAppMeta) => {
-    if (!launch.supported || !surfaceScope.isCurrent()) return;
-    const instance = useMiniAppPresentationStore.getState().snapshot?.instances.find((item) => item.appId === app.id);
-    await systemInstallation.install(app, instance ? instance.workspacePath : workspacePath);
-  };
-
   const renderLaunchActions = (appId: string, disabled = false, presentation: 'buttons' | 'menu' = 'buttons') => (
     <MiniAppLaunchActions
       presentation={presentation}
       disabled={disabled}
       busy={launch.busyAppIds.includes(appId)}
-      windowSupported={launch.supported}
+      windowSupported={false}
       onOpenTab={(trigger) => handleOpenApp(appId, 'tab', trigger)}
       onOpenTile={() => openSparkInTile(appId)}
-      onOpenWindow={(trigger) => handleOpenApp(appId, 'window', trigger)}
+      onOpenWindow={(trigger) => handleOpenApp(appId, 'tab', trigger)}
     />
   );
 
@@ -277,14 +260,14 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     if (!surfaceScope.isCurrent()) return;
     try {
       const [refreshed, running] = await Promise.all([
-        miniAppAPI.listMiniApps(),
-        miniAppAPI.workerListRunning(),
+        sparkAPI.listMiniApps(),
+        sparkAPI.workerListRunning(),
       ]);
       if (!surfaceScope.isCurrent()) return;
       setApps(refreshed);
       setRunningWorkerIds(running);
     } catch (error) {
-      log.error('Failed to refresh MiniApp library', error);
+      log.error('Failed to refresh Spark library', error);
     }
   }, [setApps, setRunningWorkerIds, surfaceScope]);
 
@@ -293,8 +276,8 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     let cancelled = false;
     setLoading(true);
     void Promise.all([
-      miniAppAPI.listMiniApps(),
-      miniAppAPI.workerListRunning(),
+      sparkAPI.listMiniApps(),
+      sparkAPI.workerListRunning(),
     ])
       .then(([refreshed, running]) => {
         if (cancelled || !surfaceScope.isCurrent()) return;
@@ -313,7 +296,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   }, [catalogSurfaceId, setApps, setLoading, setRunningWorkerIds, surfaceScope]);
 
   useGallerySceneAutoRefresh({
-    sceneId: 'miniapps',
+    sceneId: 'sparks',
     refetch: refetchMiniAppLibrary,
   });
 
@@ -350,7 +333,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     const byId = new Map(apps.map((app) => [app.id, app]));
     return pinnedIds
       .map((id) => byId.get(id))
-      .filter((app): app is MiniAppMeta => Boolean(app));
+      .filter((app): app is SparkMeta => Boolean(app));
   }, [apps, pinnedIds]);
 
   const continueApps = useMemo(() => {
@@ -370,27 +353,18 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
 
   const handleStopRunning = useCallback(async (appId: string) => {
     const activity = activityById.get(appId);
-    const instance = hasLocalMiniAppPresentation()
-      ? useMiniAppPresentationStore.getState().snapshot?.instances.find((item) => item.appId === appId)
-      : undefined;
-    if (!activity && !instance) return;
+    if (!activity) return;
 
     try {
-      if (instance) {
-        await miniAppPresentationAPI.stop(instance.instanceId);
-        markWorkerStopped(appId);
-        return;
-      }
-      if (!activity) return;
       await stopMiniAppActivity(activity, {
-        stopWorker: (id) => miniAppAPI.workerStop(id),
+        stopWorker: (id) => sparkAPI.workerStop(id),
         markWorkerStopped,
         closeScene,
       });
     } catch (error) {
-      log.warn('Failed to stop MiniApp worker', { appId, error });
+      log.warn('Failed to stop Spark worker', { appId, error });
       notification.error(t('stopFailed', {
-        name: activity ? pickLocalizedString(activity.app, currentLanguage, 'name') : appId,
+        name: pickLocalizedString(activity.app, currentLanguage, 'name'),
         error: String(error),
       }));
     }
@@ -401,7 +375,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     const appId = pendingDeleteId;
     setPendingDeleteId(null);
     try {
-      await miniAppAPI.deleteMiniApp(appId);
+      await sparkAPI.deleteMiniApp(appId);
       if (!surfaceScope.isCurrent()) return;
       useMiniAppNavigationStore.getState().setPinned(surfaceScope.surfaceId, appId, false);
       if (selectedApp?.id === appId) closeDetail();
@@ -430,7 +404,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
       if (!path) return;
 
       setLoading(true);
-      const app = await miniAppAPI.importFromPath(path, workspacePath || undefined);
+      const app = await sparkAPI.importFromPath(path, workspacePath || undefined);
       upsertApp(app);
       handleOpenApp(app.id);
     } catch (error) {
@@ -499,7 +473,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     ? pickLocalizedString(pendingDeleteApp, currentLanguage, 'name')
     : pendingDeleteId ?? '';
 
-  const renderLibrary = (entries: MiniAppMeta[]) => {
+  const renderLibrary = (entries: SparkMeta[]) => {
     const initialLoading = loading && entries.length === 0;
     if (initialLoading) {
       return (
@@ -544,12 +518,11 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
               onLaunchWindow={(trigger) => handleOpenApp(app.id, 'window', trigger)}
               onRename={async (nextName) => { await renameApp(app.id, nextName); }}
               onChangeIcon={() => setIconPickerApp(app)}
-              onAddToSystem={() => handleAddToSystem(app)}
               onDelete={(trigger) => {
                 setDeleteAnchor(captureConfirmationAnchor(trigger));
                 setPendingDeleteId(app.id);
               }}
-              systemAppSupported={launch.supported}
+              systemAppSupported={false}
               busy={launch.busyAppIds.includes(app.id)}
               launchDisabled={workspaceUnsupported}
               launchDisabledReason={workspaceUnsupported ? t('library.remoteUnsupported') : undefined}
@@ -812,9 +785,6 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
         onClose={closeDetail}
         onOpen={(id, trigger) => handleOpenApp(id, 'tab', trigger)}
         launchActions={selectedApp ? renderLaunchActions(selectedApp.id, Boolean(workspace && isRemoteWorkspace(workspace) && requiresWorkspace(selectedApp.permissions)), 'menu') : undefined}
-        systemAppActions={selectedApp ? <MiniAppSystemAppActions key={selectedApp.id} app={selectedApp}
-          workspacePath={selectedInstance ? selectedInstance.workspacePath : workspacePath}
-          supported={launch.supported} /> : undefined}
         onDelete={(id, trigger) => {
           setDeleteAnchor(captureConfirmationAnchor(trigger));
           setPendingDeleteId(id);
@@ -851,27 +821,16 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
         onOpenChange={(open) => { if (!open) setPendingDeleteId(null); }}
         onConfirm={() => void handleDeleteConfirm()}
       />
-
-      <ConfirmDialog
-        open={Boolean(launch.transfer)}
-        anchor={launch.transfer?.anchor}
-        title={t('presentation.transferTitle')}
-        message={t('presentation.transferWarning')}
-        confirmText={t('presentation.transferConfirm')}
-        cancelText={t('confirmDelete.cancel')}
-        onOpenChange={(open) => { if (!open) launch.cancelTransfer(); }}
-        onConfirm={() => void launch.confirmTransfer()}
-      />
     </GalleryLayout>
   );
 };
 
 function sortApps(
-  entries: MiniAppMeta[],
+  entries: SparkMeta[],
   mode: SparkSortMode,
   lastOpenedMap: Record<string, number>,
   language: string,
-): MiniAppMeta[] {
+): SparkMeta[] {
   const list = [...entries];
   if (mode === 'name') {
     list.sort((a, b) => pickLocalizedString(a, language, 'name').localeCompare(
@@ -894,7 +853,7 @@ function sortApps(
 }
 
 function libraryStatuses(
-  app: MiniAppMeta,
+  app: SparkMeta,
   activeIdSet: Set<string>,
   customizingIdSet: Set<string>,
   workspaceUnsupported: boolean,
@@ -912,7 +871,7 @@ function libraryStatuses(
   return statuses;
 }
 
-function matchesQuery(app: MiniAppMeta, query: string, language: string): boolean {
+function matchesQuery(app: SparkMeta, query: string, language: string): boolean {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return true;
   const localizedName = pickLocalizedString(app, language, 'name').toLowerCase();
@@ -927,7 +886,7 @@ function matchesQuery(app: MiniAppMeta, query: string, language: string): boolea
   ].some((value) => value.toLowerCase().includes(keyword));
 }
 
-function requiresWorkspace(permissions: MiniAppPermissions | undefined): boolean {
+function requiresWorkspace(permissions: SparkPermissions | undefined): boolean {
   if (!permissions) return false;
   return [
     ...(permissions.fs?.read ?? []),

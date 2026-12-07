@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { vi } from 'vitest';
 
 export const readSource = (path: string) => readFileSync(resolve(process.cwd(), '..', path), 'utf8');
-const builder = readSource('crates/contracts/product-domains/src/miniapp/bridge_builder.rs');
+const builder = readSource('crates/flint/spark-runtime/src/bridge_builder.rs');
 const template = builder.split('r#"')[1].split('"#,')[0];
 const values: Record<string, string> = {
   app_id_esc: '"builtin-regex-playground"', app_data_esc: '"/data"', workspace_esc: '"/workspace"',
@@ -16,7 +16,7 @@ const injectedScript = template.replace(/\{\{|\}\}|\{(\w+)\}/g, (match, name: st
   if (!(name in values)) throw new Error(`Unknown bridge template parameter: ${name}`);
   return values[name];
 });
-const regexRoot = 'crates/contracts/product-domains/src/miniapp/builtin/assets/regex-playground';
+const regexRoot = 'crates/flint/spark-runtime/src/builtin/assets/regex-playground';
 export const regexHtml = readSource(`${regexRoot}/index.html`);
 export const regexSource = readSource(`${regexRoot}/ui.js`);
 export const flush = async () => { for (let index = 0; index < 20; index++) await Promise.resolve(); };

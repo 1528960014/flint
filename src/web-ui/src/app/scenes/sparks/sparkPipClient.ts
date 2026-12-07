@@ -35,7 +35,7 @@ export async function openSparkPipWindow(options: OpenSparkPipOptions): Promise<
 
   if (!isTauriRuntime()) return;
 
-  await api.invoke('spark_pip_open', {
+  await api.invoke('flint_spark_pip_open', {
     request: {
       appId: options.appId,
       title,
@@ -56,7 +56,7 @@ export async function snapSparkPipWindow(corner: SparkPipCorner): Promise<void> 
     });
   }
   if (!isTauriRuntime()) return;
-  await api.invoke('spark_pip_snap', {
+  await api.invoke('flint_spark_pip_snap', {
     request: { corner },
   });
 }
@@ -64,5 +64,5 @@ export async function snapSparkPipWindow(corner: SparkPipCorner): Promise<void> 
 export async function closeSparkPipWindow(): Promise<void> {
   useSparkSurfaceStore.getState().setPipState(null);
   if (!isTauriRuntime()) return;
-  await api.invoke('spark_pip_close');
+  await api.invoke('flint_spark_pip_close');
 }

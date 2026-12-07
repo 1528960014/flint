@@ -213,6 +213,7 @@ describe('composer context track layout', () => {
     const stylesheet = readWorkspaceStripStylesheet();
     const chatInput = readChatInputStylesheet();
     const component = readLocalFile('ChatInput.tsx');
+    const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
     const stripRoot = stylesheet.slice(
       stylesheet.indexOf('.openbitfun-chat-input-workspace-strip {'),
       stylesheet.indexOf('  &__context {'),
@@ -221,8 +222,10 @@ describe('composer context track layout', () => {
     // Scheme A: no grey top cap wrapping the composer; queue renders detached above composer box.
     expect(component).not.toContain('contextBar={workspaceStrip}');
     expect(component).not.toContain('<ChatInputWorkspaceStrip');
-    expect(component).toContain('<ComposerEngineOrPermissionBadge');
-    expect(component).toContain('<ComposerContextUsageRing');
+    expect(component).toContain('<ChatInputStartToolbar');
+    expect(component).toContain('<ChatInputEndToolbar');
+    expect(toolbar).toContain('<ComposerEngineOrPermissionBadge');
+    expect(toolbar).toContain('<ComposerContextUsageRing');
     const queueIndex = component.indexOf('<PendingQueuePanel');
     const composerIndex = component.indexOf('<ChatComposer\n');
     expect(queueIndex).toBeGreaterThan(-1);
@@ -316,8 +319,9 @@ describe('composer context track layout', () => {
 
   it('keeps the add menu free of mode entries and eliminates Standard Mode from the composer footer', () => {
     const chatInput = readLocalFile('ChatInput.tsx');
-    const addMenuIndex = chatInput.indexOf('modeState.dropdownOpen && createOverlayPortal');
-    const agentBoostIndex = chatInput.indexOf('data-testid="chat-input-agent-boost"');
+    const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
+    const addMenuIndex = toolbar.indexOf('dropdownOpen && createOverlayPortal');
+    const agentBoostIndex = toolbar.indexOf('data-testid="chat-input-agent-boost"');
     const newSessionHandlerIndex = chatInput.indexOf(
       'onStartNewSession: requestHarnessNewSession',
     );
@@ -325,16 +329,18 @@ describe('composer context track layout', () => {
     // M6: Flint abolished 4-mode selectors ("标准模式") — no HarnessProfileSelector
     // renders in the composer footer or add menu; quick skills stay in the `/` palette.
     expect(chatInput).not.toContain('<HarnessProfileSelector');
+    expect(toolbar).not.toContain('<HarnessProfileSelector');
     expect(agentBoostIndex).toBeGreaterThan(-1);
     expect(addMenuIndex).toBeGreaterThan(agentBoostIndex);
-    const addMenuEndIndex = chatInput.indexOf('</Menu>', addMenuIndex);
-    expect(chatInput.slice(addMenuIndex, addMenuEndIndex)).not.toContain('<HarnessProfileSelector');
-    expect(chatInput).not.toContain('presentation="menu-item"');
+    const addMenuEndIndex = toolbar.indexOf('</Menu>', addMenuIndex);
+    expect(toolbar.slice(addMenuIndex, addMenuEndIndex)).not.toContain('<HarnessProfileSelector');
+    expect(toolbar).not.toContain('presentation="menu-item"');
     expect(newSessionHandlerIndex).toBeGreaterThan(-1);
     expect(chatInput).toContain(
       'composer.setValue(newSessionId, transferredDraft.value)',
     );
     expect(chatInput).not.toContain('data-testid="chat-input-agent-mode-chip"');
+    expect(toolbar).not.toContain('data-testid="chat-input-agent-mode-chip"');
     expect(chatInput).not.toContain("modeState.current !== 'Standard'");
   });
 
@@ -426,7 +432,7 @@ describe('composer context track layout', () => {
 
 
   it('uses the 42px compact surface and keeps 24px controls stable across layouts', () => {
-    const component = readLocalFile('ChatInput.tsx');
+    const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
     const stylesheet = readChatInputStylesheet();
     const compactControls = stylesheet.slice(
       stylesheet.indexOf("    &[data-openbitfun-layout='compact'] {"),
@@ -439,7 +445,7 @@ describe('composer context track layout', () => {
     expect(compactControls).not.toContain(
       'width: var(--openbitfun-control-chat-composer-compact-track-height) !important;',
     );
-    expect(component).toContain('className="openbitfun-chat-input__agent-boost-trigger"');
+    expect(toolbar).toContain('className="openbitfun-chat-input__agent-boost-trigger"');
     expect(stylesheet).toMatch(
       /&__agent-boost-trigger \{[\s\S]*?display: inline-flex;[\s\S]*?height: 100%;[\s\S]*?align-items: center;[\s\S]*?line-height: 0;/,
     );
@@ -466,7 +472,7 @@ describe('composer context track layout', () => {
   it('uses text for manual reasoning while retaining the compact automatic icon', () => {
     const component = readLocalFile('ReasoningPresetSelector.tsx');
     const stylesheet = readLocalFile('ReasoningPresetSelector.scss');
-    const chatInput = readLocalFile('ChatInput.tsx');
+    const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
 
     expect(component).toContain("triggerPresentation === 'label' || Boolean(selected)");
     expect(component).toContain('__trigger-label');
@@ -476,7 +482,7 @@ describe('composer context track layout', () => {
     expect(stylesheet).toMatch(
       /&__trigger-label \{[\s\S]*?font-size: var\(--openbitfun-type-flow-control-font-size\);/,
     );
-    expect(chatInput).toContain('reasoningTriggerPresentation="label"');
+    expect(toolbar).toContain('reasoningTriggerPresentation="label"');
   });
 
   it('lifts the permission risk ramp onto the trigger, not just the menu rows', () => {
@@ -616,5 +622,29 @@ describe('composer context track layout', () => {
     );
     expect(component).toContain('locked={dispatchPickerLocked}');
     expect(component).toContain('localWorktreeControl={showWorktreeToggle && worktreeControl ? {');
+  });
+
+  it('keeps ChatComposerStartActions and ChatComposerEndActions as direct children of ChatComposer', () => {
+    const chatInput = readLocalFile('ChatInput.tsx');
+    const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
+    const voiceSlot = readLocalFile('composer/ChatInputVoiceSlot.tsx');
+
+    // ChatComposer resolves compound slots by checking direct child.type ===
+    // ChatComposerStartActions / ChatComposerEndActions. Wrapping those slot
+    // markers inside helper components collapses both toolbars into the input
+    // content track and causes buttons to overlap.
+    expect(toolbar).not.toContain('ChatComposerStartActions');
+    expect(toolbar).not.toContain('ChatComposerEndActions');
+    expect(voiceSlot).not.toContain('ChatComposerStartActions');
+
+    const composerStart = chatInput.indexOf('<ChatComposer\n');
+    const composerEnd = chatInput.indexOf('</ChatComposer>', composerStart);
+    expect(composerStart).toBeGreaterThan(-1);
+    expect(composerEnd).toBeGreaterThan(composerStart);
+    const composerMarkup = chatInput.slice(composerStart, composerEnd);
+
+    expect(composerMarkup).toMatch(/<ChatComposerStartActions>\s*<ChatInputVoiceBar/);
+    expect(composerMarkup).toMatch(/<ChatComposerStartActions>\s*<ChatInputStartToolbar/);
+    expect(composerMarkup).toMatch(/<ChatComposerEndActions>\s*<ChatInputEndToolbar/);
   });
 });

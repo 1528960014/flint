@@ -17,14 +17,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use openbitfun_desktop_lib::spark_protocol::{valid_spark_id, SparkProtocol};
-    use openbitfun_product_domains::miniapp::storage::MiniAppStorageLayout;
+    use openbitfun_core::spark::SparkStorageLayout;
 
     #[test]
     fn spark_protocol_serves_isolated_origin_and_blocks_private_files() {
         assert!(valid_spark_id("demo-spark_1"));
         assert!(!valid_spark_id("../escape"));
         let root = tempfile::tempdir().unwrap();
-        let layout = MiniAppStorageLayout::new(root.path(), "demo-spark_1");
+        let layout = SparkStorageLayout::new(root.path(), "demo-spark_1");
         std::fs::create_dir_all(layout.app_dir().join("assets")).unwrap();
         std::fs::write(
             layout.compiled_path(),

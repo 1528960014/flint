@@ -185,6 +185,31 @@ async fn current_option_value(
                 .get_config(Some("app.prevent_sleep"))
                 .await
                 .map_err(|error| error.to_string()),
+            Some(DesktopProviderOption::UiFontSizeLevel) => {
+                let config: openbitfun_core::service::config::GlobalConfig = state
+                    .config_service
+                    .get_config(None)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Value::String(
+                    config
+                        .font
+                        .map(|font| font.ui_size.level)
+                        .unwrap_or_else(|| "default".to_string()),
+                ))
+            }
+            Some(DesktopProviderOption::UiFontSizeCustomPx) => {
+                let config: openbitfun_core::service::config::GlobalConfig = state
+                    .config_service
+                    .get_config(None)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(config
+                    .font
+                    .and_then(|font| font.ui_size.custom_px)
+                    .map(Value::from)
+                    .unwrap_or(Value::Null))
+            }
             None => Err(format!(
                 "Product-control provider option is not registered: {provider_id}:{option_id}"
             )),
@@ -774,6 +799,8 @@ pub(crate) async fn configure_option_from_gui(
 enum DesktopProviderOption {
     LaunchAtLogin,
     PreventSleep,
+    UiFontSizeLevel,
+    UiFontSizeCustomPx,
 }
 
 impl DesktopProviderOption {
@@ -781,6 +808,7 @@ impl DesktopProviderOption {
         match self {
             Self::LaunchAtLogin => "system.launch_at_login",
             Self::PreventSleep => "app.prevent_sleep",
+            Self::UiFontSizeLevel | Self::UiFontSizeCustomPx => "font",
         }
     }
 }
@@ -789,6 +817,10 @@ fn desktop_provider_option(provider_id: &str, option_id: &str) -> Option<Desktop
     match (provider_id, option_id) {
         ("desktop-lifecycle", "launch-at-login") => Some(DesktopProviderOption::LaunchAtLogin),
         ("desktop-lifecycle", "prevent-sleep") => Some(DesktopProviderOption::PreventSleep),
+        ("appearance-font", "ui-font-size-level") => Some(DesktopProviderOption::UiFontSizeLevel),
+        ("appearance-font", "ui-font-size-custom-px") => {
+            Some(DesktopProviderOption::UiFontSizeCustomPx)
+        }
         _ => None,
     }
 }
@@ -798,11 +830,11 @@ async fn configure_desktop_provider_option(
     option: DesktopProviderOption,
     value: &Value,
 ) -> Result<(), String> {
-    let enabled = value
-        .as_bool()
-        .ok_or_else(|| "Desktop lifecycle options require a boolean value".to_string())?;
     match option {
         DesktopProviderOption::LaunchAtLogin => {
+            let enabled = value
+                .as_bool()
+                .ok_or_else(|| "Desktop lifecycle options require a boolean value".to_string())?;
             if enabled {
                 app.autolaunch().enable().map_err(|error| error.to_string())
             } else {
@@ -812,7 +844,87 @@ async fn configure_desktop_provider_option(
             }
         }
         DesktopProviderOption::PreventSleep => {
+            let enabled = value
+                .as_bool()
+                .ok_or_else(|| "Desktop lifecycle options require a boolean value".to_string())?;
             crate::sleep_prevention::set_prevent_sleep_enabled_from_host(app, enabled).await
+        }
+        DesktopProviderOption::UiFontSizeLevel => {
+            let level = value
+                .as_str()
+                .ok_or_else(|| "UI font size level must be a string".to_string())?;
+            let state = app.state::<AppState>();
+            let config: openbitfun_core::service::config::GlobalConfig = state
+                .config_service
+                .get_config(None)
+                .await
+                .map_err(|error| error.to_string())?;
+            let custom_px = if level == "custom" {
+                Some(
+                    config
+                        .font
+                        .and_then(|font| font.ui_size.custom_px)
+                        .unwrap_or(14),
+                )
+            } else {
+                None
+            };
+            let snapshot = openbitfun_core::service::config::types::FontPreferenceSnapshot {
+                ui_size: openbitfun_core::service::config::types::UiFontSizeSnapshot {
+                    level: level.to_string(),
+                    custom_px,
+                },
+            };
+            state
+                .config_service
+                .set_config("font", snapshot)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        DesktopProviderOption::UiFontSizeCustomPx => {
+            let state = app.state::<AppState>();
+            let config: openbitfun_core::service::config::GlobalConfig = state
+                .config_service
+                .get_config(None)
+                .await
+                .map_err(|error| error.to_string())?;
+            let snapshot = if value.is_null() {
+                let current_level = config
+                    .font
+                    .map(|font| font.ui_size.level)
+                    .unwrap_or_else(|| "default".to_string());
+                let next_level = if current_level == "custom" {
+                    "default".to_string()
+                } else {
+                    current_level
+                };
+                openbitfun_core::service::config::types::FontPreferenceSnapshot {
+                    ui_size: openbitfun_core::service::config::types::UiFontSizeSnapshot {
+                        level: next_level,
+                        custom_px: None,
+                    },
+                }
+            } else {
+                let px = value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|px| (12..=20).contains(px))
+                    .ok_or_else(|| {
+                        "Custom UI font size must be an integer between 12 and 20 or null"
+                            .to_string()
+                    })?;
+                openbitfun_core::service::config::types::FontPreferenceSnapshot {
+                    ui_size: openbitfun_core::service::config::types::UiFontSizeSnapshot {
+                        level: "custom".to_string(),
+                        custom_px: Some(px),
+                    },
+                }
+            };
+            state
+                .config_service
+                .set_config("font", snapshot)
+                .await
+                .map_err(|error| error.to_string())
         }
     }
 }
@@ -821,6 +933,7 @@ async fn configure_desktop_provider_option(
 enum DesktopProviderOperation {
     MiniApp(miniapps::Operation),
     Mcp(openbitfun_core::service::mcp::control::MCPControlOperation),
+    Models(openbitfun_core::agentic::tools::openbitfun_control_models::ModelControlOperation),
     RemoteConnect(&'static str),
     DetachedDispatch(&'static str),
 }
@@ -850,6 +963,8 @@ fn desktop_provider_operation(
         ("mcp", id) => {
             openbitfun_core::service::mcp::control::operation(id).map(DesktopProviderOperation::Mcp)
         }
+        ("models", id) => openbitfun_core::agentic::tools::openbitfun_control_models::operation(id)
+            .map(DesktopProviderOperation::Models),
         _ => None,
     }
 }
@@ -897,10 +1012,32 @@ async fn execute_desktop_provider_operation(
             }
             Ok(result)
         }
+        DesktopProviderOperation::Models(operation) => {
+            use openbitfun_core::agentic::tools::openbitfun_control_models::{
+                execute_model_control, ModelControlOperation,
+            };
+            let mut result =
+                execute_model_control(&state.config_service, operation, arguments).await?;
+            if !matches!(
+                operation,
+                ModelControlOperation::List | ModelControlOperation::TestConnection
+            ) {
+                state.ai_client_factory.invalidate_cache();
+                result["presentationSync"] = emit_applied(
+                    "setting.ai.models",
+                    None,
+                    None,
+                    &["ai.models", "ai.default_models"],
+                    None,
+                )
+                .await;
+            }
+            Ok(result)
+        }
         DesktopProviderOperation::MiniApp(operation) => {
             miniapps::execute(
-                &state.miniapp_manager,
-                state.js_worker_pool.as_deref(),
+                &state.spark_manager,
+                state.spark_worker_pool.as_deref(),
                 operation,
                 arguments,
             )

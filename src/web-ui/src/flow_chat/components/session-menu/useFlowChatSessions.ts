@@ -42,7 +42,7 @@ function buildSessionsSelectorKey(
   state.sessions.forEach((session, id) => {
     const isFocus = id === activeId || id === trackedSessionId;
     parts.push(
-      `${id}:${session.title ?? ''}:${session.titleStatus ?? ''}:${session.status}:${session.lastActiveAt ?? 0}:${session.createdAt ?? 0}${isFocus ? `:${session.dialogTurns.length}` : ''}`,
+      `${id}:${session.title ?? ''}:${session.titleStatus ?? ''}:${session.status}:${session.lastFinishedAt ?? 0}:${session.createdAt ?? 0}${isFocus ? `:${session.dialogTurns.length}` : ''}`,
     );
   });
   return parts.join('|');

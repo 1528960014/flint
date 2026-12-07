@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionTreePopover } from './SessionTreePopover';
-import { resolveSubagentElementFromMeta } from '@/app/scenes/agents/components/elementIdentity';
+import { resolveSubagentCharacterFromMeta } from '@/app/scenes/agents/components/subagentCharacterIdentity';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -227,16 +227,17 @@ describe('SessionTreePopover', () => {
       const sessionId = node.dataset.sessionId!;
       expect(node.querySelector('[data-openbitfun-component="subagent-avatar"]')).toBeNull();
       const tile = node.querySelector<HTMLElement>(
-        '[data-openbitfun-product-component="element-tile"]',
+        '[data-openbitfun-product-component="subagent-character-tile"]',
       )!;
-      const expectedElement = resolveSubagentElementFromMeta({
+      const expectedCharacter = resolveSubagentCharacterFromMeta({
         subagentType: 'worker',
         agentType: 'worker',
         sessionId,
       });
 
       expect(tile).not.toBeNull();
-      expect(tile.textContent).toBe(expectedElement.symbol);
+      expect(tile.dataset.characterPack).toBe(expectedCharacter.packId);
+      expect(Number(tile.dataset.characterIndex)).toBe(expectedCharacter.characterIndex);
     });
 
     expect(subagentNodes).toHaveLength(3);

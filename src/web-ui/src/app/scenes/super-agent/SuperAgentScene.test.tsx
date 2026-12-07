@@ -103,7 +103,27 @@ vi.mock('@/flow_chat/store/FlowChatStore', () => ({
   },
 }));
 
-const workspace = vi.hoisted(() => ({ hasProject: true }));
+const workspace = vi.hoisted(() => ({
+  hasProject: true,
+  activeAssistants: undefined as Array<{
+    id: string;
+    assistantId?: string;
+    name: string;
+    rootPath: string;
+    workspaceKind: string;
+    tags?: string[];
+    harnessType?: string;
+  }> | undefined,
+  extraClosedAssistants: [] as Array<{
+    id: string;
+    assistantId?: string;
+    name: string;
+    rootPath: string;
+    workspaceKind: string;
+    tags?: string[];
+    harnessType?: string;
+  }>,
+}));
 
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   useWorkspaceContext: () => ({
@@ -118,6 +138,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
         harnessType: 'antigravity',
       },
     ],
+    assistantWorkspacesList: workspace.activeAssistants,
     allAssistantWorkspacesList: [
       {
         id: 'ws-chief',
@@ -131,6 +152,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
       { id: 'ws-alpha', assistantId: 'alpha', name: 'Alpha', rootPath: '/assistants/alpha', workspaceKind: 'assistant', harnessType: 'antigravity' },
       { id: 'ws-beta-std', assistantId: 'beta-std', name: 'Beta', rootPath: '/assistants/beta-std', workspaceKind: 'assistant', harnessType: 'builtin' },
       { id: 'ws-beta-omp', assistantId: 'beta-omp', name: 'Beta', rootPath: '/assistants/beta-omp', workspaceKind: 'assistant', harnessType: 'omp' },
+      ...workspace.extraClosedAssistants,
     ],
     normalWorkspacesList: workspace.hasProject ? [{ id: 'project', name: 'Project', rootPath: '/project' }] : [],
     setActiveWorkspace: vi.fn(async () => {}),
@@ -166,6 +188,8 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     mockSessions.clear();
     registeredChatInputs.clear();
     workspace.hasProject = true;
+    workspace.activeAssistants = undefined;
+    workspace.extraClosedAssistants = [];
     vi.clearAllMocks();
     vi.stubGlobal('matchMedia', () => ({
       matches: false,
@@ -464,12 +488,11 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
 
     await act(async () => root.render(<SuperAgentScene />));
 
-    // Approve single item
+    // Approve single item directly from the floating canvas approval HUD
     const approvalCard = container.querySelector<HTMLElement>('[data-testid="sa-approval-card-apr-1"]')!;
     expect(approvalCard).not.toBeNull();
-    const approveBtn = [...approvalCard.querySelectorAll('button')].find(
-      (b) => b.textContent === 'superAgent.mc.acceptNow',
-    )!;
+    const approveBtn = approvalCard.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-approval-approve"]')!;
+    expect(approveBtn).not.toBeNull();
     await act(async () => approveBtn.click());
     expect(resolve).toHaveBeenCalledWith({ approvalIds: ['apr-1'], decision: 'approve' });
 
@@ -1369,5 +1392,186 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
     expect(upsertSpy).toHaveBeenCalled();
     expect(launchSpy).toHaveBeenCalledWith('draft_chief_1');
+  });
+
+  it('supports single-tier scope picker, free node dragging with auto-layout reset, and drop-on-empty quick-pick assistant menu', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        workflowDrafts: [
+          {
+            id: 'draft_free_1',
+            title: '自由画布测试',
+            summary: '',
+            source: 'user',
+            status: 'draft',
+            steps: [
+              {
+                id: 's1',
+                title: '第一步实现',
+                summary: '',
+                leadAssistantId: 'alpha',
+                dependsOnStepIds: [],
+                readonly: false,
+              },
+            ],
+            createdAt: '2026-12-07T01:00:00Z',
+            updatedAt: '2026-12-07T01:00:00Z',
+          },
+        ],
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Single-tier header contains scope dropdown trigger instead of stacked scope bar
+    const scopeTrigger = container.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-scope-trigger"]');
+    expect(scopeTrigger).not.toBeNull();
+    expect(scopeTrigger!.textContent).toContain('自由画布测试');
+
+    // Drag draft node freely and verify coordinates update, then reset with auto-layout
+    const nodeEl = container.querySelector<HTMLElement>('[data-testid="sa-mc-node-draft:s1"]')!;
+    const initialLeft = nodeEl.style.left;
+    act(() => {
+      nodeEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }));
+    });
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 220, clientY: 180 }));
+    });
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 220, clientY: 180 }));
+    });
+    expect(nodeEl.style.left).not.toBe(initialLeft);
+
+    // Auto-layout clears manual offset back to initial topological coordinate
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-auto-layout-btn"]')!.click();
+    });
+    expect(nodeEl.style.left).toBe(initialLeft);
+
+    // Drag right "+" port onto empty canvas -> opens n8n-style quick-pick assistant menu
+    const viewport = container.querySelector<HTMLElement>('.sa2-mc-viewport')!;
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: 900,
+      height: 600,
+      right: 900,
+      bottom: 600,
+      toJSON: () => ({}),
+    });
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => viewport);
+    try {
+      const portBtn = container.querySelector<HTMLButtonElement>('[data-testid="sa-mc-append-s1"]')!;
+      act(() => {
+        portBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 200 }));
+      });
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 520, clientY: 260 }));
+      });
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 520, clientY: 260 }));
+      });
+
+      const quickPick = container.querySelector<HTMLElement>('[data-testid="sa-canvas-quick-pick"]');
+      expect(quickPick).not.toBeNull();
+
+      // Selecting an assistant in quick-pick spawns a connected downstream step
+      const betaChoice = [...quickPick!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Beta'),
+      )!;
+      expect(betaChoice).not.toBeNull();
+      act(() => betaChoice.click());
+      expect(container.querySelector('[data-testid="sa-canvas-quick-pick"]')).toBeNull();
+      expect(container.querySelector('[data-testid="sa-draft-launch-btn"]')?.textContent).toContain('2 步');
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  it('opens the canvas scope switcher menu reliably in draft mode and excludes closed assistants from the live team dock', async () => {
+    workspace.activeAssistants = [
+      { id: 'ws-chief', assistantId: 'chief-1', name: '小影', rootPath: '/assistants/chief', workspaceKind: 'assistant', tags: ['flint-chief'], harnessType: 'antigravity' },
+      { id: 'ws-alpha', assistantId: 'alpha', name: 'Alpha', rootPath: '/assistants/alpha', workspaceKind: 'assistant', harnessType: 'antigravity' },
+    ];
+    workspace.extraClosedAssistants = [
+      { id: 'ws-ghost-8', assistantId: '6a79f5e4', name: '助理 8', rootPath: '/assistants/ghost8', workspaceKind: 'assistant', harnessType: 'antigravity' },
+    ];
+
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        workflowDrafts: [
+          {
+            id: 'draft_a',
+            title: '新协作规划',
+            summary: '',
+            source: 'user',
+            status: 'draft',
+            steps: [
+              {
+                id: 's1',
+                title: '第一步任务',
+                summary: '',
+                leadAssistantId: 'alpha',
+                dependsOnStepIds: [],
+                readonly: false,
+              },
+            ],
+            createdAt: '2026-12-07T01:00:00Z',
+            updatedAt: '2026-12-07T02:00:00Z',
+          },
+          {
+            id: 'draft_b',
+            title: '第二份规划',
+            summary: '',
+            source: 'user',
+            status: 'draft',
+            steps: [
+              {
+                id: 's2',
+                title: '第二份第一步',
+                summary: '',
+                leadAssistantId: 'alpha',
+                dependsOnStepIds: [],
+                readonly: false,
+              },
+            ],
+            createdAt: '2026-12-07T00:30:00Z',
+            updatedAt: '2026-12-07T01:30:00Z',
+          },
+        ],
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Closed assistant "助理 8" must NOT appear in live team dock
+    const teamDock = container.querySelector('[data-testid="sa-team-presence-strip"]');
+    expect(teamDock).not.toBeNull();
+    expect(teamDock!.textContent).toContain('Alpha');
+    expect(teamDock!.textContent).not.toContain('助理 8');
+    expect(container.querySelector('[data-testid="sa-team-presence-6a79f5e4"]')).toBeNull();
+
+    // Scope switcher button opens menu cleanly and switches drafts
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-scope-trigger"]')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain('新协作规划');
+    expect(container.querySelector('[data-testid="sa-canvas-scope-menu"]')).toBeNull();
+
+    act(() => trigger.click());
+    const menu = container.querySelector('[data-testid="sa-canvas-scope-menu"]');
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent).toContain('第二份规划');
+
+    const secondScopeBtn = container.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-scope-draft:draft_b"]')!;
+    act(() => secondScopeBtn.click());
+    expect(container.querySelector('[data-testid="sa-canvas-scope-menu"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sa-canvas-scope-trigger"]')?.textContent).toContain('第二份规划');
   });
 });

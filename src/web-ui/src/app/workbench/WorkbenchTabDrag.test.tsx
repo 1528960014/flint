@@ -95,13 +95,13 @@ describe('workbench header drag event integration', () => {
 
   it.each([false, true])('moves scene tabs both ways with the panel initially open: %s', async open => {
     useSceneStore.getState().openScene('git');
-    useSceneStore.getState().openScene('settings');
+    useSceneStore.getState().openScene('terminal');
     if (open) workbenchPaneLayoutStore.getState().showContent();
     render();
-    await move(scene('settings'), secondary);
-    expect(paneScenes()).toEqual({ primary: 'git', secondary: 'settings' });
-    await move(scene('settings'), primary);
-    expect(paneScenes()).toEqual({ primary: 'settings', secondary: null });
+    await move(scene('terminal'), secondary);
+    expect(paneScenes()).toEqual({ primary: 'git', secondary: 'terminal' });
+    await move(scene('terminal'), primary);
+    expect(paneScenes()).toEqual({ primary: 'terminal', secondary: null });
   });
 
   it.each([false, true])('receives a drop on the advertised destination before native capture cleanup (open: %s)', async open => {
@@ -134,7 +134,7 @@ describe('workbench header drag event integration', () => {
 
   it.each([false, true])('advertises both halves, follows nested targets, and restores chrome after cancellation (open: %s)', open => {
     useSceneStore.getState().openScene('git');
-    useSceneStore.getState().openScene('settings');
+    useSceneStore.getState().openScene('terminal');
     const pane = workbenchPaneLayoutStore.getState();
     pane.resizeRightPane(640);
     if (open) pane.showContent();
@@ -154,7 +154,7 @@ describe('workbench header drag event integration', () => {
     act(() => secondary().dispatchEvent(event('dragover')));
     expect(header().dataset.tabDropTarget).toBe('trailing');
     // SceneBar stops bubbling; capture must still update the whole half.
-    act(() => scene('settings').dispatchEvent(event('dragover')));
+    act(() => scene('terminal').dispatchEvent(event('dragover')));
     expect(header().dataset.tabDropTarget).toBe('leading');
     act(() => source.dispatchEvent(event('dragend')));
     expect(header().dataset.tabDragActive).toBeUndefined();
@@ -163,7 +163,7 @@ describe('workbench header drag event integration', () => {
     expect(body.style.cssText).toBe(originalColumns);
     expect(workbenchPaneLayoutStore.getState().preferredRightPaneWidth).toBe(640);
     expect(scene('git')).toBe(source);
-    expect(paneScenes()).toEqual({ primary: 'settings', secondary: null });
+    expect(paneScenes()).toEqual({ primary: 'terminal', secondary: null });
   });
 
   it('groups the shell maximize and collapse controls together and keeps their actions working', () => {

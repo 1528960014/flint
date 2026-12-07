@@ -13,7 +13,7 @@ export default function FlowChatWidthSettingsSection() {
     <ConfigPageSection id="flow-chat-width" title={t('contentWidth.title')}
       extra={<Button size="sm" variant="quiet" disabled={width === DEFAULT_FLOW_CHAT_WIDTH}
         onClick={() => setWidth(DEFAULT_FLOW_CHAT_WIDTH)}>{t('contentWidth.reset')}</Button>}>
-      <ConfigPageRow label={t('contentWidth.label')} description={t('contentWidth.description', { min: MIN_FLOW_CHAT_WIDTH })} align="center">
+      <ConfigPageRow label={t('contentWidth.label')} hint={t('contentWidth.description', { min: MIN_FLOW_CHAT_WIDTH })} align="center" compact>
         <NumberInput size="sm" variant="stepper" unit="px" step={10} min={MIN_FLOW_CHAT_WIDTH}
           value={width} onValueChange={setWidth} aria-label={t('contentWidth.label')}
           decrementLabel={t('contentWidth.decrease')} incrementLabel={t('contentWidth.increase')} />

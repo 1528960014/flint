@@ -90,6 +90,9 @@ export const PrismPhysicalVialStage: React.FC<PrismPhysicalVialStageProps> = ({
     ratios: resolvedRatios,
   };
 
+  const minFrameIntervalRef = useRef(prefs.reducedBlur ? 50 : 33);
+  minFrameIntervalRef.current = prefs.reducedBlur ? 50 : 33;
+
   const instRef = useRef<any>(null);
 
   useEffect(() => {
@@ -98,17 +101,53 @@ export const PrismPhysicalVialStage: React.FC<PrismPhysicalVialStageProps> = ({
     let disposed = false;
     let rafId = 0;
     let lastTs = 0;
+    let lastStepTs = 0;
+    let windowBlurred = typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+      ? !document.hasFocus()
+      : false;
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+
+    let wakeLoopRef: (() => void) | null = null;
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+    const onWindowBlur = () => {
+      windowBlurred = true;
+      pauseLoop();
+    };
+    const onWindowFocus = () => {
+      windowBlurred = false;
+      if (!disposed && !document.hidden) wakeLoopRef?.();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        pauseLoop();
+      } else if (!disposed && !windowBlurred) {
+        wakeLoopRef?.();
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     void loadVialCore().then(core => {
       if (disposed || !canvasRef.current || !core?.mountPhysicalWaterVial) return;
       const tick = (now: number) => {
-        if (disposed || !instRef.current) {
+        if (disposed || !instRef.current || document.hidden || windowBlurred) {
           rafId = 0;
+          return;
+        }
+        const minInterval = minFrameIntervalRef.current;
+        if (!reduceMotion && lastStepTs > 0 && now >= lastStepTs && now - lastStepTs < minInterval) {
+          rafId = window.requestAnimationFrame(tick);
           return;
         }
         const dt = lastTs > 0 ? Math.min(0.05, (now - lastTs) / 1000) : 0.016;
         lastTs = now;
+        lastStepTs = now;
         instRef.current.step(dt);
         if (!instRef.current.isSettled()) {
           rafId = window.requestAnimationFrame(tick);
@@ -117,10 +156,12 @@ export const PrismPhysicalVialStage: React.FC<PrismPhysicalVialStageProps> = ({
         }
       };
       const wakeLoop = () => {
-        if (disposed || rafId) return;
+        if (disposed || rafId || document.hidden || windowBlurred) return;
         lastTs = performance.now();
+        lastStepTs = 0;
         rafId = window.requestAnimationFrame(tick);
       };
+      wakeLoopRef = wakeLoop;
 
       const inst = core.mountPhysicalWaterVial(canvasRef.current, {
         fill: stateRef.current.fill,
@@ -139,7 +180,10 @@ export const PrismPhysicalVialStage: React.FC<PrismPhysicalVialStageProps> = ({
 
     return () => {
       disposed = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      pauseLoop();
       try {
         instRef.current?.dispose?.();
       } catch {

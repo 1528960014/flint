@@ -51,9 +51,12 @@ export function useDraftPersistenceBridge(): void {
     const unsubscribeComposer = sessionComposerStore.subscribe((state) => {
       mirrorActiveDraft(state);
     });
-    const unsubscribeFlowChat = flowChatStore.subscribe((state) => {
-      seedFromPersistence(state.activeSessionId);
-    });
+    const unsubscribeFlowChat = flowChatStore.subscribeSelector(
+      (state) => state.activeSessionId,
+      (activeSessionId) => {
+        seedFromPersistence(activeSessionId);
+      },
+    );
 
     return () => {
       // Flush the tail so a hot reload keeps the newest keystrokes.

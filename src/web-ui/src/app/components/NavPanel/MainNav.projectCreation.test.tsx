@@ -7,22 +7,34 @@ import { resetDeviceSurfaceForTest } from '@/infrastructure/peer-device/deviceSu
 import type { WorkspaceSourceOption } from '@/features/ssh-remote/useWorkspaceSourceOptions';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-vi.mock('@/infrastructure/api/service-api/RemoteConnectAPI', async importOriginal => ({
-  ...await importOriginal<typeof import('@/infrastructure/api/service-api/RemoteConnectAPI')>(),
-  remoteConnectAPI: { getDeviceInfo: async () => ({ device_id: 'local', device_name: 'Workstation' }) },
-}));
+vi.mock('@/infrastructure/api/service-api/RemoteConnectAPI', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/infrastructure/api/service-api/RemoteConnectAPI')>();
+  return {
+    ...actual,
+    remoteConnectAPI: {
+      ...actual.remoteConnectAPI,
+      getDeviceInfo: async () => ({ device_id: 'local', device_name: 'Workstation' }),
+      onSessionGap: vi.fn(() => () => undefined),
+    },
+  };
+});
 const state = vi.hoisted(() => ({
   remote: {} as SSHContextValue,
   createProject: vi.fn(),
   pickDirectory: vi.fn(),
   options: {} as Record<string, WorkspaceSourceOption[]>,
   activeTabId: 'personal-overview',
+  openTabs: [] as Array<{ id: string; contentId?: string }>,
+  openScene: vi.fn(),
 }));
 const t = (key: string) => key;
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
+  useTranslation: () => ({ t }),
+}));
 vi.mock('@/infrastructure/i18n/hooks/useI18n', () => ({ useI18n: () => ({ t }) }));
-vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({ t }) }));
-vi.mock('@/shared/utils/logger', () => ({ createLogger: () => ({ error: vi.fn() }) }));
+vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }), i18nService: { t: (key: string) => key } }));
+vi.mock('@/shared/utils/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('@/shared/notification-system', () => ({ notificationService: { error: vi.fn() } }));
 vi.mock('@/infrastructure/peer-device/pickWorkspaceDirectory', () => ({ pickWorkspaceDirectory: state.pickDirectory }));
 vi.mock('@/infrastructure/api', () => ({ globalAPI: {}, workspaceAPI: {} }));
@@ -42,9 +54,20 @@ vi.mock('@/app/scenes/sparks/hooks/useMiniAppCatalogSync', () => ({ useMiniAppCa
 vi.mock('@/app/scenes/profile/nurseryStore', () => ({
   useNurseryStore: (select: (value: { page: string }) => unknown) => select({ page: 'gallery' }),
 }));
-vi.mock('@/infrastructure/services/business/workspaceManager', () => ({ workspaceManager: { getState: vi.fn() } }));
+vi.mock('@/infrastructure/services/business/workspaceManager', () => ({
+  workspaceManager: {
+    getState: vi.fn(() => ({ currentWorkspace: null })),
+    addEventListener: vi.fn(() => () => undefined),
+  },
+}));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
-  useWorkspaceContext: () => ({ currentWorkspace: null, loading: false, openedWorkspacesList: [] }),
+  useWorkspaceContext: () => ({
+    currentWorkspace: null,
+    loading: false,
+    openedWorkspacesList: [],
+    assistantWorkspacesList: [],
+    allAssistantWorkspacesList: [],
+  }),
 }));
 vi.mock('@/app/global-search/globalSearchStore', () => ({ openGlobalSearch: vi.fn() }));
 vi.mock('@/app/global-search/productActionActivator', () => ({ activateProductAction: vi.fn() }));
@@ -155,12 +178,12 @@ describe('project creation entry points', () => {
   });
 
   it('never leaks pinned Spark entries into the primary outer sidebar', async () => {
-    state.activeTabId = 'miniapp:notes';
+    state.activeTabId = 'spark:notes';
     await act(async () => { useMiniAppNavigationStore.getState().setPinned('local', 'notes', true); });
     await render();
     const topActions = host.querySelector('[data-openbitfun-part="topActions"]')!;
     expect([...topActions.querySelectorAll('button')].map(button => button.getAttribute('data-testid')))
-      .toEqual(['nav-personal-overview', 'nav-todos-btn']);
+      .toEqual(['nav-personal-overview', 'nav-chief-pinned', 'nav-chief-settings-btn']);
     expect(topActions.querySelector('[data-testid="miniapp-shortcut"]')).toBeNull();
   });
 

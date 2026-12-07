@@ -106,20 +106,20 @@ describe('ModelSettingsPage presentation', () => {
     expect(styles).not.toMatch(/&__channel-route-item\s*\{[^}]*flex-wrap:\s*wrap/);
   });
 
-  it('integrates unified channel sync inside the acquisition group and opens it in a panel dialog', () => {
-    const acquisitionStart = source.indexOf("<ConfigPageSection title={t('sections.acquisition')}>");
-    const acquisitionEnd = source.indexOf('</ConfigPageSection>', acquisitionStart);
-    const acquisitionSection = source.slice(acquisitionStart, acquisitionEnd);
+  it('integrates unified channel sync inside the subscriptions tab and opens it in a panel dialog', () => {
+    const subscriptionsStart = source.indexOf("<ConfigPageSection title={t('acquisition.subscriptions')}>");
+    const subscriptionsEnd = source.indexOf('</ConfigPageSection>', subscriptionsStart);
+    const subscriptionsSection = source.slice(subscriptionsStart, subscriptionsEnd);
     const poolStart = source.indexOf("<ConfigPageSection title={t('sections.pool')}");
 
-    expect(acquisitionStart).toBeGreaterThan(-1);
-    expect(acquisitionEnd).toBeGreaterThan(acquisitionStart);
-    expect(poolStart).toBeGreaterThan(acquisitionEnd);
-    expect(acquisitionSection).toContain("t('channelSync.title')");
-    expect(acquisitionSection).toContain("t('channelSync.rowDescription')");
-    expect(acquisitionSection).toContain("t('channelSync.actions.configure')");
-    expect(acquisitionSection).toContain('data-testid="settings-model-open-channel-sync-btn"');
-    expect(source.slice(acquisitionEnd, poolStart)).not.toContain('<ChannelSyncPanel');
+    expect(poolStart).toBeGreaterThan(-1);
+    expect(subscriptionsStart).toBeGreaterThan(poolStart);
+    expect(subscriptionsEnd).toBeGreaterThan(subscriptionsStart);
+    expect(subscriptionsSection).toContain("t('channelSync.title')");
+    expect(subscriptionsSection).toContain("t('channelSync.rowDescription')");
+    expect(subscriptionsSection).toContain("t('channelSync.actions.configure')");
+    expect(subscriptionsSection).toContain('data-testid="settings-model-open-channel-sync-btn"');
+    expect(subscriptionsSection).not.toContain('<ChannelSyncPanel');
     expect(source).toContain('className="openbitfun-model-settings__channel-sync-dialog"');
   });
 });

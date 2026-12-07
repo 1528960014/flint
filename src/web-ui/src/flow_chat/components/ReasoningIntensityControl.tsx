@@ -5,7 +5,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import type { ReasoningPresetDescriptor } from '@/infrastructure/config/types';
 import { isAutomaticReasoningPreset, presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices, reasoningSelectionLabel, resolveReasoningPresetChoice } from './reasoningPresetPresentation';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismEffortSlider } from '@/features/prism-suite/PrismEffortSlider';
+import { LazyPrismEffortSlider as PrismEffortSlider } from '@/features/prism-suite/lazy';
 import './ReasoningIntensityControl.scss';
 
 interface ReasoningIntensityControlProps {

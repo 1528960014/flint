@@ -18,7 +18,7 @@ import {
 } from '@/infrastructure/appearance';
 import { ConfigPageSection, formatStandaloneUiText } from './common';
 import { FlintSkinEditor } from './FlintSkinEditor';
-import { PrismWidgetsSettingsCard } from '@/features/prism-suite/PrismWidgetsSettingsCard';
+import { LazyPrismWidgetsSettingsCard as PrismWidgetsSettingsCard } from '@/features/prism-suite/lazy';
 import './AppearancePackageConfigSection.scss';
 
 const DEFAULT_APPEARANCE_PREVIEW_SRC = '/assets/appearance/openbitfun-default-preview@4x.png';

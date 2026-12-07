@@ -66,20 +66,15 @@ openbitfun-agent-content = { path = "../agent-content", optional = true }
 
 # Agent runtime owner contracts
 openbitfun-agent-runtime = { path = "../../execution/agent-runtime", optional = true }
-openbitfun-agent-workflows = { path = "../../execution/agent-workflows", optional = true }
 
 # Product capability pack contracts
 openbitfun-product-capabilities = { path = "../product-capabilities", optional = true }
-
-# Ecosystem-neutral external source lifecycle coordinator
-openbitfun-external-sources = { path = "../external-sources", optional = true }
 
 # Agent tool contracts
 openbitfun-agent-tools = { path = "../../execution/tool-contracts", optional = true }
 
 # Tool pack provider plan
 openbitfun-tool-packs = { path = "../../execution/tool-provider-groups", optional = true }
-openbitfun-office-documents = { path = "../../execution/office-documents", optional = true }
 
 # Core service owner crate
 openbitfun-services-core = { path = "../../services/services-core", features = ["json-io", "product-identity", "workspace-identity"] }
@@ -125,17 +120,6 @@ openbitfun-events = { path = "../../contracts/events" }
 openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", features = ["permission", "workspace-ports"] }
 openbitfun-runtime-services = { path = "../../execution/runtime-services", optional = true }
 
-# Reviewed product-full plugin composition root.
-openbitfun-opencode-adapter = { path = "../../adapters/opencode-adapter", optional = true }
-openbitfun-pi-adapter = { path = "../../adapters/pi-adapter", optional = true }
-openbitfun-dsh-adapter = { path = "../../adapters/dsh-adapter", optional = true }
-openbitfun-opencode-plugin-host = { path = "../../adapters/opencode-plugin-host", optional = true }
-openbitfun-claude-code-adapter = { path = "../../adapters/claude-code-adapter", optional = true }
-openbitfun-codex-adapter = { path = "../../adapters/codex-adapter", optional = true }
-openbitfun-cursor-adapter = { path = "../../adapters/cursor-adapter", optional = true }
-openbitfun-zcode-adapter = { path = "../../adapters/zcode-adapter", optional = true }
-openbitfun-plugin-runtime-client = { path = "../../execution/plugin-runtime-client", optional = true }
-
 [features]
 # Full product runtime compatibility set. Product entrypoints with a narrower
 # construction path select stable owner features instead of inheriting this
@@ -172,24 +156,17 @@ product-full = [
     "workspace-search",
     "browser-control",
     "web-tools",
-    "deep-research",
     "scheduled-jobs",
     "tools-basic",
     "tools-git",
     "tools-mcp",
     "tools-browser-web",
-    "tools-computer-use",
     "tools-image-analysis",
     "tools-image-generation",
-    "tools-office-documents",
     "tools-miniapp",
     "tools-creation",
     "tools-agent-control",
     "function-agents",
-    "external-sources",
-    "external-sources-extra-adapters",
-    "plugin-runtime",
-    "opencode-plugin-host",
     "file-watch",
     "workspace-watch",
     "workspace-icons",
@@ -201,7 +178,6 @@ product-full = [
     "local-storage",
     "process-runtime",
     "remote-workspace",
-    "review-platform",
     "terminal",
     "workspace-runtime",
     "product-capabilities",
@@ -310,30 +286,6 @@ product-search = [
 # Backend Fluent translation state. Locale contracts and model-facing language
 # facts remain available without this runtime implementation.
 i18n-runtime = ["dep:fluent-bundle", "dep:unic-langid"]
-external-sources = [
-    "agent-runtime",
-    "model-catalog",
-    "mcp-runtime",
-    "script-tool-runtime",
-    "dep:openbitfun-claude-code-adapter",
-    "dep:openbitfun-codex-adapter",
-    "dep:openbitfun-external-sources",
-    "openbitfun-services-integrations/hook-import",
-    "plugin-source",
-    "file-watch",
-    "workspace-watch",
-]
-# Extra third-party CLI/IDE adapters kept opt-in so default Flint Desktop only
-# compiles Claude Code, Codex, Antigravity, and OMP. Re-enable by adding this
-# feature back to `openbitfun-desktop/Cargo.toml`.
-external-sources-extra-adapters = [
-    "external-sources",
-    "dep:openbitfun-opencode-adapter",
-    "dep:openbitfun-dsh-adapter",
-    "dep:openbitfun-pi-adapter",
-    "dep:openbitfun-cursor-adapter",
-    "dep:openbitfun-zcode-adapter",
-]
 
 # Concrete service capabilities are selected independently from the portable
 # Agent lifecycle. Product entrypoints compose only the owners they expose.
@@ -374,10 +326,6 @@ web-tools = [
     "openbitfun-services-integrations/web-tools",
     "tool-runtime/web-readable",
 ]
-deep-research = [
-    "dep:openbitfun-agent-workflows",
-    "openbitfun-services-integrations/deep-research",
-]
 script-tool-runtime = [
     "openbitfun-runtime-ports/script-tool-runtime",
     "openbitfun-services-integrations/script-tool-runtime",
@@ -406,7 +354,6 @@ tools-basic = [
 tools-git = [
     "openbitfun-tool-packs/git",
     "git",
-    "review-platform",
 ]
 tools-mcp = [
     "openbitfun-tool-packs/mcp",
@@ -417,9 +364,6 @@ tools-browser-web = [
     "browser-control",
     "web-tools",
 ]
-tools-computer-use = [
-    "openbitfun-tool-packs/computer-use",
-]
 tools-image-analysis = [
     "openbitfun-tool-packs/image-analysis",
 ]
@@ -428,15 +372,9 @@ tools-image-generation = [
     "ai-adapter-runtime",
     "openbitfun-ai-adapters/image-generation",
 ]
-tools-office-documents = [
-    "openbitfun-tool-packs/office-documents",
-    "dep:openbitfun-office-documents",
-]
 tools-miniapp = [
-    "dep:openbitfun-product-domains",
+    "dep:flint-spark-runtime",
     "openbitfun-tool-packs/miniapp",
-    "openbitfun-product-domains/miniapp",
-    "openbitfun-services-integrations/miniapp-runtime",
     "runtime-services",
     "dep:reqwest",
 ]
@@ -446,22 +384,6 @@ tools-creation = [
 tools-agent-control = [
     "openbitfun-tool-packs/agent-control",
     "scheduled-jobs",
-]
-plugin-runtime = [
-    "external-sources",
-    "dep:openbitfun-plugin-runtime-client",
-    "openbitfun-runtime-ports/plugin-runtime",
-]
-# Managed OpenCode Host assembly. Its HTTP compatibility routes consume the
-# Agent lifecycle plus model, Git, and Remote Connect owners; keep that
-# product-shaped closure separate from the portable plugin client boundary.
-opencode-plugin-host = [
-    "external-sources-extra-adapters",
-    "plugin-runtime",
-    "remote-connect",
-    "git",
-    "dep:openbitfun-opencode-plugin-host",
-    "openbitfun-runtime-ports/hook-function-runtime",
 ]
 ai-adapter-runtime = [
     "dep:openbitfun-ai-adapters",
@@ -485,8 +407,7 @@ function-agents = [
 runtime-services = ["dep:openbitfun-runtime-services"]
 file-watch = ["openbitfun-services-integrations/file-watch"]
 git = ["openbitfun-services-integrations/git"]
-review-platform = ["openbitfun-services-integrations/review-platform"]
-service-integrations = ["file-watch", "git", "review-platform"]
+service-integrations = ["file-watch", "git"]
 diagnostics = ["openbitfun-services-core/diagnostics"]
 diff = ["openbitfun-services-core/diff"]
 dispatch-store = ["dep:base64", "local-storage", "openbitfun-services-core/dispatch-workspace"]

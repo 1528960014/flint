@@ -736,17 +736,26 @@ impl FileWatchService {
         // may still consume this batch.
         let _ = event_sender.send(events.clone());
 
+        static EMITTER_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+
         match read_emitter_dispatch(emitter_dispatch).as_ref() {
-            Some(dispatch) => match dispatch.try_send(events) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    debug!("EventEmitter queue full, skipping file watch events");
+            Some(dispatch) => {
+                EMITTER_MISSING_LOGGED.store(false, Ordering::Relaxed);
+                match dispatch.try_send(events) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        debug!("EventEmitter queue full, skipping file watch events");
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        debug!("EventEmitter runtime unavailable, skipping file watch events");
+                    }
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    debug!("EventEmitter runtime unavailable, skipping file watch events");
+            }
+            None => {
+                if !EMITTER_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
+                    debug!("EventEmitter not configured, skipping file watch events");
                 }
-            },
-            None => debug!("EventEmitter not configured, skipping file watch events"),
+            }
         }
     }
 

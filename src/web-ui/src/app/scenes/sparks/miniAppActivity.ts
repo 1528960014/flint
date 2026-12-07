@@ -1,10 +1,10 @@
 import type { SceneTab, SceneTabId } from '@/app/components/SceneBar/types';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 
-const MINIAPP_SCENE_PREFIX = 'miniapp:';
+const MINIAPP_SCENE_PREFIX = 'spark:';
 
 export interface MiniAppActivity {
-  app: MiniAppMeta;
+  app: SparkMeta;
   /** The installed app has an open Runner scene mounted. */
   runnerMounted: boolean;
   /** The app owns a live background JavaScript worker. */
@@ -28,12 +28,12 @@ export function getMiniAppIdFromSceneId(sceneId: SceneTabId): string | null {
 }
 
 /**
- * Projects the two independent ways a MiniApp can be active for the user:
+ * Projects the two independent ways a Spark can be active for the user:
  * a mounted Runner scene and a live background worker. Scene order is preserved,
  * with worker-only apps appended in the order reported by the runtime.
  */
 export function projectMiniAppActivity(
-  apps: MiniAppMeta[],
+  apps: SparkMeta[],
   mountedScenes: SceneTab[],
   runningWorkerIds: string[],
 ): MiniAppActivity[] {

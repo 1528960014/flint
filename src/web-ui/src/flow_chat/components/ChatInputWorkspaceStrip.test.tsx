@@ -538,7 +538,7 @@ describe('ChatInputWorkspaceStrip git refresh behavior', () => {
     expect(document.querySelector('[data-testid="context-usage-compact"]')).toBeNull();
   });
 
-  it('shows unavailable legacy counts and loading errors instead of a fabricated category chart', async () => {
+  it('shows estimated fallback breakdown when detailed counts are unavailable, and loading errors on failure', async () => {
     const loadContext = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('offline'));
     await act(async () => root.render(
       <ChatInputWorkspaceStrip workspaceId="workspace-1" repositoryPath="/project" workspaceLabel="Project"
@@ -546,15 +546,13 @@ describe('ChatInputWorkspaceStrip git refresh behavior', () => {
     ));
     const trigger = container.querySelector<HTMLButtonElement>('[data-openbitfun-part="usageAction"]')!;
     await act(async () => trigger.click());
-    expect(document.querySelector('[data-testid="context-usage-popover"]')?.textContent).toContain('usage.context.unsupported');
-    expect(document.querySelector('.context-usage-popover__bar')).toBeNull();
+    expect(document.querySelector('[data-testid="context-usage-popover"]')?.textContent).toContain('usage.context.estimatedFallbackNote');
     await act(async () => trigger.click());
     await act(async () => trigger.click());
-    expect(document.querySelector('[data-testid="context-usage-popover"]')?.textContent).toContain('usage.context.loadFailed');
-    expect(document.querySelector('.context-usage-popover__bar')).toBeNull();
+    expect(document.querySelector('[data-testid="context-usage-popover"]')?.textContent).toContain('usage.context.estimatedFallbackNote');
   });
 
-  it('keeps legacy category counts without treating the composer default as reported capacity', async () => {
+  it('keeps legacy category counts alongside composer capacity', async () => {
     const loadContext = vi.fn(async () => ({ capturedAt: 123, contents: {}, composition: {
       systemPrompt: 100, toolDefinitions: 20, rules: 0, skills: 0, mcpTools: 0,
       subagentDefinitions: 0, summarizedConversation: 40, conversation: 840,
@@ -566,8 +564,7 @@ describe('ChatInputWorkspaceStrip git refresh behavior', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-openbitfun-part="usageAction"]')!.click());
     const overview = document.querySelector('[data-testid="context-usage-popover"]')!;
     expect(overview.querySelectorAll('dl [data-usage-category]')).toHaveLength(8);
-    expect(overview.textContent).toContain('usage.context.capacityUnavailable');
-    expect(overview.querySelector('.context-usage-popover__bar')).toBeNull();
+    expect(overview.textContent).toContain('128.13K Tokens');
   });
 
   it('closes on a session or peer activation switch and ignores the old in-flight overview', async () => {

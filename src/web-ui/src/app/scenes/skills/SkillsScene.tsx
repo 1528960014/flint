@@ -712,7 +712,7 @@ const SkillsScene: React.FC = () => {
             >
               {desktopConfigAvailable && (
                 <div className="skills-hero__search-box" data-openbitfun-scene="skills" data-openbitfun-part="controls">
-                  <Search size={14} strokeWidth={1.9} className="skills-hero__search-icon" aria-hidden="true" />
+                  <Search size={14} className="skills-hero__search-icon" aria-hidden="true" />
                   <input
                     ref={searchInputRef}
                     type="search"

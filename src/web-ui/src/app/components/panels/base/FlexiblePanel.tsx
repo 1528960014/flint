@@ -82,11 +82,8 @@ const TerminalTabPanel = lazyWithRecovery(() =>
   import('@/tools/terminal/components/ConnectedTerminal')
 );
 
-const BrowserPanel = lazyWithRecovery(() =>
-  import('@/app/scenes/browser/BrowserPanel')
-);
 const HtmlPreviewPanel = lazyWithRecovery(() =>
-  import('@/app/scenes/browser/HtmlPreviewPanel')
+  import('@/app/components/panels/HtmlPreviewPanel')
 );
 
 const SparkTilePanel = lazyWithRecovery(() =>
@@ -134,10 +131,6 @@ const BackgroundCommandOutputPanel = lazyWithRecovery(() =>
   import('@/flow_chat/components/background-command/BackgroundCommandOutputPanel').then(module => ({
     default: module.BackgroundCommandOutputPanel
   }))
-);
-
-const ReviewPlatformPanel = lazyWithRecovery(() =>
-  import('@/app/components/panels/review-platform/ReviewPlatformPanel')
 );
 
 // CodePreview, ChartRenderer and CodeNode removed - visualization features disabled
@@ -837,41 +830,6 @@ const FlexiblePanel: React.FC<ExtendedFlexiblePanelProps> = memo(({
         return (
           <React.Suspense fallback={<div className="openbitfun-flexible-panel__loading" data-openbitfun-component="flexible-panel" data-openbitfun-part="loading" data-openbitfun-state="loading">{t('flexiblePanel.loading.terminal')}</div>}>
             <BackgroundCommandOutputPanel data={content.data} />
-          </React.Suspense>
-        );
-
-      case 'review-platform':
-        return (
-          <React.Suspense fallback={<div className="openbitfun-flexible-panel__loading" data-openbitfun-component="flexible-panel" data-openbitfun-part="loading" data-openbitfun-state="loading">Loading pull requests...</div>}>
-            <ReviewPlatformPanel workspaceId={content.data?.workspaceId ?? content.metadata?.resourceScope?.workspaceId ?? ''} workspacePath={content.data?.workspacePath || workspacePath} />
-          </React.Suspense>
-        );
-
-      case 'review-platform-pr-detail':
-        return (
-          <React.Suspense fallback={<div className="openbitfun-flexible-panel__loading" data-openbitfun-component="flexible-panel" data-openbitfun-part="loading" data-openbitfun-state="loading">Loading pull request...</div>}>
-            <ReviewPlatformPanel
-              workspaceId={content.data?.workspaceId ?? content.metadata?.resourceScope?.workspaceId ?? ''}
-              workspacePath={content.data?.workspacePath || workspacePath}
-              initialRemoteId={content.data?.remoteId}
-              initialPullRequestId={content.data?.pullRequestId}
-              initialPullRequestUrl={content.data?.pullRequestUrl}
-              detailOnly
-            />
-          </React.Suspense>
-        );
-
-      case 'browser':
-        return (
-          <React.Suspense fallback={<div className="openbitfun-flexible-panel__loading" data-openbitfun-component="flexible-panel" data-openbitfun-part="loading" data-openbitfun-state="loading">{t('flexiblePanel.loading.terminal')}</div>}>
-            <BrowserPanel
-              key={content.data?.targetId ?? content.data?.openRequestId ?? 'browser-panel'}
-              isActive={isActive}
-              initialUrl={content.data?.url}
-              openRequestId={content.data?.openRequestId}
-              targetId={content.data?.targetId}
-              conversationId={content.data?.conversationId}
-            />
           </React.Suspense>
         );
 

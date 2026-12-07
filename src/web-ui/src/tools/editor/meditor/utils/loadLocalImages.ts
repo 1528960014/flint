@@ -10,8 +10,37 @@ import { createLogger } from '@/shared/utils/logger';
 import { i18nService } from '@/infrastructure/i18n';
 
 const log = createLogger('loadLocalImages');
+const MAX_LOCAL_IMAGE_CACHE_ENTRIES = 64;
+const MAX_LOCAL_IMAGE_CACHE_CHARS = 24 * 1024 * 1024;
 const localImageDataUrlCache = new Map<string, string>();
+let localImageDataUrlCacheChars = 0;
 const localImageRequestCache = new Map<string, Promise<string>>();
+
+function setCachedLocalImageDataUrl(key: string, dataUrl: string): void {
+  const existing = localImageDataUrlCache.get(key);
+  if (existing !== undefined) {
+    localImageDataUrlCacheChars -= existing.length;
+    localImageDataUrlCache.delete(key);
+  }
+  // Avoid caching a single giant image larger than the entire cache budget.
+  if (dataUrl.length > MAX_LOCAL_IMAGE_CACHE_CHARS) {
+    return;
+  }
+  localImageDataUrlCache.set(key, dataUrl);
+  localImageDataUrlCacheChars += dataUrl.length;
+  while (
+    localImageDataUrlCache.size > MAX_LOCAL_IMAGE_CACHE_ENTRIES
+    || localImageDataUrlCacheChars > MAX_LOCAL_IMAGE_CACHE_CHARS
+  ) {
+    const oldestKey = localImageDataUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = localImageDataUrlCache.get(oldestKey);
+    localImageDataUrlCache.delete(oldestKey);
+    if (oldestVal !== undefined) {
+      localImageDataUrlCacheChars -= oldestVal.length;
+    }
+  }
+}
 
 function markLocalImageLoaded(img: HTMLImageElement, dataUrl: string): void {
   if (img.src !== dataUrl) {
@@ -33,6 +62,9 @@ async function getLocalImageDataUrl(localPath: string, access?: ResourceFileAcce
   const surface = getActiveSurfaceScope();
   const cachedDataUrl = localImageDataUrlCache.get(key);
   if (cachedDataUrl) {
+    // Refresh LRU recency.
+    localImageDataUrlCache.delete(key);
+    localImageDataUrlCache.set(key, cachedDataUrl);
     return cachedDataUrl;
   }
 
@@ -49,7 +81,7 @@ async function getLocalImageDataUrl(localPath: string, access?: ResourceFileAcce
     const mimeType = getMimeType(localPath);
     const dataUrl = `data:${mimeType};base64,${base64Content}`;
 
-    localImageDataUrlCache.set(key, dataUrl);
+    setCachedLocalImageDataUrl(key, dataUrl);
     localImageRequestCache.delete(key);
 
     return dataUrl;

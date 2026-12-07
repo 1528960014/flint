@@ -182,6 +182,8 @@ export interface BuiltSceneItem {
   el: SVGElement;
   node: SceneGraphNode;
   hasDynamicTracks: boolean;
+  lastDisplay?: string;
+  lastAttrs: Map<string, string | null>;
 }
 
 export interface BuiltSceneSvg {
@@ -196,37 +198,41 @@ function setSvgAttr(
   val: unknown,
   ids: Record<string, string>,
   resolveHref: TextureHrefResolver,
+  lastAttrs?: Map<string, string | null>,
 ): void {
   if (key === 'present') return;
+  let attrName = key;
+  let attrVal: string | null;
   if (val === null || val === undefined) {
-    el.removeAttribute(key);
-    return;
-  }
-  if (key === 'id') {
+    attrVal = null;
+  } else if (key === 'id') {
     const str = String(val);
-    el.setAttribute('id', ids[str] ?? str);
-    return;
-  }
-  if (key === 'transform' && Array.isArray(val) && val.length === 6) {
-    el.setAttribute('transform', `matrix(${val.map(fmt).join(',')})`);
-    return;
-  }
-  if (key === 'path') {
-    el.setAttribute('d', attrText(val));
-    return;
-  }
-  if (key === 'filter') {
-    if (val) el.setAttribute('filter', rewriteSvgIdRefs(String(val), ids));
-    else el.removeAttribute('filter');
-    return;
-  }
-  if (key === 'href' || key === 'xlink:href') {
+    attrVal = ids[str] ?? str;
+  } else if (key === 'transform' && Array.isArray(val) && val.length === 6) {
+    attrVal = `matrix(${val.map(fmt).join(',')})`;
+  } else if (key === 'path') {
+    attrName = 'd';
+    attrVal = attrText(val);
+  } else if (key === 'filter') {
+    attrVal = val ? rewriteSvgIdRefs(String(val), ids) : null;
+  } else if (key === 'href' || key === 'xlink:href') {
+    attrName = 'href';
     const raw = String(val);
-    const resolved = raw.startsWith('#') ? rewriteSvgIdRefs(raw, ids) : resolveHref(raw);
-    el.setAttribute('href', resolved);
-    return;
+    attrVal = raw.startsWith('#') ? rewriteSvgIdRefs(raw, ids) : resolveHref(raw);
+  } else {
+    attrVal = rewriteSvgIdRefs(attrText(val), ids);
   }
-  el.setAttribute(key, rewriteSvgIdRefs(attrText(val), ids));
+
+  if (lastAttrs) {
+    const prev = lastAttrs.get(attrName);
+    if (prev === attrVal && lastAttrs.has(attrName)) return;
+    lastAttrs.set(attrName, attrVal);
+  }
+  if (attrVal === null) {
+    el.removeAttribute(attrName);
+  } else {
+    el.setAttribute(attrName, attrVal);
+  }
 }
 
 export function buildSceneSvg(
@@ -253,13 +259,14 @@ export function buildSceneSvg(
     }
     delete attrs.slot;
 
+    const lastAttrs = new Map<string, string | null>();
     for (const [k, v] of Object.entries(attrs)) {
       if (v === null || v === undefined || v === '') continue;
-      setSvgAttr(el, k, v, compiled.ids, resolveHref);
+      setSvgAttr(el, k, v, compiled.ids, resolveHref, lastAttrs);
     }
 
     const hasDynamicTracks = Boolean(node.tracks && Object.keys(node.tracks).length > 0);
-    items.push({ el, node, hasDynamicTracks });
+    items.push({ el, node, hasDynamicTracks, lastAttrs });
 
     for (const child of compiled.byId[node.id] || []) {
       el.appendChild(make(child));
@@ -296,9 +303,13 @@ export function applySceneFrame(
     let present = props.present;
     if (Array.isArray(present)) present = present[0];
     if (present === undefined) present = '1';
-    item.el.style.display = HIDDEN_PRESENT_VALUES.has(String(present).trim()) ? 'none' : '';
+    const nextDisplay = HIDDEN_PRESENT_VALUES.has(String(present).trim()) ? 'none' : '';
+    if (item.lastDisplay !== nextDisplay) {
+      item.lastDisplay = nextDisplay;
+      item.el.style.display = nextDisplay;
+    }
     for (const [k, v] of Object.entries(props)) {
-      setSvgAttr(item.el, k, v, built.ids, resolveHref);
+      setSvgAttr(item.el, k, v, built.ids, resolveHref, item.lastAttrs);
     }
   }
 }

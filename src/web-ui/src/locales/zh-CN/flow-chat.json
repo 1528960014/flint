@@ -4133,5 +4133,25 @@
     "conversationOnlyUnsupported": "此主机不支持仅回退对话",
     "cancel": "取消",
     "confirm": "回退"
+  },
+  "kernelPreset": {
+    "title": "Flint 模式预设",
+    "hotSwapHint": "会话内可热切",
+    "readonlyBadge": "只读"
+  },
+  "kernelBranchTree": {
+    "title": "会话分支树",
+    "tooltip": "查看并切换 Flint 内核会话分支",
+    "stats": "{{entries}} 节点 · {{branches}} 分支",
+    "refresh": "刷新分支树",
+    "loading": "正在加载会话分支树…",
+    "empty": "当前尚无分支记录。",
+    "notKernelSession": "仅活跃的 Flint 内核会话支持树形分支管理。",
+    "forkPoint": "分支分叉点",
+    "currentLeaf": "当前",
+    "summaryPlaceholder": "可选：输入带入新分支的摘要说明…",
+    "cancel": "取消",
+    "switchHere": "切换到此处",
+    "switchFailed": "切换会话分支失败"
   }
 }

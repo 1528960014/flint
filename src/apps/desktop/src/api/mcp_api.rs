@@ -286,13 +286,7 @@ pub async fn get_mcp_servers(state: State<'_, AppState>) -> Result<Vec<MCPServer
                 .settings
                 .get("_openbitfunImport")
                 .cloned()
-                .and_then(|value| serde_json::from_value::<openbitfun_core::service::mcp::server::MCPImportOrigin>(value).ok())
-                .map(|mut origin| {
-                    if origin.source_id.is_none() {
-                        origin.source_id = openbitfun_core::external_sources::ecosystem_for_imported_mcp_candidate(&origin.source_candidate_id);
-                    }
-                    origin
-                }),
+                .and_then(|value| serde_json::from_value::<openbitfun_core::service::mcp::server::MCPImportOrigin>(value).ok()),
             id: config.id.clone(),
             name: config.name.clone(),
             status,

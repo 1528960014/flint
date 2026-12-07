@@ -1,13 +1,13 @@
 //! Resolution of the host-owned MiniApp context namespace for Read and Grep.
 
 use crate::agentic::tools::framework::{ToolPathResolution, ToolUseContext};
-use crate::miniapp::agent_context::{
-    agent_context_file, agent_context_files, MINIAPP_AGENT_CONTEXT_DIR,
+use crate::spark::agent_context::{
+    agent_context_file, agent_context_files, SPARK_AGENT_CONTEXT_DIR,
 };
 use std::sync::Arc;
 
 fn scope_from_read_root(read_root: &str) -> Option<&str> {
-    let scope = read_root.strip_prefix(&format!("{MINIAPP_AGENT_CONTEXT_DIR}/"))?;
+    let scope = read_root.strip_prefix(&format!("{SPARK_AGENT_CONTEXT_DIR}/"))?;
     (scope.len() == 32 && scope.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(scope)
 }
 
@@ -30,7 +30,7 @@ fn virtual_target(
     if scope.len() != 32 || !scope.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let read_root = format!("{MINIAPP_AGENT_CONTEXT_DIR}/{scope}");
+    let read_root = format!("{SPARK_AGENT_CONTEXT_DIR}/{scope}");
     debug_assert_eq!(scope_from_read_root(&read_root), Some(scope));
     let resolved_root = context.resolve_tool_path(&read_root).ok()?;
     if resolved_root.backend != resolution.backend {
@@ -93,7 +93,7 @@ pub(crate) fn virtual_context_files_for_search(
                 .iter()
                 .map(|(name, content)| {
                     (
-                        format!("{MINIAPP_AGENT_CONTEXT_DIR}/{scope}/{name}"),
+                        format!("{SPARK_AGENT_CONTEXT_DIR}/{scope}/{name}"),
                         content.clone(),
                     )
                 })
@@ -105,7 +105,7 @@ pub(crate) fn virtual_context_files_for_search(
     }
     files.get(&file_name).map(|content| {
         vec![(
-            format!("{MINIAPP_AGENT_CONTEXT_DIR}/{scope}/{file_name}"),
+            format!("{SPARK_AGENT_CONTEXT_DIR}/{scope}/{file_name}"),
             content.clone(),
         )]
     })
@@ -116,8 +116,8 @@ mod tests {
     use super::*;
     use crate::agentic::tools::{ToolPathOperation, ToolPathPolicy, ToolRuntimeRestrictions};
     use crate::agentic::WorkspaceBinding;
-    use crate::miniapp::agent_context::{
-        publish_agent_context_snapshot, remove_agent_context_snapshot, MiniAppAgentContextInput,
+    use crate::spark::agent_context::{
+        publish_agent_context_snapshot, remove_agent_context_snapshot, SparkAgentContextInput,
     };
     use crate::service::remote_ssh::workspace_state::workspace_session_identity;
     use std::collections::HashMap;
@@ -129,7 +129,7 @@ mod tests {
             "remote-context-app",
             "remote-context-session",
             "remote-context-turn",
-            vec![MiniAppAgentContextInput {
+            vec![SparkAgentContextInput {
                 name: "market.json".to_string(),
                 content: "remote-safe sentinel".to_string(),
             }],

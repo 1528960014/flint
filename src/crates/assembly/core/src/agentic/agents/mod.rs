@@ -130,7 +130,6 @@ pub fn standard_harness_tools() -> Vec<String> {
         "FinalizeSpark".to_string(),
         "Skill".to_string(),
         "AskUserQuestion".to_string(),
-        "ReviewPlatform".to_string(),
         "OpenBitFunControl".to_string(),
         "ControlHub".to_string(),
         // A MiniApp is a Web page this product hosts, so operating one belongs
@@ -308,13 +307,6 @@ mod tests {
         assert!(!tools.contains(&"CreatePlan".to_string()));
         assert!(tools.contains(&"get_goal".to_string()));
         assert!(tools.contains(&"update_goal".to_string()));
-    }
-
-    #[test]
-    fn standard_harness_tools_include_review_platform() {
-        let tools = standard_harness_tools();
-
-        assert!(tools.contains(&"ReviewPlatform".to_string()));
     }
 
     #[test]

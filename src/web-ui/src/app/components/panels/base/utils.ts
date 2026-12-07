@@ -16,9 +16,6 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { PanelContentType, PanelContentConfig } from './types';
-import { moduleRegistry, CODE_REVIEW_MODULE_ID } from '@/app/scenes/modules';
-
-const reviewModule = moduleRegistry.getSnapshot().find(entry => entry.definition.id === CODE_REVIEW_MODULE_ID)!.definition;
 
 // Configuration mapping for each panel content type
 export const PANEL_CONTENT_CONFIGS: Record<PanelContentType, PanelContentConfig> = {
@@ -243,22 +240,6 @@ export const PANEL_CONTENT_CONFIGS: Record<PanelContentType, PanelContentConfig>
     type: 'background-command-output',
     displayName: 'Command Output',
     icon: { name: 'terminal' },
-    supportsCopy: false,
-    supportsDownload: false,
-    showHeader: false
-  },
-  'review-platform': {
-    type: 'review-platform',
-    displayName: 'Pull Requests',
-    icon: { name: reviewModule.icon },
-    supportsCopy: false,
-    supportsDownload: false,
-    showHeader: false
-  },
-  'review-platform-pr-detail': {
-    type: 'review-platform-pr-detail',
-    displayName: 'Pull Request',
-    icon: { name: reviewModule.icon },
     supportsCopy: false,
     supportsDownload: false,
     showHeader: false

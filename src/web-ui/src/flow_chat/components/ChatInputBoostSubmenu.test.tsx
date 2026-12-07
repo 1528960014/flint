@@ -262,14 +262,19 @@ describe('ChatInputBoostSubmenu', () => {
 
   it('wires all ChatInput flyouts to one owner and clears it when the add menu closes', () => {
     const source = readFileSync(path.join(__dirname, 'ChatInput.tsx'), 'utf8');
+    const toolbarSource = readFileSync(path.join(__dirname, 'composer', 'ChatInputToolbar.tsx'), 'utf8');
     // M3A removed the harness/additional-modes flyouts with the 4-mode selector;
     // the skills submenu is the one remaining boost flyout and keeps the shared owner.
     for (const id of ['skills']) {
-      expect(source).toContain(`open={activeBoostSubmenu === '${id}'}`);
-      expect(source).toContain(`onOpenChange={open => setBoostSubmenuOpen('${id}', open)}`);
+      expect(toolbarSource).toContain(`open={activeBoostSubmenu === '${id}'}`);
+      expect(toolbarSource).toContain(`onOpenChange={open => onBoostSubmenuOpenChange('${id}', open)}`);
     }
+    expect(source).toContain('activeBoostSubmenu={activeBoostSubmenu}');
+    expect(source).toContain('onBoostSubmenuOpenChange={setBoostSubmenuOpen}');
     expect(source).not.toContain(`'harness'`);
     expect(source).not.toContain(`'additional-modes'`);
+    expect(toolbarSource).not.toContain(`'harness'`);
+    expect(toolbarSource).not.toContain(`'additional-modes'`);
     expect(source).toContain('if (!modeState.dropdownOpen) setActiveBoostSubmenu(null);');
     expect(source).toContain('current => open ? id : current === id ? null : current');
   });

@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Clock, Square } from 'lucide-react';
 import React from 'react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
@@ -11,7 +11,7 @@ import {
 import './SparkRecentStrip.scss';
 
 interface SparkRecentStripProps {
-  apps: MiniAppMeta[];
+  apps: SparkMeta[];
   activeIdSet: Set<string>;
   lastOpenedMap: Record<string, number>;
   busyAppIds: string[];

@@ -20,7 +20,8 @@ import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStor
 import type { ContentResourceScope } from '@/shared/types/contentResource';
 import { useGitState } from '@/tools/git/hooks/useGitState';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
-import { collectChangedFilesFromItems } from '@/flow_chat/components/modern/TurnChangedFilesBar';
+import type { DialogTurn, Session } from '@/flow_chat/types/flow-chat';
+import { collectChangedFilesFromItems, type ChangedFileChip } from '@/flow_chat/components/modern/TurnChangedFilesBar';
 import ItemsPanel from './items/ItemsPanel';
 import { InspectorChangesTab, type InspectorChangeRow } from './inspector/InspectorChangesTab';
 import { InspectorFilesTab } from './inspector/InspectorFilesTab';
@@ -37,6 +38,46 @@ const LazyBranchQuickSwitch = lazy(() =>
 type InspectorTab = 'items' | 'changes' | 'files' | 'run';
 
 const ACTIVE_WORKER_STATUSES = new Set(['starting', 'working', 'waiting']);
+
+const EMPTY_SESSION_CHANGED_FILES: readonly ChangedFileChip[] = Object.freeze([]);
+const turnChangedFilesCache = new WeakMap<DialogTurn, readonly ChangedFileChip[]>();
+
+function getTurnChangedFiles(turn: DialogTurn): readonly ChangedFileChip[] {
+  const cached = turnChangedFilesCache.get(turn);
+  if (cached) return cached;
+  const items = turn.modelRounds.flatMap(round => round.items);
+  const files = collectChangedFilesFromItems(items);
+  turnChangedFilesCache.set(turn, files);
+  return files;
+}
+
+function collectSessionChangedFiles(session: Session | undefined): {
+  files: readonly ChangedFileChip[];
+  signature: string;
+} {
+  if (!session?.dialogTurns || session.dialogTurns.length === 0) {
+    return { files: EMPTY_SESSION_CHANGED_FILES, signature: '' };
+  }
+  const byPath = new Map<string, ChangedFileChip>();
+  for (const turn of session.dialogTurns) {
+    const turnFiles = getTurnChangedFiles(turn);
+    for (const file of turnFiles) {
+      const existing = byPath.get(file.path);
+      if (existing) {
+        existing.added += file.added;
+        existing.removed += file.removed;
+      } else {
+        byPath.set(file.path, { ...file });
+      }
+    }
+  }
+  if (byPath.size === 0) {
+    return { files: EMPTY_SESSION_CHANGED_FILES, signature: '' };
+  }
+  const files = Array.from(byPath.values());
+  const signature = files.map(f => `${f.path}\0${f.added}\0${f.removed}`).join('\n');
+  return { files, signature };
+}
 
 function splitDisplayPath(rawPath: string): { dir: string; name: string } {
   const normalized = rawPath.replace(/\\/g, '/');
@@ -142,10 +183,32 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     layers: ['basic', 'status'],
   });
 
-  const activeSession = useSyncExternalStore(
-    notify => flowChatStore.subscribe(() => notify()),
-    () => (sessionId ? flowChatStore.getState().sessions.get(sessionId) ?? null : null),
-    () => (sessionId ? flowChatStore.getState().sessions.get(sessionId) ?? null : null),
+  const sessionFilesCacheRef = useRef<{ signature: string; files: readonly ChangedFileChip[] }>({
+    signature: '',
+    files: EMPTY_SESSION_CHANGED_FILES,
+  });
+  const getSessionChangedFilesSnapshot = useCallback((): readonly ChangedFileChip[] => {
+    const session = sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined;
+    const { files, signature } = collectSessionChangedFiles(session);
+    if (signature === sessionFilesCacheRef.current.signature) {
+      return sessionFilesCacheRef.current.files;
+    }
+    sessionFilesCacheRef.current = { signature, files };
+    return files;
+  }, [sessionId]);
+
+  const sessionChangedFiles = useSyncExternalStore(
+    useCallback(
+      (notify: () => void) => (sessionId
+        ? flowChatStore.subscribeSelector(
+            state => collectSessionChangedFiles(state.sessions.get(sessionId)).signature,
+            notify,
+          )
+        : () => {}),
+      [sessionId],
+    ),
+    getSessionChangedFilesSnapshot,
+    getSessionChangedFilesSnapshot,
   );
 
   const changeRows = useMemo<InspectorChangeRow[]>(() => {
@@ -196,35 +259,29 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     }
 
     // 4. Session-modified files with line diff counts from assistant turns
-    if (activeSession?.dialogTurns) {
-      const allTurnItems = activeSession.dialogTurns.flatMap(turn =>
-        turn.modelRounds.flatMap(round => round.items),
-      );
-      const sessionFiles = collectChangedFilesFromItems(allTurnItems);
-      for (const file of sessionFiles) {
-        const existing = byPath.get(file.path);
-        if (existing) {
-          existing.added = (existing.added ?? 0) + file.added;
-          existing.removed = (existing.removed ?? 0) + file.removed;
-        } else {
-          const { dir, name } = splitDisplayPath(file.path);
-          const row: InspectorChangeRow = {
-            path: file.path,
-            dir,
-            name,
-            status: 'M',
-            group: 'session',
-            added: file.added,
-            removed: file.removed,
-          };
-          rows.push(row);
-          byPath.set(file.path, row);
-        }
+    for (const file of sessionChangedFiles) {
+      const existing = byPath.get(file.path);
+      if (existing) {
+        existing.added = (existing.added ?? 0) + file.added;
+        existing.removed = (existing.removed ?? 0) + file.removed;
+      } else {
+        const { dir, name } = splitDisplayPath(file.path);
+        const row: InspectorChangeRow = {
+          path: file.path,
+          dir,
+          name,
+          status: 'M',
+          group: 'session',
+          added: file.added,
+          removed: file.removed,
+        };
+        rows.push(row);
+        byPath.set(file.path, row);
       }
     }
 
     return rows;
-  }, [activeSession, gitState.staged, gitState.unstaged, gitState.untracked]);
+  }, [sessionChangedFiles, gitState.staged, gitState.unstaged, gitState.untracked]);
 
   const branchName = gitState.currentBranch || 'main';
   const totalAdded = changeRows.reduce((sum, row) => sum + (row.added ?? 0), 0);

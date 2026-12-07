@@ -591,11 +591,10 @@ describeWithJsdom('AgentsScene', () => {
     });
 
     const dialog = document.querySelector<HTMLElement>('[data-testid="agent-detail-panel"]')!;
-    const badge = dialog.querySelector<HTMLElement>('[data-testid="agent-detail-element-badge"]');
+    const badge = dialog.querySelector<HTMLElement>('[data-testid="agent-detail-character-badge"]');
     expect(badge).not.toBeNull();
-    expect(badge?.dataset.elementSymbol).toBe('Si');
-    expect(badge?.textContent).toContain('014');
-    expect(badge?.textContent).toContain('Si');
+    expect(badge?.dataset.characterPack).toBeTruthy();
+    expect(badge?.dataset.characterIndex).toBeTruthy();
     expect(dialog.querySelector('[data-openbitfun-component="assistant-avatar"]')).toBeNull();
   });
 });

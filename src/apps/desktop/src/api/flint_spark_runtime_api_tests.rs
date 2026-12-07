@@ -1,5 +1,5 @@
 use super::*;
-use openbitfun_product_domains::miniapp::runtime_facade::MiniAppRuntimeFacade;
+use openbitfun_core::flint_spark_runtime::runtime_facade::SparkRuntimeFacade;
 
 fn export_fixture(root: &Path, metadata: bool) -> PathBuf {
     let source = root.join("fixture");
@@ -24,7 +24,7 @@ fn export_fixture(root: &Path, metadata: bool) -> PathBuf {
             source_dir: source,
             archive_path: archive_path.clone(),
             name: "Fixture Spark".into(),
-            version: "1".into(),
+            version: "1.0.0".into(),
             description: None,
             icon: None,
             entry: "source/index.html".into(),
@@ -52,8 +52,8 @@ async fn imported_spark_is_listed_and_opens_using_reviewed_source() {
     let review = inspect_library_bundle(&archive_path).unwrap();
     install_library_bundle(&root, review, &[]).await.unwrap();
 
-    let storage = MiniAppStorage::new(root);
-    let library = MiniAppRuntimeFacade::new(&storage);
+    let storage = SparkStorage::new(root);
+    let library = SparkRuntimeFacade::new(&storage);
     let apps = library.list_metadata().await.unwrap();
     assert_eq!(
         apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(),
@@ -63,7 +63,7 @@ async fn imported_spark_is_listed_and_opens_using_reviewed_source() {
         .load_app_ensuring_runtime_state(apps[0].id.clone())
         .await
         .unwrap();
-    assert_eq!(app.runtime_profile, MiniAppRuntimeProfile::MarketStrict);
+    assert_eq!(app.runtime_profile, SparkRuntimeProfile::MarketStrict);
     assert!(app.compiled_html.contains("Fixture Spark"));
     assert!(!app.compiled_html.contains("Stale HTML"));
 }

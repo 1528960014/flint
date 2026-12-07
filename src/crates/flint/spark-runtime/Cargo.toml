@@ -3,24 +3,35 @@ name = "flint-spark-runtime"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-description = "Flint Spark runtime: manifest/permission contracts, SQLite store, micro-snapshots, and .spark bundles"
+description = "Flint Spark pure runtime kernel: manifest, storage, compiler, sandbox permissions, JS worker pool, built-in Sparks, SQLite DB, snapshots, and .spark bundles"
 
 [lib]
 name = "flint_spark_runtime"
 crate-type = ["rlib"]
 
 [dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+dunce = { workspace = true }
+fs2 = { workspace = true }
 hex = { workspace = true }
+log = { workspace = true }
+reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+url = { workspace = true }
 uuid = { workspace = true }
+which = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import MiniAppInstalledCard from './MiniAppInstalledCard';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
 
@@ -10,7 +10,7 @@ vi.mock('@/infrastructure/i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, currentLanguage: 'en-US' }),
 }));
 
-const app = { id: 'notes', name: 'Notes', description: 'Notes app', icon: 'box' } as MiniAppMeta;
+const app = { id: 'notes', name: 'Notes', description: 'Notes app', icon: 'box' } as SparkMeta;
 const openDetails = vi.fn();
 const launch = vi.fn();
 const addToSystem = vi.fn();
@@ -43,7 +43,7 @@ afterEach(() => {
   container.remove();
 });
 
-describe('installed MiniApp card actions', () => {
+describe('installed Spark card actions', () => {
   it('adds and removes a navigation shortcut even without native system installation support', async () => {
     await render(false);
     await openMenu();

@@ -1,9 +1,8 @@
 import { getActiveSurfaceScope, isSurfaceChangedError, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { miniAppAPI } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
 import { createLogger } from '@/shared/utils/logger';
 import { useMiniAppStore } from './miniAppStore';
 import { pickLocalizedString } from './utils/pickLocalizedString';
-import { detachMiniAppTab, useMiniAppPresentationStore } from './miniAppPresentationStore';
 import { useSparkSurfaceStore } from './sparkSurfaceStore';
 import { closeSparkPipWindow } from './sparkPipClient';
 
@@ -16,7 +15,7 @@ function cleanupSparkSurfaces(appId: string): void {
   }
 }
 
-const log = createLogger('MiniAppLifecycle');
+const log = createLogger('SparkLifecycle');
 const closing = new Map<string, { scope: SurfaceScope; request: Promise<void> }>();
 const operations = new Map<string, Set<Promise<void>>>();
 const streams = new Map<string, Set<string>>();
@@ -27,8 +26,8 @@ export function isMiniAppClosing(appId: string, scope = getActiveSurfaceScope())
 
 /** Drain already accepted start requests before stopping their worker/Agent. */
 export function beginMiniAppOperation(appId: string, scope: SurfaceScope): () => void {
-  scope.assertCurrent('start MiniApp operation');
-  if (isMiniAppClosing(appId, scope)) throw new Error('MiniApp is closing');
+  scope.assertCurrent('start Spark operation');
+  if (isMiniAppClosing(appId, scope)) throw new Error('Spark is closing');
   const key = scope.key(appId);
   const pending = operations.get(key) ?? new Set<Promise<void>>();
   let finish!: () => void;
@@ -60,45 +59,30 @@ export function requestMiniAppClose(appId: string, closeView: () => void | Promi
   const app = useMiniAppStore.getState().apps.find(candidate => candidate.id === appId);
   const request = Promise.resolve().then(async () => {
     await Promise.all(operations.get(key) ?? []);
-    scope.assertCurrent('close MiniApp');
-    if (await detachMiniAppTab(appId)) {
-      scope.assertCurrent('close MiniApp');
-      await closeView();
-      scope.assertCurrent('close MiniApp view');
-      const claim = useMiniAppStore.getState().composerClaims[appId];
-      if (claim?.surfaceId === scope.surfaceId) useMiniAppStore.getState().releaseComposer(appId, claim.token);
-      useMiniAppPresentationStore.getState().release(appId);
-      const snapshot = useMiniAppPresentationStore.getState().snapshot;
-      if (snapshot && !snapshot.instances.some(instance => instance.appId === appId)) {
-        useMiniAppStore.getState().markWorkerStopped(appId);
-        streams.delete(key);
-        cleanupSparkSurfaces(appId);
-      }
-      return;
-    }
-    if (!app) streams.delete(key); // Authoritative deletion has already retired the app.
+    scope.assertCurrent('close Spark');
+    if (!app) streams.delete(key);
     for (const streamId of streams.get(key) ?? []) {
-      await miniAppAPI.aiCancel(appId, streamId);
-      scope.assertCurrent('cancel MiniApp stream');
+      await sparkAPI.aiCancel(appId, streamId);
+      scope.assertCurrent('cancel Spark stream');
       trackMiniAppStream(appId, streamId, scope, false);
     }
     if (app?.permissions?.agent?.enabled) {
-      await miniAppAPI.agentCancelStaleRuns(appId);
-      scope.assertCurrent('stop MiniApp Agent');
+      await sparkAPI.agentCancelStaleRuns(appId);
+      scope.assertCurrent('stop Spark Agent');
     }
     if ((app && app.permissions?.node?.enabled !== false) || useMiniAppStore.getState().runningWorkerIds.includes(appId)) {
-      await miniAppAPI.workerStop(appId);
-      scope.assertCurrent('stop MiniApp worker');
+      await sparkAPI.workerStop(appId);
+      scope.assertCurrent('stop Spark worker');
       useMiniAppStore.getState().markWorkerStopped(appId);
     }
     await closeView();
-    scope.assertCurrent('close MiniApp view');
+    scope.assertCurrent('close Spark view');
     cleanupSparkSurfaces(appId);
     const claim = useMiniAppStore.getState().composerClaims[appId];
     if (claim?.surfaceId === scope.surfaceId) useMiniAppStore.getState().releaseComposer(appId, claim.token);
   }).catch(async error => {
     if (isSurfaceChangedError(error) || !scope.isCurrent()) return;
-    log.error('Failed to close MiniApp', { appId, error });
+    log.error('Failed to close Spark', { appId, error });
     const { i18nService } = await import('@/infrastructure/i18n');
     const { notificationService } = await import('@/shared/notification-system');
     await i18nService.loadNamespace('scenes/spark');

@@ -66,8 +66,11 @@ function publish(sessionId: string): void {
   indexPermissions();
   const jobId = session?.config.dispatchJobId;
   const activity = jobId ? undefined : sessionActivityStore.get(sessionId);
+  const machine = typeof stateMachineManager.getReadonlySnapshot === 'function'
+    ? stateMachineManager.getReadonlySnapshot(sessionId)
+    : stateMachineManager.getSnapshot(sessionId);
   const next = deriveSessionNavStatus({
-    session, machine: stateMachineManager.getSnapshot(sessionId), activity: activity?.summary,
+    session, machine, activity: activity?.summary,
     unavailable: !jobId && (failed.has(sessionId) || (unsupported.has(sessionId) && !activity?.summary
       && session?.historyState === 'metadata-only' && !session.hasUnreadCompletion && !session.needsUserAttention)),
     permissions: source === 'live' ? permissionsBySession.get(sessionId) ?? []
@@ -205,8 +208,8 @@ export function installSessionNavStatusService(): () => void {
       if (!state.sessions.has(sessionId)) publish(sessionId);
     }
     for (const [sessionId, session] of state.sessions) {
+      if (ordering.matchesSession(surfaceId, sessionId, session)) continue;
       const prior = ordering.get(surfaceId, sessionId)?.session;
-      if (prior === session) continue;
       publish(sessionId);
       if (prior?.needsUserAttention !== session?.needsUserAttention) {
         sessionActivityStore.invalidate(sessionId);

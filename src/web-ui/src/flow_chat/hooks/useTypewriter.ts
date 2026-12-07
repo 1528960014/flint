@@ -98,19 +98,19 @@ export const TYPEWRITER_MAX_CHARS_PER_SEC = 720;
 export const TYPEWRITER_FINISH_CHARS_PER_SEC = 2400;
 
 /** Live streaming hard cap per React paint. */
-export const TYPEWRITER_MAX_CHARS_PER_PAINT = 18;
+export const TYPEWRITER_MAX_CHARS_PER_PAINT = 36;
 
 /** Finish-mode hard cap per React paint — still stepped, much faster. */
 export const TYPEWRITER_FINISH_MAX_CHARS_PER_PAINT = 64;
 
 /**
  * Minimum time between setState paints during live streaming. Keeps Markdown
- * from being forced to a full re-parse on every display frame.
+ * from being forced to a full re-parse on every display frame (~30fps).
  */
-export const TYPEWRITER_MIN_PAINT_INTERVAL_MS = 16;
+export const TYPEWRITER_MIN_PAINT_INTERVAL_MS = 32;
 
-/** Finish mode paints every animation frame budget. */
-export const TYPEWRITER_FINISH_MIN_PAINT_INTERVAL_MS = 8;
+/** Finish mode paints at ~60fps budget. */
+export const TYPEWRITER_FINISH_MIN_PAINT_INTERVAL_MS = 16;
 
 export interface TypewriterOptions {
   /** Skip playback and drain immediately, e.g. when the owning body is hidden.

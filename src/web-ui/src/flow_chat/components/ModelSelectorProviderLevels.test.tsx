@@ -81,6 +81,10 @@ const flowChatStoreMocks = vi.hoisted(() => {
       subscribers.add(callback);
       return () => subscribers.delete(callback);
     }),
+    subscribeSelector: vi.fn((_selector: unknown, callback: () => void) => {
+      subscribers.add(callback);
+      return () => subscribers.delete(callback);
+    }),
     updateSessionModelPool: vi.fn(),
     markBtwModelSelectionExplicit: vi.fn(),
     updateSessionModelName: vi.fn(),
@@ -350,7 +354,7 @@ describe('ModelSelector provider levels', () => {
     await openModelList();
     await act(async () => searchInput().focus());
     expect(document.activeElement).toBe(searchInput());
-    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(2);
+    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(3);
     expect(modelOption('disabled-model')).toBeNull();
     expect(modelOption('image-model')).toBeNull();
     expect(modelOption('acme-fast')?.getAttribute('aria-checked')).toBe('true');
@@ -371,7 +375,7 @@ describe('ModelSelector provider levels', () => {
     expect(modelOption('umbra-main')?.querySelector('[data-openbitfun-part="label"]')?.textContent).toBe('umbra-main-native');
     expect(modelOption('acme-deep')).toBeNull();
     await searchFor('  ');
-    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(2);
+    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(3);
     expect(configManager.setConfig).not.toHaveBeenCalled();
   });
 
@@ -416,22 +420,14 @@ describe('ModelSelector provider levels', () => {
     }
   });
 
-  it('shows a channel rail beside the active channel models and a search-only footer', async () => {
+  it('shows all selectable models in a unified list with a search input', async () => {
     await renderSelector();
     await openModelList();
     const results = document.body.querySelector('[data-testid="chat-model-selector-results"]')!;
-    const actions = document.body.querySelector('[data-testid="chat-model-selector-actions"]')!;
-    const channels = document.body.querySelectorAll<HTMLButtonElement>('[data-testid="chat-model-selector-channel"]');
-    expect(Array.from(channels, channel => channel.dataset.channelKey)).toEqual(['provider-acme', 'provider-umbra']);
-    expect(channels[0].getAttribute('data-active')).toBe('true');
-    expect(channels[0].querySelector('.openbitfun-model-selector__channel-dot')).not.toBeNull();
-    expect(channels[1].querySelector('.openbitfun-model-selector__channel-dot')).toBeNull();
-    expect(results.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(2);
+    expect(results.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(3);
     expect(modelOption('acme-fast')).not.toBeNull();
-    expect(modelOption('umbra-main')).toBeNull();
-    expect(actions.contains(modelOption('acme-fast'))).toBe(false);
-    expect(actions.querySelector('.openbitfun-model-selector__search-input')).not.toBeNull();
-    expect(actions.querySelectorAll('button')).toHaveLength(0);
+    expect(modelOption('umbra-main')).not.toBeNull();
+    expect(document.body.querySelector('.openbitfun-model-selector__search-input')).not.toBeNull();
     expect(document.body.querySelector('[data-testid="chat-model-selector-quick-actions"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="chat-model-selector-provider-filter"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="chat-model-selector-actions-divider"]')).toBeNull();
@@ -439,11 +435,6 @@ describe('ModelSelector provider levels', () => {
     for (const icon of ['gem', 'rocket', 'battery-full', 'galaxy']) {
       expect(picker.querySelector(`.lucide-${icon}`)).toBeNull();
     }
-
-    await act(async () => channels[1].click());
-    expect(channels[1].getAttribute('data-active')).toBe('true');
-    expect(modelOption('umbra-main')).not.toBeNull();
-    expect(modelOption('acme-fast')).toBeNull();
     expect(document.body.querySelector('[data-testid="chat-model-selector-option"] [data-openbitfun-part="metadata"]')).toBeNull();
     expect(modelOption('umbra-main')?.querySelector('.openbitfun-model-selector__option-title')?.getAttribute('title')).toBe('umbra-main-native');
     expect(configManager.setConfig).not.toHaveBeenCalled();
@@ -466,7 +457,7 @@ describe('ModelSelector provider levels', () => {
     await act(async () => searchInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
     expect(document.activeElement).toBe(searchInput());
     expect(searchInput().value).toBe('');
-    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(2);
+    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(3);
     await act(async () => searchInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
     expect(document.activeElement).toBe(document.body.querySelector('[data-testid="chat-model-selector-settings-model"]'));
   });
@@ -1075,7 +1066,7 @@ describe('ModelSelector provider levels', () => {
     expect(providerRows()).toHaveLength(0);
     expect(modelOption('acme-fast')).not.toBeNull();
     expect(modelOption('acme-deep')).not.toBeNull();
-    expect(modelOption('umbra-main')).toBeNull();
+    expect(modelOption('umbra-main')?.getAttribute('aria-checked')).toBe('true');
     expect(modelOption('acme-fast')?.querySelector('[data-openbitfun-part="label"]')?.textContent).toBe('acme-fast-native');
     expect(document.body.querySelector('[data-testid="chat-model-selector-results"]')?.contains(modelOption('acme-fast'))).toBe(true);
     // Model choices are concrete models owned by this provider.
@@ -1103,12 +1094,7 @@ describe('ModelSelector provider levels', () => {
       '[data-testid="chat-model-selector-settings-model"]',
     )!.click());
     expect(modelOption('acme-deep')?.getAttribute('aria-checked')).toBe('true');
-    expect(modelOption('umbra-main')).toBeNull();
-    const umbraChannel = document.body.querySelector<HTMLButtonElement>(
-      '[data-testid="chat-model-selector-channel"][data-channel-key="provider-umbra"]',
-    )!;
-    await act(async () => umbraChannel.click());
-    expect(modelOption('umbra-main')).not.toBeNull();
+    expect(modelOption('umbra-main')?.getAttribute('aria-checked')).toBe('false');
   });
 
   it.each(['local', 'peer-empty-models'])('offers only model configuration without fallback context on %s when no model is configured', async surface => {
@@ -1308,7 +1294,7 @@ describe('ModelSelector provider levels', () => {
     expect(container.querySelector('[data-testid="chat-model-selector-btn"]')).not.toBeNull();
 
     await openMenu();
-    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(2);
+    expect(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]')).toHaveLength(3);
   });
 
   it('refreshes the selector after the model configuration is saved', async () => {
@@ -1527,7 +1513,7 @@ describe('ModelSelector provider levels', () => {
     expect(modelOption('legacy-model')).not.toBeNull();
   });
 
-  it('expands the secondary model picker rightward without obstructive native title tooltips on channels', async () => {
+  it('expands the secondary model picker rightward', async () => {
     await renderSelector();
     await openMenu();
 
@@ -1535,13 +1521,5 @@ describe('ModelSelector provider levels', () => {
     expect(menu?.getAttribute('data-expand-side')).toBe('right');
     const picker = optionsPanel();
     expect(picker?.getAttribute('data-expand-side')).toBe('right');
-
-    const channels = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('[data-testid="chat-model-selector-channel"]'),
-    );
-    expect(channels.length).toBeGreaterThan(0);
-    for (const channel of channels) {
-      expect(channel.hasAttribute('title')).toBe(false);
-    }
   });
 });

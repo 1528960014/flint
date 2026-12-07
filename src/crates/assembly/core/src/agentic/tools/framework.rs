@@ -413,12 +413,6 @@ mod permission_defaults_tests {
                 json!({"domain":"terminal","action":"list_sessions"}),
                 json!({"domain":"terminal","action":"kill"}),
             ),
-            #[cfg(feature = "tools-git")]
-            (
-                Box::new(ReviewPlatformTool::new()),
-                json!({"action":"get_pull_request"}),
-                json!({"action":"approve_pull_request"}),
-            ),
             #[cfg(feature = "tools-miniapp")]
             (
                 Box::new(MiniAppBrowserTool::new()),
@@ -640,42 +634,5 @@ mod permission_defaults_tests {
             ),
             PermissionIntentPlan::RequiresApproval(_)
         ));
-    }
-
-    #[cfg(feature = "tools-computer-use")]
-    #[test]
-    fn permission_defaults_computer_observation_keeps_input_and_scripts_guarded() {
-        let context = ToolUseContext::for_tool_listing(None, None);
-        let tool = ComputerUseTool::new();
-        for action in [
-            "screenshot",
-            "get_app_state",
-            "list_windows",
-            "control_status",
-            "wait",
-        ] {
-            assert_eq!(
-                plan(&tool, json!({"action":action}), &context, vec![]),
-                PermissionIntentPlan::Allowed,
-                "{action}"
-            );
-        }
-        for action in [
-            "start_control",
-            "click",
-            "type_text",
-            "clipboard_get",
-            "clipboard_set",
-            "run_script",
-            "app_batch",
-        ] {
-            assert!(
-                matches!(
-                    plan(&tool, json!({"action":action}), &context, vec![]),
-                    PermissionIntentPlan::RequiresApproval(_)
-                ),
-                "{action}"
-            );
-        }
     }
 }

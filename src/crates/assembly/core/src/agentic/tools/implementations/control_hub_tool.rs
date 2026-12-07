@@ -380,15 +380,6 @@ impl ControlHubTool {
     /// so ControlHub stays fully usable while Computer Use is off — but any
     /// hint that tells the agent to "use ComputerUse" must be gated on this,
     /// otherwise the agent burns turns calling a tool it does not have.
-    #[cfg(feature = "tools-computer-use")]
-    async fn computer_use_available(context: &ToolUseContext) -> bool {
-        use super::computer_use_tool::ComputerUseTool;
-        ComputerUseTool::new()
-            .is_available_in_context(Some(context))
-            .await
-    }
-
-    #[cfg(not(feature = "tools-computer-use"))]
     async fn computer_use_available(_context: &ToolUseContext) -> bool {
         false
     }

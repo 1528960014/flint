@@ -2,12 +2,12 @@
 //!
 //! Every response keeps the same shape the rest of the Agent tools use
 //! (`ok` / `action` / `data`, or `ok: false` with a typed `error`), and every
-//! failure carries a stable code from [`MiniAppWebErrorCode`] so the model can
+//! failure carries a stable code from [`SparkWebErrorCode`] so the model can
 //! branch on it instead of on English text.
 
 use crate::agentic::tools::framework::ToolResult;
 use crate::agentic::tools::miniapp_surface::{classify_surface_error, mint_target};
-use openbitfun_product_domains::miniapp::web_surface::{MiniAppWebErrorCode, MiniAppWebNode};
+use crate::spark::web_surface::{SparkWebErrorCode, SparkWebNode};
 use serde_json::{json, Value};
 
 /// Cap on how many node lines a single summary carries, so an `inspect` of a
@@ -41,7 +41,7 @@ pub(super) fn ok_response_with_image(
 
 pub(super) fn err_response(
     action: &str,
-    code: MiniAppWebErrorCode,
+    code: SparkWebErrorCode,
     message: impl Into<String>,
     hints: &[&str],
 ) -> Vec<ToolResult> {
@@ -66,7 +66,7 @@ pub(super) fn err_response(
 pub(super) fn missing_param(action: &str, param: &str) -> Vec<ToolResult> {
     err_response(
         action,
-        MiniAppWebErrorCode::InvalidParams,
+        SparkWebErrorCode::InvalidParams,
         format!("{action} requires '{param}'."),
         &[],
     )
@@ -74,7 +74,7 @@ pub(super) fn missing_param(action: &str, param: &str) -> Vec<ToolResult> {
 
 /// A target handle the surface runtime no longer knows about: reloaded,
 /// re-rendered, expired, or minted by another MiniApp.
-pub(super) fn target_error(action: &str, code: MiniAppWebErrorCode) -> Vec<ToolResult> {
+pub(super) fn target_error(action: &str, code: SparkWebErrorCode) -> Vec<ToolResult> {
     err_response(
         action,
         code,
@@ -87,17 +87,17 @@ pub(super) fn target_error(action: &str, code: MiniAppWebErrorCode) -> Vec<ToolR
 pub(super) fn surface_error(action: &str, message: String) -> Vec<ToolResult> {
     let code = classify_surface_error(&message);
     let hints: &[&str] = match code {
-        MiniAppWebErrorCode::StaleTarget | MiniAppWebErrorCode::UnknownTarget => &[
+        SparkWebErrorCode::StaleTarget | SparkWebErrorCode::UnknownTarget => &[
             "Call inspect or find again: the MiniApp reloaded or re-rendered and earlier targetIds are stale.",
         ],
-        MiniAppWebErrorCode::CapabilityMissing => &[
+        SparkWebErrorCode::CapabilityMissing => &[
             "Check the current MiniApp's advertised capabilities. Use supported bridge/input controls or report the specific gap; do not reload or transfer presentation merely to obtain controls.",
         ],
-        MiniAppWebErrorCode::BridgeUnavailable => &[
+        SparkWebErrorCode::BridgeUnavailable => &[
             "The MiniApp does not declare this bridge capability, so the host cannot read its internal state. Do not guess internal state.",
             "If the surface advertises dom/input, call inspect and use its available element controls. A missing bridge alone does not justify ComputerUse.",
         ],
-        MiniAppWebErrorCode::BridgeTimeout | MiniAppWebErrorCode::Timeout => &[
+        SparkWebErrorCode::BridgeTimeout | SparkWebErrorCode::Timeout => &[
             "The MiniApp did not answer in time. Re-observe before acting again.",
         ],
         _ => &["Re-run inspect to resynchronize with the current page state."],
@@ -117,7 +117,7 @@ pub(super) struct RenderedNodes {
 /// Target handles are minted in pre-order (sequentially, so handle numbering
 /// follows reading order), then the tree is rebuilt. Depth is bounded by the
 /// contract limits, so the rebuild recursion is safe.
-pub(super) async fn render_nodes(session_id: &str, nodes: Vec<MiniAppWebNode>) -> RenderedNodes {
+pub(super) async fn render_nodes(session_id: &str, nodes: Vec<SparkWebNode>) -> RenderedNodes {
     let mut flattened = Vec::new();
     flatten(nodes.clone(), &mut flattened);
 
@@ -138,7 +138,7 @@ pub(super) async fn render_nodes(session_id: &str, nodes: Vec<MiniAppWebNode>) -
     RenderedNodes { tree, lines }
 }
 
-fn flatten(nodes: Vec<MiniAppWebNode>, out: &mut Vec<MiniAppWebNode>) {
+fn flatten(nodes: Vec<SparkWebNode>, out: &mut Vec<SparkWebNode>) {
     for node in nodes {
         out.push(node.clone());
         flatten(node.children, out);
@@ -146,7 +146,7 @@ fn flatten(nodes: Vec<MiniAppWebNode>, out: &mut Vec<MiniAppWebNode>) {
 }
 
 fn build(
-    nodes: Vec<MiniAppWebNode>,
+    nodes: Vec<SparkWebNode>,
     target_ids: &[Option<String>],
     cursor: &mut usize,
     lines: &mut Vec<String>,
@@ -189,7 +189,7 @@ mod tests {
     fn error_envelopes_carry_a_code_and_never_read_as_success() {
         let response = err_response(
             "click",
-            MiniAppWebErrorCode::StaleTarget,
+            SparkWebErrorCode::StaleTarget,
             "target is stale",
             &["call inspect again"],
         );
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn target_errors_are_reported_as_invalid_handles() {
-        let body = target_error("read", MiniAppWebErrorCode::UnknownTarget)[0].content();
+        let body = target_error("read", SparkWebErrorCode::UnknownTarget)[0].content();
         assert_eq!(body["error"]["code"], "UNKNOWN_TARGET");
         assert!(body["error"]["hints"][0]
             .as_str()

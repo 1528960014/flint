@@ -18,8 +18,6 @@
       "icons/openbitfun-app-icon.png"
     ],
     "resources": {
-      "../../mobile-web/dist": "mobile-web/dist",
-      "../extension-host/dist/extension-host.js": "resources/ext-host/extension-host.js",
       "resources/worker_host.js": "resources/worker_host.js",
       "resources/slipwing": "resources/slipwing",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",

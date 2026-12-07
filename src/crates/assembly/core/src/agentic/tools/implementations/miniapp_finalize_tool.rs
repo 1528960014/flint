@@ -3,8 +3,8 @@
 
 use crate::agentic::tools::framework::{PermissionIntent, Tool, ToolResult, ToolUseContext};
 use crate::infrastructure::events::{emit_global_event, BackendEvent};
-use crate::miniapp::lifecycle::miniapp_runtime_event_payload;
-use crate::miniapp::try_get_global_miniapp_manager;
+use crate::spark::lifecycle::spark_runtime_event_payload;
+use crate::spark::try_get_global_spark_manager;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -379,8 +379,8 @@ Returns app_id, name, version, changed, source_revision, and warnings."#
                 "FinalizeSpark reads product-host-local files and cannot be used in a remote workspace. Use OpenBitFunControl get feature.miniapps and its structured update-app operation instead".to_string(),
             ));
         }
-        let manager = try_get_global_miniapp_manager()
-            .ok_or_else(|| OpenBitFunError::tool("MiniAppManager not initialized".to_string()))?;
+        let manager = try_get_global_spark_manager()
+            .ok_or_else(|| OpenBitFunError::tool("SparkManager not initialized".to_string()))?;
         let app_id = input
             .get("app_id")
             .and_then(Value::as_str)
@@ -408,10 +408,10 @@ Returns app_id, name, version, changed, source_revision, and warnings."#
 
         let warnings = audit_spark_source(&app.source.html, &app.source.css, &app.source.ui_js);
 
-        for event_name in ["miniapp-recompiled", "miniapp-updated"] {
+        for event_name in ["spark-recompiled", "spark-updated"] {
             let _ = emit_global_event(BackendEvent::Custom {
                 event_name: event_name.to_string(),
-                payload: miniapp_runtime_event_payload(&app, reason),
+                payload: spark_runtime_event_payload(&app, reason),
             })
             .await;
         }

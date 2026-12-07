@@ -6,12 +6,13 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  FolderGit2,
   GitBranch,
   Layers,
+  LayoutGrid,
   List,
   Maximize2,
   MessageSquare,
-  Minimize2,
   Minus,
   Play,
   Plus,
@@ -43,8 +44,13 @@ import {
   type LiveTarget,
 } from './superAgentViewModel';
 import {
+  NODE_H,
+  NODE_W,
+  applyNodePositionOverrides,
   buildBezierPath,
   buildMissionCanvasGraph,
+  findNearestSpliceEdge,
+  spliceDraftStepOnEdge,
   wouldCreateStepCycle,
   type CanvasGraphNode,
   type CanvasScope,
@@ -54,10 +60,17 @@ export type DraftTemplateKind = 'blank' | 'implement_review' | 'parallel_race' |
 
 export interface SuperAgentMissionCanvasProps {
   scopes: CanvasScope[];
+  activeScopeId?: string | null;
+  onActiveScopeChange?: (scopeId: string | null) => void;
+  pendingApprovals?: ApprovalItem[];
+  onApproveAll?: (items: ApprovalItem[]) => void;
   assistants: AssistantViewItem[];
   assistantLookup: AssistantViewItem[];
   projectRepos: ProjectRepoOption[];
   selectedAssistant?: AssistantViewItem;
+  onSelectAssistant?: (assistantId: string | null) => void;
+  onOpenPreviewForAssistant?: (assistantId: string) => void;
+  artifactCountByAssistant?: Map<string, number>;
   rightExpanded: boolean;
   onToggleRightExpanded?: () => void;
   viewMode: 'canvas' | 'list';
@@ -83,7 +96,7 @@ export interface SuperAgentMissionCanvasProps {
 const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 1.45;
 
-function makeStepId(): string {
+export function makeStepId(): string {
   return `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
@@ -105,12 +118,13 @@ function pickDifferentEngineAssistant(
   return candidates[0]?.id ?? assistants[0]?.id ?? 'assistant-default';
 }
 
-function buildTemplateDraft(
+export function buildTemplateDraft(
   kind: DraftTemplateKind,
   assistants: AssistantViewItem[],
   defaultRepo?: ProjectRepoOption,
+  initialAssistantId?: string,
 ): UpsertWorkflowDraftRequest {
-  const firstId = pickAssistant(assistants, 0);
+  const firstId = initialAssistantId ?? pickAssistant(assistants, 0);
   const firstEngine = assistants.find((a) => a.id === firstId)?.engine;
   const secondId = pickDifferentEngineAssistant(assistants, [firstId], firstEngine);
   const thirdId = pickDifferentEngineAssistant(assistants, [firstId, secondId], firstEngine);
@@ -207,6 +221,7 @@ function buildTemplateDraft(
     };
   }
 
+  const firstLabel = assistants.find((a) => a.id === firstId)?.displayLabel;
   return {
     ...base,
     title: '新协作规划',
@@ -214,7 +229,7 @@ function buildTemplateDraft(
     steps: [
       {
         id: makeStepId(),
-        title: '第一步任务',
+        title: firstLabel ? `${firstLabel} 的第一步任务` : '第一步任务',
         summary: '',
         leadAssistantId: firstId,
         dependsOnStepIds: [],
@@ -225,15 +240,52 @@ function buildTemplateDraft(
   };
 }
 
+interface QuickPickMenuState {
+  fromStepId: string;
+  stageX: number;
+  stageY: number;
+  vpX: number;
+  vpY: number;
+}
+
+interface DockDragState {
+  assistant: AssistantViewItem;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  moved: boolean;
+  hoverStepId: string | null;
+  hoverEdgeId: string | null;
+  inCanvas: boolean;
+}
+
+interface ConnectDragState {
+  fromStepId: string;
+  startClientX: number;
+  startClientY: number;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  moved: boolean;
+  targetStepId: string | null;
+}
+
 const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   scopes,
+  activeScopeId: controlledActiveScopeId,
+  onActiveScopeChange,
+  pendingApprovals = [],
+  onApproveAll,
   assistants,
   assistantLookup,
   projectRepos,
   selectedAssistant,
+  onSelectAssistant,
+  onOpenPreviewForAssistant,
+  artifactCountByAssistant,
   rightExpanded,
-  onToggleRightExpanded,
-  viewMode,
   onViewModeChange,
   busyAction,
   steerDrafts,
@@ -252,12 +304,28 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   onDiscardWorkflowDraft,
   onLaunchWorkflowDraft,
 }) => {
-  const [activeScopeId, setActiveScopeId] = useState<string | null>(() => scopes[0]?.id ?? null);
+  const [internalActiveScopeId, setInternalActiveScopeId] = useState<string | null>(() => scopes[0]?.id ?? null);
+  const activeScopeId = controlledActiveScopeId !== undefined ? controlledActiveScopeId : internalActiveScopeId;
+  const setActiveScopeId = useCallback(
+    (next: string | null) => {
+      if (onActiveScopeChange) onActiveScopeChange(next);
+      else setInternalActiveScopeId(next);
+    },
+    [onActiveScopeChange],
+  );
+
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [expandedWorkerMissionIds, setExpandedWorkerMissionIds] = useState<Set<string>>(() => new Set());
-  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [dismissedChiefBannerId, setDismissedChiefBannerId] = useState<string | null>(null);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const scopeMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Local optimistic editing copy of the currently focused draft so typing is instantaneous
+  // Per-scope freely dragged node coordinates (cleared on "自动整理")
+  const [nodeOverridesByScope, setNodeOverridesByScope] = useState<
+    Record<string, Record<string, { x: number; y: number }>>
+  >({});
+
+  // Local optimistic editing copy of the currently focused draft
   const [localDraft, setLocalDraft] = useState<WorkflowDraftRecord | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyDraftRef = useRef<WorkflowDraftRecord | null>(null);
@@ -269,22 +337,49 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   const [followUpSummary, setFollowUpSummary] = useState('');
   const [followUpReadonly, setFollowUpReadonly] = useState(false);
 
-  // Virtual camera state (no native scrollbars fighting transform)
+  // Virtual camera state (pan + zoom)
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [panning, setPanning] = useState(false);
-  const panStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const templateMenuRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
 
-  // Drag-to-connect dependency line state (draft mode)
-  const [connecting, setConnecting] = useState<{
-    fromStepId: string;
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const nodeElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const edgePathElMapRef = useRef<Map<string, SVGPathElement>>(new Map());
+  const edgeDelElMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  // Zero-re-render drag refs (GPU translate3d during mousemove -> commit once on mouseup)
+  const panDragRef = useRef<{
     startX: number;
     startY: number;
+    originX: number;
+    originY: number;
     curX: number;
     curY: number;
+    rafId: number | null;
   } | null>(null);
+  const nodeDragRef = useRef<{
+    scopeId: string;
+    nodeId: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    dx: number;
+    dy: number;
+    moved: boolean;
+    rafId: number | null;
+  } | null>(null);
+
+  const [connecting, setConnecting] = useState<ConnectDragState | null>(null);
+  const [dockDrag, setDockDrag] = useState<DockDragState | null>(null);
+  const [quickPick, setQuickPick] = useState<QuickPickMenuState | null>(null);
+  const suppressNodeClickRef = useRef(false);
+  const suppressPortClickRef = useRef(false);
+  const suppressDockClickRef = useRef(false);
 
   // Track seen draft IDs so when Chief pushes a fresh draft via MCP we auto-focus it
   const seenDraftIdsRef = useRef<Set<string>>(
@@ -305,10 +400,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     if (newlyProposed) {
       setActiveScopeId(`draft:${newlyProposed.id}`);
       setSelectedNodeId(newlyProposed.steps[0] ? `draft:${newlyProposed.steps[0].id}` : null);
+      setDismissedChiefBannerId(null);
     }
-  }, [scopes]);
+  }, [scopes, setActiveScopeId]);
 
-  // Keep activeScopeId valid if scopes list changes
+  useEffect(() => {
+    if (!scopeMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!scopeMenuRef.current?.contains(event.target as Node)) {
+        setScopeMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [scopeMenuOpen]);
+
   const activeScope = useMemo<CanvasScope | null>(() => {
     if (scopes.length === 0) return null;
     if (activeScopeId) {
@@ -318,13 +424,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     return scopes[0];
   }, [activeScopeId, scopes]);
 
-  // Sync localDraft whenever activeScope changes to a different draft or remote update arrives
+  const prevScopeIdRef = useRef<string | null>(activeScope?.id ?? null);
+  useEffect(() => {
+    const curId = activeScope?.id ?? null;
+    if (prevScopeIdRef.current !== curId) {
+      prevScopeIdRef.current = curId;
+      setQuickPick(null);
+      setFollowUpParentId(null);
+    }
+  }, [activeScope?.id]);
+
   useEffect(() => {
     if (activeScope?.kind === 'draft' && activeScope.draft) {
       const remote = activeScope.draft;
       setLocalDraft((prev) => {
         if (!prev || prev.id !== remote.id) return remote;
-        // If user has no unsaved edits pending, absorb remote updates (e.g., Chief updated the draft)
         if (!dirtyDraftRef.current || dirtyDraftRef.current.id !== remote.id) {
           return remote;
         }
@@ -335,19 +449,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     }
   }, [activeScope]);
 
-  // Close template menu on outside click
-  useEffect(() => {
-    if (!templateMenuOpen) return;
-    const onDown = (event: MouseEvent) => {
-      if (!templateMenuRef.current?.contains(event.target as Node)) {
-        setTemplateMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [templateMenuOpen]);
-
-  // Effective scope uses localDraft while editing so graph updates live at 60fps
   const effectiveScope = useMemo<CanvasScope | null>(() => {
     if (!activeScope) return null;
     if (activeScope.kind === 'draft' && localDraft && activeScope.draft?.id === localDraft.id) {
@@ -364,7 +465,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     return activeScope;
   }, [activeScope, localDraft]);
 
-  const graph = useMemo(() => {
+  const baseGraph = useMemo(() => {
     if (!effectiveScope) {
       return { nodes: [], edges: [], groups: [], width: 520, height: 240 };
     }
@@ -375,14 +476,34 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     });
   }, [assistantLookup, effectiveScope, expandedWorkerMissionIds]);
 
+  const currentScopeOverrides = effectiveScope ? nodeOverridesByScope[effectiveScope.id] : undefined;
+
+  const graph = useMemo(
+    () => applyNodePositionOverrides(baseGraph, currentScopeOverrides),
+    [baseGraph, currentScopeOverrides],
+  );
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+
   const selectedNode: CanvasGraphNode | null = useMemo(() => {
     if (!selectedNodeId) return null;
     return graph.nodes.find((n) => n.id === selectedNodeId) ?? null;
   }, [graph.nodes, selectedNodeId]);
 
+  const setNodeOverride = useCallback((scopeId: string, nodeId: string, x: number, y: number) => {
+    setNodeOverridesByScope((prev) => ({
+      ...prev,
+      [scopeId]: {
+        ...(prev[scopeId] ?? {}),
+        [nodeId]: { x: Math.round(x), y: Math.round(y) },
+      },
+    }));
+  }, []);
+
   const handleFitView = useCallback(() => {
     const el = viewportRef.current;
-    if (!el || graph.width <= 0 || graph.height <= 0) {
+    const currentGraph = graphRef.current;
+    if (!el || currentGraph.nodes.length === 0) {
       setZoom(1);
       setPan({ x: 0, y: 0 });
       return;
@@ -393,20 +514,37 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       setPan({ x: 0, y: 0 });
       return;
     }
-    const scaleX = (rect.width - 28) / graph.width;
-    const scaleY = (rect.height - 28) / graph.height;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(scaleX, scaleY)));
+    const minX = Math.min(...currentGraph.nodes.map((n) => n.x));
+    const minY = Math.min(...currentGraph.nodes.map((n) => n.y));
+    const maxX = Math.max(...currentGraph.nodes.map((n) => n.x + n.width));
+    const maxY = Math.max(...currentGraph.nodes.map((n) => n.y + n.height));
+    const contentW = Math.max(260, maxX - minX);
+    const contentH = Math.max(140, maxY - minY);
+    const padX = 48;
+    const padTop = 32;
+    const padBottom = 80;
+    const availW = Math.max(180, rect.width - padX * 2);
+    const availH = Math.max(140, rect.height - padTop - padBottom);
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(availW / contentW, availH / contentH)));
     const roundedZoom = Math.round(nextZoom * 100) / 100;
-    const centeredX = Math.round((rect.width - graph.width * roundedZoom) / 2);
-    const centeredY = Math.round((rect.height - graph.height * roundedZoom) / 2);
+    const centeredX = Math.round((rect.width - contentW * roundedZoom) / 2 - minX * roundedZoom);
+    const centeredY = Math.round(padTop + (availH - contentH * roundedZoom) / 2 - minY * roundedZoom);
     setZoom(roundedZoom);
-    setPan({
-      x: Math.max(12, centeredX),
-      y: Math.max(12, centeredY),
-    });
-  }, [graph.height, graph.width]);
+    setPan({ x: centeredX, y: centeredY });
+  }, []);
 
-  // Auto fit when switching scope or expanding right pane
+  const handleAutoLayout = useCallback(() => {
+    if (!effectiveScope) return;
+    setNodeOverridesByScope((prev) => {
+      if (!prev[effectiveScope.id]) return prev;
+      const next = { ...prev };
+      delete next[effectiveScope.id];
+      return next;
+    });
+    window.requestAnimationFrame(() => handleFitView());
+    notificationService.success('已一键整理画布排版');
+  }, [effectiveScope, handleFitView]);
+
   const lastFittedKeyRef = useRef<string>('');
   useEffect(() => {
     const key = `${effectiveScope?.id ?? 'empty'}:${rightExpanded ? 'wide' : 'split'}`;
@@ -418,7 +556,23 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     return undefined;
   }, [effectiveScope?.id, handleFitView, rightExpanded]);
 
-  // Persist draft edits with debounce + immediate flush helper
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (quickPick) {
+          setQuickPick(null);
+        } else if (scopeMenuOpen) {
+          setScopeMenuOpen(false);
+        } else if (selectedNodeId) {
+          setSelectedNodeId(null);
+          setFollowUpParentId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [quickPick, scopeMenuOpen, selectedNodeId]);
+
   const flushDraftSave = useCallback(
     async (draftToSave?: WorkflowDraftRecord | null) => {
       if (saveTimerRef.current) {
@@ -448,9 +602,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       dirtyDraftRef.current = nextDraft;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
-        void flushDraftSave(nextDraft).catch(() => {
-          // Validation error while mid-edit; will retry on next edit or launch
-        });
+        void flushDraftSave(nextDraft).catch(() => {});
       }, 450);
     },
     [flushDraftSave],
@@ -460,7 +612,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
   }, []);
 
-  // Draft mutation helpers
   const mutateDraft = useCallback(
     (updater: (prev: WorkflowDraftRecord) => WorkflowDraftRecord) => {
       setLocalDraft((prev) => {
@@ -478,11 +629,10 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   );
 
   const handleCreateDraft = useCallback(
-    async (kind: DraftTemplateKind) => {
-      setTemplateMenuOpen(false);
+    async (kind: DraftTemplateKind, initialAssistantId?: string) => {
       if (!onUpsertWorkflowDraft) return;
       try {
-        const req = buildTemplateDraft(kind, assistants, projectRepos[0]);
+        const req = buildTemplateDraft(kind, assistants, projectRepos[0], initialAssistantId);
         const created = await onUpsertWorkflowDraft(req);
         seenDraftIdsRef.current.add(created.id);
         setLocalDraft(created);
@@ -492,21 +642,36 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         notificationService.error(error instanceof Error ? error.message : '创建规划草案失败');
       }
     },
-    [assistants, onUpsertWorkflowDraft, projectRepos],
+    [assistants, onUpsertWorkflowDraft, projectRepos, setActiveScopeId],
   );
 
   const handleAddDraftStep = useCallback(
-    (afterStepId?: string) => {
+    (
+      afterStepId?: string,
+      options?: {
+        assistantId?: string;
+        position?: { x: number; y: number };
+      },
+    ) => {
       if (!localDraft) return;
       const newId = makeStepId();
       const parentStep = afterStepId ? localDraft.steps.find((s) => s.id === afterStepId) : undefined;
       const parentEngine = assistants.find((a) => matchesAssistantId(parentStep?.leadAssistantId, a))?.engine;
-      const defaultLead = parentStep
-        ? pickDifferentEngineAssistant(assistants, [parentStep.leadAssistantId], parentEngine)
-        : pickAssistant(assistants, localDraft.steps.length);
+      const defaultLead =
+        options?.assistantId
+        ?? (parentStep
+          ? pickDifferentEngineAssistant(assistants, [parentStep.leadAssistantId], parentEngine)
+          : pickAssistant(assistants, localDraft.steps.length));
+      const leadLabel = assistants.find((a) => a.id === defaultLead)?.displayLabel;
       const nextStep: WorkflowDraftStep = {
         id: newId,
-        title: afterStepId ? `接力步骤 ${localDraft.steps.length + 1}` : `并行步骤 ${localDraft.steps.length + 1}`,
+        title: afterStepId
+          ? leadLabel
+            ? `接力 · ${leadLabel}`
+            : `接力步骤 ${localDraft.steps.length + 1}`
+          : leadLabel
+            ? `${leadLabel} 的新任务`
+            : `并行步骤 ${localDraft.steps.length + 1}`,
         summary: '',
         leadAssistantId: defaultLead,
         dependsOnStepIds: afterStepId ? [afterStepId] : [],
@@ -519,9 +684,37 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         updatedAt: new Date().toISOString(),
       };
       scheduleDraftSave(nextDraft);
+      if (options?.position && effectiveScope) {
+        setNodeOverride(effectiveScope.id, `draft:${newId}`, options.position.x, options.position.y);
+      }
       setSelectedNodeId(`draft:${newId}`);
     },
-    [assistants, localDraft, scheduleDraftSave],
+    [assistants, effectiveScope, localDraft, scheduleDraftSave, setNodeOverride],
+  );
+
+  const handleSpliceDraftStepOnEdge = useCallback(
+    (fromStepId: string, toStepId: string, assistantId: string, position?: { x: number; y: number }) => {
+      if (!localDraft) return;
+      const newId = makeStepId();
+      const leadLabel = assistants.find((a) => a.id === assistantId)?.displayLabel;
+      const midStep: WorkflowDraftStep = {
+        id: newId,
+        title: leadLabel ? `插队 · ${leadLabel}` : '中间步骤',
+        summary: '',
+        leadAssistantId: assistantId,
+        dependsOnStepIds: [fromStepId],
+        doneMeans: '',
+        readonly: false,
+      };
+      const nextSteps = spliceDraftStepOnEdge(localDraft.steps, fromStepId, toStepId, midStep);
+      scheduleDraftSave({ ...localDraft, steps: nextSteps, updatedAt: new Date().toISOString() });
+      if (position && effectiveScope) {
+        setNodeOverride(effectiveScope.id, `draft:${newId}`, position.x - NODE_W / 2, position.y - NODE_H / 2);
+      }
+      setSelectedNodeId(`draft:${newId}`);
+      notificationService.success(leadLabel ? `已将 ${leadLabel} 插队插入连线中间` : '已在连线中间插入新步骤');
+    },
+    [assistants, effectiveScope, localDraft, scheduleDraftSave, setNodeOverride],
   );
 
   const handleDeleteDraftStep = useCallback(
@@ -576,6 +769,20 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     [localDraft, scheduleDraftSave],
   );
 
+  const handleReassignDraftStep = useCallback(
+    (stepId: string, assistant: AssistantViewItem) => {
+      mutateDraft((prev) => ({
+        ...prev,
+        steps: prev.steps.map((s) =>
+          s.id === stepId ? { ...s, leadAssistantId: assistant.id } : s,
+        ),
+        updatedAt: new Date().toISOString(),
+      }));
+      notificationService.success(`已改派给 ${assistant.displayLabel}`);
+    },
+    [mutateDraft],
+  );
+
   const handleLaunchDraft = useCallback(async () => {
     if (!localDraft || !onLaunchWorkflowDraft) return;
     const emptyTitleStep = localDraft.steps.find((s) => !s.title.trim());
@@ -594,7 +801,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     } catch (error) {
       notificationService.error(error instanceof Error ? error.message : '启动规划失败');
     }
-  }, [flushDraftSave, localDraft, onLaunchWorkflowDraft]);
+  }, [flushDraftSave, localDraft, onLaunchWorkflowDraft, setActiveScopeId]);
 
   const handleDiscardDraft = useCallback(async () => {
     if (!localDraft || !onDiscardWorkflowDraft) return;
@@ -608,9 +815,8 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     } catch (error) {
       notificationService.error(error instanceof Error ? error.message : '丢弃规划失败');
     }
-  }, [localDraft, onDiscardWorkflowDraft]);
+  }, [localDraft, onDiscardWorkflowDraft, setActiveScopeId]);
 
-  // Live dynamic follow-up submission
   const handleStartFollowUp = useCallback(
     (mission: MissionRecord) => {
       const parentAssistant = assistantLookup.find((a) => matchesAssistantId(mission.leadAssistantId, a));
@@ -655,61 +861,223 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     [followUpAssistantId, followUpReadonly, followUpSummary, followUpTitle, onDispatchFollowUp],
   );
 
-  // Virtual camera pan & zoom
-  const handleCanvasMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if ((e.target as HTMLElement).closest('.sa2-mc-node, .sa2-mc-edge-del, .sa2-mc-float-actions')) {
+  const clientToStage = useCallback((clientX: number, clientY: number) => {
+    const el = viewportRef.current;
+    if (!el) return { stageX: 0, stageY: 0, vpX: 0, vpY: 0, inCanvas: false };
+    const rect = el.getBoundingClientRect();
+    const vpX = clientX - rect.left;
+    const vpY = clientY - rect.top;
+    const inCanvas = vpX >= 0 && vpY >= 0 && vpX <= rect.width && vpY <= rect.height;
+    return {
+      stageX: (vpX - panRef.current.x) / zoomRef.current,
+      stageY: (vpY - panRef.current.y) / zoomRef.current,
+      vpX,
+      vpY,
+      inCanvas,
+    };
+  }, []);
+
+  // Zero-re-render GPU pan & node drag global listeners (mounted once!)
+  useEffect(() => {
+    const onMove = (event: MouseEvent) => {
+      // 1. Canvas Pan (GPU translate3d, zero React re-renders)
+      const pDrag = panDragRef.current;
+      if (pDrag) {
+        pDrag.curX = pDrag.originX + (event.clientX - pDrag.startX);
+        pDrag.curY = pDrag.originY + (event.clientY - pDrag.startY);
+        if (pDrag.rafId === null) {
+          pDrag.rafId = window.requestAnimationFrame(() => {
+            pDrag.rafId = null;
+            const stageEl = stageRef.current;
+            const vpEl = viewportRef.current;
+            if (stageEl) {
+              stageEl.style.transform = `translate3d(${pDrag.curX}px, ${pDrag.curY}px, 0) scale(${zoomRef.current})`;
+            }
+            if (vpEl) {
+              vpEl.style.backgroundPosition = `${pDrag.curX}px ${pDrag.curY}px`;
+            }
+          });
+        }
         return;
       }
-      setPanning(true);
-      panStartRef.current = {
-        x: e.clientX,
-        y: e.clientY,
-        originX: pan.x,
-        originY: pan.y,
-      };
-    },
-    [pan.x, pan.y],
-  );
 
-  useEffect(() => {
-    if (!panning) return;
-    const onMove = (event: MouseEvent) => {
-      const start = panStartRef.current;
-      if (!start) return;
-      setPan({
-        x: start.originX + (event.clientX - start.x),
-        y: start.originY + (event.clientY - start.y),
-      });
+      // 2. Node Drag (GPU translate3d + direct SVG edge path update, zero React re-renders)
+      const nDrag = nodeDragRef.current;
+      if (nDrag) {
+        const rawDx = event.clientX - nDrag.startX;
+        const rawDy = event.clientY - nDrag.startY;
+        if (!nDrag.moved && Math.hypot(rawDx, rawDy) > 4) {
+          nDrag.moved = true;
+          const el = nodeElMapRef.current.get(nDrag.nodeId);
+          el?.classList.add('is-dragging');
+        }
+        if (!nDrag.moved) return;
+
+        nDrag.dx = rawDx / zoomRef.current;
+        nDrag.dy = rawDy / zoomRef.current;
+
+        const applyFrame = () => {
+          nDrag.rafId = null;
+          const el = nodeElMapRef.current.get(nDrag.nodeId);
+          if (el) {
+            el.style.transform = `translate3d(${nDrag.dx}px, ${nDrag.dy}px, 0)`;
+          }
+          // Update connected SVG edges + edge delete buttons directly on DOM
+          const curGraph = graphRef.current;
+          const nodeById = new Map(curGraph.nodes.map((n) => [n.id, n]));
+          for (const edge of curGraph.edges) {
+            if (edge.from !== nDrag.nodeId && edge.to !== nDrag.nodeId) continue;
+            const fromNode = nodeById.get(edge.from);
+            const toNode = nodeById.get(edge.to);
+            if (!fromNode || !toNode) continue;
+            const fx = fromNode.x + (edge.from === nDrag.nodeId ? nDrag.dx : 0) + fromNode.width;
+            const fy = fromNode.y + (edge.from === nDrag.nodeId ? nDrag.dy : 0) + fromNode.height / 2;
+            const tx = toNode.x + (edge.to === nDrag.nodeId ? nDrag.dx : 0);
+            const ty = toNode.y + (edge.to === nDrag.nodeId ? nDrag.dy : 0) + toNode.height / 2;
+            const { path, midX, midY } = buildBezierPath(fx, fy, tx, ty);
+            const pathEl = edgePathElMapRef.current.get(edge.id);
+            if (pathEl) pathEl.setAttribute('d', path);
+            const delEl = edgeDelElMapRef.current.get(edge.id);
+            if (delEl) {
+              delEl.style.left = `${midX}px`;
+              delEl.style.top = `${midY}px`;
+            }
+          }
+        };
+
+        if (nDrag.rafId === null) {
+          nDrag.rafId = window.requestAnimationFrame(applyFrame);
+        }
+      }
     };
+
     const onUp = () => {
-      setPanning(false);
-      panStartRef.current = null;
+      const pDrag = panDragRef.current;
+      if (pDrag) {
+        if (pDrag.rafId !== null) window.cancelAnimationFrame(pDrag.rafId);
+        panDragRef.current = null;
+        viewportRef.current?.classList.remove('is-panning');
+        setPan({ x: Math.round(pDrag.curX), y: Math.round(pDrag.curY) });
+      }
+
+      const nDrag = nodeDragRef.current;
+      if (nDrag) {
+        if (nDrag.rafId !== null) window.cancelAnimationFrame(nDrag.rafId);
+        nodeDragRef.current = null;
+        const el = nodeElMapRef.current.get(nDrag.nodeId);
+        if (el) {
+          el.classList.remove('is-dragging');
+          el.style.transform = '';
+        }
+        if (nDrag.moved) {
+          suppressNodeClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNodeClickRef.current = false;
+          }, 40);
+          setNodeOverride(nDrag.scopeId, nDrag.nodeId, nDrag.origX + nDrag.dx, nDrag.origY + nDrag.dy);
+        }
+      }
     };
+
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [panning]);
+  }, [setNodeOverride]);
 
-  // Drag-to-connect rubber band tracking
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      if (
+        (e.target as HTMLElement).closest(
+          '.sa2-mc-node, .sa2-mc-edge-del, .sa2-mc-hud, .sa2-mc-top-row, .sa2-mc-bottom-row, .sa2-mc-inspector, .sa2-mc-quick-pick, .sa2-mc-empty',
+        )
+      ) {
+        return;
+      }
+      setQuickPick(null);
+      setScopeMenuOpen(false);
+      if (selectedNodeId) {
+        setSelectedNodeId(null);
+        setFollowUpParentId(null);
+      }
+      panDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: panRef.current.x,
+        originY: panRef.current.y,
+        curX: panRef.current.x,
+        curY: panRef.current.y,
+        rafId: null,
+      };
+      viewportRef.current?.classList.add('is-panning');
+    },
+    [selectedNodeId],
+  );
+
+  const isDraftMode = effectiveScope?.kind === 'draft' && Boolean(localDraft);
+
+  const handleCanvasDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!isDraftMode) return;
+      if (
+        (e.target as HTMLElement).closest(
+          '.sa2-mc-node, .sa2-mc-edge-del, .sa2-mc-hud, .sa2-mc-top-row, .sa2-mc-bottom-row, .sa2-mc-inspector, .sa2-mc-quick-pick',
+        )
+      ) {
+        return;
+      }
+      const { stageX, stageY } = clientToStage(e.clientX, e.clientY);
+      handleAddDraftStep(undefined, {
+        position: { x: stageX - NODE_W / 2, y: stageY - NODE_H / 2 },
+      });
+    },
+    [clientToStage, handleAddDraftStep, isDraftMode],
+  );
+
+  // Drag-to-connect rubber band + drop-on-empty Quick-Pick assistant menu
   useEffect(() => {
     if (!connecting) return;
     const onMove = (event: MouseEvent) => {
-      const el = viewportRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const stageX = (event.clientX - rect.left - pan.x) / zoom;
-      const stageY = (event.clientY - rect.top - pan.y) / zoom;
-      setConnecting((prev) => (prev ? { ...prev, curX: stageX, curY: stageY } : null));
+      const { stageX, stageY } = clientToStage(event.clientX, event.clientY);
+      const moved =
+        connecting.moved
+        || Math.hypot(event.clientX - connecting.startClientX, event.clientY - connecting.startClientY) > 6;
+      const targetEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
+      const targetStepId =
+        targetEl?.dataset.draftStepId && targetEl.dataset.draftStepId !== connecting.fromStepId
+          ? targetEl.dataset.draftStepId
+          : null;
+      setConnecting((prev) =>
+        prev ? { ...prev, curX: stageX, curY: stageY, moved, targetStepId } : null,
+      );
     };
     const onUp = (event: MouseEvent) => {
-      const targetEl = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-draft-step-id]');
+      const targetEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
       const toStepId = targetEl?.dataset.draftStepId;
-      if (toStepId && connecting.fromStepId && toStepId !== connecting.fromStepId) {
-        handleConnectDraftSteps(connecting.fromStepId, toStepId);
+      if (connecting.moved) {
+        suppressPortClickRef.current = true;
+        window.setTimeout(() => {
+          suppressPortClickRef.current = false;
+        }, 40);
+        if (toStepId && toStepId !== connecting.fromStepId) {
+          handleConnectDraftSteps(connecting.fromStepId, toStepId);
+        } else {
+          const { stageX, stageY, vpX, vpY, inCanvas } = clientToStage(event.clientX, event.clientY);
+          if (inCanvas) {
+            const vpW = viewportRef.current?.clientWidth ?? 600;
+            const vpH = viewportRef.current?.clientHeight ?? 400;
+            setQuickPick({
+              fromStepId: connecting.fromStepId,
+              stageX,
+              stageY,
+              vpX: Math.min(Math.max(12, vpX), Math.max(12, vpW - 220)),
+              vpY: Math.min(Math.max(12, vpY), Math.max(12, vpH - 220)),
+            });
+          }
+        }
       }
       setConnecting(null);
     };
@@ -719,30 +1087,112 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [connecting, handleConnectDraftSteps, pan.x, pan.y, zoom]);
+  }, [clientToStage, connecting, handleConnectDraftSteps]);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const el = viewportRef.current;
-      const factor = e.deltaY < 0 ? 0.08 : -0.08;
-      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((zoom + factor) * 100) / 100));
-      if (nextZoom === zoom) return;
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        const pointerX = e.clientX - rect.left;
-        const pointerY = e.clientY - rect.top;
-        const stageX = (pointerX - pan.x) / zoom;
-        const stageY = (pointerY - pan.y) / zoom;
-        setPan({
-          x: Math.round(pointerX - stageX * nextZoom),
-          y: Math.round(pointerY - stageY * nextZoom),
-        });
+  // Bottom Team Dock drag-to-canvas / drag-to-reassign / drag-to-splice-edge
+  useEffect(() => {
+    if (!dockDrag) return;
+    const onMove = (event: MouseEvent) => {
+      const moved =
+        dockDrag.moved || Math.hypot(event.clientX - dockDrag.startX, event.clientY - dockDrag.startY) > 5;
+      if (!moved) return;
+      const { stageX, stageY, inCanvas } = clientToStage(event.clientX, event.clientY);
+      const hitNodeEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
+      const hoverStepId = isDraftMode ? (hitNodeEl?.dataset.draftStepId ?? null) : null;
+      let hoverEdgeId: string | null = null;
+      if (isDraftMode && !hoverStepId && inCanvas) {
+        const nearEdge = findNearestSpliceEdge(graphRef.current.edges, graphRef.current.nodes, stageX, stageY, 26);
+        hoverEdgeId = nearEdge?.id ?? null;
       }
-      setZoom(nextZoom);
-    },
-    [pan.x, pan.y, zoom],
-  );
+      setDockDrag((prev) =>
+        prev
+          ? {
+              ...prev,
+              curX: event.clientX,
+              curY: event.clientY,
+              moved: true,
+              hoverStepId,
+              hoverEdgeId,
+              inCanvas,
+            }
+          : null,
+      );
+    };
+    const onUp = (event: MouseEvent) => {
+      if (dockDrag.moved) {
+        suppressDockClickRef.current = true;
+        window.setTimeout(() => {
+          suppressDockClickRef.current = false;
+        }, 40);
+
+        const { stageX, stageY, inCanvas } = clientToStage(event.clientX, event.clientY);
+        const hitNodeEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
+        const dropStepId = isDraftMode ? (hitNodeEl?.dataset.draftStepId ?? null) : null;
+
+        if (dropStepId) {
+          handleReassignDraftStep(dropStepId, dockDrag.assistant);
+        } else if (isDraftMode && inCanvas) {
+          const nearEdge = findNearestSpliceEdge(graphRef.current.edges, graphRef.current.nodes, stageX, stageY, 26);
+          if (nearEdge && nearEdge.fromStepId && nearEdge.toStepId) {
+            handleSpliceDraftStepOnEdge(nearEdge.fromStepId, nearEdge.toStepId, dockDrag.assistant.id, {
+              x: nearEdge.midX,
+              y: nearEdge.midY,
+            });
+          } else {
+            handleAddDraftStep(undefined, {
+              assistantId: dockDrag.assistant.id,
+              position: { x: stageX - NODE_W / 2, y: stageY - NODE_H / 2 },
+            });
+            notificationService.success(`已把 ${dockDrag.assistant.displayLabel} 拖上画布`);
+          }
+        } else if (!isDraftMode && inCanvas && onUpsertWorkflowDraft) {
+          void handleCreateDraft('blank', dockDrag.assistant.id);
+          notificationService.success(`已为 ${dockDrag.assistant.displayLabel} 新建空白协作画布`);
+        }
+      }
+      setDockDrag(null);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [
+    clientToStage,
+    dockDrag,
+    handleAddDraftStep,
+    handleCreateDraft,
+    handleReassignDraftStep,
+    handleSpliceDraftStepOnEdge,
+    isDraftMode,
+    onUpsertWorkflowDraft,
+  ]);
+
+  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('.sa2-mc-inspector, .sa2-mc-quick-pick, .sa2-scope-menu')) {
+      return;
+    }
+    e.preventDefault();
+    const el = viewportRef.current;
+    const curZoom = zoomRef.current;
+    const curPan = panRef.current;
+    const factor = e.deltaY < 0 ? 0.08 : -0.08;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((curZoom + factor) * 100) / 100));
+    if (nextZoom === curZoom) return;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left;
+      const pointerY = e.clientY - rect.top;
+      const stageX = (pointerX - curPan.x) / curZoom;
+      const stageY = (pointerY - curPan.y) / curZoom;
+      setPan({
+        x: Math.round(pointerX - stageX * nextZoom),
+        y: Math.round(pointerY - stageY * nextZoom),
+      });
+    }
+    setZoom(nextZoom);
+  }, []);
 
   const toggleWorkersForMission = useCallback((missionId: string) => {
     setExpandedWorkerMissionIds((prev) => {
@@ -753,7 +1203,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     });
   }, []);
 
-  // Selected draft step helpers
   const selectedDraftStep = useMemo<WorkflowDraftStep | null>(() => {
     if (!localDraft || !selectedNode?.stepId) return null;
     return localDraft.steps.find((s) => s.id === selectedNode.stepId) ?? null;
@@ -790,227 +1239,350 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     );
   }, [effectiveScope, onQuoteToChief]);
 
-  const isDraftMode = effectiveScope?.kind === 'draft' && Boolean(localDraft);
+  const firstApproval = pendingApprovals[0] ?? null;
+  const firstApprovalOwner = firstApproval
+    ? assistantLookup.find((a) => matchesAssistantId(firstApproval.leadAssistantId, a))
+    : undefined;
+
+  const showChiefBanner = Boolean(
+    !firstApproval
+    && isDraftMode
+    && localDraft?.source === 'chief'
+    && dismissedChiefBannerId !== localDraft.id,
+  );
+
+  const selectedAssistantArtifactCount = selectedAssistant
+    ? (artifactCountByAssistant?.get(selectedAssistant.id) ?? 0)
+    : 0;
+
+  const showHeader = Boolean(effectiveScope || firstApproval);
 
   return (
-    <section className="sa2-canvas-shell" data-testid="sa-mission-canvas">
-      {/* Scope Switcher + Canvas Controls */}
-      <div className="sa2-mc-bar">
-        <div className="sa2-mc-scopes" role="tablist" aria-label="作战流切换">
-          {scopes.map((scope) => {
-            const isCurrent = effectiveScope?.id === scope.id;
-            const toneClass =
-              scope.kind === 'draft'
-                ? 'is-draft'
-                : scope.runningCount > 0
-                  ? 'is-running'
-                  : scope.approvalCount > 0
-                    ? 'is-warn'
-                    : scope.failedCount > 0 && scope.completedCount === 0
-                      ? 'is-danger'
-                      : 'is-ok';
-            return (
-              <button
-                key={scope.id}
-                type="button"
-                role="tab"
-                aria-selected={isCurrent}
-                className={`sa2-mc-scope-chip ${toneClass} ${isCurrent ? 'is-active' : ''}`}
-                data-testid={`sa-canvas-scope-${scope.id}`}
-                onClick={() => {
-                  setActiveScopeId(scope.id);
-                  setSelectedNodeId(null);
-                  setFollowUpParentId(null);
-                }}
-                title={`${scope.title} · ${scope.subtitle}`}
-              >
-                {scope.kind === 'draft' ? (
-                  <Sparkles size={11} className="sa2-mc-scope-chip__icon" />
-                ) : (
-                  <span className={`sa2-mc-scope-dot sa2-mc-scope-dot--${toneClass}`} />
-                )}
-                <span className="sa2-mc-scope-chip__title">{scope.title}</span>
-                <span className="sa2-mc-scope-chip__meta">
-                  {scope.kind === 'draft'
-                    ? `${scope.totalCount}步`
-                    : scope.totalCount > 1
-                      ? `${scope.completedCount}/${scope.totalCount}`
-                      : ''}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+    <section className="sa2-canvas-shell sa2-canvas-shell--full" data-testid="sa-mission-canvas">
+      {/* Docked Two-Tier Canvas Header: Zero collision with viewport or inspector, never clipped */}
+      {showHeader && (
+        <div className="sa2-mc-header" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="sa2-mc-header__bar">
+            <div className="sa2-mc-header__left">
+              {effectiveScope && (
+                <div className="sa2-scope-picker" ref={scopeMenuRef}>
+                  <button
+                    type="button"
+                    className={`sa2-scope-trigger ${scopeMenuOpen ? 'is-open' : ''}`}
+                    data-testid="sa-canvas-scope-trigger"
+                    aria-expanded={scopeMenuOpen}
+                    aria-haspopup="listbox"
+                    onClick={() => setScopeMenuOpen((v) => !v)}
+                    title={`${effectiveScope.title} · ${effectiveScope.subtitle}`}
+                  >
+                    {effectiveScope.kind === 'draft' ? (
+                      <Sparkles size={13} className="sa2-mc-scope-chip__icon" />
+                    ) : (
+                      <span
+                        className={`sa2-mc-scope-dot sa2-mc-scope-dot--${
+                          effectiveScope.runningCount > 0
+                            ? 'is-running'
+                            : effectiveScope.approvalCount > 0
+                              ? 'is-warn'
+                              : effectiveScope.failedCount > 0 && effectiveScope.completedCount === 0
+                                ? 'is-danger'
+                                : 'is-ok'
+                        }`}
+                      />
+                    )}
+                    <span className="sa2-scope-trigger__title">{effectiveScope.title}</span>
+                    <span className="sa2-scope-trigger__meta">
+                      {effectiveScope.kind === 'draft'
+                        ? `${effectiveScope.totalCount} 步`
+                        : effectiveScope.totalCount > 1
+                          ? `${effectiveScope.completedCount}/${effectiveScope.totalCount}`
+                          : effectiveScope.subtitle}
+                    </span>
+                    <ChevronDown size={13} className="sa2-scope-trigger__chev" />
+                  </button>
 
-        <div className="sa2-mc-controls">
-          <div className="sa2-mc-template-wrap" ref={templateMenuRef}>
-            <button
-              type="button"
-              className="sa2-mc-action-btn sa2-mc-action-btn--primary"
-              data-testid="sa-canvas-new-plan-btn"
-              onClick={() => setTemplateMenuOpen((v) => !v)}
-              disabled={busyAction?.startsWith('draft:')}
-            >
-              <Plus size={12} />
-              <span>新建规划</span>
-              <ChevronDown size={11} />
-            </button>
-            {templateMenuOpen && (
-              <div className="sa2-mc-template-menu" data-testid="sa-canvas-template-menu">
-                <button type="button" onClick={() => void handleCreateDraft('blank')}>
-                  <strong>空白规划</strong>
-                  <span>从 1 个节点自由搭建串行/并行/汇合图</span>
+                  {scopeMenuOpen && (
+                    <div className="sa2-scope-menu" role="listbox" data-testid="sa-canvas-scope-menu">
+                      <div className="sa2-scope-menu__list">
+                        {scopes.map((scope) => {
+                          const isCurrent = scope.id === effectiveScope.id;
+                          const toneClass =
+                            scope.kind === 'draft'
+                              ? 'is-draft'
+                              : scope.runningCount > 0
+                                ? 'is-running'
+                                : scope.approvalCount > 0
+                                  ? 'is-warn'
+                                  : scope.failedCount > 0 && scope.completedCount === 0
+                                    ? 'is-danger'
+                                    : 'is-ok';
+                          return (
+                            <button
+                              key={scope.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isCurrent}
+                              className={`sa2-scope-menu__item ${isCurrent ? 'is-active' : ''}`}
+                              data-testid={`sa-canvas-scope-${scope.id}`}
+                              onClick={() => {
+                                setActiveScopeId(scope.id);
+                                setScopeMenuOpen(false);
+                              }}
+                            >
+                              <span className="sa2-scope-menu__item-main">
+                                {scope.kind === 'draft' ? (
+                                  <Sparkles size={12} className="sa2-mc-scope-chip__icon" />
+                                ) : (
+                                  <span className={`sa2-mc-scope-dot sa2-mc-scope-dot--${toneClass}`} />
+                                )}
+                                <span className="sa2-scope-menu__item-title">{scope.title}</span>
+                              </span>
+                              <span className="sa2-scope-menu__item-meta">
+                                {scope.kind === 'draft'
+                                  ? `${scope.totalCount}步草案`
+                                  : scope.totalCount > 1
+                                    ? `${scope.completedCount}/${scope.totalCount}`
+                                    : scope.subtitle}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="sa2-scope-menu__foot">
+                        <button
+                          type="button"
+                          className="sa2-scope-menu__list-btn"
+                          onClick={() => {
+                            setScopeMenuOpen(false);
+                            onViewModeChange('list');
+                          }}
+                        >
+                          <List size={13} />
+                          <span>查看全部历史任务列表</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="sa2-mc-header__right">
+              {isDraftMode && localDraft && (
+                <div className="sa2-mc-draft-actions">
+                  <button
+                    type="button"
+                    className="sa2-mc-header-btn sa2-mc-header-btn--danger"
+                    data-testid="sa-draft-discard-btn"
+                    disabled={busyAction === `draft-discard:${localDraft.id}`}
+                    onClick={() => void handleDiscardDraft()}
+                  >
+                    <Trash2 size={13} />
+                    <span>丢弃</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sa2-mc-header-btn sa2-mc-header-btn--primary"
+                    data-testid="sa-draft-launch-btn"
+                    disabled={
+                      busyAction === `draft-launch:${localDraft.id}`
+                      || localDraft.steps.length === 0
+                      || !localDraft.title.trim()
+                    }
+                    onClick={() => void handleLaunchDraft()}
+                  >
+                    <Play size={12} />
+                    <span>
+                      {busyAction === `draft-launch:${localDraft.id}`
+                        ? '启动中…'
+                        : `启动（${localDraft.steps.length} 步）`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {!isDraftMode && !firstApproval && effectiveScope && effectiveScope.entries.length >= 2 && (
+                <button
+                  type="button"
+                  className="sa2-mc-header-btn"
+                  onClick={handleQuoteScopeDigest}
+                >
+                  <Quote size={13} />
+                  <span>汇总引用给 Super Agent</span>
                 </button>
-                <button type="button" onClick={() => void handleCreateDraft('implement_review')}>
-                  <strong>实现 + 独立挑刺</strong>
-                  <span>主程实现完成后，自动接力另一位助理挑刺</span>
-                </button>
-                <button type="button" onClick={() => void handleCreateDraft('parallel_race')}>
-                  <strong>多模型赛马</strong>
-                  <span>2 路异构助理并行出方案，尾部汇总对比</span>
-                </button>
-                <button type="button" onClick={() => void handleCreateDraft('three_stage_relay')}>
-                  <strong>三段接力</strong>
-                  <span>调研规划 → 编码实现 → 独立验收</span>
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          <div className="sa2-mc-zoom">
-            <button
-              type="button"
-              className="sa2-icon-btn"
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.1) * 100) / 100))}
-              title="缩小"
-              aria-label="缩小画布"
-            >
-              <Minus size={12} />
-            </button>
-            <span className="sa2-mc-zoom__val">{Math.round(zoom * 100)}%</span>
-            <button
-              type="button"
-              className="sa2-icon-btn"
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.1) * 100) / 100))}
-              title="放大"
-              aria-label="放大画布"
-            >
-              <Plus size={12} />
-            </button>
-            <button
-              type="button"
-              className="sa2-icon-btn"
-              onClick={handleFitView}
-              title="适应居中"
-              aria-label="适应居中"
-            >
-              <Maximize2 size={11} />
-            </button>
-          </div>
+          {/* Secondary Draft Metadata Strip: Cleanly separated from Scope Switcher */}
+          {isDraftMode && localDraft && (
+            <div className="sa2-mc-draft-bar" data-testid="sa-canvas-draft-dock">
+              <label className="sa2-mc-draft-field sa2-mc-draft-field--title">
+                <span className="sa2-mc-draft-field__label">规划名称</span>
+                <input
+                  type="text"
+                  className="sa2-mc-hud-title-input"
+                  value={localDraft.title}
+                  placeholder="输入协作规划名称…"
+                  data-testid="sa-draft-title-input"
+                  onChange={(e) => mutateDraft((prev) => ({ ...prev, title: e.target.value }))}
+                />
+              </label>
 
-          <div className="sa2-mc-mode-switch" role="group" aria-label="视图切换">
-            <button
-              type="button"
-              className={`sa2-mc-mode-btn ${viewMode === 'canvas' ? 'is-active' : ''}`}
-              data-testid="sa-workbench-view-canvas"
-              onClick={() => onViewModeChange('canvas')}
-              title="作战画布视图"
-            >
-              <Workflow size={12} />
-              <span>画布</span>
-            </button>
-            <button
-              type="button"
-              className={`sa2-mc-mode-btn ${viewMode === 'list' ? 'is-active' : ''}`}
-              data-testid="sa-workbench-view-list"
-              onClick={() => onViewModeChange('list')}
-              title="全部历史任务列表"
-            >
-              <List size={12} />
-              <span>列表</span>
-            </button>
-          </div>
-
-          {onToggleRightExpanded && (
-            <button
-              type="button"
-              className="sa2-icon-btn"
-              data-testid="sa-canvas-expand-btn"
-              onClick={onToggleRightExpanded}
-              title={rightExpanded ? '恢复默认分栏' : '宽屏展开画布'}
-              aria-label={rightExpanded ? '恢复默认分栏' : '宽屏展开画布'}
-            >
-              {rightExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            </button>
+              <label className="sa2-mc-draft-field sa2-mc-draft-field--repo">
+                <FolderGit2 size={13} className="sa2-mc-draft-field__icon" aria-hidden="true" />
+                <select
+                  className="sa2-mc-hud-repo-select"
+                  aria-label="目标项目"
+                  value={localDraft.projectWorkspaceId ?? ''}
+                  onChange={(e) => {
+                    const repo = projectRepos.find((r) => r.id === e.target.value);
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      projectWorkspaceId: repo?.id ?? null,
+                      workspacePath: repo?.rootPath ?? prev.workspacePath ?? null,
+                    }));
+                  }}
+                >
+                  <option value="">不绑定项目</option>
+                  {projectRepos.map((repo) => (
+                    <option key={repo.id} value={repo.id}>
+                      {repo.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           )}
-        </div>
-      </div>
 
-      {/* Chief-proposed Draft Banner */}
-      {isDraftMode && localDraft && (
-        <div className="sa2-mc-draft-banner" data-testid="sa-canvas-draft-banner">
-          <div className="sa2-mc-draft-banner__left">
-            <Sparkles size={13} />
-            <span>
-              {localDraft.source === 'chief'
-                ? 'Super Agent 推送了规划草案 · 可点选节点换人/改要求，或从右锚点拖线建依赖'
-                : '规划编辑中 · 点节点右「+」接下游，从圆点拖线可连多路汇合'}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="sa2-ghost-btn"
-            data-testid="sa-canvas-add-parallel-btn"
-            onClick={() => handleAddDraftStep()}
-          >
-            <Plus size={11} />
-            <span>加并行步骤</span>
-          </button>
+          {showChiefBanner && localDraft && (
+            <div className="sa2-mc-chief-banner" data-testid="sa-canvas-draft-banner">
+              <span className="sa2-mc-chief-banner__main">
+                <Sparkles size={12} />
+                <span>Super Agent 推送了规划草案，可在画布中微调步骤后一键启动</span>
+              </span>
+              <button
+                type="button"
+                className="sa2-icon-btn"
+                onClick={() => setDismissedChiefBannerId(localDraft.id)}
+                aria-label="收起提示"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
+          {/* Pending Approvals Docked Bar */}
+          {firstApproval && (
+            <div
+              className="sa2-mc-approval-bar"
+              data-testid="sa-approvals-section"
+              data-approval-id={firstApproval.id}
+            >
+              <div className="sa2-mc-approval-bar__info">
+                <span className="sa2-mc-status-dot sa2-mc-status-dot--warn" />
+                <span className="sa2-mc-hud-approval__count">{pendingApprovals.length} 待拍板</span>
+                <span className="sa2-mc-hud-approval__title" title={firstApproval.title}>
+                  {firstApprovalOwner ? `${firstApprovalOwner.displayLabel} · ` : ''}
+                  {firstApproval.title}
+                </span>
+              </div>
+              <div className="sa2-mc-hud-approval__actions" data-testid={`sa-approval-card-${firstApproval.id}`}>
+                {onOpenPreviewForMission && (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    onClick={() => onOpenPreviewForMission(firstApproval.missionId, firstApproval.id)}
+                  >
+                    <Eye size={12} />
+                    <span>产物</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sa2-ghost-btn sa2-ghost-btn--danger"
+                  data-testid="sa-canvas-approval-reject"
+                  disabled={busyAction === 'resolveApprovals'}
+                  onClick={() => onApproveSingle(firstApproval, 'reject')}
+                >
+                  丢弃
+                </button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  data-testid="sa-canvas-approval-approve"
+                  disabled={busyAction === 'resolveApprovals'}
+                  onClick={() => onApproveSingle(firstApproval, 'approve')}
+                >
+                  <Check size={12} />
+                  <span>{firstApproval.kind === 'merge_worktree' ? '合并' : '批准'}</span>
+                </Button>
+                {pendingApprovals.length > 1 && onApproveAll && (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn sa2-ghost-btn--accent"
+                    disabled={busyAction === 'resolveApprovals'}
+                    onClick={() => onApproveAll(pendingApprovals)}
+                  >
+                    全批
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Main Canvas Stage */}
-      {!effectiveScope ? (
-        <div className="sa2-mc-empty" data-testid="sa-canvas-empty">
-          <div className="sa2-mc-empty__head">
-            <Workflow size={20} />
-            <div>
-              <h4>作战画布就绪</h4>
-              <p>直接在左侧对话让 Super Agent 帮你出规划图，或选一个套路在画布上快速排兵布阵。</p>
+      <div
+        ref={viewportRef}
+        className={`sa2-mc-viewport ${connecting?.moved ? 'is-connecting' : ''}`}
+        style={{
+          backgroundPosition: `${pan.x}px ${pan.y}px`,
+          backgroundSize: `${Math.round(22 * zoom)}px ${Math.round(22 * zoom)}px`,
+        }}
+        onMouseDown={handleCanvasMouseDown}
+        onDoubleClick={handleCanvasDoubleClick}
+        onWheel={handleWheel}
+      >
+
+        {/* Empty State or Live/Draft World Stage */}
+        {!effectiveScope ? (
+          <div className="sa2-mc-empty" data-testid="sa-canvas-empty">
+            <div className="sa2-mc-empty__head">
+              <Workflow size={20} />
+              <div>
+                <h4>作战画布就绪</h4>
+                <p>从底部直接把助理拖到画布上建卡，或在左侧让 Super Agent 帮你起规划图。</p>
+              </div>
+            </div>
+            <div className="sa2-mc-empty__templates">
+              <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('implement_review')}>
+                <strong>实现 + 独立挑刺</strong>
+                <span>2 步自动接力</span>
+              </button>
+              <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('parallel_race')}>
+                <strong>多模型赛马</strong>
+                <span>多路并行对比</span>
+              </button>
+              <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('three_stage_relay')}>
+                <strong>三段接力</strong>
+                <span>调研 → 实现 → 验收</span>
+              </button>
+              <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('blank')}>
+                <strong>+ 空白规划</strong>
+                <span>自由拖放编排</span>
+              </button>
             </div>
           </div>
-          <div className="sa2-mc-empty__templates">
-            <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('implement_review')}>
-              <strong>实现 + 独立挑刺</strong>
-              <span>2 步自动接力</span>
-            </button>
-            <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('parallel_race')}>
-              <strong>多模型赛马</strong>
-              <span>多路并行对比</span>
-            </button>
-            <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('three_stage_relay')}>
-              <strong>三段接力</strong>
-              <span>调研 → 实现 → 验收</span>
-            </button>
-            <button type="button" className="sa2-mc-tpl-card" onClick={() => void handleCreateDraft('blank')}>
-              <strong>+ 空白规划</strong>
-              <span>自由编排 DAG</span>
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div
-          ref={viewportRef}
-          className={`sa2-mc-viewport ${panning ? 'is-panning' : ''} ${connecting ? 'is-connecting' : ''}`}
-          onMouseDown={handleCanvasMouseDown}
-          onWheel={handleWheel}
-        >
+        ) : (
           <div
+            ref={stageRef}
             className="sa2-mc-stage"
             style={{
               width: `${graph.width}px`,
               height: `${graph.height}px`,
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             }}
           >
             {/* Parallel Group Boxes */}
@@ -1036,14 +1608,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               height={graph.height}
               viewBox={`0 0 ${graph.width} ${graph.height}`}
             >
-              {graph.edges.map((edge) => (
-                <path
-                  key={edge.id}
-                  d={edge.path}
-                  className={`sa2-mc-edge sa2-mc-edge--${edge.tone} ${edge.animated ? 'is-animated' : ''} ${edge.dashed ? 'is-dashed' : ''}`}
-                />
-              ))}
-              {connecting && (
+              {graph.edges.map((edge) => {
+                const isSpliceTarget = Boolean(dockDrag?.moved && dockDrag.hoverEdgeId === edge.id);
+                return (
+                  <path
+                    key={edge.id}
+                    ref={(el) => {
+                      if (el) edgePathElMapRef.current.set(edge.id, el);
+                      else edgePathElMapRef.current.delete(edge.id);
+                    }}
+                    d={edge.path}
+                    className={`sa2-mc-edge sa2-mc-edge--${edge.tone} ${edge.animated ? 'is-animated' : ''} ${edge.dashed ? 'is-dashed' : ''} ${isSpliceTarget ? 'is-splice-target' : ''}`}
+                  />
+                );
+              })}
+              {connecting?.moved && (
                 <path
                   d={buildBezierPath(connecting.startX, connecting.startY, connecting.curX, connecting.curY).path}
                   className="sa2-mc-edge sa2-mc-edge--draft is-dashed is-rubber"
@@ -1051,16 +1630,35 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               )}
             </svg>
 
+            {/* Splice Indicator Pill when dragging assistant onto an edge */}
+            {dockDrag?.moved && dockDrag.hoverEdgeId && (() => {
+              const targetEdge = graph.edges.find((e) => e.id === dockDrag.hoverEdgeId);
+              if (!targetEdge) return null;
+              return (
+                <div
+                  className="sa2-mc-splice-badge"
+                  style={{ left: `${targetEdge.midX}px`, top: `${targetEdge.midY}px` }}
+                >
+                  ＋ 松手插队：{dockDrag.assistant.displayLabel}
+                </div>
+              );
+            })()}
+
             {/* Removable Edge Buttons (Draft mode) */}
-            {isDraftMode && graph.edges.map((edge) =>
+            {isDraftMode && !dockDrag?.moved && graph.edges.map((edge) =>
               edge.removable && edge.fromStepId && edge.toStepId ? (
                 <button
                   key={`del:${edge.id}`}
+                  ref={(el) => {
+                    if (el) edgeDelElMapRef.current.set(edge.id, el);
+                    else edgeDelElMapRef.current.delete(edge.id);
+                  }}
                   type="button"
                   className="sa2-mc-edge-del"
                   style={{ left: `${edge.midX}px`, top: `${edge.midY}px` }}
                   title="断开此依赖连线"
                   aria-label="断开此依赖连线"
+                  onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleRemoveDraftEdge(edge.fromStepId!, edge.toStepId!);
@@ -1071,9 +1669,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               ) : null,
             )}
 
-            {/* HTML Nodes Layer */}
+            {/* HTML Nodes Layer (GPU 60fps Draggable!) */}
             {graph.nodes.map((node) => {
               const isSelected = selectedNode?.id === node.id;
+              const isDropTarget = Boolean(dockDrag?.moved && node.stepId && dockDrag.hoverStepId === node.stepId);
+              const isConnectTarget = Boolean(connecting?.moved && node.stepId && connecting.targetStepId === node.stepId);
               const matchesTeamFilter =
                 !selectedAssistant
                 || node.kind === 'synthesis'
@@ -1084,18 +1684,44 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               return (
                 <div
                   key={node.id}
+                  ref={(el) => {
+                    if (el) nodeElMapRef.current.set(node.id, el);
+                    else nodeElMapRef.current.delete(node.id);
+                  }}
                   role="button"
                   tabIndex={0}
                   data-testid={`sa-mc-node-${node.id}`}
                   data-draft-step-id={node.stepId}
-                  className={`sa2-mc-node sa2-mc-node--${node.kind} sa2-mc-node--tone-${node.tone} ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
+                  className={`sa2-mc-node sa2-mc-node--${node.kind} sa2-mc-node--tone-${node.tone} ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''} ${isDropTarget ? 'is-drop-target' : ''} ${isConnectTarget ? 'is-connect-target' : ''}`}
                   style={{
                     left: `${node.x}px`,
                     top: `${node.y}px`,
                     width: `${node.width}px`,
                     height: `${node.height}px`,
                   }}
+                  onMouseDown={(e) => {
+                    if (e.button !== 0 || !effectiveScope) return;
+                    if ((e.target as HTMLElement).closest('.sa2-mc-port, .sa2-mc-node-chip')) {
+                      return;
+                    }
+                    e.stopPropagation();
+                    setQuickPick(null);
+                    setScopeMenuOpen(false);
+                    nodeDragRef.current = {
+                      scopeId: effectiveScope.id,
+                      nodeId: node.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: node.x,
+                      origY: node.y,
+                      dx: 0,
+                      dy: 0,
+                      moved: false,
+                      rafId: null,
+                    };
+                  }}
                   onClick={() => {
+                    if (suppressNodeClickRef.current) return;
                     if (node.kind === 'synthesis') {
                       handleQuoteScopeDigest();
                       return;
@@ -1105,7 +1731,8 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                       setFollowUpParentId(null);
                     }
                   }}
-                  onDoubleClick={() => {
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
                     if (node.kind === 'mission' && node.mission) {
                       onOpenLiveTarget({ type: 'mission', missionId: node.mission.id });
                     } else if (node.kind === 'worker' && node.worker) {
@@ -1119,7 +1746,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     }
                   }}
                 >
-                  {/* Input Port (Draft Mode) */}
                   {node.kind === 'draft_step' && (
                     <span className="sa2-mc-port sa2-mc-port--in" aria-hidden="true" />
                   )}
@@ -1148,7 +1774,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     </span>
                     <span className={`sa2-mc-status-badge sa2-mc-status-badge--${node.tone}`}>
                       <span className={`sa2-mc-status-dot sa2-mc-status-dot--${node.tone}`} />
-                      {node.statusLabel}
+                      {isDropTarget ? '松手换人' : node.statusLabel}
                     </span>
                   </div>
 
@@ -1159,12 +1785,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     {node.subtitle}
                   </div>
 
-                  {/* Bottom Chips (Artifacts + L0 Workers Progressive Disclosure) */}
                   <div className="sa2-mc-node__chips">
                     {Boolean(node.artifactCount && node.artifactCount > 0) && node.mission && (
                       <button
                         type="button"
                         className="sa2-mc-node-chip"
+                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           onOpenPreviewForMission?.(node.mission!.id);
@@ -1178,6 +1804,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                       <button
                         type="button"
                         className={`sa2-mc-node-chip ${node.workersExpanded ? 'is-active' : ''}`}
+                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleWorkersForMission(node.mission!.id);
@@ -1191,443 +1818,641 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     )}
                   </div>
 
-                  {/* Output Port + Quick Append Downstream (Draft Mode) */}
                   {node.kind === 'draft_step' && node.stepId && (
-                    <>
-                      <button
-                        type="button"
-                        className="sa2-mc-port sa2-mc-port--out"
-                        title="按住拖到另一个节点建立依赖连线"
-                        aria-label="拖出依赖连线"
-                        onMouseDown={(e) => {
-                          e.stopPropagation();
-                          setConnecting({
-                            fromStepId: node.stepId!,
-                            startX: node.x + node.width,
-                            startY: node.y + node.height / 2,
-                            curX: node.x + node.width + 24,
-                            curY: node.y + node.height / 2,
-                          });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="sa2-mc-node-append"
-                        data-testid={`sa-mc-append-${node.stepId}`}
-                        title="追加下游接力步骤"
-                        aria-label="追加下游接力步骤"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleAddDraftStep(node.stepId);
-                        }}
-                      >
-                        <Plus size={11} />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="sa2-mc-port sa2-mc-port--out-plus"
+                      data-testid={`sa-mc-append-${node.stepId}`}
+                      title="单击快速接下游，按住拖线连节点或拖到空白选助理"
+                      aria-label="接下游或拖出依赖连线"
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        setQuickPick(null);
+                        setConnecting({
+                          fromStepId: node.stepId!,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startX: node.x + node.width,
+                          startY: node.y + node.height / 2,
+                          curX: node.x + node.width + 20,
+                          curY: node.y + node.height / 2,
+                          moved: false,
+                          targetStepId: null,
+                        });
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (suppressPortClickRef.current) return;
+                        handleAddDraftStep(node.stepId);
+                      }}
+                    >
+                      <Plus size={11} />
+                    </button>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Bottom Dock A: Draft Plan Editor & Launch Bar */}
-      {isDraftMode && localDraft && (
-        <div className="sa2-mc-dock sa2-mc-dock--draft" data-testid="sa-canvas-draft-dock">
-          <div className="sa2-mc-draft-bar">
-            <input
-              type="text"
-              className="sa2-mc-input sa2-mc-input--title"
-              value={localDraft.title}
-              placeholder="规划名称（例如：搜索一切重构与验收）"
-              data-testid="sa-draft-title-input"
-              onChange={(e) => mutateDraft((prev) => ({ ...prev, title: e.target.value }))}
-            />
-            <select
-              className="sa2-mc-select"
-              aria-label="目标项目"
-              value={localDraft.projectWorkspaceId ?? ''}
-              onChange={(e) => {
-                const repo = projectRepos.find((r) => r.id === e.target.value);
-                mutateDraft((prev) => ({
-                  ...prev,
-                  projectWorkspaceId: repo?.id ?? null,
-                  workspacePath: repo?.rootPath ?? prev.workspacePath ?? null,
-                }));
-              }}
-            >
-              <option value="">不绑定项目（直接委派或自定义路径）</option>
-              {projectRepos.map((repo) => (
-                <option key={repo.id} value={repo.id}>
-                  {repo.label}
-                </option>
+        {/* n8n-style Drop-on-Empty Quick-Pick Assistant Menu */}
+        {quickPick && isDraftMode && (
+          <div
+            className="sa2-mc-quick-pick"
+            data-testid="sa-canvas-quick-pick"
+            style={{ left: `${quickPick.vpX}px`, top: `${quickPick.vpY}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="sa2-mc-quick-pick__head">
+              <span>选择下游承接助理</span>
+              <button
+                type="button"
+                className="sa2-icon-btn"
+                onClick={() => setQuickPick(null)}
+                aria-label="取消"
+              >
+                <X size={11} />
+              </button>
+            </div>
+            <div className="sa2-mc-quick-pick__list">
+              {assistants.map((assistant) => (
+                <button
+                  key={assistant.id}
+                  type="button"
+                  className="sa2-mc-quick-pick__item"
+                  onClick={() => {
+                    handleAddDraftStep(quickPick.fromStepId, {
+                      assistantId: assistant.id,
+                      position: { x: quickPick.stageX, y: quickPick.stageY - NODE_H / 2 },
+                    });
+                    setQuickPick(null);
+                  }}
+                >
+                  <AssistantAvatar
+                    size={18}
+                    presetId={assistant.avatarPresetId}
+                    emoji={assistant.avatarEmoji}
+                    stableKey={assistant.id}
+                    name={assistant.name}
+                  />
+                  <span className="sa2-mc-quick-pick__name">{assistant.displayLabel}</span>
+                  <span className="sa2-mc-quick-pick__engine">{assistant.engineLabel}</span>
+                </button>
               ))}
-            </select>
-            <div className="sa2-mc-draft-bar__actions">
+            </div>
+          </div>
+        )}
+
+        {/* Right Floating Node Inspector (positioned below top-right HUD, never collides) */}
+        {isDraftMode && localDraft && selectedDraftStep && (
+          <aside
+            className="sa2-mc-inspector"
+            data-testid="sa-draft-step-editor"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="sa2-mc-inspector__head">
+              <div className="sa2-mc-inspector__title">
+                <span className="sa2-mc-status-dot sa2-mc-status-dot--draft" />
+                <strong>编辑步骤</strong>
+              </div>
+              <button
+                type="button"
+                className="sa2-icon-btn"
+                onClick={() => setSelectedNodeId(null)}
+                aria-label="关闭步骤编辑"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div className="sa2-mc-inspector__field">
+              <label>承接助理（也可从底栏直接拖头像到卡片上）</label>
+              <select
+                className="sa2-mc-select"
+                aria-label="承接助理"
+                data-testid="sa-draft-step-assistant"
+                value={
+                  assistants.find((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a))?.id
+                  ?? selectedDraftStep.leadAssistantId
+                }
+                onChange={(e) => {
+                  const nextLead = e.target.value;
+                  mutateDraft((prev) => ({
+                    ...prev,
+                    steps: prev.steps.map((s) =>
+                      s.id === selectedDraftStep.id ? { ...s, leadAssistantId: nextLead } : s,
+                    ),
+                  }));
+                }}
+              >
+                {assistants.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.displayLabel}（{a.engineLabel}）
+                  </option>
+                ))}
+                {!assistants.some((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a)) && (
+                  <option value={selectedDraftStep.leadAssistantId}>
+                    {selectedDraftStep.leadAssistantId}
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div className="sa2-mc-inspector__field">
+              <label>步骤标题</label>
+              <input
+                type="text"
+                className="sa2-mc-input"
+                value={selectedDraftStep.title}
+                placeholder="步骤标题"
+                data-testid="sa-draft-step-title"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  mutateDraft((prev) => ({
+                    ...prev,
+                    steps: prev.steps.map((s) =>
+                      s.id === selectedDraftStep.id ? { ...s, title: val } : s,
+                    ),
+                  }));
+                }}
+              />
+            </div>
+
+            <div className="sa2-mc-inspector__field">
+              <label>任务要求 / Prompt</label>
+              <textarea
+                className="sa2-mc-textarea"
+                value={selectedDraftStep.summary}
+                placeholder="给这位助理的具体任务要求…"
+                data-testid="sa-draft-step-summary"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  mutateDraft((prev) => ({
+                    ...prev,
+                    steps: prev.steps.map((s) =>
+                      s.id === selectedDraftStep.id ? { ...s, summary: val } : s,
+                    ),
+                  }));
+                }}
+              />
+            </div>
+
+            <div className="sa2-mc-inspector__field">
+              <label>验收标准（可选）</label>
+              <input
+                type="text"
+                className="sa2-mc-input"
+                value={selectedDraftStep.doneMeans ?? ''}
+                placeholder="什么算完成"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  mutateDraft((prev) => ({
+                    ...prev,
+                    steps: prev.steps.map((s) =>
+                      s.id === selectedDraftStep.id ? { ...s, doneMeans: val } : s,
+                    ),
+                  }));
+                }}
+              />
+            </div>
+
+            <div className="sa2-mc-inspector__row-between">
+              <label className="sa2-mc-readonly-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedDraftStep.readonly)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      steps: prev.steps.map((s) =>
+                        s.id === selectedDraftStep.id ? { ...s, readonly: checked } : s,
+                      ),
+                    }));
+                  }}
+                />
+                <span>仅只读调研</span>
+              </label>
+            </div>
+
+            <div className="sa2-mc-inspector__foot">
+              <button
+                type="button"
+                className="sa2-ghost-btn sa2-ghost-btn--accent"
+                onClick={() => handleAddDraftStep(selectedDraftStep.id)}
+              >
+                <ArrowRight size={11} />
+                <span>接下游</span>
+              </button>
               <button
                 type="button"
                 className="sa2-ghost-btn sa2-ghost-btn--danger"
-                data-testid="sa-draft-discard-btn"
-                disabled={busyAction === `draft-discard:${localDraft.id}`}
-                onClick={() => void handleDiscardDraft()}
+                onClick={() => handleDeleteDraftStep(selectedDraftStep.id)}
+                title="删除该步骤"
               >
                 <Trash2 size={11} />
-                <span>丢弃</span>
+                <span>删除</span>
               </button>
-              <Button
+            </div>
+          </aside>
+        )}
+
+        {!isDraftMode && selectedNode && selectedNode.kind !== 'synthesis' && (
+          <aside
+            className="sa2-mc-inspector"
+            data-testid="sa-canvas-live-inspector"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="sa2-mc-inspector__head">
+              <div className="sa2-mc-inspector__title">
+                <span className={`sa2-mc-status-dot sa2-mc-status-dot--${selectedNode.tone}`} />
+                <strong title={selectedNode.title}>{selectedNode.title}</strong>
+              </div>
+              <button
                 type="button"
-                variant="primary"
-                size="xs"
-                data-testid="sa-draft-launch-btn"
-                loading={busyAction === `draft-launch:${localDraft.id}`}
-                disabled={localDraft.steps.length === 0 || !localDraft.title.trim()}
-                onClick={() => void handleLaunchDraft()}
+                className="sa2-icon-btn"
+                onClick={() => {
+                  setSelectedNodeId(null);
+                  setFollowUpParentId(null);
+                }}
+                aria-label="关闭节点详情"
               >
-                <Play size={11} />
-                <span>确认启动（{localDraft.steps.length} 步）</span>
-              </Button>
+                <X size={13} />
+              </button>
             </div>
-          </div>
 
-          {selectedDraftStep && (
-            <div className="sa2-mc-step-editor" data-testid="sa-draft-step-editor">
-              <div className="sa2-mc-step-editor__row">
-                <select
-                  className="sa2-mc-select sa2-mc-select--assistant"
-                  aria-label="承接助理"
-                  data-testid="sa-draft-step-assistant"
-                  value={
-                    assistants.find((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a))?.id
-                    ?? selectedDraftStep.leadAssistantId
-                  }
-                  onChange={(e) => {
-                    const nextLead = e.target.value;
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s) =>
-                        s.id === selectedDraftStep.id ? { ...s, leadAssistantId: nextLead } : s,
-                      ),
-                    }));
-                  }}
-                >
-                  {assistants.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.displayLabel}（{a.engineLabel}）
-                    </option>
-                  ))}
-                  {!assistants.some((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a)) && (
-                    <option value={selectedDraftStep.leadAssistantId}>
-                      {selectedDraftStep.leadAssistantId}
-                    </option>
-                  )}
-                </select>
-                <input
-                  type="text"
-                  className="sa2-mc-input"
-                  value={selectedDraftStep.title}
-                  placeholder="步骤标题"
-                  data-testid="sa-draft-step-title"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s) =>
-                        s.id === selectedDraftStep.id ? { ...s, title: val } : s,
-                      ),
-                    }));
-                  }}
-                />
-                <label className="sa2-mc-readonly-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(selectedDraftStep.readonly)}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      mutateDraft((prev) => ({
-                        ...prev,
-                        steps: prev.steps.map((s) =>
-                          s.id === selectedDraftStep.id ? { ...s, readonly: checked } : s,
-                        ),
-                      }));
-                    }}
-                  />
-                  <span>仅只读</span>
-                </label>
-                <button
-                  type="button"
-                  className="sa2-ghost-btn"
-                  onClick={() => handleAddDraftStep(selectedDraftStep.id)}
-                >
-                  <ArrowRight size={11} />
-                  <span>接下游</span>
-                </button>
-                <button
-                  type="button"
-                  className="sa2-ghost-btn sa2-ghost-btn--danger"
-                  onClick={() => handleDeleteDraftStep(selectedDraftStep.id)}
-                  title="删除该步骤"
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-              <div className="sa2-mc-step-editor__row">
-                <input
-                  type="text"
-                  className="sa2-mc-input"
-                  value={selectedDraftStep.summary}
-                  placeholder="给这位助理的具体任务要求 / Prompt…"
-                  data-testid="sa-draft-step-summary"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s) =>
-                        s.id === selectedDraftStep.id ? { ...s, summary: val } : s,
-                      ),
-                    }));
-                  }}
-                />
-                <input
-                  type="text"
-                  className="sa2-mc-input sa2-mc-input--done"
-                  value={selectedDraftStep.doneMeans ?? ''}
-                  placeholder="验收标准（可选）"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s) =>
-                        s.id === selectedDraftStep.id ? { ...s, doneMeans: val } : s,
-                      ),
-                    }));
-                  }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Bottom Dock B: Live Node Inspector + Dynamic Follow-Up Relay */}
-      {!isDraftMode && selectedNode && selectedNode.kind !== 'synthesis' && (
-        <div className="sa2-mc-dock sa2-mc-dock--live" data-testid="sa-canvas-live-inspector">
-          <div className="sa2-mc-inspector-head">
-            <div className="sa2-mc-inspector-title">
-              <span className={`sa2-mc-status-dot sa2-mc-status-dot--${selectedNode.tone}`} />
-              <strong>{selectedNode.title}</strong>
+            <div className="sa2-mc-inspector__meta">
               <span className="sa2-engine-chip">{selectedNode.ownerName}</span>
+              <span className={`sa2-mc-status-badge sa2-mc-status-badge--${selectedNode.tone}`}>
+                {selectedNode.statusLabel}
+              </span>
             </div>
-            <button
-              type="button"
-              className="sa2-icon-btn"
-              onClick={() => {
-                setSelectedNodeId(null);
-                setFollowUpParentId(null);
-              }}
-              aria-label="关闭节点详情"
-            >
-              <X size={13} />
-            </button>
-          </div>
 
-          <p className="sa2-mc-inspector-desc">{selectedNode.subtitle}</p>
+            <p className="sa2-mc-inspector__desc">{selectedNode.subtitle}</p>
 
-          <div className="sa2-mc-inspector-actions">
-            {selectedNode.mission && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  data-testid="sa-mc-open-live-btn"
-                  onClick={() =>
-                    selectedNode.worker
-                      ? onOpenLiveTarget({ type: 'worker', workerId: selectedNode.worker.id })
-                      : onOpenLiveTarget({ type: 'mission', missionId: selectedNode.mission!.id })
-                  }
-                >
-                  <MessageSquare size={11} />
-                  看现场
-                </Button>
-                {onOpenPreviewForMission && Boolean(selectedNode.artifactCount && selectedNode.artifactCount > 0) && (
+            <div className="sa2-mc-inspector__actions">
+              {selectedNode.mission && (
+                <>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
-                    data-testid="sa-mc-open-preview-btn"
-                    onClick={() => onOpenPreviewForMission(selectedNode.mission!.id, selectedNode.approval?.id)}
-                  >
-                    <Eye size={11} />
-                    看产物
-                  </Button>
-                )}
-                {selectedNode.kind === 'mission' && onDispatchFollowUp && (
-                  <button
-                    type="button"
-                    className="sa2-ghost-btn sa2-ghost-btn--accent"
-                    data-testid="sa-mc-followup-btn"
+                    data-testid="sa-mc-open-live-btn"
                     onClick={() =>
-                      followUpParentId === selectedNode.mission!.id
-                        ? setFollowUpParentId(null)
-                        : handleStartFollowUp(selectedNode.mission!)
+                      selectedNode.worker
+                        ? onOpenLiveTarget({ type: 'worker', workerId: selectedNode.worker.id })
+                        : onOpenLiveTarget({ type: 'mission', missionId: selectedNode.mission!.id })
                     }
                   >
-                    <Plus size={11} />
-                    <span>追加下游接力</span>
-                  </button>
-                )}
-                {(selectedNode.tone === 'running' || selectedNode.mission.status === 'planned') && onCancelMission && (
-                  <button
-                    type="button"
-                    className="sa2-ghost-btn sa2-ghost-btn--danger"
-                    disabled={busyAction === `cancel:${selectedNode.mission.id}`}
-                    onClick={() => onCancelMission(selectedNode.mission!.id)}
-                  >
-                    <Square size={11} />
-                    中止
-                  </button>
-                )}
-                {(selectedNode.tone === 'danger' || selectedNode.mission.status === 'interrupted') && onRetryMission && (
-                  <button
-                    type="button"
-                    className="sa2-ghost-btn sa2-ghost-btn--accent"
-                    disabled={busyAction === 'dispatch'}
-                    onClick={() => onRetryMission(selectedNode.mission!)}
-                  >
-                    <RotateCcw size={11} />
-                    重试
-                  </button>
-                )}
-              </>
-            )}
+                    <MessageSquare size={11} />
+                    看现场
+                  </Button>
+                  {onOpenPreviewForMission && Boolean(selectedNode.artifactCount && selectedNode.artifactCount > 0) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-testid="sa-mc-open-preview-btn"
+                      onClick={() => onOpenPreviewForMission(selectedNode.mission!.id, selectedNode.approval?.id)}
+                    >
+                      <Eye size={11} />
+                      看产物
+                    </Button>
+                  )}
+                  {selectedNode.kind === 'mission' && onDispatchFollowUp && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn sa2-ghost-btn--accent"
+                      data-testid="sa-mc-followup-btn"
+                      onClick={() =>
+                        followUpParentId === selectedNode.mission!.id
+                          ? setFollowUpParentId(null)
+                          : handleStartFollowUp(selectedNode.mission!)
+                      }
+                    >
+                      <Plus size={11} />
+                      <span>追加下游接力</span>
+                    </button>
+                  )}
+                  {(selectedNode.tone === 'running' || selectedNode.mission.status === 'planned') && onCancelMission && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn sa2-ghost-btn--danger"
+                      disabled={busyAction === `cancel:${selectedNode.mission.id}`}
+                      onClick={() => onCancelMission(selectedNode.mission!.id)}
+                    >
+                      <Square size={11} />
+                      中止
+                    </button>
+                  )}
+                  {(selectedNode.tone === 'danger' || selectedNode.mission.status === 'interrupted') && onRetryMission && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn sa2-ghost-btn--accent"
+                      disabled={busyAction === 'dispatch'}
+                      onClick={() => onRetryMission(selectedNode.mission!)}
+                    >
+                      <RotateCcw size={11} />
+                      重试
+                    </button>
+                  )}
+                </>
+              )}
 
-            {canResumeSelectedWorker && selectedWorker && (
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                disabled={busyAction === `resume:${selectedWorker.id}`}
-                onClick={() => onResumeWorker(selectedWorker.id)}
-              >
-                <RotateCcw size={11} />
-                恢复执行
-              </Button>
-            )}
-
-            {selectedNode.approval && selectedNode.approval.status === 'pending' && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={busyAction === 'resolveApprovals'}
-                  onClick={() => onApproveSingle(selectedNode.approval!, 'reject')}
-                >
-                  丢弃
-                </Button>
+              {canResumeSelectedWorker && selectedWorker && (
                 <Button
                   type="button"
                   variant="primary"
                   size="xs"
-                  disabled={busyAction === 'resolveApprovals'}
-                  onClick={() => onApproveSingle(selectedNode.approval!, 'approve')}
+                  disabled={busyAction === `resume:${selectedWorker.id}`}
+                  onClick={() => onResumeWorker(selectedWorker.id)}
                 >
-                  <Check size={11} />
-                  {selectedNode.approval.kind === 'merge_worktree' ? '合并分支' : '确认采纳'}
+                  <RotateCcw size={11} />
+                  恢复执行
                 </Button>
-              </>
+              )}
+
+              {selectedNode.approval && selectedNode.approval.status === 'pending' && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busyAction === 'resolveApprovals'}
+                    onClick={() => onApproveSingle(selectedNode.approval!, 'reject')}
+                  >
+                    丢弃
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={busyAction === 'resolveApprovals'}
+                    onClick={() => onApproveSingle(selectedNode.approval!, 'approve')}
+                  >
+                    <Check size={11} />
+                    {selectedNode.approval.kind === 'merge_worktree' ? '合并分支' : '确认采纳'}
+                  </Button>
+                </>
+              )}
+
+              <button
+                type="button"
+                className="sa2-ghost-btn"
+                onClick={() =>
+                  onQuoteToChief(
+                    `任务节点：${selectedNode.title}`,
+                    `${selectedNode.title}\n${selectedNode.subtitle}`,
+                  )
+                }
+              >
+                <Quote size={11} />
+                引用给 Super Agent
+              </button>
+            </div>
+
+            {selectedNode.kind === 'mission' && selectedNode.mission && followUpParentId === selectedNode.mission.id && (
+              <form
+                className="sa2-mc-followup-form sa2-mc-followup-form--stack"
+                data-testid="sa-mc-followup-form"
+                onSubmit={(e) => void handleSubmitFollowUp(e, selectedNode.mission!)}
+              >
+                <select
+                  className="sa2-mc-select"
+                  aria-label="下游接力助理"
+                  value={followUpAssistantId}
+                  onChange={(e) => setFollowUpAssistantId(e.target.value)}
+                >
+                  {assistants.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.displayLabel}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  className="sa2-mc-input"
+                  value={followUpTitle}
+                  onChange={(e) => setFollowUpTitle(e.target.value)}
+                  placeholder="下游任务标题…"
+                />
+                <input
+                  type="text"
+                  className="sa2-mc-input"
+                  value={followUpSummary}
+                  onChange={(e) => setFollowUpSummary(e.target.value)}
+                  placeholder="下游执行要求…"
+                />
+                <div className="sa2-mc-inspector__row-between">
+                  <label className="sa2-mc-readonly-toggle">
+                    <input
+                      type="checkbox"
+                      checked={followUpReadonly}
+                      onChange={(e) => setFollowUpReadonly(e.target.checked)}
+                    />
+                    <span>仅只读</span>
+                  </label>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="xs"
+                    loading={busyAction === 'dispatch'}
+                    disabled={!followUpTitle.trim() || !followUpAssistantId}
+                  >
+                    <Send size={11} />
+                    挂载接力
+                  </Button>
+                </div>
+              </form>
             )}
 
+            {canSteerSelectedWorker && selectedWorker && (
+              <form className="sa2-steer-form" onSubmit={(e) => void handleSteerSubmit(e)}>
+                <input
+                  type="text"
+                  value={workerSteerText}
+                  onChange={(e) => onSteerDraftChange(selectedWorker.id, e.target.value)}
+                  placeholder={`向 ${selectedWorker.roleName} 发纠偏指令…`}
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="xs"
+                  disabled={!workerSteerText.trim() || busyAction === `steer:${selectedWorker.id}`}
+                >
+                  <ArrowUp size={11} />
+                  纠偏
+                </Button>
+              </form>
+            )}
+          </aside>
+        )}
+
+        {/* Bottom Flex HUD Row: Left = Compact Camera Controls, Center/Right = Draggable Team Dock (guaranteed zero overlap!) */}
+        <div className="sa2-mc-bottom-row">
+          <div
+            className="sa2-mc-hud sa2-mc-hud--camera"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
-              className="sa2-ghost-btn"
-              onClick={() =>
-                onQuoteToChief(
-                  `任务节点：${selectedNode.title}`,
-                  `${selectedNode.title}\n${selectedNode.subtitle}`,
-                )
-              }
+              className="sa2-hud-btn"
+              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.1) * 100) / 100))}
+              title="缩小画布"
+              aria-label="缩小画布"
             >
-              <Quote size={11} />
-              引用给 Super Agent
+              <Minus size={13} />
+            </button>
+            <span className="sa2-hud-zoom-val">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              className="sa2-hud-btn"
+              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.1) * 100) / 100))}
+              title="放大画布"
+              aria-label="放大画布"
+            >
+              <Plus size={13} />
+            </button>
+            <span className="sa2-hud-sep" />
+            <button
+              type="button"
+              className="sa2-hud-btn"
+              onClick={handleFitView}
+              title="居中适应"
+              aria-label="居中适应"
+            >
+              <Maximize2 size={13} />
+            </button>
+            <button
+              type="button"
+              className="sa2-hud-btn"
+              data-testid="sa-canvas-auto-layout-btn"
+              onClick={handleAutoLayout}
+              title="一键自动整理排版"
+              aria-label="一键自动整理排版"
+            >
+              <LayoutGrid size={13} />
             </button>
           </div>
 
-          {/* Inline Follow-Up Relay Composer */}
-          {selectedNode.kind === 'mission' && selectedNode.mission && followUpParentId === selectedNode.mission.id && (
-            <form
-              className="sa2-mc-followup-form"
-              data-testid="sa-mc-followup-form"
-              onSubmit={(e) => void handleSubmitFollowUp(e, selectedNode.mission!)}
+          {assistants.length > 0 && (
+            <div
+              className="sa2-mc-hud sa2-mc-hud--team-dock"
+              data-testid="sa-team-presence-strip"
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              <select
-                className="sa2-mc-select sa2-mc-select--assistant"
-                aria-label="下游接力助理"
-                value={followUpAssistantId}
-                onChange={(e) => setFollowUpAssistantId(e.target.value)}
-              >
-                {assistants.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.displayLabel}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                className="sa2-mc-input"
-                value={followUpTitle}
-                onChange={(e) => setFollowUpTitle(e.target.value)}
-                placeholder="下游任务标题…"
-              />
-              <input
-                type="text"
-                className="sa2-mc-input"
-                value={followUpSummary}
-                onChange={(e) => setFollowUpSummary(e.target.value)}
-                placeholder="下游执行要求…"
-              />
-              <label className="sa2-mc-readonly-toggle">
-                <input
-                  type="checkbox"
-                  checked={followUpReadonly}
-                  onChange={(e) => setFollowUpReadonly(e.target.checked)}
-                />
-                <span>只读</span>
-              </label>
-              <Button
-                type="submit"
-                variant="primary"
-                size="xs"
-                loading={busyAction === 'dispatch'}
-                disabled={!followUpTitle.trim() || !followUpAssistantId}
-              >
-                <Send size={11} />
-                挂载接力
-              </Button>
-            </form>
-          )}
+              {selectedAssistant && (
+                <div className="sa2-mc-dock-selected-bar">
+                  <span>已选 {selectedAssistant.displayLabel}</span>
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    data-testid="sa-team-presence-live-btn"
+                    onClick={() => onOpenLiveTarget({ type: 'assistant', assistantId: selectedAssistant.id })}
+                  >
+                    <MessageSquare size={10} />
+                    <span>看现场</span>
+                  </button>
+                  {onOpenPreviewForAssistant && selectedAssistantArtifactCount > 0 && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn"
+                      data-testid="sa-team-presence-preview-btn"
+                      onClick={() => onOpenPreviewForAssistant(selectedAssistant.id)}
+                    >
+                      <Eye size={10} />
+                      <span>看产物 ({selectedAssistantArtifactCount})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="sa2-icon-btn"
+                    onClick={() => onSelectAssistant?.(null)}
+                    aria-label="取消筛选"
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              )}
 
-          {/* Worker Steer Form */}
-          {canSteerSelectedWorker && selectedWorker && (
-            <form className="sa2-steer-form" onSubmit={(e) => void handleSteerSubmit(e)}>
-              <input
-                type="text"
-                value={workerSteerText}
-                onChange={(e) => onSteerDraftChange(selectedWorker.id, e.target.value)}
-                placeholder={`直接向 ${selectedWorker.roleName} 发送纠偏指令…`}
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                size="xs"
-                disabled={!workerSteerText.trim() || busyAction === `steer:${selectedWorker.id}`}
-              >
-                <ArrowUp size={11} />
-                纠偏
-              </Button>
-            </form>
+              <div className="sa2-mc-team-dock__row">
+                <span className="sa2-mc-team-dock__label" title="把助理拖到画布建卡、拖到卡片换人或拖到连线插队">
+                  拖人上桌
+                </span>
+                <div className="sa2-mc-team-dock__chips">
+                  {assistants.map((assistant) => {
+                    const isSelected = selectedAssistant?.id === assistant.id;
+                    const statusTone = assistant.status;
+                    return (
+                      <button
+                        key={assistant.id}
+                        type="button"
+                        className={`sa2-mc-dock-chip ${isSelected ? 'is-selected' : ''}`}
+                        data-testid={`sa-team-presence-${assistant.id}`}
+                        title={`拖到画布建卡 / 拖到卡片换人 / 拖到连线插队；单击筛选 ${assistant.displayLabel}（${assistant.engineLabel}）`}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          setDockDrag({
+                            assistant,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            curX: e.clientX,
+                            curY: e.clientY,
+                            moved: false,
+                            hoverStepId: null,
+                            hoverEdgeId: null,
+                            inCanvas: false,
+                          });
+                        }}
+                        onClick={() => {
+                          if (suppressDockClickRef.current) return;
+                          onSelectAssistant?.(isSelected ? null : assistant.id);
+                        }}
+                      >
+                        <AssistantAvatar
+                          size={18}
+                          presetId={assistant.avatarPresetId}
+                          emoji={assistant.avatarEmoji}
+                          stableKey={assistant.id}
+                          name={assistant.name}
+                        />
+                        <span className="sa2-mc-dock-chip__name">{assistant.displayLabel}</span>
+                        <span className={`sa2-mc-status-dot sa2-mc-status-dot--${statusTone}`} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           )}
+        </div>
+      </div>
+
+      {/* Floating Drag Ghost when dragging an assistant from the bottom Dock */}
+      {dockDrag?.moved && (
+        <div
+          className="sa2-mc-drag-ghost"
+          style={{ left: `${dockDrag.curX}px`, top: `${dockDrag.curY}px` }}
+        >
+          <AssistantAvatar
+            size={18}
+            presetId={dockDrag.assistant.avatarPresetId}
+            emoji={dockDrag.assistant.avatarEmoji}
+            stableKey={dockDrag.assistant.id}
+            name={dockDrag.assistant.name}
+          />
+          <span>{dockDrag.assistant.displayLabel}</span>
+          <span className="sa2-mc-drag-ghost__hint">
+            {dockDrag.hoverStepId
+              ? '松手换人'
+              : dockDrag.hoverEdgeId
+                ? '松手插队'
+                : dockDrag.inCanvas
+                  ? '松手建卡'
+                  : '拖到画布'}
+          </span>
         </div>
       )}
     </section>

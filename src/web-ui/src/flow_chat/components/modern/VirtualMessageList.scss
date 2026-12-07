@@ -311,6 +311,74 @@
   }
 }
 
+// Release offscreen masked RenderPass GPU surfaces for hidden keep-alive slots
+// and offscreen scenes immediately.
+.openbitfun-chat-pane__session-slot--inactive .virtual-message-list__scroller,
+.openbitfun-scene-viewport__scene:not(.openbitfun-scene-viewport__scene--visible) .virtual-message-list__scroller {
+  -webkit-mask-image: none;
+  mask-image: none;
+  will-change: auto;
+}
+
+// On solid (non-wallpaper, non-skin, non-video-bg) scenes, an alpha mask on the
+// full-viewport scroller forces Chromium/WebView2 to allocate and re-composite a
+// full-viewport offscreen RenderPass on every streaming/spinner/scroll frame.
+// Replace it with lightweight top/bottom surface-color scrim overlays that produce
+// the identical visual edge fade with zero RenderPass allocation or GPU RAM churn.
+:root:not([data-flint-prism-wallpaper='on']):not([data-openbitfun-skin-id]) {
+  .openbitfun-app-layout:not([data-openbitfun-background-media='video']) {
+    .virtual-message-list {
+      &::before,
+      &::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        pointer-events: none;
+        z-index: 2;
+      }
+
+      &::before {
+        top: 0;
+        height: var(--openbitfun-space-12);
+        background: linear-gradient(
+          to bottom,
+          var(--openbitfun-color-surface-scene) 0%,
+          transparent 100%
+        );
+        opacity: 1;
+        transition: opacity 120ms ease;
+      }
+
+      &[data-scroll-at-start='true']::before {
+        opacity: 0;
+      }
+
+      &::after {
+        bottom: 0;
+        height: calc(var(--_flow-chat-input-overlay-inset, 0px) + var(--openbitfun-space-12));
+        background: linear-gradient(
+          to top,
+          var(--openbitfun-color-surface-scene) 0%,
+          var(--openbitfun-color-surface-scene) var(--_flow-chat-input-overlay-inset, 0px),
+          transparent 100%
+        );
+      }
+
+      &--empty::before,
+      &--empty::after {
+        display: none;
+      }
+
+      .virtual-message-list__scroller {
+        -webkit-mask-image: none;
+        mask-image: none;
+        will-change: auto;
+      }
+    }
+  }
+}
+
 // A wait that ends quickly shows nothing: the indicator fades in only once
 // the wait has lasted long enough to be noticed.
 @keyframes history-paging-reveal {

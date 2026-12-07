@@ -7,7 +7,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import MiniAppRunner from './MiniAppRunner';
 import { getMiniAppAgentSurface } from '../agent/miniAppAgentSurfaceRegistry';
 
@@ -33,7 +33,7 @@ const app = {
   compiled_html: '<!doctype html><html><body>Market Lens</body></html>',
   permissions: {},
   source: {},
-} as unknown as MiniApp;
+} as unknown as Spark;
 
 describe('MiniAppRunner strict bridge startup', () => {
   let container: HTMLDivElement;

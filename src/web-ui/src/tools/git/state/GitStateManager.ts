@@ -649,7 +649,15 @@ export class GitStateManager {
           : error instanceof Error
             ? error.message
             : i18nService.t('panels/git:errors.refreshFailed');
-        log.error('Refresh failed', { repositoryPath, layersToRefresh, error });
+        if (untrustedPath !== undefined) {
+          if (prevState.repositoryTrustRequired) {
+            log.debug('Refresh skipped: repository still untrusted', { repositoryPath, untrustedPath });
+          } else {
+            log.warn('Refresh blocked: repository requires trust', { repositoryPath, untrustedPath });
+          }
+        } else {
+          log.error('Refresh failed', { repositoryPath, layersToRefresh, error });
+        }
 
         // The flag follows whoever actually reached Git's answer, in both
         // directions. A probe that answered raises the wall on `trust_required`
@@ -1012,6 +1020,9 @@ export class GitStateManager {
       repositories,
     });
     for (const repoPath of repositories) {
+      if (this.states.get(repoPath)?.repositoryTrustRequired) {
+        continue;
+      }
       this.refresh(this.scopeForKey(repoPath), {
         layers: ['basic', 'status'],
         reason: 'window-focus',
@@ -1177,6 +1188,7 @@ export class GitStateManager {
     for (const repoKey of this.pollingCounts.keys()) {
       const scope = this.scopeForKey(repoKey);
       if (gitWorkspaceKey(scope) !== repoKey) continue;
+      if (this.states.get(repoKey)?.repositoryTrustRequired) continue;
       if ((this.pollSchedules.get(repoKey)?.nextAttemptAt ?? 0) > Date.now() ||
           this.refreshLocks.has(repoKey) || this.pendingRefreshes.has(repoKey)) continue;
       const { connectionId } = this.pollPolicy(scope);

@@ -84,9 +84,9 @@ export function useSceneManager(pane?: WorkbenchPane): UseSceneManagerReturn {
     });
 
     const miniAppDefs: SceneTabDef[] = openTabs
-      .filter((t) => typeof t.id === 'string' && t.id.startsWith('miniapp:'))
+      .filter((t) => typeof t.id === 'string' && t.id.startsWith('spark:'))
       .map((t) => {
-        const appId = (t.id as string).slice('miniapp:'.length);
+        const appId = (t.id as string).slice('spark:'.length);
         const app = apps.find((a) => a.id === appId);
         const localizedName = app ? pickLocalizedString(app, currentLanguage, 'name') : undefined;
         return getMiniAppSceneDef(appId, localizedName ?? app?.name);

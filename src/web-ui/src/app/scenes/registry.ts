@@ -15,7 +15,6 @@ import {
   Users,
   Boxes,
   CalendarClock,
-  Cable,
   Radar,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -102,28 +101,10 @@ export const SCENE_TAB_REGISTRY: SceneTabDef[] = [
     defaultOpen: false,
   },
   {
-    id: 'ecosystem-compatibility' as SceneTabId,
-    label: 'External Import',
-    labelKey: 'nav.items.ecosystemCompatibility',
-    Icon: Cable,
-    pinned: false,
-    singleton: true,
-    defaultOpen: false,
-  },
-  {
-    id: 'miniapps' as SceneTabId,
+    id: 'sparks' as SceneTabId,
     label: 'Sparks',
     labelKey: 'scenes.miniApps',
     Icon: Boxes,
-    pinned: false,
-    singleton: true,
-    defaultOpen: false,
-  },
-  {
-    id: 'browser' as SceneTabId,
-    label: 'Browser',
-    labelKey: 'scenes.browser',
-    Icon: catalogSceneIcon('browser'),
     pinned: false,
     singleton: true,
     defaultOpen: false,
@@ -155,10 +136,9 @@ const GLOBAL_OVERLAY_SCENE_IDS = new Set<string>([
   'agents',
   'assistant',
   'skills',
-  'miniapps',
+  'sparks',
   'todos',
   'settings',
-  'ecosystem-compatibility',
   'profile',
 ]);
 
@@ -172,9 +152,9 @@ export function isSceneTabClosable(def: SceneTabDef | undefined): boolean {
   return def !== undefined && def.closable !== false;
 }
 
-/** Dynamic scene def for a MiniApp tab (used by SceneBar and useSceneManager). */
-export function getMiniAppSceneDef(appId: string, appName?: string): SceneTabDef {
-  const id: SceneTabId = `miniapp:${appId}`;
+/** Dynamic scene def for a Spark tab (used by SceneBar and useSceneManager). */
+export function getSparkSceneDef(appId: string, appName?: string): SceneTabDef {
+  const id: SceneTabId = `spark:${appId}`;
   return {
     id,
     label: appName ?? appId,
@@ -185,3 +165,5 @@ export function getMiniAppSceneDef(appId: string, appName?: string): SceneTabDef
     defaultOpen: false,
   };
 }
+
+export const getMiniAppSceneDef = getSparkSceneDef;

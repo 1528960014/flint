@@ -6,7 +6,6 @@ import { ViewModeProvider } from '../infrastructure/contexts/ViewModeProvider';
 import { SSHRemoteProvider } from '../features/ssh-remote';
 import { ContextMenuRenderer } from '../shared/context-menu-system/components/ContextMenuRenderer';
 import { NotificationContainer, notificationService } from '../shared/notification-system';
-import { ComputerUseControlCard } from './components/ComputerUseControlCard';
 import { NotificationCenter } from '../shared/notification-system/components/NotificationCenter';
 import { ConfirmDialogRenderer } from '@/infrastructure/confirm-dialog';
 import { createLogger } from '@/shared/utils/logger';
@@ -706,7 +705,7 @@ function App() {
               <ContextMenuRenderer />
 
               {/* Notification system */}
-              <NotificationContainer><ComputerUseControlCard /></NotificationContainer>
+              <NotificationContainer />
               <NotificationCenter />
 
               {/* Confirm dialog */}

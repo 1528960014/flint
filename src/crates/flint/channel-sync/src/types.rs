@@ -19,8 +19,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use openbitfun_config_contracts::AIModelConfig;
-
 /// Confidential string that never renders its contents.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretString(String);
@@ -689,6 +687,25 @@ pub struct ApplyOutcome {
     pub registry: Option<FlintRegistryPatch>,
 }
 
+/// Standalone, key-free model entry emitted by [`FlintRegistryAdapter`].
+///
+/// Mirrors the wire fields consumed by the desktop model registry so
+/// `flint-channel-sync` stays decoupled from host config contract crates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FlintModelConfigPatch {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub model_name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub context_window: Option<u32>,
+    pub enabled: bool,
+    pub category: String,
+    pub capabilities: Vec<String>,
+    pub metadata: Option<serde_json::Value>,
+}
+
 /// Key-free registry patch for the Flint built-in provider registry.
 ///
 /// `api_key` is intentionally empty; the desktop command injects the channel
@@ -698,7 +715,7 @@ pub struct ApplyOutcome {
 pub struct FlintRegistryPatch {
     pub provider_id: String,
     pub channel: FlintChannelIdentity,
-    pub models: Vec<AIModelConfig>,
+    pub models: Vec<FlintModelConfigPatch>,
 }
 
 /// Non-secret channel identity persisted with the Flint registry patch.

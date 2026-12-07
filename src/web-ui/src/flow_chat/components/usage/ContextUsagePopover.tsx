@@ -15,8 +15,10 @@ import {
 } from '../../utils/tokenUsageDisplay';
 import { flowChatStore } from '../../store/FlowChatStore';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismDualWindowQuota } from '@/features/prism-suite/PrismContextVial';
-import { AntigravityQuotaGrid } from '@/features/prism-suite/AntigravityQuotaGrid';
+import {
+  LazyPrismDualWindowQuota as PrismDualWindowQuota,
+  LazyAntigravityQuotaGrid as AntigravityQuotaGrid,
+} from '@/features/prism-suite/lazy';
 import './ContextUsagePopover.scss';
 
 const CATEGORIES = [

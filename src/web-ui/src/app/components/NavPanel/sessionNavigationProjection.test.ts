@@ -35,7 +35,7 @@ describe('isWorkspaceBackedSessionGroupSelected', () => {
 
   it.each<SceneTabId>([
     'personal-overview', 'settings', 'profile', 'agents', 'skills', 'assistant',
-    'todos', 'miniapps', 'miniapp:sample', 'browser', 'pages',
+    'todos', 'sparks', 'spark:sample', 'browser', 'pages',
     'ecosystem-compatibility', 'shell', 'terminal',
   ])('does not select the retained workspace on the global %s page', id => {
     expect(isWorkspaceBackedSessionGroupSelected(workspace, {

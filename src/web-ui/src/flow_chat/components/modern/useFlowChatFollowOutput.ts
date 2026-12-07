@@ -142,6 +142,7 @@ export function useFlowChatFollowOutput(options: Options) {
     const candidate = opening || getMotionAwareScrollBehavior(behavior) === 'auto'
       ? reachableTarget : easeFollowOffset(animationFrom, reachableTarget, elapsed);
     const next = Math.abs(candidate - reachableTarget) <= EPSILON ? reachableTarget : candidate;
+    let clampedAtFinalTarget = false;
     if (from !== reachableTarget) {
       const requested = Math.abs(reachableTarget - from) > EPSILON ? next : reachableTarget;
       // Refusal leaves the target intact. A short live gesture can outlast the
@@ -150,9 +151,16 @@ export function useFlowChatFollowOutput(options: Options) {
         const actual = readFlowChatScrollTop(scroller);
         lastFrameWrite.current = { requested, actual };
         o.onViewportOffset?.(actual);
+        // Under fractional DPR / subpixel clamping, requesting the exact final
+        // target can be clamped > EPSILON short of `reachableTarget`. If the
+        // browser refused to advance any closer on a direct write, sleep until
+        // the next layout signal instead of spinning 60Hz forever.
+        if (Math.abs(requested - reachableTarget) <= EPSILON && Math.abs(actual - from) <= 0.5) {
+          clampedAtFinalTarget = true;
+        }
       } else lastFrameWrite.current = null;
     }
-    if (Math.abs(readFlowChatScrollTop(scroller) - reachableTarget) > EPSILON) wake();
+    if (!clampedAtFinalTarget && Math.abs(readFlowChatScrollTop(scroller) - reachableTarget) > EPSILON) wake();
     else lastFrameAt.current = null;
   };
 

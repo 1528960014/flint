@@ -112,7 +112,7 @@ const AssistantAvatar: React.FC<AssistantAvatarProps> = ({
             state={characterState}
             animate={shouldAnimate}
             framing={framing}
-            fps={20}
+            fps={12}
             aria-hidden
           />
         ) : (

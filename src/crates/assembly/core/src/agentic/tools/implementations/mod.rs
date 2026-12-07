@@ -5,17 +5,7 @@ pub mod agent_collaboration;
 pub mod analyze_image_tool;
 pub mod ask_user_question_tool;
 pub mod code_review_tool;
-#[cfg(feature = "tools-computer-use")]
-pub mod computer_use_actions;
-#[cfg(feature = "tools-computer-use")]
-pub mod computer_use_locate;
-#[cfg(feature = "tools-computer-use")]
-pub(crate) mod computer_use_presentation;
-#[cfg(feature = "tools-computer-use")]
-mod computer_use_program;
-#[cfg(feature = "tools-computer-use")]
-pub mod computer_use_tool;
-#[cfg(any(feature = "tools-browser-web", feature = "tools-computer-use"))]
+#[cfg(feature = "tools-browser-web")]
 pub mod control_hub;
 #[cfg(feature = "tools-browser-web")]
 pub mod control_hub_tool;
@@ -32,8 +22,6 @@ pub mod file_write_tool;
 pub(crate) mod flint_item_tools;
 #[cfg(feature = "tools-creation")]
 pub mod frontend_workbench_tool;
-#[cfg(feature = "tools-office-documents")]
-pub mod gen_office_file_tool;
 #[cfg(feature = "tools-image-generation")]
 pub mod generate_image_tool;
 #[cfg(feature = "tools-git")]
@@ -62,8 +50,6 @@ pub mod playbook_tool;
 pub mod port_forward_tool;
 #[cfg(feature = "ptc-runtime")]
 pub mod ptc_run_code_tool;
-#[cfg(feature = "tools-git")]
-pub mod review_platform_tool;
 pub mod session_control_tool;
 pub mod session_history_tool;
 pub mod session_message_tool;
@@ -90,8 +76,6 @@ pub use agent_collaboration::{
 pub use analyze_image_tool::AnalyzeImageTool;
 pub use ask_user_question_tool::AskUserQuestionTool;
 pub use code_review_tool::CodeReviewTool;
-#[cfg(feature = "tools-computer-use")]
-pub use computer_use_tool::ComputerUseTool;
 #[cfg(feature = "tools-browser-web")]
 pub use control_hub_tool::ControlHubTool;
 #[cfg(feature = "tools-agent-control")]
@@ -106,8 +90,6 @@ pub use file_stats_tool::FileStatsTool;
 pub use file_write_tool::FileWriteTool;
 #[cfg(feature = "tools-creation")]
 pub use frontend_workbench_tool::FrontendWorkbenchTool;
-#[cfg(feature = "tools-office-documents")]
-pub use gen_office_file_tool::GenOfficeFileTool;
 #[cfg(feature = "tools-image-generation")]
 pub use generate_image_tool::GenerateImageTool;
 #[cfg(feature = "tools-git")]
@@ -135,8 +117,6 @@ pub use playbook_tool::PlaybookTool;
 pub use port_forward_tool::PortForwardTool;
 #[cfg(feature = "ptc-runtime")]
 pub use ptc_run_code_tool::PtcRunCodeTool;
-#[cfg(feature = "tools-git")]
-pub use review_platform_tool::ReviewPlatformTool;
 pub use session_control_tool::SessionControlTool;
 pub use session_history_tool::SessionHistoryTool;
 pub use session_message_tool::SessionMessageTool;

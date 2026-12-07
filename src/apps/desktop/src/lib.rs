@@ -22,18 +22,13 @@
 
 pub mod api;
 pub mod appearance;
-mod builtin_browser_host;
-pub mod computer_use;
 pub mod crash_diagnostics;
 pub mod desktop_cards;
-#[cfg(feature = "embedded-relay")]
-mod embedded_relay_host;
 mod external_control;
 mod figure_verifier;
 mod frontend_asset_cache;
 pub mod frontend_workbench;
-#[cfg(target_os = "linux")]
-mod linux_browser_layout;
+pub mod kernel_host;
 pub mod logging;
 pub mod macos_menubar;
 #[cfg(target_os = "macos")]
@@ -42,8 +37,7 @@ mod macos_window_chrome;
 mod macos_window_close;
 #[cfg(target_os = "macos")]
 mod macos_window_resize;
-mod miniapp_desktop;
-mod miniapp_web_host;
+mod spark_web_host;
 
 // Keep one macro expansion: on macOS it emits a process-wide Info.plist symbol.
 fn desktop_context() -> tauri::Context<tauri::Wry> {
@@ -65,7 +59,6 @@ mod window_webview_geometry;
 
 use openbitfun_agent_runtime::sdk::{attach_session_event_cursor, SessionEventJournal};
 use openbitfun_core::agentic::tools::computer_use_capability::set_computer_use_host_available;
-use openbitfun_core::agentic::tools::computer_use_host::ComputerUseHostRef;
 use openbitfun_core::infrastructure::ai::AIClientFactory;
 use openbitfun_core::infrastructure::{get_path_manager_arc, try_get_path_manager_arc};
 use openbitfun_core::service::search::get_global_workspace_search_service;
@@ -99,14 +92,10 @@ use api::custom_agent_api::{
     update_custom_agent,
 };
 use api::diff_api::*;
-use api::external_hooks_api::*;
-use api::external_session_import_api::*;
-use api::external_sources_api::*;
 use api::git_agent_api::*;
 use api::git_api::*;
 use api::i18n_api::*;
 use api::mcp_api::*;
-use api::review_platform_api::*;
 use api::runtime_api::*;
 use api::search_api::*;
 use api::session_api::*;
@@ -117,10 +106,6 @@ use api::subagent_api::*;
 use api::system_api::*;
 use api::tool_api::*;
 use startup_trace::{DesktopStartupTrace, DesktopStartupTraceSnapshot};
-
-#[cfg(feature = "opencode-plugin-host")]
-pub(crate) const PLUGIN_HOST_LAUNCH_POLICY: openbitfun_core::plugin_host::PluginHostLaunchPolicy =
-    openbitfun_core::plugin_host::PluginHostLaunchPolicy::Enabled;
 
 pub(crate) fn ensure_rustls_crypto_provider() {
     openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
@@ -138,12 +123,6 @@ pub struct SchedulerState {
     pub scheduler: Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WebdriverBridgeResultRequest {
-    payload: serde_json::Value,
-}
-
 #[cfg(target_os = "macos")]
 static MAIN_WINDOW_HIDDEN_ON_MACOS: AtomicBool = AtomicBool::new(false);
 
@@ -151,7 +130,6 @@ static MAIN_WINDOW_HIDDEN_ON_MACOS: AtomicBool = AtomicBool::new(false);
 static MAIN_WINDOW_CLOSE_PENDING_ON_MACOS: AtomicBool = AtomicBool::new(false);
 
 const MAIN_WINDOW_CLOSE_REQUESTED_EVENT: &str = "openbitfun_main_window_close_requested";
-const BROWSER_WEBVIEW_PAGE_LOAD_EVENT: &str = "browser-webview-page-load";
 
 #[cfg(target_os = "windows")]
 fn show_fatal_startup_error(message: &str) {
@@ -430,12 +408,6 @@ pub(crate) fn restore_main_window_state(window: &tauri::WebviewWindow) -> bool {
 }
 
 #[tauri::command]
-async fn webdriver_bridge_result(request: WebdriverBridgeResultRequest) -> Result<(), String> {
-    log::debug!("webdriver_bridge_result command invoked");
-    openbitfun_webdriver::handle_bridge_result(request.payload)
-}
-
-#[tauri::command]
 fn get_startup_native_trace(
     state: tauri::State<'_, DesktopStartupTrace>,
 ) -> DesktopStartupTraceSnapshot {
@@ -475,30 +447,6 @@ pub async fn run() {
             }
         }
     }
-    match miniapp_desktop::launch_manifest() {
-        Ok(Some(manifest)) => {
-            if let Err(error) = miniapp_desktop::run_shell(manifest) {
-                show_fatal_startup_error(&error);
-            }
-            return;
-        }
-        Err(error) => {
-            show_fatal_startup_error(&error);
-            return;
-        }
-        Ok(None) => {}
-    }
-    let miniapp_background = std::env::args_os().any(|arg| arg == "--miniapp-background");
-    let miniapp_host_channel = miniapp_desktop::host_channel();
-    let _miniapp_host_owner =
-        match miniapp_desktop::claim_host(miniapp_background, miniapp_host_channel).await {
-            Ok(Some(owner)) => owner,
-            Ok(None) => return,
-            Err(error) => {
-                show_fatal_startup_error(&error);
-                return;
-            }
-        };
     let startup_started = Instant::now();
     let startup_trace_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -570,31 +518,6 @@ pub async fn run() {
     }
     startup_timings.record_elapsed("initialize_global_config", step_started);
     startup_trace.record_elapsed_step("native_pre_tauri", "initialize_global_config", step_started);
-
-    #[cfg(feature = "opencode-plugin-host")]
-    {
-        let step_started = Instant::now();
-        match openbitfun_core::plugin_host::initialize_configured_plugin_host_with_log_file(
-            PLUGIN_HOST_LAUNCH_POLICY,
-            Some(session_log_dir.join("plugin-host.log")),
-        )
-        .await
-        {
-            Ok(openbitfun_core::plugin_host::PluginHostStartup::Disabled) => {}
-            Ok(status) => log::info!("Plugin host initialization completed: {:?}", status),
-            Err(error) => {
-                log::error!("Failed to initialize configured plugin host: {}", error);
-                openbitfun_core::plugin_host::report_configured_plugin_activation_failure(
-                    "Desktop startup",
-                    None,
-                    error,
-                )
-                .await;
-            }
-        }
-        startup_timings.record_elapsed("initialize_plugin_host", step_started);
-        startup_trace.record_elapsed_step("native_pre_tauri", "initialize_plugin_host", step_started);
-    }
 
     // The three steps below only depend on the global config service (initialized
     // above) and write to disjoint global singletons, so they can run concurrently:
@@ -780,6 +703,11 @@ pub async fn run() {
             path_manager.user_data_dir().join("turn-checkpoints"),
         ),
     );
+    let desktop_kernel_manager = Arc::new(kernel_host::DesktopKernelManager::new(
+        path_manager.user_data_dir().join("kernel-sessions"),
+        Arc::clone(&app_state.config_service),
+        Some(Arc::clone(&turn_checkpoint_service)),
+    ));
     let voice_input_service = Arc::new(
         api::flint_voice_input::service::VoiceInputService::new(
             path_manager.user_data_dir().to_path_buf(),
@@ -801,10 +729,7 @@ pub async fn run() {
         &path_manager.user_data_dir(),
     ));
 
-    let mut controller_dir = path_manager.user_data_dir().join("external-control");
-    if !miniapp_host_channel.is_default() {
-        controller_dir.push("development");
-    }
+    let controller_dir = path_manager.user_data_dir().join("external-control");
     let mut builder = tauri::Builder::default();
     let frontend_protocol_manager = Arc::clone(&frontend_workbench);
     // The synchronous registration runs the handler inline on the WebView
@@ -833,7 +758,6 @@ pub async fn run() {
         // group would make the E2E child exit before WebDriver can attach.
         if !logging::is_embedded_webdriver_mode()
             && std::env::var_os("OPENBITFUN_USER_ROOT").is_none()
-            && miniapp_host_channel.is_default()
         {
             builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
                 log::info!(
@@ -841,9 +765,7 @@ pub async fn run() {
                     args.len(),
                     cwd
                 );
-                if !args.iter().any(|arg| arg == "--miniapp-background") {
-                    handle_secondary_launch(app);
-                }
+                handle_secondary_launch(app);
             }));
         }
     }
@@ -873,13 +795,13 @@ pub async fn run() {
         .manage(channel_sync_service)
         .manage(automation_service)
         .manage(turn_checkpoint_service)
+        .manage(desktop_kernel_manager)
         .manage(voice_input_service)
         .manage(spark_protocol)
         .manage(spark_db_manager)
         .manage(spark_snapshot_store)
         .manage(spark_review_registry)
         .manage(flint_mcp_server_state)
-        .manage(miniapp_desktop::DesktopMiniApps::new(miniapp_host_channel))
         .manage(sleep_prevention::SleepPreventionState::default())
         .manage(desktop_runtime)
         .manage(external_control::DesktopController::new(controller_dir))
@@ -900,30 +822,6 @@ pub async fn run() {
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 api::peer_host_invoke::set_peer_host_bridge_ready(false);
-            }
-            if label.starts_with("embedded-browser-view-")
-                || label.starts_with("embedded-browser-panel-view-")
-            {
-                let event = match payload.event() {
-                    tauri::webview::PageLoadEvent::Started => "started",
-                    tauri::webview::PageLoadEvent::Finished => "finished",
-                };
-                let url = payload.url().to_string();
-                api::browser_api::update_browser_target_page_load(label, event, &url);
-                openbitfun_core::agentic::tools::browser_control::builtin_browser::publish_builtin_browser_page_load(
-                    label,
-                    event,
-                    &url,
-                );
-                let _ = webview.emit_to(
-                    "main",
-                    BROWSER_WEBVIEW_PAGE_LOAD_EVENT,
-                    serde_json::json!({
-                        "label": label,
-                        "event": event,
-                        "url": url,
-                    }),
-                );
             }
         })
         .setup(move |app| {
@@ -1145,19 +1043,13 @@ pub async fn run() {
             };
             let window_started = Instant::now();
             startup_trace.record_phase("main_window_create_start", "native_window");
-            if !miniapp_background {
-                appearance::create_main_window(
+            appearance::create_main_window(
                 &app_handle,
                 &startup_trace_id,
                 &startup_trace,
                 workspace_startup_bootstrap_snapshot,
                 Arc::clone(&frontend_workbench),
             );
-            } else {
-                #[cfg(target_os = "macos")]
-                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            }
-            miniapp_desktop::install(&app_handle).map_err(std::io::Error::other)?;
             let window_duration_ms = elapsed_ms(window_started);
             startup_trace.record_step(
                 "native_step_end",
@@ -1169,24 +1061,15 @@ pub async fn run() {
                 "Desktop startup step completed: step=create_main_window, duration_ms={}",
                 window_duration_ms
             );
-            let webdriver_started = Instant::now();
-            openbitfun_webdriver::maybe_start(app_handle.clone());
-            builtin_browser_host::install(app_handle.clone());
             openbitfun_control_host::install(app_handle.clone());
-            miniapp_web_host::install(app_handle.clone());
-            if !miniapp_background
-                && std::env::var_os("FLINT_ENABLE_DESKTOP_CARDS")
-                    .is_some_and(|value| value == "1")
+            spark_web_host::install();
+            if std::env::var_os("FLINT_ENABLE_DESKTOP_CARDS")
+                .is_some_and(|value| value == "1")
             {
                 if let Err(error) = desktop_cards::install(&app_handle) {
                     log::warn!("Desktop cards unavailable: {}", error);
                 }
             }
-            startup_trace.record_elapsed_step(
-                "native_setup",
-                "maybe_start_webdriver",
-                webdriver_started,
-            );
             let window_phase_duration_ms = elapsed_ms(setup_started);
             let since_process_start_ms = elapsed_ms(startup_started);
             startup_trace.record_step(
@@ -1259,16 +1142,6 @@ pub async fn run() {
             startup_trace.record_elapsed_step(
                 "native_setup",
                 "remote_connect_init_on_startup",
-                step_started,
-            );
-
-            // Reattach to a browser that is already running with remote
-            // debugging on, so a Flint restart does not drop the connection.
-            let step_started = Instant::now();
-            api::browser_control_api::init_on_startup();
-            startup_trace.record_elapsed_step(
-                "native_setup",
-                "browser_control_init_on_startup",
                 step_started,
             );
 
@@ -1350,12 +1223,6 @@ pub async fn run() {
 
                 if let tauri::WindowEvent::CloseRequested { api: _api, .. } = event {
                     if window.label() == "main" {
-                        if window.app_handle().state::<miniapp_desktop::DesktopMiniApps>().instances.snapshot().instances.iter().any(|instance|
-                            instance.primary_view.iter().chain(instance.pending_view.iter()).any(|view| view.kind == openbitfun_product_domains::miniapp::instances::MiniAppViewKind::Window)) {
-                            _api.prevent_close();
-                            let _ = window.hide();
-                            return;
-                        }
                         #[cfg(target_os = "macos")]
                         {
                             _api.prevent_close();
@@ -1407,8 +1274,6 @@ pub async fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            api::miniapp_api::miniapp_presentation,
-            api::miniapp_api::miniapp_shell_call,
             appearance::show_main_window,
             frontend_workbench::frontend_update_candidate_ready,
             frontend_workbench::frontend_update_candidate_failed,
@@ -1471,7 +1336,6 @@ pub async fn run() {
             api::agentic_api::reset_memory,
             api::agentic_api::get_memory_paths,
             api::agentic_api::set_session_memory_mode,
-            webdriver_bridge_result,
             get_startup_native_trace,
             api::agentic_api::list_sessions,
             api::agentic_api::get_session_interaction_mailbox,
@@ -1494,40 +1358,6 @@ pub async fn run() {
             api::btw_api::btw_cancel,
             api::editor_ai_api::editor_ai_stream,
             api::editor_ai_api::editor_ai_cancel,
-            get_external_hook_catalog,
-            get_external_hook_import_snapshot,
-            plan_external_hook_import_command,
-            apply_external_hook_import_command,
-            mutate_external_hook_import_command,
-            get_external_source_snapshot,
-            get_instruction_source_catalog,
-            get_workspace_reference_snapshot,
-            plan_external_mcp_import_command,
-            apply_external_mcp_import_command,
-            reveal_external_source_location,
-            get_external_source_control_snapshot,
-            get_external_source_discovery_snapshot,
-            list_removed_external_sessions,
-            restore_removed_external_session,
-            apply_external_source_control_action_command,
-            get_external_ecosystem_awareness_command,
-            acknowledge_external_ecosystems_command,
-            update_external_integration_policy_command,
-            set_external_source_enabled_command,
-            set_external_source_conflict_choice_command,
-            get_native_prompt_command_conflicts_command,
-            set_native_prompt_command_conflict_choice_command,
-            expand_external_prompt_command_command,
-            set_external_tool_target_decision_command,
-            set_external_tool_targets_enabled_command,
-            set_external_tool_conflict_choice_command,
-            set_external_subagent_activation_command,
-            set_external_subagents_enabled_command,
-            set_external_subagent_model_binding_command,
-            choose_external_subagent_conflict_command,
-            set_external_mcp_server_decision_command,
-            set_external_mcp_servers_enabled_command,
-            choose_external_mcp_conflict_command,
             api::context_upload_api::upload_image_contexts,
             get_all_tools_info,
             get_chat_mcp_catalog,
@@ -1544,8 +1374,6 @@ pub async fn run() {
             openbitfun_control_host::mark_openbitfun_control_surface_unready,
             openbitfun_control_host::product_control_invoke,
             openbitfun_control_host::report_openbitfun_control_result,
-            miniapp_web_host::mark_miniapp_web_surface_ready,
-            miniapp_web_host::report_miniapp_web_result,
             get_health_status,
             get_statistics,
             test_ai_connection,
@@ -1630,20 +1458,6 @@ pub async fn run() {
             slipwing_sync_runtime,
             slipwing_set_default_mode,
             slipwing_open_data_dir,
-            computer_use_control_status,
-            computer_use_control_stop,
-            computer_use_control_preview,
-            computer_use_request_permissions,
-            computer_use_request_permission,
-            computer_use_share_targets,
-            computer_use_share_observe,
-            computer_use_share_input,
-            computer_use_share_start,
-            computer_use_share_control,
-            computer_use_share_request,
-            computer_use_share_grants,
-            computer_use_share_forget_grant,
-            computer_use_open_system_settings,
             set_config,
             get_web_search_credential_status,
             save_web_search_credential,
@@ -1700,16 +1514,6 @@ pub async fn run() {
             git_get_repository_basic,
             git_resolve_revision,
             git_get_repository,
-            review_platform_get_workspace_snapshot,
-            review_platform_get_workspace_context,
-            review_platform_get_pull_request_detail,
-            review_platform_get_pull_request_review_target,
-            review_platform_get_issue,
-            review_platform_get_pull_request_review_target_by_identity,
-            review_platform_get_pull_request_detail_page,
-            review_platform_get_pull_request_ci_log,
-            review_platform_update_auth_token,
-            review_platform_clear_auth_token,
             git_get_status,
             git_get_tracked_change_count,
             git_get_branches,
@@ -1772,6 +1576,17 @@ pub async fn run() {
             api::flint_api::jobs::flint_bg_job_dismiss,
             api::flint_api::mcp::flint_mcp_server_status,
             api::flint_api::mcp::flint_mcp_build_injection,
+            api::flint_kernel_api::flint_kernel_list_presets,
+            api::flint_kernel_api::flint_kernel_open_session,
+            api::flint_kernel_api::flint_kernel_submit_turn,
+            api::flint_kernel_api::flint_kernel_steer_turn,
+            api::flint_kernel_api::flint_kernel_queue_follow_up,
+            api::flint_kernel_api::flint_kernel_cancel_turn,
+            api::flint_kernel_api::flint_kernel_switch_preset,
+            api::flint_kernel_api::flint_kernel_switch_model,
+            api::flint_kernel_api::flint_kernel_get_tree,
+            api::flint_kernel_api::flint_kernel_switch_branch,
+            api::flint_kernel_api::flint_kernel_resolve_permission,
             api::flint_super_agent_api::flint_super_agent_overview,
             api::flint_super_agent_api::flint_super_agent_update_chief_config,
             api::flint_super_agent_api::flint_super_agent_dispatch_mission,
@@ -1830,18 +1645,37 @@ pub async fn run() {
             api::flint_checkpoint_api::create_turn_checkpoint,
             api::flint_checkpoint_api::rewind_session_to_turn,
             api::flint_checkpoint_api::truncate_turn_checkpoints,
-            api::flint_spark_runtime_api::spark_db_execute,
-            api::flint_spark_runtime_api::spark_db_query,
-            api::flint_spark_runtime_api::spark_snapshot_list,
-            api::flint_spark_runtime_api::spark_snapshot_capture,
-            api::flint_spark_runtime_api::spark_snapshot_rollback,
-            api::flint_spark_runtime_api::spark_bundle_export,
-            api::flint_spark_runtime_api::spark_bundle_inspect,
-            api::flint_spark_runtime_api::spark_bundle_import,
-            api::flint_spark_runtime_api::spark_flint_bus_authorize,
-            spark_pip_host::spark_pip_open,
-            spark_pip_host::spark_pip_snap,
-            spark_pip_host::spark_pip_close,
+            // Unified Flint Spark API
+            api::flint_spark_api::flint_spark_list,
+            api::flint_spark_api::flint_spark_get,
+            api::flint_spark_api::flint_spark_create,
+            api::flint_spark_api::flint_spark_update,
+            api::flint_spark_api::flint_spark_delete,
+            api::flint_spark_api::flint_spark_manage,
+            api::flint_spark_api::flint_spark_storage,
+            api::flint_spark_api::flint_spark_worker,
+            api::flint_spark_api::flint_spark_draft,
+            api::flint_spark_api::flint_spark_ai,
+            api::flint_spark_agent_api::flint_spark_agent_ensure_session,
+            api::flint_spark_agent_api::flint_spark_agent_run,
+            api::flint_spark_agent_api::flint_spark_agent_cancel,
+            api::flint_spark_agent_api::flint_spark_agent_turn_text,
+            api::flint_spark_agent_api::flint_spark_agent_cancel_stale_runs,
+            api::flint_spark_export::flint_spark_render_slide_page,
+            spark_web_host::flint_spark_surface_mark_ready,
+            spark_web_host::flint_spark_surface_report_result,
+            api::flint_spark_runtime_api::flint_spark_db_execute,
+            api::flint_spark_runtime_api::flint_spark_db_query,
+            api::flint_spark_runtime_api::flint_spark_snapshot_list,
+            api::flint_spark_runtime_api::flint_spark_snapshot_capture,
+            api::flint_spark_runtime_api::flint_spark_snapshot_rollback,
+            api::flint_spark_runtime_api::flint_spark_bundle_export,
+            api::flint_spark_runtime_api::flint_spark_bundle_inspect,
+            api::flint_spark_runtime_api::flint_spark_bundle_import,
+            api::flint_spark_runtime_api::flint_spark_bus_authorize,
+            spark_pip_host::flint_spark_pip_open,
+            spark_pip_host::flint_spark_pip_snap,
+            spark_pip_host::flint_spark_pip_close,
             generate_commit_message,
             quick_commit_message,
             preview_commit_message,
@@ -2010,16 +1844,8 @@ pub async fn run() {
             api::remote_connect_api::remote_connect_get_methods,
             api::remote_connect_api::remote_connect_start,
             api::remote_connect_api::remote_connect_stop,
-            api::remote_connect_api::remote_connect_stop_bot,
             api::remote_connect_api::remote_connect_status,
-            api::remote_connect_api::remote_connect_get_form_state,
             api::remote_connect_api::remote_connect_set_allowed,
-            api::remote_connect_api::remote_connect_set_form_state,
-            api::remote_connect_api::remote_connect_configure_bot,
-            api::remote_connect_api::remote_connect_weixin_qr_start,
-            api::remote_connect_api::remote_connect_weixin_qr_poll,
-            api::remote_connect_api::remote_connect_get_bot_verbose_mode,
-            api::remote_connect_api::remote_connect_set_bot_verbose_mode,
             // Account API
             api::account_identity_api::account_github_start,
             api::account_identity_api::account_github_poll,
@@ -2046,74 +1872,10 @@ pub async fn run() {
             api::peer_host_invoke::peer_control_detach,
             api::peer_host_invoke::peer_mode_ping,
             api::peer_host_invoke::peer_controller_set_active,
-            // MiniApp API
-            api::miniapp_api::list_miniapps,
-            api::miniapp_api::get_miniapp,
-            api::miniapp_api::create_miniapp,
-            api::miniapp_api::update_miniapp,
-            api::miniapp_api::miniapp_rename,
-            api::miniapp_api::miniapp_set_icon,
-            api::miniapp_api::delete_miniapp,
-            api::miniapp_api::get_miniapp_versions,
-            api::miniapp_api::rollback_miniapp,
-            api::miniapp_api::get_miniapp_storage,
-            api::miniapp_api::set_miniapp_storage,
-            api::miniapp_api::grant_miniapp_workspace,
-            api::miniapp_api::grant_miniapp_path,
-            api::miniapp_api::miniapp_runtime_status,
-            api::miniapp_api::miniapp_worker_call,
-            api::miniapp_api::miniapp_host_call,
-            api::miniapp_api::miniapp_worker_stop,
-            api::miniapp_api::miniapp_worker_list_running,
-            api::miniapp_api::miniapp_install_deps,
-            api::miniapp_api::miniapp_recompile,
-            api::miniapp_api::miniapp_dialog_message,
-            api::miniapp_api::miniapp_import_from_path,
-            api::miniapp_api::miniapp_sync_from_fs,
-            api::miniapp_api::miniapp_create_draft,
-            api::miniapp_api::miniapp_get_draft,
-            api::miniapp_api::miniapp_sync_draft_from_fs,
-            api::miniapp_api::miniapp_set_draft_permissions,
-            api::miniapp_api::miniapp_permission_diff_for_draft,
-            api::miniapp_api::miniapp_apply_draft,
-            api::miniapp_api::miniapp_discard_draft,
-            api::miniapp_api::get_miniapp_draft_storage,
-            api::miniapp_api::set_miniapp_draft_storage,
-            api::miniapp_api::miniapp_draft_worker_call,
-            api::miniapp_api::miniapp_draft_host_call,
-            api::miniapp_api::miniapp_draft_worker_stop,
-            api::miniapp_api::miniapp_get_customization_metadata,
-            api::miniapp_api::miniapp_decline_builtin_update,
-            api::miniapp_api::miniapp_ai_complete,
-            api::miniapp_api::miniapp_ai_chat,
-            api::miniapp_api::miniapp_ai_cancel,
-            api::miniapp_api::miniapp_ai_list_models,
-            api::miniapp_agent_api::miniapp_agent_ensure_session,
-            api::miniapp_agent_api::miniapp_agent_run,
-            api::miniapp_agent_api::miniapp_agent_cancel,
-            api::miniapp_agent_api::miniapp_agent_turn_text,
-            api::miniapp_agent_api::miniapp_agent_cancel_stale_runs,
-            api::miniapp_export_api::miniapp_render_slide_page,
-            // Browser API (embedded webview)
-            api::browser_api::browser_webview_eval,
-            api::browser_api::browser_webview_create,
-            api::browser_api::browser_webview_navigate,
-            api::browser_api::browser_webview_reload,
-            api::browser_api::browser_webview_set_bounds,
-            api::browser_api::browser_webview_capture_preview,
-            api::browser_api::browser_webview_set_agent_target_state,
-            api::browser_api::browser_get_url,
             api::html_preview_api::html_preview_create,
             api::html_preview_api::html_preview_read_resource,
             api::html_preview_api::html_preview_release,
             api::latex_api::compile_workspace_latex,
-            // Browser Control API (CDP-based user browser control)
-            api::browser_control_api::browser_control_list_browsers,
-            api::browser_control_api::browser_control_get_status,
-            api::browser_control_api::browser_control_launch,
-            api::browser_control_api::browser_control_enable_default_cdp,
-            api::browser_control_api::browser_control_restart_with_cdp,
-            api::browser_control_api::browser_control_disconnect,
             // Token usage statistics API
             api::token_usage_api::get_token_usage_statistics,
             // SSH Remote API
@@ -2180,20 +1942,6 @@ pub async fn run() {
         Ok(app) => {
             app.run(|app_handle, event| match event {
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
-                    if !desktop_exit_in_progress()
-                        && code.is_none()
-                        && (app_handle.get_window("main").is_none()
-                            || app_handle
-                                .state::<miniapp_desktop::DesktopMiniApps>()
-                                .instances
-                                .snapshot()
-                                .instances
-                                .iter()
-                                .any(|instance| instance.primary_view.is_some()))
-                    {
-                        api.prevent_exit();
-                        return;
-                    }
                     if !PROCESS_EXIT_CLEANUP_COMPLETE.load(Ordering::Acquire) {
                         api.prevent_exit();
                         request_desktop_exit(app_handle, code.unwrap_or(0), "tauri_exit_requested");
@@ -2266,25 +2014,11 @@ async fn init_agentic_system() -> anyhow::Result<(
         openbitfun_core::product_runtime::core_permission_request_manager()
             .map_err(anyhow::Error::msg)?;
 
-    if let Ok(paths) = openbitfun_core::infrastructure::try_get_path_manager_arc() {
-        openbitfun_computer_use::set_ocr_debug_directory(
-            paths
-                .default_assistant_workspace_dir(None)
-                .join(openbitfun_core_types::product_identity::hidden_data_directory())
-                .join("computer_use_debug"),
-        );
-    }
-    let computer_use_host: ComputerUseHostRef =
-        Arc::new(computer_use::DesktopComputerUseHost::new());
-    set_computer_use_host_available(true);
+    set_computer_use_host_available(false);
 
     let tool_pipeline = Arc::new(
-        tools::pipeline::ToolPipeline::new(
-            tool_registry,
-            tool_state_manager,
-            Some(computer_use_host),
-        )
-        .with_permission_request_manager(permission_request_manager),
+        tools::pipeline::ToolPipeline::new(tool_registry, tool_state_manager, None)
+            .with_permission_request_manager(permission_request_manager),
     );
 
     let stream_processor = Arc::new(execution::StreamProcessor::new(event_queue.clone()));
@@ -2537,19 +2271,6 @@ pub(crate) async fn perform_process_exit_cleanup() -> bool {
     }
 
     log::info!("Desktop process graceful shutdown started");
-    #[cfg(feature = "opencode-plugin-host")]
-    match openbitfun_core::plugin_host::shutdown_configured_plugin_host().await {
-        Ok(Some(report)) => log::info!(
-            "Desktop plugin host shutdown completed: generation={}, disposition={:?}, rpc_completed={}, exit_code={:?}, duration_ms={}",
-            report.generation,
-            report.disposition,
-            report.rpc_completed,
-            report.exit_code,
-            report.duration_ms
-        ),
-        Ok(None) => log::debug!("Desktop plugin host shutdown skipped: host not started"),
-        Err(error) => log::warn!("Desktop plugin host shutdown failed: {}", error),
-    }
     if let Some(search_service) = get_global_workspace_search_service() {
         search_service.shutdown_blocking();
     }
@@ -2566,12 +2287,12 @@ pub(crate) async fn cleanup_desktop_app_surfaces_and_workers(app: &tauri::AppHan
         let _ = pip_win.close();
     }
     if let Some(state) = app.try_state::<api::app_state::AppState>() {
-        if let Some(ref pool) = state.js_worker_pool {
+        if let Some(ref pool) = state.spark_worker_pool {
             if tokio::time::timeout(std::time::Duration::from_secs(2), pool.stop_all())
                 .await
                 .is_err()
             {
-                log::warn!("Timed out stopping MiniApp JS worker pool during desktop exit");
+                log::warn!("Timed out stopping Spark JS worker pool during desktop exit");
             }
         }
     }
@@ -3007,15 +2728,6 @@ fn spawn_runtime_log_level_listener(default_level: log::LevelFilter) {
                     Ok(ConfigUpdateEvent::LogLevelUpdated { new_level }) => {
                         if let Some(level) = logging::parse_log_level(&new_level) {
                             logging::apply_runtime_log_level(level, "config_update_event");
-                            #[cfg(feature = "opencode-plugin-host")]
-                            if let Err(error) =
-                                openbitfun_core::plugin_host::set_configured_plugin_host_log_level(
-                                    logging::level_to_str(level),
-                                )
-                                .await
-                            {
-                                log::warn!("Failed to update plugin host log level: {}", error);
-                            }
                         } else {
                             log::warn!(
                                 "Received invalid log level from config update event: {}",
@@ -3026,15 +2738,6 @@ fn spawn_runtime_log_level_listener(default_level: log::LevelFilter) {
                     Ok(ConfigUpdateEvent::ConfigReloaded) => {
                         let level = resolve_runtime_log_level(default_level).await;
                         logging::apply_runtime_log_level(level, "config_reloaded");
-                        #[cfg(feature = "opencode-plugin-host")]
-                        if let Err(error) =
-                            openbitfun_core::plugin_host::set_configured_plugin_host_log_level(
-                                logging::level_to_str(level),
-                            )
-                            .await
-                        {
-                            log::warn!("Failed to update plugin host log level: {}", error);
-                        }
                     }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -3059,7 +2762,7 @@ fn create_event_emitter(
     let inner: Arc<dyn openbitfun_core::infrastructure::events::EventEmitter> =
         Arc::new(TransportEmitter::new(transport));
     let inner = api::remote_connect_api::wrap_peer_aware_emitter(inner);
-    api::miniapp_agent_api::wrap_miniapp_agent_context_cleanup_emitter(inner)
+    api::flint_spark_agent_api::wrap_spark_agent_context_cleanup_emitter(inner)
 }
 
 fn spawn_workspace_search_feature_listener(app_handle: tauri::AppHandle) {
@@ -3332,11 +3035,4 @@ mod event_loop_driver_tests {
         driver.abort();
         producer.abort();
     }
-}
-
-/// Opt-in native regression entry; requires a disposable fixture launched by
-/// scripts/test-macos-control-roundtrip.mjs and a pumping macOS main run loop.
-#[cfg(all(feature = "devtools", target_os = "macos"))]
-pub async fn run_native_computer_use_roundtrip_fixture() {
-    computer_use::native_control_roundtrip::run().await;
 }

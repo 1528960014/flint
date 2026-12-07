@@ -62,30 +62,25 @@ function button(label: string) {
 }
 
 describe('ReviewPlatform tool card entry points', () => {
-  it('disables the CLI panel action while keeping the PR URL usable in the system browser', async () => {
+  it('keeps the removed review panel action disabled while keeping the PR URL usable in the system browser', async () => {
     state.peer = true;
     state.capabilities = { hostKind: 'cli' };
     render();
     expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(true);
-    act(() => host.querySelector<HTMLElement>('[data-openbitfun-part="surface"]')?.click());
-    expect(host.textContent).toContain('common:reviewPlatform.messages.hostUnsupported');
     await act(async () => button('toolCards.builtin.links.openReview')?.click());
     expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(url);
     expect(state.openPanel).not.toHaveBeenCalled();
   });
 
-  it('keeps the local panel action and updates it when peer capabilities change', async () => {
-    render();
-    expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(false);
-    await act(async () => button('toolCards.builtin.links.openReviewPanel')?.click());
-    expect(state.openPanel).toHaveBeenCalledWith('workspace-1', '/workspace');
-    state.peer = true;
-    state.capabilities = { hostKind: 'cli' };
+  it('keeps the removed review panel action disabled on both local and peer surfaces', async () => {
     render();
     expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(true);
+    await act(async () => button('toolCards.builtin.links.openReviewPanel')?.click());
+    expect(state.openPanel).not.toHaveBeenCalled();
+    state.peer = true;
     state.capabilities = { hostKind: 'desktop' };
     render();
-    expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(false);
+    expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(true);
   });
 
   it.each(['FinalizeSpark', 'FinalizeMiniApp'])('renders InlineSparkCard inline in chat when %s completes with Spark source', (toolName) => {

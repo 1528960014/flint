@@ -1,6 +1,6 @@
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { openContentInBestTarget } from '@/shared/services/workbenchContentService';
-import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 import { getMiniAppSceneId } from './miniAppActivity';
 import { useMiniAppStore } from './miniAppStore';
 import {

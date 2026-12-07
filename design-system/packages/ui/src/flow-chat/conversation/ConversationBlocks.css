@@ -878,17 +878,18 @@
   content: '';
   position: absolute;
   inset-block-start: 0;
-  inset-inline-start: -40%;
+  inset-inline-start: 0;
   inline-size: 40%;
   block-size: 1.5px;
   pointer-events: none;
+  will-change: transform;
   background: linear-gradient(90deg, transparent, var(--openbitfun-color-accent-default), transparent);
   animation: openbitfun-thinking-prism-sweep 2.4s ease-in-out infinite;
 }
 
 @keyframes openbitfun-thinking-prism-sweep {
-  from { inset-inline-start: -40%; }
-  to { inset-inline-start: 105%; }
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(265%, 0, 0); }
 }
 
 .flow-thinking-item:not([data-thinking-attachment='side']):not([data-thinking-phase='side']):not([data-thinking-phase='leaving']):not([data-thinking-exchange='released']) .thinking-content-wrapper {
@@ -927,31 +928,14 @@
 
 @media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .thinking-label--streaming {
-    --_thinking-shimmer-mask: linear-gradient(
-      90deg,
-      currentColor 35%,
-      color-mix(in srgb, currentColor 90%, transparent) 40%,
-      color-mix(in srgb, currentColor 55%, transparent) 46%,
-      color-mix(in srgb, currentColor 40%, transparent) 50%,
-      color-mix(in srgb, currentColor 55%, transparent) 54%,
-      color-mix(in srgb, currentColor 90%, transparent) 60%,
-      currentColor 65%
-    );
-    -webkit-mask-image: var(--_thinking-shimmer-mask);
-    mask-image: var(--_thinking-shimmer-mask);
-    -webkit-mask-size: 300% 100%;
-    mask-size: 300% 100%;
-    -webkit-mask-position: 100% 0;
-    mask-position: 100% 0;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    animation: openbitfun-thinking-label-shimmer calc(var(--openbitfun-motion-duration-loop) * 4) linear infinite;
+    will-change: opacity;
+    animation: openbitfun-thinking-label-shimmer calc(var(--openbitfun-motion-duration-loop) * 3) ease-in-out infinite;
   }
 }
 
 @keyframes openbitfun-thinking-label-shimmer {
-  from, 6% { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  92%, to { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.46; }
 }
 
 @media (prefers-reduced-motion: reduce) {

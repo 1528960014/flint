@@ -91,8 +91,8 @@ import {
 function getSceneDefOrMiniapp(id: SceneTabId) {
   const d = getSceneDef(id);
   if (d) return d;
-  if (typeof id === 'string' && id.startsWith('miniapp:')) {
-    const appId = (id as string).slice('miniapp:'.length);
+  if (typeof id === 'string' && id.startsWith('spark:')) {
+    const appId = (id as string).slice('spark:'.length);
     return getMiniAppSceneDef(appId);
   }
   return undefined;
@@ -378,7 +378,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
         continue;
       }
       if (isHeldSessionTab(tab) || !isClosableScene(tab.id)) continue;
-      if (tab.contentId || tab.id.startsWith('miniapp:')) continue;
+      if (tab.contentId || tab.id.startsWith('spark:')) continue;
       removedIds.add(tab.id);
       toArchive.push({
         tab,
@@ -767,9 +767,9 @@ export const useSceneStore = create<SceneState>((set, get) => ({
       });
     };
 
-    if (id.startsWith('miniapp:')) {
+    if (id.startsWith('spark:')) {
       if (!get().openTabs.some(tab => tab.id === id)) return;
-      return requestMiniAppClose(id.slice('miniapp:'.length), () => performClose(true));
+      return requestMiniAppClose(id.slice('spark:'.length), () => performClose(true));
     }
     const contentId = get().openTabs.find(tab => tab.id === id)?.contentId;
     if (contentId) {
@@ -1039,7 +1039,7 @@ function pruneEphemeralTabs(
       tab.pinned
       || !isClosableScene(tab.id)
       || tab.contentId
-      || tab.id.startsWith('miniapp:')
+      || tab.id.startsWith('spark:')
       || isHeldSessionTab(tab)
       || (tab.session && sessionNavigation?.isBusy?.(tab.session)),
     );
@@ -1092,7 +1092,7 @@ function openSceneTarget(id: SceneTabId, session?: SessionSceneTarget, options?:
   let prunedEphemeral: SceneTab[] = [];
   void navigateWorkbench(state => {
     const existing = state.openTabs.find(tab => tab.id === id);
-    if ((!existing || id.startsWith('plugin:')) && !session && (!getSceneDef(id) && !id.startsWith('miniapp:'))) return null;
+    if ((!existing || id.startsWith('plugin:')) && !session && (!getSceneDef(id) && !id.startsWith('spark:'))) return null;
     if (!existing && isSessionSceneId(id) && !session) return null;
     const presentation = selectedSessionTab(state);
     const created: SceneTab = {

@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { MiniAppMeta, MiniAppPermissions } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   projectMiniAppDetailCapabilities,
   resolveMiniAppDetailSource,
 } from './miniAppDetailPresentation';
 
-function appWithPermissions(permissions: MiniAppPermissions): Pick<MiniAppMeta, 'permissions'> {
+function appWithPermissions(permissions: SparkPermissions): Pick<SparkMeta, 'permissions'> {
   return { permissions };
 }
 
-describe('MiniApp detail presentation', () => {
+describe('Spark detail presentation', () => {
   it('prioritizes concrete manifest capabilities and fills the remaining slots', () => {
     const capabilities = projectMiniAppDetailCapabilities(appWithPermissions({
       agent: { enabled: true },

@@ -58,7 +58,6 @@ export const toolPresentationRegistry = {
   CreatePlan: { owner: 'product', component: null },
   InitSpark: { owner: 'product', component: null },
   GenerativeUI: { owner: 'product', component: null },
-  ComputerUse: { owner: 'product', component: null },
   OpenBitFunControl: { owner: 'product', component: null },
 } as const satisfies Record<string, { owner: 'standard' | 'product'; component: FlowChatViewName | null }>;
 

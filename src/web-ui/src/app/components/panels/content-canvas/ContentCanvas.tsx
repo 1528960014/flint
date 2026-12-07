@@ -86,10 +86,15 @@ export const ContentCanvas: React.FC<ContentCanvasProps> = ({
   const activeBtwSessionData = activeBtwSessionTab?.content.data as BtwSessionPanelData | undefined;
   const canvasScopeKey = useCanvasStore(state => state.scopeKey);
   const { workspace: currentWorkspace } = useCurrentWorkspace();
+  const subscribeActiveSessionId = useCallback(
+    (notify: () => void) => flowChatStore.subscribeSelector(s => s.activeSessionId, () => notify()),
+    [],
+  );
+  const getActiveSessionId = useCallback(() => flowChatStore.getState().activeSessionId, []);
   const activeSessionId = useSyncExternalStore(
-    notify => flowChatStore.subscribeSelector(s => s.activeSessionId, () => notify()),
-    () => flowChatStore.getState().activeSessionId,
-    () => flowChatStore.getState().activeSessionId,
+    subscribeActiveSessionId,
+    getActiveSessionId,
+    getActiveSessionId,
   );
   const currentWorkspaceId = currentWorkspace?.id;
   const lastSyncedBtwTabIdRef = useRef<string | null>(null);

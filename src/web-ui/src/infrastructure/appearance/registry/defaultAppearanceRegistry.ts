@@ -1,4 +1,3 @@
-import { computerUseControlAppearanceDescriptor } from '@/app/components/ComputerUseControlCard.appearance';
 import { splitViewAppearanceDescriptor } from '@/infrastructure/design-system/SplitView.appearance';
 import { setupWizardAppearanceDescriptor } from '@/infrastructure/design-system/SetupWizard.appearance';
 import { confirmDialogAppearanceDescriptor } from '@/infrastructure/confirm-dialog';
@@ -82,7 +81,6 @@ import { welcomeAppearanceDescriptor } from '@/app/scenes/welcome/appearance';
 import { shellAppearanceDescriptor } from '@/app/scenes/shell/appearance';
 import { agentsAppearanceDescriptor } from '@/app/scenes/agents/appearance';
 import { assistantAppearanceDescriptor } from '@/app/scenes/assistant/appearance';
-import { browserAppearanceDescriptor } from '@/app/scenes/browser/appearance';
 import { gitAppearanceDescriptor } from '@/app/scenes/git/appearance';
 import { miniAppAppearanceDescriptor, miniAppGalleryAppearanceDescriptor } from '@/app/scenes/sparks/appearance';
 import { profileAppearanceDescriptor } from '@/app/scenes/profile/appearance';
@@ -93,7 +91,6 @@ import { projectResourcesAppearanceDescriptor } from '@/app/scenes/project-resou
 import { usageActivityGridAppearanceDescriptor } from '@/infrastructure/config/components/UsageActivityGrid.appearance';
 import { sessionAppearanceDescriptor } from '@/app/scenes/session/appearance';
 import { settingsAppearanceDescriptor } from '@/app/scenes/settings/appearance';
-import { ecosystemCompatibilityAppearanceDescriptor } from '@/app/scenes/ecosystem-compatibility/appearance';
 import { skillsAppearanceDescriptor } from '@/app/scenes/skills/appearance';
 import { terminalAppearanceDescriptor } from '@/app/scenes/terminal/appearance';
 import { aboutDialogAppearanceDescriptor } from '@/app/components/AboutDialog/appearance';
@@ -109,7 +106,6 @@ import {
 } from '@/features/antigravity/appearance';
 import { contentCanvasAppearanceDescriptor } from '@/app/components/panels/content-canvas/appearance';
 import { filesPanelAppearanceDescriptor } from '@/app/components/panels/FilesPanel.appearance';
-import { reviewPlatformAppearanceDescriptor } from '@/app/components/panels/review-platform/appearance';
 import { scheduledJobsViewAppearanceDescriptor } from '@/app/components/scheduled-jobs/appearance';
 import { localizedDateTimeFieldAppearanceDescriptor } from '@/app/components/scheduled-jobs/LocalizedDateTimeField.appearance';
 import { dateTimePickerAppearanceDescriptor } from '@/app/components/scheduled-jobs/DateTimePickerPopover.appearance';
@@ -192,8 +188,6 @@ import { canvasEditorAreaAppearanceDescriptor } from '@/app/components/panels/co
 import { canvasEditorGroupAppearanceDescriptor } from '@/app/components/panels/content-canvas/editor-area/EditorGroup.appearance';
 import { canvasThumbnailAppearanceDescriptor } from '@/app/components/panels/content-canvas/mission-control/ThumbnailCard.appearance';
 import { canvasTabOverflowAppearanceDescriptor } from '@/app/components/panels/content-canvas/tab-bar/TabOverflowMenu.appearance';
-import { browserPanelAppearanceDescriptor } from '@/app/scenes/browser/BrowserPanel.appearance';
-import { browserPreviewAppearanceDescriptor } from '@/app/scenes/browser/BrowserPreview.appearance';
 import { nurseryGalleryAppearanceDescriptor } from '@/app/scenes/profile/views/NurseryGallery.appearance';
 import { gitGraphViewAppearanceDescriptor } from '@/app/scenes/git/views/GraphView.appearance';
 import { navBarAppearanceDescriptor } from '@/app/components/NavBar/NavBar.appearance';
@@ -234,7 +228,6 @@ import { flowToolCardAppearanceDescriptor } from '@/flow_chat/components/FlowToo
 import { flowTextBlockAppearanceDescriptor } from '@/flow_chat/components/FlowTextBlock.appearance';
 import { chatInputApprovalBandAppearanceDescriptor } from '@/flow_chat/components/ChatInputApprovalBand.appearance';
 import { backgroundWorkerBarAppearanceDescriptor } from '@/app/components/NavPanel/components/BackgroundWorkerBar.appearance';
-import { computerUseToolCardAppearanceDescriptor } from '@/flow_chat/tool-cards/ComputerUseToolCard.appearance';
 import { openBitFunControlToolCardAppearanceDescriptor } from '@/flow_chat/tool-cards/OpenBitFunControlToolCard.appearance';
 import { miniAppToolDisplayAppearanceDescriptor } from '@/flow_chat/tool-cards/MiniAppToolDisplay.appearance';
 import { modelThinkingDisplayAppearanceDescriptor } from '@/flow_chat/tool-cards/ModelThinkingDisplay.appearance';
@@ -325,7 +318,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(mcpToolDisplayAppearanceDescriptor)
     .registerComponent(visualSkinConfigAppearanceDescriptor)
     .registerComponent(diffEditorAppearanceDescriptor)
-    .registerComponent(computerUseControlAppearanceDescriptor)
     .registerComponent(desktopCardAppearanceDescriptor)
     .registerComponent(toolGroupPickerAppearanceDescriptor)
     .registerComponent(inlineDiffPreviewAppearanceDescriptor)
@@ -398,7 +390,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(sessionsSectionAppearanceDescriptor)
     .registerComponent(contentCanvasAppearanceDescriptor)
     .registerComponent(filesPanelAppearanceDescriptor)
-    .registerComponent(reviewPlatformAppearanceDescriptor)
     .registerComponent(scheduledJobsViewAppearanceDescriptor)
     .registerComponent(localizedDateTimeFieldAppearanceDescriptor)
     .registerComponent(dateTimePickerAppearanceDescriptor)
@@ -478,15 +469,12 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(canvasEditorGroupAppearanceDescriptor)
     .registerComponent(canvasThumbnailAppearanceDescriptor)
     .registerComponent(canvasTabOverflowAppearanceDescriptor)
-    .registerComponent(browserPanelAppearanceDescriptor)
-    .registerComponent(browserPreviewAppearanceDescriptor)
     .registerComponent(nurseryGalleryAppearanceDescriptor)
     .registerComponent(deepReviewConsentDialogAppearanceDescriptor)
     .registerComponent(flowToolCardAppearanceDescriptor)
     .registerComponent(flowTextBlockAppearanceDescriptor)
     .registerComponent(chatInputApprovalBandAppearanceDescriptor)
     .registerComponent(backgroundWorkerBarAppearanceDescriptor)
-    .registerComponent(computerUseToolCardAppearanceDescriptor)
     .registerComponent(openBitFunControlToolCardAppearanceDescriptor)
     .registerComponent(miniAppToolDisplayAppearanceDescriptor)
     .registerComponent(modelThinkingDisplayAppearanceDescriptor)
@@ -525,7 +513,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerScene(shellAppearanceDescriptor)
     .registerScene(agentsAppearanceDescriptor)
     .registerScene(assistantAppearanceDescriptor)
-    .registerScene(browserAppearanceDescriptor)
     .registerScene(gitAppearanceDescriptor)
     .registerScene(miniAppGalleryAppearanceDescriptor)
     .registerScene(miniAppAppearanceDescriptor)
@@ -535,7 +522,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerScene(projectResourcesAppearanceDescriptor)
     .registerScene(sessionAppearanceDescriptor)
     .registerScene(settingsAppearanceDescriptor)
-    .registerScene(ecosystemCompatibilityAppearanceDescriptor)
     .registerScene(skillsAppearanceDescriptor)
     .registerScene(terminalAppearanceDescriptor)
     .registerScene(todosSceneAppearanceDescriptor)

@@ -1205,14 +1205,63 @@ function extractAgentPersistableState(state: CanvasStore): CanvasStoreState {
   };
 }
 
+function shallowCloneCanvasState(snapshot: CanvasStoreState): CanvasStoreState {
+  return {
+    ...snapshot,
+    primaryGroup: {
+      ...snapshot.primaryGroup,
+      tabs: [...snapshot.primaryGroup.tabs],
+    },
+    secondaryGroup: {
+      ...snapshot.secondaryGroup,
+      tabs: [...snapshot.secondaryGroup.tabs],
+    },
+    tertiaryGroup: {
+      ...snapshot.tertiaryGroup,
+      tabs: [...snapshot.tertiaryGroup.tabs],
+    },
+    layout: { ...snapshot.layout },
+    closedTabs: [...snapshot.closedTabs],
+  };
+}
+
+function collectSnapshotDocumentIds(snapshot: CanvasStoreState | undefined): string[] {
+  if (!snapshot) return [];
+  const ids: string[] = [];
+  for (const group of [snapshot.primaryGroup, snapshot.secondaryGroup, snapshot.tertiaryGroup]) {
+    for (const tab of group.tabs) {
+      ids.push(canvasTabDocumentId(tab));
+    }
+  }
+  return ids;
+}
+
+function releaseOrphanedCanvasDocuments(candidateIds: string[]): void {
+  if (candidateIds.length === 0) return;
+  const orphaned = Array.from(new Set(candidateIds)).filter(id => !hasRetainedCanvasDocument(id));
+  if (orphaned.length === 0) return;
+  void import('@/tools/editor/services/EditorDocument')
+    .then(({ releaseEditorDocument }) => {
+      for (const id of orphaned) {
+        if (!hasRetainedCanvasDocument(id)) {
+          releaseEditorDocument(id);
+        }
+      }
+    })
+    .catch(() => {
+      // Ignore cleanup failures during teardown or test environments.
+    });
+}
+
 function rememberAgentSnapshot(key: string, snapshot: CanvasStoreState): void {
-  const clone = structuredClone(snapshot);
+  const clone = shallowCloneCanvasState(snapshot);
   clone.draggingTabId = null;
   clone.draggingFromGroupId = null;
   agentScopeSnapshots.set(key, clone);
   const idx = agentSnapshotLruOrder.indexOf(key);
   if (idx >= 0) agentSnapshotLruOrder.splice(idx, 1);
   agentSnapshotLruOrder.push(key);
+  const evictedDocIds: string[] = [];
   while (agentScopeSnapshots.size > AGENT_CANVAS_SNAPSHOT_MAX) {
     // An open temporary conversation has no sidebar/history recovery path.
     // Retain its small tab snapshot until the user explicitly closes it.
@@ -1225,8 +1274,11 @@ function rememberAgentSnapshot(key: string, snapshot: CanvasStoreState): void {
     if (evictIndex < 0) break;
     const [evict] = agentSnapshotLruOrder.splice(evictIndex, 1);
     if (!evict) break;
+    const evictedState = agentScopeSnapshots.get(evict);
+    evictedDocIds.push(...collectSnapshotDocumentIds(evictedState));
     agentScopeSnapshots.delete(evict);
   }
+  releaseOrphanedCanvasDocuments(evictedDocIds);
 }
 
 /** Commit background output to its owner's snapshot without changing UI selection. */
@@ -1236,7 +1288,7 @@ export function openAgentCanvasTabForSession(sessionId: string, content: PanelCo
   const target = live.scopeKey === key ? useAgentCanvasStore : createCanvasStoreHook();
   if (target !== useAgentCanvasStore) {
     const snapshot = agentScopeSnapshots.get(key);
-    if (snapshot) target.setState(structuredClone(snapshot));
+    if (snapshot) target.setState(shallowCloneCanvasState(snapshot));
     target.setState({ scopeKey: key });
   }
   const state = target.getState();
@@ -1266,7 +1318,7 @@ export function updateAgentCanvasTabsForSession(
   if (target !== useAgentCanvasStore) {
     const snapshot = agentScopeSnapshots.get(key);
     if (!snapshot) return false;
-    target.setState(structuredClone(snapshot));
+    target.setState(shallowCloneCanvasState(snapshot));
   }
   const state = target.getState();
   let updated = false;
@@ -1296,10 +1348,16 @@ export function updateAgentCanvasTabsForSession(
 /** Session deletion also releases snapshots exempted from ordinary LRU eviction. */
 export function forgetAgentCanvasSession(sessionId: string): void {
   const key = normalizeAgentScopeKey(sessionId);
+  const dropped = agentScopeSnapshots.get(key);
+  const candidateDocs = collectSnapshotDocumentIds(dropped);
   agentScopeSnapshots.delete(key);
   const index = agentSnapshotLruOrder.indexOf(key);
   if (index >= 0) agentSnapshotLruOrder.splice(index, 1);
-  if (useAgentCanvasStore.getState().scopeKey === key) applyEmptyAgentCanvas(key);
+  if (useAgentCanvasStore.getState().scopeKey === key) {
+    candidateDocs.push(...collectSnapshotDocumentIds(extractAgentPersistableState(useAgentCanvasStore.getState())));
+    applyEmptyAgentCanvas(key);
+  }
+  releaseOrphanedCanvasDocuments(candidateDocs);
 }
 
 /** Discard all views of an explicitly closed side conversation, including suspended canvases. */
@@ -1329,7 +1387,7 @@ export function removeBtwSessionFromAgentCanvas(sessionId: string): void {
     const groups = [snapshot.primaryGroup, snapshot.secondaryGroup, snapshot.tertiaryGroup];
     if (!groups.some(group => group.tabs.some(ownsSession)) && !snapshot.closedTabs.some(record => ownsSession(record.tab))) continue;
     // Restoring a scope can freeze shared groups through Immer; revise a copy.
-    const next = structuredClone(snapshot);
+    const next = shallowCloneCanvasState(snapshot);
     for (const group of [next.primaryGroup, next.secondaryGroup, next.tertiaryGroup]) {
       group.tabs = group.tabs.filter(tab => !ownsSession(tab));
       if (!group.tabs.some(tab => tab.id === group.activeTabId && !tab.isHidden)) {
@@ -1364,9 +1422,15 @@ function applyEmptyAgentCanvas(scopeKey?: string): void {
  * content: keeping it would restore a visible pane over a cleared canvas.
  */
 export function clearAgentCanvasForPeerSwitch(): void {
+  const candidateDocs: string[] = [];
+  for (const snapshot of agentScopeSnapshots.values()) {
+    candidateDocs.push(...collectSnapshotDocumentIds(snapshot));
+  }
+  candidateDocs.push(...collectSnapshotDocumentIds(extractAgentPersistableState(useAgentCanvasStore.getState())));
   agentScopeSnapshots.clear();
   agentSnapshotLruOrder.length = 0;
   applyEmptyAgentCanvas();
+  releaseOrphanedCanvasDocuments(candidateDocs);
   useGitCanvasStore.getState().reset();
   useBottomTerminalCanvasStore.getState().reset();
   workbenchPaneLayoutStore.getState().resetSessionMemory();
@@ -1383,7 +1447,7 @@ export function switchAgentCanvasScope(nextScopeId: string | null | undefined): 
   if (from === to) return;
 
   const rawNext = agentScopeSnapshots.get(to);
-  const nextSnapshotClone = rawNext ? structuredClone(rawNext) : null;
+  const nextSnapshotClone = rawNext ? shallowCloneCanvasState(rawNext) : null;
 
   if (from !== undefined) {
     const current = extractAgentPersistableState(useAgentCanvasStore.getState() as CanvasStore);

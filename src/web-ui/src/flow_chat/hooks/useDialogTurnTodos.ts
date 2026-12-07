@@ -39,18 +39,18 @@ export function useDialogTurnTodos(
     const initial = flowChatStore.getDialogTurnTodos(sessionId, turnId);
     setTodos(initial);
 
-    const unsubscribe = flowChatStore.subscribe((state) => {
-      const session = state.sessions.get(sessionId);
-      if (!session) return;
-
-      const turn = session.dialogTurns.find((t) => t.id === turnId);
-      const nextTodos = turn?.todos ?? [];
-
-      setTodos((prev) => {
-        if (todosEqual(prev, nextTodos)) return prev;
-        return nextTodos;
-      });
-    });
+    const unsubscribe = flowChatStore.subscribeSelector(
+      (state) => {
+        const session = state.sessions.get(sessionId);
+        if (!session) return undefined;
+        const turn = session.dialogTurns.find((t) => t.id === turnId);
+        return turn?.todos;
+      },
+      (nextTodos) => {
+        const resolved = nextTodos ?? [];
+        setTodos((prev) => (todosEqual(prev, resolved) ? prev : resolved));
+      },
+    );
 
     return unsubscribe;
   }, [sessionId, turnId]);

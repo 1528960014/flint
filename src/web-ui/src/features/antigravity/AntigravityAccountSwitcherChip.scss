@@ -90,13 +90,6 @@
     &--healthy,
     &--reset {
       --_dot-color: var(--openbitfun-color-status-success-emphasis);
-      will-change: transform, opacity;
-      animation: openbitfun-antigravity-dot-core-breathe 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-
-      &::after {
-        will-change: transform, opacity;
-        animation: openbitfun-antigravity-dot-halo-breathe 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-      }
     }
 
     &--warning {
@@ -247,7 +240,6 @@
     gap: 2px;
     max-height: 300px;
     overflow-y: auto;
-    scrollbar-width: thin;
   }
 
   &__row {

@@ -93,12 +93,12 @@ const ExecutionBudgetSection: React.FC = () => {
   return (
     <ConfigPageSection
       title={t('executionBudget.title', { defaultValue: '单任务执行预算护栏' })}
-      description={t('executionBudget.description', { defaultValue: '限制单轮任务最大推理轮次与 Token 消耗上限，防止异常死循环过度消耗额度' })}
     >
       <ConfigPageRow
-        label={t('executionBudget.maxRounds', { defaultValue: '最大推理轮次（max_rounds）' })}
-        description={t('executionBudget.maxRoundsDesc', { defaultValue: '默认 128 轮，达到上限后自动暂停并交还控制权' })}
+        label={t('executionBudget.maxRounds', { defaultValue: '最大推理轮次' })}
+        hint={t('executionBudget.maxRoundsDesc', { defaultValue: '默认 128 轮，达到上限后自动暂停并交还控制权（max_rounds）' })}
         align="center"
+        compact
       >
         <NumberInput
           size="sm"
@@ -112,9 +112,10 @@ const ExecutionBudgetSection: React.FC = () => {
         />
       </ConfigPageRow>
       <ConfigPageRow
-        label={t('executionBudget.maxTurnTokens', { defaultValue: '单任务 Token 上限（max_turn_tokens）' })}
-        description={t('executionBudget.maxTurnTokensDesc', { defaultValue: '默认 20M Tokens，超出预算时强制中断该轮' })}
+        label={t('executionBudget.maxTurnTokens', { defaultValue: '单任务 Token 上限' })}
+        hint={t('executionBudget.maxTurnTokensDesc', { defaultValue: '默认 20M Tokens，超出预算时强制中断该轮（max_turn_tokens）' })}
         align="center"
+        compact
       >
         <Select
           size="sm"

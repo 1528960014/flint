@@ -6,7 +6,9 @@
 //! of Chief timeline and assistant profile cards.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -293,9 +295,40 @@ pub struct StoredTimelineVector {
     pub vector: Vec<f32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SuperAgentStore {
     path: PathBuf,
+    conn: Arc<Mutex<Option<Connection>>>,
+}
+
+impl std::fmt::Debug for SuperAgentStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuperAgentStore")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+struct PooledConnection<'a> {
+    guard: MutexGuard<'a, Option<Connection>>,
+}
+
+impl Deref for PooledConnection<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.guard
+            .as_ref()
+            .expect("SuperAgentStore connection initialized")
+    }
+}
+
+impl DerefMut for PooledConnection<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.guard
+            .as_mut()
+            .expect("SuperAgentStore connection initialized")
+    }
 }
 
 impl SuperAgentStore {
@@ -305,14 +338,17 @@ impl SuperAgentStore {
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            conn: Arc::new(Mutex::new(None)),
+        }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn connect(&self) -> Result<Connection> {
+    fn open_fresh_connection(&self) -> Result<Connection> {
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -361,6 +397,17 @@ impl SuperAgentStore {
             }
         }
         Ok(db)
+    }
+
+    fn connect(&self) -> Result<PooledConnection<'_>> {
+        let mut guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(self.open_fresh_connection()?);
+        }
+        Ok(PooledConnection { guard })
     }
 
     // -----------------------------------------------------------------------
@@ -1653,7 +1700,8 @@ impl SuperAgentStore {
     // -----------------------------------------------------------------------
 
     pub(super) fn insert_timeline_entry(&self, entry: &GlobalTimelineEntry) -> Result<()> {
-        Self::insert_timeline_on(&self.connect()?, entry, None)
+        let db = self.connect()?;
+        Self::insert_timeline_on(&db, entry, None)
     }
 
     fn insert_timeline_on(
@@ -1718,7 +1766,6 @@ impl SuperAgentStore {
         include_superseded: bool,
         limit: usize,
     ) -> Result<Vec<(GlobalTimelineEntry, f32)>> {
-        let db = self.connect()?;
         let trimmed = query.trim();
         let limit = limit.clamp(1, 100) as i64;
         if trimmed.is_empty() {
@@ -1732,6 +1779,7 @@ impl SuperAgentStore {
         // Try FTS5 trigram match first when query has >= 3 chars; fall back to LIKE
         // for short CJK queries (e.g. 2-char Chinese words) or builds without FTS5.
         if trimmed.chars().count() >= 3 {
+            let db = self.connect()?;
             let escaped = format!("\"{}\"", trimmed.replace('"', "\"\""));
             let sql = "SELECT g.id, g.assistant_id, g.track, g.category, g.title, g.summary,
                               g.tags_json, g.item_id, g.status, g.superseded_by, g.created_at,
@@ -1742,20 +1790,23 @@ impl SuperAgentStore {
                          AND (?2 OR g.status = 'active')
                        ORDER BY rank ASC, g.created_at DESC
                        LIMIT ?3";
-            if let Ok(mut stmt) = db.prepare(sql) {
-                if let Ok(mapped) =
-                    stmt.query_map(params![escaped, include_superseded, limit], |row| {
+            let fts_hits = match db.prepare(sql) {
+                Ok(mut stmt) => match stmt.query_map(
+                    params![escaped, include_superseded, limit],
+                    |row| {
                         let entry = read_timeline(row)?;
                         let bm25: f64 = row.get(12)?;
                         let score = (1.0 / (1.0 + bm25.abs())) as f32;
                         Ok((entry, score))
-                    })
-                {
-                    let hits: Vec<_> = mapped.filter_map(|r| r.ok()).collect();
-                    if !hits.is_empty() {
-                        return Ok(hits);
-                    }
-                }
+                    },
+                ) {
+                    Ok(mapped) => mapped.filter_map(|r| r.ok()).collect::<Vec<_>>(),
+                    Err(_) => Vec::new(),
+                },
+                Err(_) => Vec::new(),
+            };
+            if !fts_hits.is_empty() {
+                return Ok(fts_hits);
             }
         }
 

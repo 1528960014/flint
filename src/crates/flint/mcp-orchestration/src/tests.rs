@@ -1228,7 +1228,7 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
     }
 
     let dir = tempfile::tempdir().expect("super-agent mcp tempdir");
-    let git = openbitfun_services_core::process_manager::create_command("git")
+    let git = flint_host_paths::create_command("git")
         .args(["init", "--quiet"])
         .current_dir(dir.path())
         .output()

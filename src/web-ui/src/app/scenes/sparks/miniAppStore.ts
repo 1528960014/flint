@@ -3,13 +3,13 @@
  */
 import { create } from 'zustand';
 import { getActiveSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import type { ImageContextData } from '@/infrastructure/api/service-api/ImageContextTypes';
 import type { ContextItem } from '@/shared/types/context';
 
 /**
  * Window event dispatched after the shared ChatInput routes a submission to a
- * MiniApp that registered the floating bubble (`app.chat.claimComposer`).
+ * Spark that registered the floating bubble (`app.chat.claimComposer`).
  * `useMiniAppBridge` forwards the normalized payload into the owning iframe as
  * a `chat:userMessage` event.
  */
@@ -140,7 +140,7 @@ export function normalizeMiniAppBubbleCustomization(
 }
 
 /**
- * A MiniApp registration for the shared floating bubble
+ * A Spark registration for the shared floating bubble
  * (`app.chat.claimComposer`). The name preserves the public API; the claim
  * supplies content/routing and never owns a separate composer component.
  */
@@ -154,27 +154,27 @@ export interface MiniAppComposerClaim {
    * by token, not by app ID, or one bubble message would start a run in both.
    */
   token: string;
-  /** Placeholder registered into the shared ChatInput while this MiniApp is active. */
+  /** Placeholder registered into the shared ChatInput while this Spark is active. */
   placeholder?: string;
-  /** Declarative, host-rendered bubble presentation supplied by the MiniApp. */
+  /** Declarative, host-rendered bubble presentation supplied by the Spark. */
   customization?: MiniAppBubbleCustomization;
-  /** Hidden Agent session dedicated to the active MiniApp topic. */
+  /** Hidden Agent session dedicated to the active Spark topic. */
   sessionId?: string;
 }
 
 interface MiniAppState {
-  apps: MiniAppMeta[];
+  apps: SparkMeta[];
   catalogSurfaceId: string | null;
   loading: boolean;
   /** App IDs whose JS workers are currently running. */
   runningWorkerIds: string[];
-  /** App IDs with an active customization surface in the MiniApp tab. */
+  /** App IDs with an active customization surface in the Spark tab. */
   customizingAppIds: string[];
   /** Floating bubble registrations, keyed by app ID (`app.chat.claimComposer`). */
   composerClaims: Record<string, MiniAppComposerClaim>;
 
-  setApps: (apps: MiniAppMeta[]) => void;
-  upsertApp: (app: MiniAppMeta) => void;
+  setApps: (apps: SparkMeta[]) => void;
+  upsertApp: (app: SparkMeta) => void;
   setLoading: (loading: boolean) => void;
   setRunningWorkerIds: (ids: string[]) => void;
   markWorkerRunning: (id: string) => void;

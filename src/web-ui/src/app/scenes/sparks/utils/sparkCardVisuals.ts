@@ -1,4 +1,4 @@
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { isEmojiIcon, isSkeuoIcon } from './miniAppIcons';
 
 export type SparkIconKind = 'skeuo' | 'emoji' | 'glyph';
@@ -37,7 +37,7 @@ function fnv1a(input: string): number {
  * Derive a deterministic icon palette from app identity + icon name rather than
  * category, so adjacent apps in the same category stay visually distinct.
  */
-export function resolveSparkIconPalette(app: Pick<MiniAppMeta, 'id' | 'icon'>): SparkIconPalette {
+export function resolveSparkIconPalette(app: Pick<SparkMeta, 'id' | 'icon'>): SparkIconPalette {
   const seed = `${app.id}:${app.icon || 'box'}`;
   return PALETTES[fnv1a(seed) % PALETTES.length];
 }

@@ -159,12 +159,6 @@ pub fn builtin_agent_definition_specs() -> Vec<BuiltinAgentDefinitionSpec> {
             SubagentVisibilityPolicy::default(),
         ),
         builtin_agent_spec(
-            "ComputerUse",
-            Hidden,
-            "primary",
-            SubagentVisibilityPolicy::default(),
-        ),
-        builtin_agent_spec(
             "OpenBitFun",
             Hidden,
             "primary",

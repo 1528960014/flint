@@ -80,6 +80,9 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .root[data-active="true"] .bar {
+      block-size: 88%;
+      transform-origin: center bottom;
+      will-change: transform, opacity;
       animation: openbitfun-thinking-rhythm-bar 1.05s ease-in-out infinite;
     }
 
@@ -95,12 +98,12 @@
   @keyframes openbitfun-thinking-rhythm-bar {
     0%,
     100% {
-      block-size: 28%;
+      transform: scaleY(0.32);
       opacity: 0.38;
     }
 
     50% {
-      block-size: 88%;
+      transform: scaleY(1);
       opacity: 1;
     }
   }

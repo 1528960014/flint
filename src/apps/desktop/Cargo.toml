@@ -18,8 +18,6 @@ tauri-build = { workspace = true }
 serde_json = { workspace = true }
 
 [dependencies]
-openbitfun-computer-use = { path = "../../crates/services/computer-use" }
-openbitfun-miniapp-ipc = { path = "../../crates/adapters/miniapp-ipc" }
 openbitfun-services-core = { path = "../../crates/services/services-core", features = ["local-storage", "installed-apps", "character-packs"] }
 # Internal crates
 # Explicit desktop capability list instead of the `product-full` umbrella so
@@ -28,7 +26,6 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "agent-runtime",
     "decision-model-credentials",
     "product-search",
-    "document-read",
     "diagnostics",
     "diff",
     "subscription-auth",
@@ -37,36 +34,28 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "mcp-runtime",
     "remote-connect",
     "workspace-search",
-    "browser-control",
     "web-tools",
-    "deep-research",
     "scheduled-jobs",
     "tools-basic",
     "tools-git",
     "tools-mcp",
     "tools-browser-web",
-    "tools-computer-use",
     "tools-image-analysis",
     "tools-image-generation",
-    "tools-office-documents",
     "tools-miniapp",
     "tools-creation",
     "tools-agent-control",
     "function-agents",
-    "external-sources",
-    "plugin-runtime",
     "file-watch",
     "workspace-watch",
     "workspace-icons",
     "ssh-remote",
     "dispatch-store",
-    "ptc-runtime",
     "filesystem",
     "git",
     "local-storage",
     "process-runtime",
     "remote-workspace",
-    "review-platform",
     "terminal",
     "workspace-runtime",
     "product-capabilities",
@@ -77,7 +66,6 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "flint-checkpoint",
     "flint-spark-runtime",
 ] }
-openbitfun-relay-service = { path = "../../crates/services/relay-service", optional = true }
 openbitfun-agent-runtime = { path = "../../crates/execution/agent-runtime", features = ["agent-runtime"] }
 openbitfun-runtime-ports = { path = "../../crates/contracts/runtime-ports", features = ["agent-api", "permission", "workspace-ports"] }
 openbitfun-product-domains = { path = "../../crates/contracts/product-domains" }
@@ -86,8 +74,11 @@ openbitfun-core-types = { path = "../../crates/contracts/core-types" }
 openbitfun-agent-tools = { path = "../../crates/execution/tool-contracts", features = ["element-token", "computer-use-contract"] }
 openbitfun-transport = { path = "../../crates/adapters/transport", features = ["tauri-adapter"] }
 openbitfun-events = { path = "../../crates/contracts/events" }
-openbitfun-webdriver = { path = "../../crates/adapters/webdriver" }
 openbitfun-acp = { path = "../../crates/interfaces/acp", default-features = false, features = ["client"] }
+flint-kernel = { path = "../../crates/flint/kernel" }
+flint-harness = { path = "../../crates/flint/harness" }
+dashmap = { workspace = true }
+tokio-util = { workspace = true }
 
 # Tauri
 tauri = { workspace = true, features = ["unstable", "macos-private-api", "tray-icon"] }
@@ -143,6 +134,7 @@ resvg = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+openbitfun-core = { path = "../../crates/assembly/core", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -156,7 +148,8 @@ libc = { workspace = true }
 objc2 = { workspace = true, features = ["exception"] }
 block2 = { workspace = true }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2"] }
-objc2-app-kit = { workspace = true, features = ["std", "libc", "objc2-core-foundation", "NSAnimationContext", "NSBezierPath", "NSColor", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { workspace = true, features = ["std", "libc", "objc2-core-foundation", "NSAnimationContext", "NSBezierPath", "NSColor", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSWorkspace", "NSRunningApplication", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-web-kit = { workspace = true, features = ["std", "WKWebView", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
 
 [target.'cfg(windows)'.dependencies]
 notify-rust = { workspace = true }
@@ -193,18 +186,10 @@ windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }
 
 [features]
 default = []
-# Optional embedded LAN relay server (disabled by default in Flint desktop builds
-# to avoid compiling openbitfun-relay-service, sqlx/sqlite, and argon2).
-embedded-relay = ["dep:openbitfun-relay-service", "dep:tower-http"]
-# Optional extra third-party CLI/IDE adapters and OpenCode plugin host (disabled by
-# default in Flint desktop builds; only Claude Code, Codex, Antigravity, and OMP
-# are compiled by default).
-external-sources-extra-adapters = ["openbitfun-core/external-sources-extra-adapters"]
-opencode-plugin-host = ["openbitfun-core/opencode-plugin-host"]
 # Enable webview devtools and element inspector for development builds.
 # Only active in debug builds or when explicitly requested via --features devtools.
 # Never enabled in release profile intended for end users.
-devtools = ["openbitfun-computer-use/test-support", "tauri/devtools", "openbitfun-webdriver/embedded"]
+devtools = ["tauri/devtools"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Keep Linux desktop packages independent of the build distribution's bzip2 SONAME.
@@ -214,9 +199,3 @@ gtk = { workspace = true }
 
 [lints]
 workspace = true
-
-[[test]]
-name = "computer_use_native_roundtrip"
-path = "tests/computer_use_native_roundtrip.rs"
-harness = false
-required-features = ["devtools"]

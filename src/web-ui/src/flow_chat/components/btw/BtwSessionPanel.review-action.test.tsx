@@ -6,9 +6,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Dialog, DialogBody } from '@openbitfun/ui';
 import { BtwSessionPanel } from './BtwSessionPanel';
 import {
+  resolveSubagentCharacterFromMeta,
   resolveSubagentDisplayName,
-  resolveSubagentElementFromMeta,
-} from '@/app/scenes/agents/components/elementIdentity';
+} from '@/app/scenes/agents/components/subagentCharacterIdentity';
 import { resolveSubagentNameKey } from '../../subagent-identity/nameResolver';
 import { useReviewActionBarStore } from '../../store/deepReviewActionBarStore';
 import { loadPersistedReviewState } from '../../services/ReviewActionBarPersistenceService';
@@ -827,7 +827,7 @@ describe('BtwSessionPanel review action bar integration', () => {
     });
 
     const childSession = flowChatState.sessions.get('review-check-child');
-    const expectedElement = resolveSubagentElementFromMeta({
+    const expectedCharacter = resolveSubagentCharacterFromMeta({
       subagentType: childSession?.subagentType,
       agentType: childSession?.config?.agentType,
       sessionId: 'review-check-child',
@@ -835,14 +835,15 @@ describe('BtwSessionPanel review action bar integration', () => {
     const expectedName = resolveSubagentDisplayName({
       subagentType: childSession?.subagentType,
       agentType: childSession?.config?.agentType,
-      element: expectedElement,
+      character: expectedCharacter,
     });
     expect(container.querySelector('[data-openbitfun-component="subagent-avatar"]')).toBeNull();
-    const elementTile = container.querySelector<HTMLElement>(
-      '[data-openbitfun-product-component="element-tile"]',
+    const characterTile = container.querySelector<HTMLElement>(
+      '[data-openbitfun-product-component="subagent-character-tile"]',
     );
-    expect(elementTile).toBeTruthy();
-    expect(elementTile?.textContent).toBe(expectedElement.symbol);
+    expect(characterTile).toBeTruthy();
+    expect(characterTile?.dataset.characterPack).toBe(expectedCharacter.packId);
+    expect(Number(characterTile?.dataset.characterIndex)).toBe(expectedCharacter.characterIndex);
     expect(container.querySelector('[data-openbitfun-part="subagentName"]')).toBeNull();
     const header = container.querySelector('[data-openbitfun-component="btw-session-panel"][data-openbitfun-part="header"]');
     expect(header?.querySelector('[data-openbitfun-component="toolbar"]')).toBeTruthy();

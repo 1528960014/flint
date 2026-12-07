@@ -136,7 +136,7 @@ describe('workbenchSnapStore and sceneStore global-page coordination', () => {
     expect(isGlobalOverlaySceneId('git')).toBe(false);
     expect(isGlobalOverlaySceneId('session')).toBe(false);
     expect(isGlobalOverlaySceneId('content:doc-1')).toBe(false);
-    expect(isGlobalOverlaySceneId('miniapp:timer')).toBe(false);
+    expect(isGlobalOverlaySceneId('spark:timer')).toBe(false);
   });
 
   it('suspends Snap multi-pane when opening a global page and restores it on returnToWorkbench', () => {

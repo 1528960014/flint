@@ -319,7 +319,9 @@ fn remote_glob_commands_preprocess_static_pattern_prefix() {
     assert!(!rg_command.contains("--hidden"));
     assert!(!rg_command.contains("--sort"));
 
-    let openbitfun_rg_command = build_remote_rg_command("/home/user/repo", ".openbitfun/**/*.json");
+    let hidden_dir = openbitfun_core_types::product_identity::hidden_data_directory();
+    let hidden_pattern = format!("{hidden_dir}/**/*.json");
+    let openbitfun_rg_command = build_remote_rg_command("/home/user/repo", &hidden_pattern);
     assert!(openbitfun_rg_command.contains("--no-ignore"));
     assert!(openbitfun_rg_command.contains("--hidden"));
     assert!(!openbitfun_rg_command.contains("--sort"));

@@ -1,7 +1,7 @@
 import type {
-  MiniAppDraft,
-  MiniAppPermissionDiff,
-} from '@/infrastructure/api/service-api/MiniAppAPI';
+  SparkDraft,
+  SparkPermissionDiff,
+} from '@/infrastructure/api/service-api/SparkAPI';
 
 export type MiniAppCustomizationStage =
   | 'idle'
@@ -13,8 +13,8 @@ export type MiniAppCustomizationStage =
 
 export interface MiniAppCustomizationState {
   stage: MiniAppCustomizationStage;
-  draft: MiniAppDraft | null;
-  permissionDiff: MiniAppPermissionDiff | null;
+  draft: SparkDraft | null;
+  permissionDiff: SparkPermissionDiff | null;
   customizationSessionId: string | null;
   error: string | null;
 }

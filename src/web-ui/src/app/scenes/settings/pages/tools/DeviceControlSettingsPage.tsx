@@ -1,6 +1,5 @@
 import '@/app/scenes/settings/pages/shared/RuntimeSettings.scss';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { computerUseControlAPI, type ComputerUsePermissions } from '@/infrastructure/api/service-api/ComputerUseControlAPI';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import {
   ConfigLoadingState,
@@ -14,7 +13,6 @@ import { useComputerUseEnabled } from '@/infrastructure/config/hooks/useComputer
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { i18nService } from '@/infrastructure/i18n';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
@@ -69,7 +67,6 @@ type ComputerUseStatusPayload = {
   accessibilityGranted: boolean;
   screenCaptureGranted: boolean;
   platformNote: string | null;
-  permissions?: ComputerUsePermissions;
   slipwing?: SlipwingStatusPayload | null;
 };
 
@@ -131,19 +128,11 @@ const DeviceControlSettingsPage: React.FC = () => {
 
   const [peerBrowserControlUnsupported, setPeerBrowserControlUnsupported] = useState(false);
 
-  const [computerUseAccess, setComputerUseAccess] = useState(false);
-
-  const [computerUseScreen, setComputerUseScreen] = useState(false);
-
-  const [computerUsePermissions, setComputerUsePermissions] = useState<ComputerUsePermissions>();
-
   const [computerUseBusy, setComputerUseBusy] = useState(false);
 
   const [computerUseStatusLoading, setComputerUseStatusLoading] = useState(false);
 
   const [computerUseStatusError, setComputerUseStatusError] = useState(false);
-
-  const [computerUsePlatformNote, setComputerUsePlatformNote] = useState<string | null>(null);
 
   const [slipwingStatus, setSlipwingStatus] = useState<SlipwingStatusPayload | null>(null);
 
@@ -185,15 +174,10 @@ const DeviceControlSettingsPage: React.FC = () => {
     if (!IS_TAURI_DESKTOP) return false;
     setComputerUseStatusLoading(true);
     setComputerUseStatusError(false);
-    setComputerUsePermissions(undefined);
     try {
       const s = await api.invoke<ComputerUseStatusPayload>('computer_use_get_status');
       setPeerBrowserControlUnsupported(false);
       setComputerUseEnabled(s.computerUseEnabled);
-      setComputerUseAccess(s.accessibilityGranted);
-      setComputerUseScreen(s.screenCaptureGranted);
-      setComputerUsePermissions(s.permissions);
-      setComputerUsePlatformNote(s.platformNote);
       setSlipwingStatus(s.slipwing ?? null);
       return true;
     } catch (error) {
@@ -287,28 +271,6 @@ const DeviceControlSettingsPage: React.FC = () => {
     }
   };
 
-  const handleComputerUseEngineChange = async (value: string | number) => {
-    const nextEngine = String(value || 'slipwing');
-    if (slipwingStatus?.engine === nextEngine) return;
-    setSlipwingBusy(true);
-    try {
-      await configManager.setConfig('ai.computer_use_engine', nextEngine);
-      const nextSlipwing = await api.invoke<SlipwingStatusPayload>('slipwing_sync_runtime', {
-        request: { restart: false },
-      });
-      setSlipwingStatus(nextSlipwing);
-      const { globalEventBus } = await import('@/infrastructure/event-bus');
-      globalEventBus.emit('mode:config:updated');
-      notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
-    } catch (error) {
-      log.error('Failed to switch computer_use_engine', error);
-      notificationService.error(t('computerUse.slipwing.syncFailed'));
-      await refreshComputerUseStatus();
-    } finally {
-      setSlipwingBusy(false);
-    }
-  };
-
   const handleSlipwingSync = async (restart: boolean) => {
     setSlipwingBusy(true);
     try {
@@ -370,29 +332,6 @@ const DeviceControlSettingsPage: React.FC = () => {
     } catch (error) {
       log.error('slipwing_open_data_dir failed', error);
       notificationService.error(t('messages.updateFailed'));
-    }
-  };
-
-  const handleComputerUseOpenSettings = async (pane: 'accessibility' | 'screen_capture') => {
-    const scope = getActiveSurfaceScope();
-    setComputerUseBusy(true);
-    try {
-      const kind = pane === 'screen_capture' ? 'screen_recording' : 'accessibility';
-      if (computerUsePermissions?.permissions.some(permission => permission.kind === kind && permission.requestable)) {
-        const receipt = await computerUseControlAPI.requestPermission(kind);
-        if (!scope.isCurrent()) return;
-        if (receipt.current_granted) {
-          await refreshComputerUseStatus();
-          return;
-        }
-      }
-      await api.invoke('computer_use_open_system_settings', { request: { pane } });
-    } catch (error) {
-      if (!scope.isCurrent()) return;
-      log.error('computer_use_open_system_settings failed', error);
-      notificationService.error(t('messages.saveFailed'));
-    } finally {
-      if (scope.isCurrent()) setComputerUseBusy(false);
     }
   };
 
@@ -573,24 +512,7 @@ const DeviceControlSettingsPage: React.FC = () => {
     }
   };
 
-  const computerUseAccessLabel = computerUseStatusLoading
-    ? t('loading.text')
-    : computerUseStatusError ? t('computerUse.statusUnavailable')
-      : computerUseAccess ? t('computerUse.granted') : t('computerUse.notGranted');
-
-  const computerUseScreenLabel = computerUseStatusLoading
-    ? t('loading.text')
-    : computerUseStatusError ? t('computerUse.statusUnavailable')
-      : computerUseScreen ? t('computerUse.granted') : t('computerUse.notGranted');
-
-  const isSlipwingActive = Boolean(
-    slipwingStatus?.supported && slipwingStatus.engine.toLowerCase() === 'slipwing'
-  );
-
-  const computerUseEngineOptions: ComboboxOption[] = [
-    { value: 'slipwing', label: t('computerUse.engine.options.slipwing') },
-    { value: 'native', label: t('computerUse.engine.options.native') },
-  ];
+  const isSlipwingActive = Boolean(slipwingStatus?.supported);
 
   const slipwingModeOptions: ComboboxOption[] = [
     { value: 'background', label: t('computerUse.slipwing.modes.background') },
@@ -637,14 +559,8 @@ const DeviceControlSettingsPage: React.FC = () => {
               node: slipwingStatus.nodeVersion || '22+',
             });
 
-  const computerUsePlatformMessage = computerUsePlatformNote && platform !== 'macos'
-    ? platform === 'windows'
-        ? (computerUseEnabled && isSlipwingActive
-            ? t('computerUse.platformNotes.windowsSlipwing')
-            : t('computerUse.platformNotes.windows'))
-        : platform === 'linux'
-          ? t('computerUse.platformNotes.linux')
-          : t('computerUse.platformNotes.generic')
+  const computerUsePlatformMessage = platform === 'windows' && computerUseEnabled && isSlipwingActive
+    ? t('computerUse.platformNotes.windowsSlipwing')
     : null;
 
   const browserStatusLabel = browserStatusLoading
@@ -752,153 +668,72 @@ const DeviceControlSettingsPage: React.FC = () => {
                     />
                   </div>
                 </ConfigPageRow>
-                {computerUseEnabled && slipwingStatus?.supported && (
+                {computerUseEnabled && slipwingStatus?.supported && isSlipwingActive && (
                   <>
                     <ConfigPageRow
-                      label={t('computerUse.engine.label')}
-                      description={isSlipwingActive ? t('computerUse.engine.slipwingDesc') : t('computerUse.engine.nativeDesc')}
+                      label={t('computerUse.slipwing.defaultMode')}
+                      description={t('computerUse.slipwing.defaultModeDesc')}
                       align="center"
                     >
                       <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
                         <Select
-                          value={isSlipwingActive ? 'slipwing' : 'native'}
-                          options={computerUseEngineOptions}
+                          value={slipwingStatus.defaultMode || 'background'}
+                          options={slipwingModeOptions}
                           size="sm"
-                          disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading || computerUseStatusError}
-                          onValueChange={(value) => void handleComputerUseEngineChange(value)}
+                          disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading}
+                          onValueChange={(value) => void handleSlipwingDefaultModeChange(value)}
                         />
                       </div>
                     </ConfigPageRow>
-                    {isSlipwingActive && (
-                      <>
-                        <ConfigPageRow
-                          label={t('computerUse.slipwing.defaultMode')}
-                          description={t('computerUse.slipwing.defaultModeDesc')}
-                          align="center"
+                    <ConfigPageRow
+                      label={t('computerUse.slipwing.shareWithAcp')}
+                      description={t('computerUse.slipwing.shareWithAcpDesc')}
+                      align="center"
+                    >
+                      <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                        <Switch
+                          checked={slipwingStatus.shareWithAcp}
+                          onChange={(e) => void handleSlipwingShareWithAcpChange(e.target.checked)}
+                          disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading}
+                        />
+                      </div>
+                    </ConfigPageRow>
+                    <ConfigPageRow
+                      label={t('computerUse.slipwing.status')}
+                      description={slipwingStatusDesc}
+                      align="center"
+                      className="openbitfun-runtime-settings__status-row"
+                    >
+                      <div
+                        className="openbitfun-runtime-settings__status-actions"
+                        data-openbitfun-component="runtime-settings"
+                        data-openbitfun-part="control"
+                      >
+                        <StatusPill tone={slipwingStatusTone} role="status" title={slipwingStatus.dataDir}>
+                          {slipwingStatusLabel}
+                        </StatusPill>
+                        <Button
+                          className="openbitfun-runtime-settings__row-action-btn"
+                          size="sm"
+                          variant="outline"
+                          disabled={computerUseBusy || slipwingBusy}
+                          onClick={() => void handleSlipwingOpenDataDir()}
                         >
-                          <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                            <Select
-                              value={slipwingStatus.defaultMode || 'background'}
-                              options={slipwingModeOptions}
-                              size="sm"
-                              disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading}
-                              onValueChange={(value) => void handleSlipwingDefaultModeChange(value)}
-                            />
-                          </div>
-                        </ConfigPageRow>
-                        <ConfigPageRow
-                          label={t('computerUse.slipwing.shareWithAcp')}
-                          description={t('computerUse.slipwing.shareWithAcpDesc')}
-                          align="center"
+                          {t('computerUse.slipwing.openDataDir')}
+                        </Button>
+                        <Button
+                          className="openbitfun-runtime-settings__row-action-btn"
+                          size="sm"
+                          variant="outline"
+                          disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading || !slipwingStatus.bundled || !slipwingStatus.nodeSupported}
+                          onClick={() => void handleSlipwingSync(slipwingStatus.running)}
                         >
-                          <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                            <Switch
-                              checked={slipwingStatus.shareWithAcp}
-                              onChange={(e) => void handleSlipwingShareWithAcpChange(e.target.checked)}
-                              disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading}
-                            />
-                          </div>
-                        </ConfigPageRow>
-                        <ConfigPageRow
-                          label={t('computerUse.slipwing.status')}
-                          description={slipwingStatusDesc}
-                          align="center"
-                          className="openbitfun-runtime-settings__status-row"
-                        >
-                          <div
-                            className="openbitfun-runtime-settings__status-actions"
-                            data-openbitfun-component="runtime-settings"
-                            data-openbitfun-part="control"
-                          >
-                            <StatusPill tone={slipwingStatusTone} role="status" title={slipwingStatus.dataDir}>
-                              {slipwingStatusLabel}
-                            </StatusPill>
-                            <Button
-                              className="openbitfun-runtime-settings__row-action-btn"
-                              size="sm"
-                              variant="outline"
-                              disabled={computerUseBusy || slipwingBusy}
-                              onClick={() => void handleSlipwingOpenDataDir()}
-                            >
-                              {t('computerUse.slipwing.openDataDir')}
-                            </Button>
-                            <Button
-                              className="openbitfun-runtime-settings__row-action-btn"
-                              size="sm"
-                              variant="outline"
-                              disabled={computerUseBusy || slipwingBusy || computerUseStatusLoading || !slipwingStatus.bundled || !slipwingStatus.nodeSupported}
-                              onClick={() => void handleSlipwingSync(slipwingStatus.running)}
-                            >
-                              {slipwingStatus.running ? t('computerUse.slipwing.restart') : t('computerUse.slipwing.start')}
-                            </Button>
-                          </div>
-                        </ConfigPageRow>
-                      </>
-                    )}
+                          {slipwingStatus.running ? t('computerUse.slipwing.restart') : t('computerUse.slipwing.start')}
+                        </Button>
+                      </div>
+                    </ConfigPageRow>
                   </>
                 )}
-                {platform === 'macos' && <>
-                <ConfigPageRow
-                  label={t('computerUse.accessibility')}
-                  description={t('computerUse.accessibilityDesc')}
-                  align="center"
-                  className="openbitfun-runtime-settings__status-row"
-                >
-                  <div
-                    className="openbitfun-runtime-settings__status-actions"
-                    data-openbitfun-component="runtime-settings"
-                    data-openbitfun-part="control"
-                  >
-                    <StatusPill
-                      tone={computerUseStatusLoading ? 'neutral' : computerUseStatusError ? 'warning' : computerUseAccess ? 'success' : 'warning'}
-                      role="status"
-                    >
-                      {computerUseAccessLabel}
-                    </StatusPill>
-                    {!computerUseAccess && (
-                      <Button
-                        className="openbitfun-runtime-settings__row-action-btn"
-                        size="sm"
-                        variant="outline"
-                        disabled={computerUseBusy || computerUseStatusLoading}
-                        onClick={() => void handleComputerUseOpenSettings('accessibility')}
-                      >
-                        {t('computerUse.openSettings')}
-                      </Button>
-                    )}
-                  </div>
-                </ConfigPageRow>
-                <ConfigPageRow
-                  label={t('computerUse.screenCapture')}
-                  description={t('computerUse.screenCaptureDesc')}
-                  align="center"
-                  className="openbitfun-runtime-settings__status-row"
-                >
-                  <div
-                    className="openbitfun-runtime-settings__status-actions"
-                    data-openbitfun-component="runtime-settings"
-                    data-openbitfun-part="control"
-                  >
-                    <StatusPill
-                      tone={computerUseStatusLoading ? 'neutral' : computerUseStatusError ? 'warning' : computerUseScreen ? 'success' : 'warning'}
-                      role="status"
-                    >
-                      {computerUseScreenLabel}
-                    </StatusPill>
-                    {!computerUseScreen && (
-                      <Button
-                        className="openbitfun-runtime-settings__row-action-btn"
-                        size="sm"
-                        variant="outline"
-                        disabled={computerUseBusy || computerUseStatusLoading}
-                        onClick={() => void handleComputerUseOpenSettings('screen_capture')}
-                      >
-                        {t('computerUse.openSettings')}
-                      </Button>
-                    )}
-                  </div>
-                </ConfigPageRow>
-                </>}
                 {computerUsePlatformMessage && (
                   <div
                     className="openbitfun-runtime-settings__platform-note"

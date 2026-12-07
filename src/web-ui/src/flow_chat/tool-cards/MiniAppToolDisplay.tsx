@@ -126,7 +126,7 @@ export const InitMiniAppDisplay: React.FC<ToolCardProps> = ({ toolItem }) => {
           <IconButton
             variant="quiet" size="sm" icon={<Icon name="arrow-up-right" size="sm" />}
             data-testid="chat-miniapp-open-btn" data-app-id={appId}
-            onClick={() => openScene(`miniapp:${appId}`)}
+            onClick={() => openScene(`spark:${appId}`)}
             title={t('toolCards.initMiniApp.openInMiniAppTitle')}
             aria-label={t('toolCards.initMiniApp.openInMiniApp')}
           />

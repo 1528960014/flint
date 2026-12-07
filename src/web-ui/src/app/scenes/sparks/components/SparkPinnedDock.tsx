@@ -1,6 +1,6 @@
 import { Pin, X } from 'lucide-react';
 import React, { useState } from 'react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { renderMiniAppIcon } from '../utils/miniAppIcons';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
@@ -8,7 +8,7 @@ import { resolveSparkIconKind, resolveSparkIconPalette } from '../utils/sparkCar
 import './SparkPinnedDock.scss';
 
 interface SparkPinnedDockProps {
-  apps: MiniAppMeta[];
+  apps: SparkMeta[];
   activeIdSet: Set<string>;
   busyAppIds: string[];
   onLaunch: (appId: string, trigger?: HTMLElement) => void;

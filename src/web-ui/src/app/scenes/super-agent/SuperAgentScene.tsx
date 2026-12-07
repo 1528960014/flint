@@ -83,6 +83,7 @@ function actionErrorMessage(error: unknown, fallback: string): string {
 const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) => {
   const { t } = useTranslation('scenes/profile');
   const {
+    assistantWorkspacesList,
     allAssistantWorkspacesList,
     openedWorkspacesList,
     normalWorkspacesList,
@@ -225,8 +226,12 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     const seen = new Set<string>();
 
     const profilesById = new Map((overview?.profiles ?? []).map((p) => [p.assistantId, p]));
+    // Use opened/active assistant workspaces for the live team roster so closed/inactive
+    // recent workspaces (e.g. a previously closed "助理 8") do not reappear in Super Agent.
+    // Falls back to allAssistantWorkspacesList only when a test mock omits assistantWorkspacesList.
+    const liveAssistantWorkspaces = assistantWorkspacesList ?? allAssistantWorkspacesList ?? [];
 
-    for (const ws of allAssistantWorkspacesList ?? []) {
+    for (const ws of liveAssistantWorkspaces) {
       const id = ws.assistantId?.trim() || ws.id;
       seen.add(id);
       seen.add(ws.id);
@@ -237,6 +242,33 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       const name = resolveAssistantName(ws, t('shared:agents.Claw'));
       const engine = ws.harnessType?.trim() || profile?.engine || 'Standard';
       rawLive.push({
+        id,
+        name,
+        engine,
+        avatarPresetId: ws.identity?.avatar,
+        avatarEmoji: ws.identity?.emoji,
+        workspaceId: ws.id,
+        workspacePath: ws.rootPath,
+        profile,
+      });
+    }
+
+    // Keep closed assistant workspaces in historical lookup so past missions/memories
+    // still resolve their real names and avatars without polluting the active roster.
+    for (const ws of allAssistantWorkspacesList ?? []) {
+      const id = ws.assistantId?.trim() || ws.id;
+      if (seen.has(id) || seen.has(ws.id)) {
+        continue;
+      }
+      seen.add(id);
+      seen.add(ws.id);
+      if (isChiefAssistantWorkspace(ws)) {
+        continue;
+      }
+      const profile = profilesById.get(id) ?? profilesById.get(ws.id);
+      const name = resolveAssistantName(ws, t('shared:agents.Claw'));
+      const engine = ws.harnessType?.trim() || profile?.engine || 'Standard';
+      rawHistorical.push({
         id,
         name,
         engine,
@@ -339,7 +371,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       assistants: liveItems,
       allKnownAssistants: [...liveItems, ...historicalItems],
     };
-  }, [allAssistantWorkspacesList, overview, t]);
+  }, [allAssistantWorkspacesList, assistantWorkspacesList, overview, t]);
 
   const dispatchAssistants = useMemo<AssistantDispatchOption[]>(
     () =>
@@ -498,9 +530,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     if (ensuredChiefWorkspace) {
       return { id: ensuredChiefWorkspace.id, rootPath: ensuredChiefWorkspace.rootPath };
     }
-    const first = allAssistantWorkspacesList?.[0];
+    const first = assistantWorkspacesList?.[0] ?? allAssistantWorkspacesList?.[0];
     return first ? { id: first.id, rootPath: first.rootPath } : null;
-  }, [allAssistantWorkspacesList, chiefWorkspace, ensuredChiefWorkspace]);
+  }, [allAssistantWorkspacesList, assistantWorkspacesList, chiefWorkspace, ensuredChiefWorkspace]);
 
   const activeLiveAssistantId = useMemo(() => {
     if (!liveTarget) return null;
@@ -925,7 +957,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
             {chiefWorkspace ? (
               <span className="sa2-brand__avatar" aria-hidden="true">
                 <AssistantAvatar
-                  size={16}
+                  size={18}
                   presetId={chiefWorkspace.identity?.avatar}
                   emoji={chiefWorkspace.identity?.emoji}
                   stableKey={chiefWorkspace.assistantId || chiefWorkspace.id}
@@ -933,7 +965,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
                 />
               </span>
             ) : (
-              <Radar size={12} aria-hidden="true" />
+              <Radar size={14} aria-hidden="true" />
             )}
             <span className="sa2-shell-chrome__engine">{chiefEngineBadge}</span>
           </button>
@@ -948,7 +980,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         onClick={handleNewChiefChat}
         title="开启新的 Super Agent 对话"
       >
-        <Plus size={13} />
+        <Plus size={14} />
         <span>新对话</span>
       </button>
 
@@ -960,20 +992,20 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         onClick={() => void handleRunPatrol()}
         title="立即执行全局巡检"
       >
-        <RefreshCw size={13} />
+        <RefreshCw size={14} />
         <span>巡检</span>
       </button>
 
-      <Button
+      <button
         type="button"
-        variant="outline"
-        size="xs"
+        className="sa2-top-btn sa2-top-btn--dispatch"
         data-testid="sa-open-dispatch-btn"
         onClick={() => setDispatchOpen(true)}
+        title="向助理派发新任务"
       >
-        <Send size={12} />
+        <Send size={13} />
         <span>派发</span>
-      </Button>
+      </button>
 
       <button
         type="button"
@@ -983,7 +1015,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         title="Super Agent 配置"
         aria-label="Super Agent 配置"
       >
-        <SlidersHorizontal size={13} />
+        <SlidersHorizontal size={14} />
       </button>
     </div>
   );

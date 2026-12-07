@@ -33,8 +33,6 @@ pub mod remote_ssh; // Remote SSH (desktop → server)
 #[cfg(all(not(feature = "remote-workspace"), feature = "agent-runtime"))]
 #[path = "remote_ssh_compat.rs"]
 pub mod remote_ssh;
-#[cfg(feature = "review-platform")]
-pub mod review_platform; // Pull request review platform adapters
 #[cfg(feature = "process-runtime")]
 pub mod runtime; // Managed runtime and capability management
 #[cfg(feature = "workspace-search")]
@@ -102,17 +100,6 @@ pub use openbitfun_services_core::diff;
 pub use openbitfun_services_core::system;
 #[cfg(feature = "file-watch")]
 pub use openbitfun_services_integrations::file_watch;
-#[cfg(feature = "review-platform")]
-pub use review_platform::{
-    ReviewAuthSource, ReviewAuthState, ReviewChecks, ReviewDecision, ReviewEvidenceCompleteness,
-    ReviewFileStatus, ReviewItemState, ReviewPlatformAccount, ReviewPlatformAuthChallenge,
-    ReviewPlatformAuthChallengeState, ReviewPlatformCapabilities, ReviewPlatformCiLog,
-    ReviewPlatformCommit, ReviewPlatformError, ReviewPlatformFile, ReviewPlatformIssueComment,
-    ReviewPlatformIssueEvidence, ReviewPlatformKind, ReviewPlatformPullRequest,
-    ReviewPlatformPullRequestDetail, ReviewPlatformPullRequestFileDiff,
-    ReviewPlatformPullRequestReviewTarget, ReviewPlatformRemote, ReviewPlatformRepositoryRef,
-    ReviewPlatformService, ReviewPlatformThread, ReviewPlatformWorkspaceSnapshot,
-};
 #[cfg(feature = "process-runtime")]
 pub use runtime::{ResolvedCommand, RuntimeCommandCapability, RuntimeManager, RuntimeSource};
 #[cfg(feature = "workspace-search")]

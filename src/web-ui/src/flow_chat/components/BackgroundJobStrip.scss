@@ -100,12 +100,21 @@
   }
 
   &__pulse-dot {
+    position: relative;
     width: 7px;
     height: 7px;
     border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-accent-default);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 45%, transparent);
-    animation: flint-bg-job-pulse 1.8s ease-out infinite;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: var(--openbitfun-color-accent-default);
+      pointer-events: none;
+      animation: flint-bg-job-pulse 1.8s ease-out infinite;
+    }
   }
 
   &__title {
@@ -225,12 +234,15 @@
 
 @keyframes flint-bg-job-pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 50%, transparent);
+    transform: scale(1);
+    opacity: 0.55;
   }
   70% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--openbitfun-color-accent-default) 0%, transparent);
+    transform: scale(2.4);
+    opacity: 0;
   }
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--openbitfun-color-accent-default) 0%, transparent);
+    transform: scale(2.4);
+    opacity: 0;
   }
 }

@@ -79,3 +79,6 @@ Caddyfile           text eol=lf
 
 # Pinned guest scripts and map datasets are verified byte-for-byte.
 third_party/visualize/** -text -diff
+
+# PPT Live fixture HTML files are verified byte-for-byte by SHA-256.
+src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/test/fixtures/*.html text eol=lf

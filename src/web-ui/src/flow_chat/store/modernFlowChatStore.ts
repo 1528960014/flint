@@ -670,9 +670,9 @@ function getInitialModernState(projectSession: ReturnType<typeof createSessionVi
   ModernFlowChatState,
   'activeSession' | 'virtualItems' | 'visibleTurnInfo'
 > {
-  const legacyState = flowChatStore.getState();
-  const activeSession = legacyState.activeSessionId
-    ? legacyState.sessions.get(legacyState.activeSessionId) ?? null
+  const legacyState = typeof flowChatStore?.getState === 'function' ? flowChatStore.getState() : null;
+  const activeSession = legacyState?.activeSessionId
+    ? legacyState.sessions?.get(legacyState.activeSessionId) ?? null
     : null;
 
   return {

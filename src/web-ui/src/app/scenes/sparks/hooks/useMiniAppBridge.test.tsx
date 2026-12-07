@@ -7,7 +7,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   MINIAPP_COMPOSER_DRAFT_EVENT,
   MINIAPP_COMPOSER_FOCUS_EVENT,
@@ -19,7 +19,7 @@ import { requestMiniAppComposerMessage } from '../miniAppComposerMessages';
 import { useMiniAppBridge } from './useMiniAppBridge';
 
 const mocks = vi.hoisted(() => ({
-  activeTabId: 'miniapp:market-lens',
+  activeTabId: 'spark:market-lens',
   agentEnsureSession: vi.fn(),
   agentRun: vi.fn(),
   apiListen: vi.fn(),
@@ -29,8 +29,8 @@ const mocks = vi.hoisted(() => ({
   registeredSessions: new Map(),
 }));
 
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({
-  miniAppAPI: {
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({
+  sparkAPI: {
     agentEnsureSession: mocks.agentEnsureSession,
     agentRun: mocks.agentRun,
   },
@@ -109,7 +109,7 @@ const app = {
     agent: { enabled: true },
     host: { chat_composer: true },
   },
-} as unknown as MiniApp;
+} as unknown as Spark;
 
 function BridgeHarness() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -143,7 +143,7 @@ describe('useMiniAppBridge floating Agent routing', () => {
 
   beforeEach(() => {
     mocks.registeredSessions.clear();
-    mocks.activeTabId = 'miniapp:market-lens';
+    mocks.activeTabId = 'spark:market-lens';
     mocks.agentEnsureSession.mockResolvedValue({
       sessionId: 'session-1',
       created: true,
@@ -218,7 +218,7 @@ describe('useMiniAppBridge floating Agent routing', () => {
     } finally { window.removeEventListener(MINIAPP_COMPOSER_FOCUS_EVENT, record); }
   });
 
-  it('delivers image attachments to the MiniApp and acknowledges the typed send only after Agent acceptance', async () => {
+  it('delivers image attachments to the Spark and acknowledges the typed send only after Agent acceptance', async () => {
     await act(async () => { root.render(<BridgeHarness />); });
     const iframe = container.querySelector('iframe') as HTMLIFrameElement;
     await dispatchRpc(iframe, 1, 'chat.claimComposer');
@@ -357,7 +357,7 @@ describe('useMiniAppBridge floating Agent routing', () => {
     await expect(completion).resolves.toBeUndefined();
   });
 
-  it('refuses to bind the bubble to a session the MiniApp did not create', async () => {
+  it('refuses to bind the bubble to a session the Spark did not create', async () => {
     await act(async () => {
       root.render(<BridgeHarness />);
     });

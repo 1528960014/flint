@@ -41,7 +41,7 @@ import { formatCompactTokenCount, type ContextUsageSource } from '../utils/token
 import { ContextUsagePopover } from './usage/ContextUsagePopover';
 import { resolveContextUsageRing } from './usage/contextUsageRing';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismContextVialGlyph } from '@/features/prism-suite/PrismContextVial';
+import { LazyPrismContextVialGlyph as PrismContextVialGlyph } from '@/features/prism-suite/lazy';
 import type { UsageContextEstimate } from '@/infrastructure/api/service-api/SessionAPI';
 import './ChatInputWorkspaceStrip.scss';
 

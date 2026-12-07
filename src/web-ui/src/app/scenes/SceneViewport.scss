@@ -116,10 +116,17 @@
       // while retaining its DOM/state. Keep the primary session host's layout
       // tree warm (`contain: strict`) so returning from global pages (Super
       // Agent, Skills, Spark, Settings) does not trigger a cold full-conversation
-      // reflow on the click frame.
+      // reflow on the click frame. Pause all offscreen CSS animations explicitly
+      // so `visibility: hidden` scenes do not burn renderer/GPU frames.
       opacity: 0;
       contain: strict;
       transition: none;
+
+      *,
+      *::before,
+      *::after {
+        animation-play-state: paused !important;
+      }
     }
 
     &:not(.openbitfun-scene-viewport__scene--visible):not([data-openbitfun-scene-id='session']) {

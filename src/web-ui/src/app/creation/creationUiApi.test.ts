@@ -7,7 +7,7 @@ import { createCreationUiApi } from './creationUiApi';
 import { setPeerDeviceModeActiveFlag } from '@/infrastructure/peer-device/peerModeFlag';
 
 vi.mock('@/infrastructure/api/service-api/ProductControlAPI', () => ({ productControlAPI: { open: vi.fn(), get: vi.fn(), execute: vi.fn(), configure: vi.fn() } }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: { getMiniApp: vi.fn(async () => ({})) } }));
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: { getMiniApp: vi.fn(async () => ({})) } }));
 vi.mock('../stores/sceneStore', () => ({ useSceneStore: { getState: () => ({ activeTabId: 'session', openScene: vi.fn() }), subscribe: () => vi.fn() } }));
 
 afterEach(() => { setPeerDeviceModeActiveFlag(false); document.body.innerHTML = ''; });

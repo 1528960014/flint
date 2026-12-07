@@ -982,3 +982,128 @@ function layoutLiveGraph(
     height: maxBottom + PAD_Y,
   };
 }
+
+/**
+ * Applies user-dragged node coordinates on top of the auto-laid-out graph and
+ * recomputes cubic bezier edge geometry in real time.
+ */
+export function applyNodePositionOverrides(
+  layout: CanvasGraphLayout,
+  overrides?: Readonly<Record<string, { x: number; y: number }>>,
+): CanvasGraphLayout {
+  if (!overrides || Object.keys(overrides).length === 0) {
+    return layout;
+  }
+
+  let hasAnyOverride = false;
+  const nodes = layout.nodes.map((node) => {
+    const pos = overrides[node.id];
+    if (!pos) return node;
+    hasAnyOverride = true;
+    return { ...node, x: pos.x, y: pos.y };
+  });
+
+  if (!hasAnyOverride) {
+    return layout;
+  }
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const edges = layout.edges.map((edge) => {
+    const fromNode = nodeById.get(edge.from);
+    const toNode = nodeById.get(edge.to);
+    if (!fromNode || !toNode) return edge;
+    const { path, midX, midY } = buildBezierPath(
+      fromNode.x + fromNode.width,
+      fromNode.y + fromNode.height / 2,
+      toNode.x,
+      toNode.y + toNode.height / 2,
+    );
+    return { ...edge, path, midX, midY };
+  });
+
+  const maxRight = Math.max(...nodes.map((n) => n.x + n.width), 420);
+  const maxBottom = Math.max(...nodes.map((n) => n.y + n.height), 220);
+
+  return {
+    nodes,
+    edges,
+    // Hide static auto-layout parallel bounding boxes once user freely repositions nodes
+    groups: [],
+    width: Math.max(layout.width, maxRight + PAD_X),
+    height: Math.max(layout.height, maxBottom + PAD_Y),
+  };
+}
+
+/**
+ * Finds the closest removable draft edge to a stage point by sampling each cubic bezier curve.
+ */
+export function findNearestSpliceEdge(
+  edges: CanvasGraphEdge[],
+  nodes: CanvasGraphNode[],
+  stageX: number,
+  stageY: number,
+  maxDistance = 26,
+): CanvasGraphEdge | null {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  let bestEdge: CanvasGraphEdge | null = null;
+  let bestDist = maxDistance;
+
+  for (const edge of edges) {
+    if (!edge.removable || !edge.fromStepId || !edge.toStepId) continue;
+    const fromNode = nodeById.get(edge.from);
+    const toNode = nodeById.get(edge.to);
+    if (!fromNode || !toNode) continue;
+
+    const x0 = fromNode.x + fromNode.width;
+    const y0 = fromNode.y + fromNode.height / 2;
+    const x3 = toNode.x;
+    const y3 = toNode.y + toNode.height / 2;
+    const dx = Math.max(44, Math.abs(x3 - x0) * 0.48);
+    const x1 = x0 + dx;
+    const y1 = y0;
+    const x2 = x3 - dx;
+    const y2 = y3;
+
+    // Sample 14 interior points along the bezier (avoid endpoints so dropping on a node wins)
+    for (let i = 2; i <= 14; i++) {
+      const t = i / 16;
+      const mt = 1 - t;
+      const px = mt * mt * mt * x0 + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3;
+      const py = mt * mt * mt * y0 + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3;
+      const dist = Math.hypot(stageX - px, stageY - py);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestEdge = edge;
+      }
+    }
+  }
+
+  return bestEdge;
+}
+
+/**
+ * Inserts `newStep` inline between `fromStepId` and `toStepId`:
+ * `fromStepId -> toStepId` becomes `fromStepId -> newStep -> toStepId`.
+ */
+export function spliceDraftStepOnEdge(
+  steps: WorkflowDraftStep[],
+  fromStepId: string,
+  toStepId: string,
+  newStep: WorkflowDraftStep,
+): WorkflowDraftStep[] {
+  const stepWithDep: WorkflowDraftStep = {
+    ...newStep,
+    dependsOnStepIds: [fromStepId],
+  };
+  return [
+    ...steps.map((s) => {
+      if (s.id !== toStepId) return s;
+      const filtered = (s.dependsOnStepIds ?? []).filter((d) => d !== fromStepId && d !== stepWithDep.id);
+      return {
+        ...s,
+        dependsOnStepIds: [...filtered, stepWithDep.id],
+      };
+    }),
+    stepWithDep,
+  ];
+}

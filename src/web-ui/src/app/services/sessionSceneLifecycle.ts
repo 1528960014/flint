@@ -227,7 +227,50 @@ export function startSessionSceneLifecycle(): () => void {
     }
   };
 
-  const unsubscribeSessions = flowChatStore.subscribe(() => reconcile());
+  // Streaming token/tool updates mutate FlowChatState at up to 60Hz without
+  // changing session topology or tab metadata. Select a compact metadata
+  // signature so streaming chunks never trigger full scene reconciliation or
+  // pinned-tab serialization.
+  const selectLifecycleSignature = (state: ReturnType<typeof flowChatStore.getState>): string => {
+    const surfaceId = getActiveSurfaceId();
+    const parts: string[] = [surfaceId, state.activeSessionId ?? '', String(state.sessions.size)];
+    const pushSessionMeta = (sessionId: string) => {
+      const session = state.sessions.get(sessionId);
+      if (!session) {
+        parts.push(`${sessionId}:missing`);
+        return;
+      }
+      parts.push(
+        `${sessionId}:${session.title ?? ''}:${session.titleSource ?? ''}:${session.workspaceId ?? ''}:${session.workspacePath ?? ''}:${session.projectWorkspaceId ?? ''}:${session.projectWorkspacePath ?? ''}:${session.config?.workspaceId ?? ''}:${session.config?.workspacePath ?? ''}:${session.remoteConnectionId ?? ''}:${session.parentSessionId ?? ''}`,
+      );
+    };
+    if (state.activeSessionId) {
+      pushSessionMeta(state.activeSessionId);
+    }
+    const seen = new Set<string>();
+    if (state.activeSessionId) seen.add(state.activeSessionId);
+    for (const tab of useSceneStore.getState().openTabs) {
+      if (!tab.session || tab.session.surfaceId !== surfaceId) continue;
+      if (!seen.has(tab.session.sessionId)) {
+        seen.add(tab.session.sessionId);
+        pushSessionMeta(tab.session.sessionId);
+      }
+      if (tab.sessionHistory) {
+        for (const id of tab.sessionHistory) {
+          if (!seen.has(id)) {
+            seen.add(id);
+            pushSessionMeta(id);
+          }
+        }
+      }
+    }
+    return parts.join('|');
+  };
+
+  const unsubscribeSessions = flowChatStore.subscribeSelector(
+    selectLifecycleSignature,
+    () => reconcile(),
+  );
   const unsubscribeScenes = useSceneStore.subscribe(() => reconcile());
   const unsubscribeWorkspaces = workspaceManager.addEventListener(reconcile);
   // A held cross-device tab is released (or adopted) when its open settles.

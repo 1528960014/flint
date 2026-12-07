@@ -14,7 +14,6 @@ import {
   writeFileSync,
 } from 'fs';
 import { ensureFlashgrepBinary } from './prepare-flashgrep-resource.mjs';
-import { prepareMiniAppShell } from './prepare-miniapp-shell.mjs';
 import { extractProductConfigArg } from './product-customization/cli.mjs';
 import { productBuildEnvironment } from './product-customization/projections.mjs';
 import { resolveProductDefinition } from './product-customization/resolver.mjs';
@@ -53,11 +52,6 @@ async function main() {
   const desktopDir = join(ROOT, 'src', 'apps', 'desktop');
   const macosBundle = requestsMacosBundle(forward);
   if (macosBundle) requireModernIconTools();
-  if (!bundleOnly) preparePluginHost();
-  const miniappShell = prepareMiniAppShell({
-    target: optionValue(forward, '--target'),
-    profile: forward.includes('--debug') ? 'debug' : optionValue(forward, '--profile') || 'release',
-  });
   const flashgrepBinary = prepareMacOSFlashgrepForSigning(
     ensureFlashgrepBinary({ target: optionValue(forward, '--target') || rustHostTargetTriple() }),
     desktopDir,
@@ -74,7 +68,6 @@ async function main() {
   const tauriConfig = prepareTauriConfig(join(desktopDir, 'tauri.conf.json'), {
     desktopDir,
     flashgrepBinary,
-    miniappShell,
     resolution,
     appImageLibraryDir: requestsLinuxAppImage(forward) ? linuxTrayLibraryDir() : undefined,
   });
@@ -158,21 +151,6 @@ function rustHostTargetTriple() {
   const host = String(result.stdout).match(/^host:\s*(\S+)$/m)?.[1];
   if (!host) throw new Error('rustc -vV did not report a host target triple.');
   return host;
-}
-
-function preparePluginHost() {
-  const result = spawnSync('pnpm', ['run', 'plugin-host:prepare'], {
-    cwd: ROOT,
-    env: process.env,
-    stdio: 'inherit',
-    shell: true,
-  });
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status !== 0) {
-    throw new Error(`OpenCode extension Host preparation failed with exit code ${result.status}`);
-  }
 }
 
 function runTauriBuild(tauriBin, args, desktopDir) {
@@ -356,7 +334,7 @@ export function configureWindowsSigning(config, env = process.env, platform = pr
 
 export function prepareTauriConfig(
   baseConfigPath,
-  { desktopDir, flashgrepBinary, miniappShell, resolution, appImageLibraryDir }
+  { desktopDir, flashgrepBinary, resolution, appImageLibraryDir }
 ) {
   const config = JSON.parse(readFileSync(baseConfigPath, 'utf8'));
   if (resolution) {
@@ -371,10 +349,6 @@ export function prepareTauriConfig(
   // overwrite tauri.macos.conf.json and silently discard the .icon source.
   delete config.bundle.icon;
   configureWindowsSigning(config);
-  if (miniappShell) {
-    config.bundle.externalBin = [...(config.bundle.externalBin || []),
-      toTauriPath(relative(desktopDir, miniappShell.sidecarBase))];
-  }
   injectTargetFlashgrepResource(config, desktopDir, flashgrepBinary);
   // The DeepSeek bridge is not a compile-time resource: cargo check and
   // desktop:dev must not require packages/dsh-acp/dist-profile. Official

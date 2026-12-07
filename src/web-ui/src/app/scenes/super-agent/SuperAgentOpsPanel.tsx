@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, List, Maximize2, Minimize2, Plus, Workflow } from 'lucide-react';
 import type {
   ApprovalItem,
   ChiefMemorySearchResponse,
@@ -11,11 +11,15 @@ import type {
   UpsertWorkflowDraftRequest,
   WorkflowDraftRecord,
 } from '@/core/super-agent';
+import { notificationService } from '@/shared/notification-system';
 import type { ProjectRepoOption } from './DispatchMissionModal';
 import SuperAgentPreviewPane from './SuperAgentPreviewPane';
 import SuperAgentApprovalsSection from './SuperAgentApprovalsSection';
 import SuperAgentTeamStrip from './SuperAgentTeamStrip';
-import SuperAgentMissionCanvas from './SuperAgentMissionCanvas';
+import SuperAgentMissionCanvas, {
+  buildTemplateDraft,
+  type DraftTemplateKind,
+} from './SuperAgentMissionCanvas';
 import { collectCanvasScopes } from './superAgentMissionCanvasLayout';
 import SuperAgentMissionsSection, {
   type MissionCardItem,
@@ -319,6 +323,39 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     ],
   );
 
+  const [activeCanvasScopeId, setActiveCanvasScopeId] = useState<string | null>(null);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const templateMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!templateMenuRef.current?.contains(event.target as Node)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [templateMenuOpen]);
+
+  const handleCreateDraftFromHeader = useCallback(
+    async (kind: DraftTemplateKind) => {
+      setTemplateMenuOpen(false);
+      if (!onUpsertWorkflowDraft) return;
+      try {
+        const req = buildTemplateDraft(kind, assistants, projectRepos[0]);
+        const created = await onUpsertWorkflowDraft(req);
+        setActiveCanvasScopeId(`draft:${created.id}`);
+        if (boardViewMode !== 'canvas') {
+          setBoardViewMode('canvas');
+        }
+      } catch (error) {
+        notificationService.error(error instanceof Error ? error.message : '创建规划草案失败');
+      }
+    },
+    [assistants, boardViewMode, onUpsertWorkflowDraft, projectRepos, setBoardViewMode],
+  );
+
   const opsSummaryText = useMemo(() => {
     const draftCount = allWorkflowDrafts.filter((d) => d.status === 'draft').length;
     if (runningCount > 0) return `${runningCount} 项进行中`;
@@ -329,6 +366,8 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   }, [allWorkflowDrafts, assistants.length, completedCount, pendingApprovals.length, runningCount]);
 
   const alertBadgeCount = allAlerts.length + interruptedWorkers.length;
+  const isCanvasBoard = rightTab === 'board' && boardViewMode === 'canvas';
+  const isListBoard = rightTab === 'board' && boardViewMode === 'list';
 
   return (
     <div className="sa2-ops" data-testid="sa-ops-panel">
@@ -385,16 +424,99 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         </div>
 
         <div className="sa2-ops-tabs__right">
-          {rightTab === 'preview' && onToggleRightExpanded ? (
+          {isCanvasBoard ? (
+            <>
+              <button
+                type="button"
+                className="sa2-ops-tool-btn"
+                data-testid="sa-workbench-view-list"
+                onClick={() => setBoardViewMode('list')}
+                title="切换到全部任务列表"
+                aria-label="切换到全部任务列表"
+              >
+                <List size={14} />
+                <span>列表</span>
+              </button>
+              {onToggleRightExpanded && (
+                <button
+                  type="button"
+                  className="sa2-ops-icon-btn"
+                  data-testid="sa-canvas-expand-btn"
+                  onClick={onToggleRightExpanded}
+                  title={rightExpanded ? '恢复默认分栏' : '宽屏展开画布'}
+                  aria-label={rightExpanded ? '恢复默认分栏' : '宽屏展开画布'}
+                >
+                  {rightExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              )}
+              <span className="sa2-ops-tabs__sep" />
+              <div className="sa2-mc-template-wrap" ref={templateMenuRef}>
+                <button
+                  type="button"
+                  className="sa2-mc-action-btn sa2-mc-action-btn--primary"
+                  data-testid="sa-canvas-new-plan-btn"
+                  onClick={() => setTemplateMenuOpen((v) => !v)}
+                  disabled={busyAction?.startsWith('draft:')}
+                >
+                  <Plus size={13} />
+                  <span>新建规划</span>
+                  <ChevronDown size={12} />
+                </button>
+                {templateMenuOpen && (
+                  <div className="sa2-mc-template-menu" data-testid="sa-canvas-template-menu">
+                    <button type="button" onClick={() => void handleCreateDraftFromHeader('blank')}>
+                      <strong>空白自由画布</strong>
+                      <span>从 1 张卡片起步，从底栏拖助理即可搭建</span>
+                    </button>
+                    <button type="button" onClick={() => void handleCreateDraftFromHeader('implement_review')}>
+                      <strong>实现 + 独立挑刺</strong>
+                      <span>主程实现完成后，自动接力另一位助理挑刺</span>
+                    </button>
+                    <button type="button" onClick={() => void handleCreateDraftFromHeader('parallel_race')}>
+                      <strong>多模型赛马</strong>
+                      <span>2 路异构助理并行出方案，尾部汇总对比</span>
+                    </button>
+                    <button type="button" onClick={() => void handleCreateDraftFromHeader('three_stage_relay')}>
+                      <strong>三段接力</strong>
+                      <span>调研规划 → 编码实现 → 独立验收</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : isListBoard ? (
+            <>
+              <button
+                type="button"
+                className="sa2-mc-action-btn"
+                data-testid="sa-workbench-view-canvas"
+                onClick={() => setBoardViewMode('canvas')}
+              >
+                <Workflow size={13} />
+                <span>返回画布</span>
+              </button>
+              {onToggleRightExpanded && (
+                <button
+                  type="button"
+                  className="sa2-ops-icon-btn"
+                  onClick={onToggleRightExpanded}
+                  title={rightExpanded ? '恢复默认分栏' : '宽屏展开'}
+                  aria-label={rightExpanded ? '恢复默认分栏' : '宽屏展开'}
+                >
+                  {rightExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              )}
+            </>
+          ) : rightTab === 'preview' && onToggleRightExpanded ? (
             <button
               type="button"
-              className="sa2-icon-btn"
+              className="sa2-ops-icon-btn"
               data-testid="sa-preview-expand-btn"
               onClick={onToggleRightExpanded}
               title={rightExpanded ? '恢复默认分栏' : '宽屏预览'}
               aria-label={rightExpanded ? '恢复默认分栏' : '宽屏预览'}
             >
-              {rightExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {rightExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
           ) : (
             <span className="sa2-ops-summary">{opsSummaryText}</span>
@@ -406,7 +528,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         className={`sa2-ops-body ${
           rightTab === 'preview'
             ? 'sa2-ops-body--preview'
-            : rightTab === 'board' && boardViewMode === 'canvas'
+            : isCanvasBoard
               ? 'sa2-ops-body--canvas'
               : ''
         }`}
@@ -431,58 +553,41 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
           />
         )}
 
-        {rightTab === 'board' && boardViewMode === 'canvas' && (
-          <>
-            {pendingApprovals.length > 0 && (
-              <SuperAgentApprovalsSection
-                pendingApprovals={pendingApprovals}
-                findAssistant={findAssistant}
-                busyAction={busyAction}
-                onOpenLiveTarget={onOpenLiveTarget}
-                onOpenPreviewForMission={onOpenPreviewForMission}
-                onQuoteToChief={onQuoteToChief}
-                onApproveSingle={onApproveSingle}
-                onApproveAll={onApproveAll}
-              />
-            )}
-
-            <SuperAgentTeamStrip
-              assistants={assistants}
-              selectedAssistantId={selectedTeamAssistant?.id ?? null}
-              onSelectAssistant={setSelectedTeamAssistantId}
-              onOpenLiveTarget={onOpenLiveTarget}
-              onOpenPreviewForAssistant={onOpenPreviewForAssistant}
-              artifactCountByAssistant={artifactCountByAssistant}
-            />
-
-            <SuperAgentMissionCanvas
-              scopes={canvasScopes}
-              assistants={assistants}
-              assistantLookup={lookupPool}
-              projectRepos={projectRepos}
-              selectedAssistant={selectedTeamAssistant}
-              rightExpanded={rightExpanded}
-              onToggleRightExpanded={onToggleRightExpanded}
-              viewMode={boardViewMode}
-              onViewModeChange={setBoardViewMode}
-              busyAction={busyAction}
-              steerDrafts={steerDrafts}
-              onSteerDraftChange={(workerId, value) => onSteerDraftChange?.(workerId, value)}
-              onClearSteerDraft={(workerId, expected) => onClearSteerDraft?.(workerId, expected)}
-              onOpenLiveTarget={onOpenLiveTarget}
-              onOpenPreviewForMission={onOpenPreviewForMission}
-              onQuoteToChief={onQuoteToChief}
-              onApproveSingle={onApproveSingle}
-              onResumeWorker={onResumeWorker}
-              onSteerWorker={onSteerWorker}
-              onCancelMission={onCancelMission}
-              onRetryMission={onRetryMission}
-              onDispatchFollowUp={onDispatchFollowUp}
-              onUpsertWorkflowDraft={onUpsertWorkflowDraft}
-              onDiscardWorkflowDraft={onDiscardWorkflowDraft}
-              onLaunchWorkflowDraft={onLaunchWorkflowDraft}
-            />
-          </>
+        {isCanvasBoard && (
+          <SuperAgentMissionCanvas
+            scopes={canvasScopes}
+            activeScopeId={activeCanvasScopeId}
+            onActiveScopeChange={setActiveCanvasScopeId}
+            pendingApprovals={pendingApprovals}
+            onApproveAll={onApproveAll}
+            assistants={assistants}
+            assistantLookup={lookupPool}
+            projectRepos={projectRepos}
+            selectedAssistant={selectedTeamAssistant}
+            onSelectAssistant={setSelectedTeamAssistantId}
+            onOpenPreviewForAssistant={onOpenPreviewForAssistant}
+            artifactCountByAssistant={artifactCountByAssistant}
+            rightExpanded={rightExpanded}
+            onToggleRightExpanded={onToggleRightExpanded}
+            viewMode={boardViewMode}
+            onViewModeChange={setBoardViewMode}
+            busyAction={busyAction}
+            steerDrafts={steerDrafts}
+            onSteerDraftChange={(workerId, value) => onSteerDraftChange?.(workerId, value)}
+            onClearSteerDraft={(workerId, expected) => onClearSteerDraft?.(workerId, expected)}
+            onOpenLiveTarget={onOpenLiveTarget}
+            onOpenPreviewForMission={onOpenPreviewForMission}
+            onQuoteToChief={onQuoteToChief}
+            onApproveSingle={onApproveSingle}
+            onResumeWorker={onResumeWorker}
+            onSteerWorker={onSteerWorker}
+            onCancelMission={onCancelMission}
+            onRetryMission={onRetryMission}
+            onDispatchFollowUp={onDispatchFollowUp}
+            onUpsertWorkflowDraft={onUpsertWorkflowDraft}
+            onDiscardWorkflowDraft={onDiscardWorkflowDraft}
+            onLaunchWorkflowDraft={onLaunchWorkflowDraft}
+          />
         )}
 
         {rightTab === 'board' && boardViewMode === 'list' && (

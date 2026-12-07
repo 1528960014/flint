@@ -44,13 +44,17 @@ interface AuxPaneProps {
   onToggleFullscreen?: () => void;
 }
 
+const subscribeActiveSessionId = (notify: () => void) =>
+  flowChatStore.subscribeSelector(s => s.activeSessionId, () => notify());
+const getActiveSessionIdSnapshot = () => flowChatStore.getState().activeSessionId;
+
 const AuxPane = forwardRef<AuxPaneRef, AuxPaneProps>(
   ({ workspacePath, externalToolbar = false, isSceneActive = true, terminalResizeSuspended = false, resizeSuspended = false, isFullscreen = false, onToggleFullscreen }, ref) => {
     const { t } = useI18n('components');
     const activeSessionId = useSyncExternalStore(
-      notify => flowChatStore.subscribeSelector(s => s.activeSessionId, () => notify()),
-      () => flowChatStore.getState().activeSessionId,
-      () => flowChatStore.getState().activeSessionId,
+      subscribeActiveSessionId,
+      getActiveSessionIdSnapshot,
+      getActiveSessionIdSnapshot,
     );
 
     // Fine-grained selectors so unrelated store changes do not re-render.
@@ -142,6 +146,12 @@ const AuxPane = forwardRef<AuxPaneRef, AuxPaneProps>(
       // FlowChatStore notifies synchronously while a session switch is still in
       // progress. Swap the canvas before callers can open content for the target
       // session; the store itself ignores a swap to the scope already live.
+      if (typeof flowChatStore.subscribeSelector === 'function') {
+        return flowChatStore.subscribeSelector(
+          state => state.activeSessionId ?? undefined,
+          next => syncAgentCanvasScope(next),
+        );
+      }
       return flowChatStore.subscribe(state => {
         syncAgentCanvasScope(state.activeSessionId ?? undefined);
       });

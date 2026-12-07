@@ -185,63 +185,66 @@ export function applyModelRoundItemUpdate(
   itemId: string,
   updates: Partial<FlowItem>,
 ): { turn: DialogTurn; updated: boolean } {
-  let updated = false;
-  const updatedModelRounds: ModelRound[] = turn.modelRounds.map((modelRound) => {
-    if (updated) return modelRound;
+  // Streaming updates almost always target the newest model round; scan backward
+  // and skip rounds that do not contain itemId without allocating throwaway arrays.
+  const rounds = turn.modelRounds;
+  let matchedIndex = -1;
+  let updatedRound: ModelRound | undefined;
 
+  for (let r = rounds.length - 1; r >= 0; r -= 1) {
+    const modelRound = rounds[r];
     const recordedAttempts = modelRound.attempts;
-    if (!recordedAttempts && !modelRound.items.some((item: any) => itemMatchesIdentity(item, itemId))) {
-      // Derived attempts only repackage these same items, so a round that
-      // does not hold the item cannot hold it after derivation either.
-      return modelRound;
+    const inItems = modelRound.items.some((item: any) => itemMatchesIdentity(item, itemId));
+    const inRecordedAttempts = recordedAttempts
+      ? recordedAttempts.some((attempt) => attempt.items.some((item) => itemMatchesIdentity(item, itemId)))
+      : false;
+
+    if (!inItems && !inRecordedAttempts) {
+      continue;
     }
 
     const activeAttempts = recordedAttempts ?? deriveRoundAttemptsFromItems(modelRound.items);
     if (activeAttempts && activeAttempts.length > 0) {
       let foundInAttempts = false;
       const nextAttempts = activeAttempts.map((attempt) => {
-        let attemptChanged = false;
-        const nextItems = attempt.items.map((item) => {
-          if (!itemMatchesIdentity(item, itemId)) {
-            return item;
-          }
-
-          foundInAttempts = true;
-          attemptChanged = true;
-          return { ...item, ...updates } as AnyFlowItem;
-        });
-
-        return attemptChanged ? { ...attempt, items: nextItems } : attempt;
+        if (!attempt.items.some((item) => itemMatchesIdentity(item, itemId))) {
+          return attempt;
+        }
+        foundInAttempts = true;
+        const nextItems = attempt.items.map((item) =>
+          itemMatchesIdentity(item, itemId) ? ({ ...item, ...updates } as AnyFlowItem) : item,
+        );
+        return { ...attempt, items: nextItems };
       });
 
       if (foundInAttempts) {
-        updated = true;
-        return synchronizeRoundAttempts({
+        matchedIndex = r;
+        updatedRound = synchronizeRoundAttempts({
           ...modelRound,
           attempts: nextAttempts,
         });
+        break;
       }
     }
 
-    const updatedItems = modelRound.items.map((item: any) => {
-      if (!itemMatchesIdentity(item, itemId)) {
-        return item;
-      }
-
-      return { ...item, ...updates };
-    });
-
-    if (updatedItems.some((item: any) => itemMatchesIdentity(item, itemId))) {
-      updated = true;
-      return { ...modelRound, items: updatedItems };
+    if (inItems) {
+      matchedIndex = r;
+      updatedRound = {
+        ...modelRound,
+        items: modelRound.items.map((item: any) =>
+          itemMatchesIdentity(item, itemId) ? { ...item, ...updates } : item,
+        ),
+      };
+      break;
     }
+  }
 
-    return modelRound;
-  });
-
-  if (!updated) {
+  if (matchedIndex === -1 || !updatedRound) {
     return { turn, updated: false };
   }
+
+  const updatedModelRounds = rounds.slice();
+  updatedModelRounds[matchedIndex] = updatedRound;
 
   return {
     turn: {

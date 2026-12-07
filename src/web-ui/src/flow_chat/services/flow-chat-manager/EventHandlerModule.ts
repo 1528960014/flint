@@ -59,7 +59,7 @@ import { MCPAPI } from '@/infrastructure/api/service-api/MCPAPI';
 import { ACPClientAPI, type AcpPermissionRequestEvent } from '@/infrastructure/api/service-api/ACPClientAPI';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import type { FlowChatContext, DialogTurn, ModelRound, FlowToolItem } from './types';
-import type { AnyFlowItem, Session, SteeringImage } from '../../types/flow-chat';
+import type { Session, SteeringImage } from '../../types/flow-chat';
 import {
   normalizeAiErrorDetail,
   type AiErrorDetail,
@@ -1317,11 +1317,6 @@ function flushPendingBatchedEvents(context: FlowChatContext): void {
   }
 }
 
-function isStreamingTextItem(item: AnyFlowItem): boolean {
-  return (item.type === 'text' || item.type === 'thinking')
-    && ((item as { isStreaming?: boolean }).isStreaming === true || item.status === 'streaming');
-}
-
 function finalizeTurnCompletionState(
   context: FlowChatContext,
   sessionId: string,
@@ -1351,35 +1346,10 @@ function finalizeTurnCompletionState(
 
   context.flowChatStore.updateDialogTurn(sessionId, turnId, turn => {
     const completedAt = Date.now();
-    const updatedModelRounds = turn.modelRounds.map((round) => {
-      // A text or thinking item whose end chunk was never delivered is not in
-      // `activeTextItems`; left streaming, a trailing thinking item stays
-      // expanded and reads as the answer. The turn is settled: close it the
-      // same way its own end chunk would have.
-      const items = round.items.some(isStreamingTextItem)
-        ? round.items.map(item => (isStreamingTextItem(item)
-          ? { ...item, isStreaming: false, status: 'completed' as const,
-            ...(item.type === 'thinking' ? { isCollapsed: true } : {}) }
-          : item))
-        : round.items;
-      if (round.isStreaming) {
-        return {
-          ...round,
-          items,
-          isStreaming: false,
-          isComplete: true,
-          status: 'completed' as const,
-          endTime: round.endTime ?? completedAt
-        };
-      }
-      return items === round.items ? round : { ...round, items };
-    });
-
     return {
-      ...turn,
-      modelRounds: updatedModelRounds,
-      status: 'completed' as const,
-      endTime: turn.endTime ?? completedAt,
+      ...settleDialogTurnToTerminalStatus(turn, 'completed', completedAt, undefined, {
+        preserveTerminalOutcome: false,
+      }),
       recoveryEpoch: turn.recovery?.executionGeneration ?? turn.recoveryEpoch,
       recovery: undefined,
     };
@@ -2333,11 +2303,16 @@ function handleTextChunk(context: FlowChatContext, event: any): void {
   touchPendingTurnCompletion(context, sessionId, turnId);
   const currentState = stateMachineManager.getCurrentState(sessionId);
   if (isStreamingExecutionState(currentState)) {
-    stateMachineManager.transition(sessionId, SessionExecutionEvent.TEXT_CHUNK_RECEIVED, {
-      content: text,
-    }).catch(error => {
-      log.error('State machine transition failed on text chunk', { sessionId, error });
-    });
+    const textLength = typeof text === 'string' ? text.length : 0;
+    const recorded = typeof stateMachineManager.recordTextChunk === 'function'
+      && stateMachineManager.recordTextChunk(sessionId, textLength);
+    if (!recorded) {
+      stateMachineManager.transition(sessionId, SessionExecutionEvent.TEXT_CHUNK_RECEIVED, {
+        content: text,
+      }).catch(error => {
+        log.error('State machine transition failed on text chunk', { sessionId, error });
+      });
+    }
   }
 
   const eventData: TextChunkEventData = {
@@ -2418,7 +2393,7 @@ export function processBatchedEvents(
         // the same chunks for rendering and must not echo a save RPC for every
         // checkpoint, especially on a weak link.
         if (!isPeerDeviceModeActive()) {
-          debouncedSaveDialogTurn(context, sessionId, turnId, 2000);
+          debouncedSaveDialogTurn(context, sessionId, turnId, 5000);
         }
       } else if (eventType === 'tool:params') {
         const { sessionId, turnId, toolEvent } = payload;
@@ -2756,6 +2731,16 @@ function handleTokenUsageUpdate(context: FlowChatContext, event: any): void {
   }
 }
 
+const ACP_CONTEXT_USAGE_THROTTLE_MS = 1000;
+const pendingAcpContextUsageUpdates = new Map<
+  string,
+  {
+    payload: { used: number; size: number; cost?: { amount: number; currency: string } };
+    timer: ReturnType<typeof setTimeout> | null;
+    lastAppliedAt: number;
+  }
+>();
+
 function handleAcpContextUsageUpdate(event: AcpContextUsageUpdatedEvent): void {
   const { sessionId, used, size, cost } = event;
 
@@ -2772,10 +2757,39 @@ function handleAcpContextUsageUpdate(event: AcpContextUsageUpdatedEvent): void {
     return;
   }
 
-  store.updateAcpContextUsage(
-    sessionId,
-    cost ? { used, size, cost } : { used, size },
-  );
+  const payload = cost ? { used, size, cost } : { used, size };
+  const now = Date.now();
+  const existing = pendingAcpContextUsageUpdates.get(sessionId);
+
+  if (!existing || now - existing.lastAppliedAt >= ACP_CONTEXT_USAGE_THROTTLE_MS) {
+    if (existing?.timer) {
+      clearTimeout(existing.timer);
+    }
+    pendingAcpContextUsageUpdates.set(sessionId, {
+      payload,
+      timer: null,
+      lastAppliedAt: now,
+    });
+    store.updateAcpContextUsage(sessionId, payload);
+    return;
+  }
+
+  existing.payload = payload;
+  if (!existing.timer) {
+    const remaining = Math.max(50, ACP_CONTEXT_USAGE_THROTTLE_MS - (now - existing.lastAppliedAt));
+    existing.timer = setTimeout(() => {
+      const entry = pendingAcpContextUsageUpdates.get(sessionId);
+      if (!entry) return;
+      entry.timer = null;
+      entry.lastAppliedAt = Date.now();
+      const latestStore = FlowChatStore.getInstance();
+      if (latestStore.getState().sessions.has(sessionId)) {
+        latestStore.updateAcpContextUsage(sessionId, entry.payload);
+      } else {
+        pendingAcpContextUsageUpdates.delete(sessionId);
+      }
+    }, remaining);
+  }
 }
 
 /**
@@ -3191,31 +3205,15 @@ function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
     const terminalError = typeof error === 'string' && error.trim()
       ? error
       : errorDetail.rawMessage || errorDetail.providerMessage || 'Execution failed';
-    context.flowChatStore.updateDialogTurn(sessionId, turnId, turn => {
-      const updatedModelRounds = turn.modelRounds.map((round) => {
-        if (round.isStreaming) {
-          return {
-            ...round,
-            isStreaming: false,
-            isComplete: true,
-            status: 'error' as const,
-            endTime: Date.now()
-          };
-        }
-        return round;
-      });
-      
-      return {
-        ...turn,
-        modelRounds: updatedModelRounds,
-        status: 'error' as const,
-        error: terminalError,
-        errorDetail,
-        endTime: Date.now(),
-        recoveryEpoch: turn.recovery?.executionGeneration ?? turn.recoveryEpoch,
-        recovery: undefined,
-      };
-    });
+    context.flowChatStore.updateDialogTurn(sessionId, turnId, turn => ({
+      ...settleDialogTurnToTerminalStatus(turn, 'error', Date.now(), terminalError, {
+        preserveTerminalOutcome: false,
+      }),
+      error: terminalError,
+      errorDetail,
+      recoveryEpoch: turn.recovery?.executionGeneration ?? turn.recoveryEpoch,
+      recovery: undefined,
+    }));
     
     if (!runtimeOwnsTurnPersistence) {
       saveDialogTurnToDisk(context, sessionId, turnId).catch(err => {

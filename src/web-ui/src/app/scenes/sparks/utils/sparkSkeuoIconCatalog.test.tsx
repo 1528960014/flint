@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { isEmojiIcon, isSkeuoIcon, renderMiniAppIcon } from './miniAppIcons';
 import { resolveSparkIconKind } from './sparkCardVisuals';
 import {
@@ -94,7 +94,7 @@ describe('renderMiniAppIcon and SparkIconPickerDialog', () => {
       name: '五子棋对战',
       description: '15x15 五子棋',
       icon: '⚫',
-    } as MiniAppMeta;
+    } as SparkMeta;
 
     await act(async () => {
       root.render(

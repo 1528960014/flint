@@ -363,32 +363,8 @@ impl DesktopSessionApplication {
     ) -> DesktopSessionApplicationResult<()> {
         let scope = self.resolved_scope(request).await?;
         self.ensure_runtime_ownership(&scope)?;
-        #[cfg(feature = "opencode-plugin-host")]
-        {
-            if scope.remote_connection_id.is_some() {
-                if !openbitfun_core::plugin_host::configured_plugins_present()
-                    .await
-                    .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?
-                {
-                    return Ok(());
-                }
-                return Err(DesktopSessionApplicationError::Core(format!(
-                    "OpenCode plugin hooks are unavailable for remote workspace {} because the remote execution domain does not provide a plugin host",
-                    scope.workspace_path
-                )));
-            }
-            openbitfun_core::plugin_host::ensure_configured_plugin_instance(
-                crate::PLUGIN_HOST_LAUNCH_POLICY,
-                &scope.workspace_id,
-            )
-            .await
-            .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))
-        }
-        #[cfg(not(feature = "opencode-plugin-host"))]
-        {
-            let _ = scope;
-            Ok(())
-        }
+        let _ = scope;
+        Ok(())
     }
 
     pub(crate) async fn list_persisted_sessions(

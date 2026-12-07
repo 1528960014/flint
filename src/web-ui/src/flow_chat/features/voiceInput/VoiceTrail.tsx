@@ -59,8 +59,29 @@ export const VoiceTrail: React.FC<VoiceTrailProps> = memo(({
     let rafId: number | null = null;
     let lastTime = 0;
     let sweepOrigin: number | null = null;
+    let cachedColors = {
+      voiceColor: readTokenColor(canvas, '--openbitfun-color-content-secondary', 'currentColor'),
+      quietColor: '',
+      sweepColor: '',
+      sampledAt: 0,
+    };
+    const refreshColors = (now: number) => {
+      if (cachedColors.sampledAt !== 0 && now - cachedColors.sampledAt < 2000) {
+        return cachedColors;
+      }
+      const voiceColor = readTokenColor(canvas, '--openbitfun-color-content-secondary', 'currentColor');
+      const quietColor = readTokenColor(canvas, '--openbitfun-color-content-muted', voiceColor);
+      const sweepColor = readTokenColor(canvas, '--openbitfun-color-accent-default', voiceColor);
+      cachedColors = { voiceColor, quietColor, sweepColor, sampledAt: now || 1 };
+      return cachedColors;
+    };
 
     const paint = (now: number) => {
+      rafId = null;
+      if (document.hidden) {
+        lastTime = 0;
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const width = Math.max(0, Math.floor(rect.width));
@@ -96,21 +117,7 @@ export const VoiceTrail: React.FC<VoiceTrailProps> = memo(({
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, width, height);
 
-        const voiceColor = readTokenColor(
-          canvas,
-          '--openbitfun-color-content-secondary',
-          'currentColor',
-        );
-        const quietColor = readTokenColor(
-          canvas,
-          '--openbitfun-color-content-muted',
-          voiceColor,
-        );
-        const sweepColor = readTokenColor(
-          canvas,
-          '--openbitfun-color-accent-default',
-          voiceColor,
-        );
+        const { voiceColor, quietColor, sweepColor } = refreshColors(now);
 
         const tallest = Math.max(MARK_WIDTH, height - 4);
         const count = Math.floor((width - 4) / SPACING) + 2;
@@ -170,8 +177,24 @@ export const VoiceTrail: React.FC<VoiceTrailProps> = memo(({
       rafId = requestAnimationFrame(paint);
     };
 
-    rafId = requestAnimationFrame(paint);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        lastTime = 0;
+      } else if (rafId === null) {
+        rafId = requestAnimationFrame(paint);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(paint);
+    }
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, [height]);

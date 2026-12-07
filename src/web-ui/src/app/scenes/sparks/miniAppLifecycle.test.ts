@@ -1,21 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { activateSurface, getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { registerSessionSceneNavigation, useSceneStore, resetSceneStoreForTest } from '@/app/stores/sceneStore';
 import { useMiniAppStore } from './miniAppStore';
 import { beginMiniAppOperation, isMiniAppClosing, requestMiniAppClose, trackMiniAppStream } from './miniAppLifecycle';
 
 const runtime = vi.hoisted(() => ({ stop: vi.fn(), cancel: vi.fn(), cancelStream: vi.fn(), notify: vi.fn(), detach: vi.fn(), release: vi.fn(), snapshot: null as { instances: { appId: string }[] } | null }));
-vi.mock('@/infrastructure/api/service-api/MiniAppAPI', () => ({ miniAppAPI: {
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: {
   workerStop: runtime.stop, agentCancelStaleRuns: runtime.cancel, aiCancel: runtime.cancelStream,
 } }));
 vi.mock('./miniAppPresentationStore', () => ({ detachMiniAppTab: runtime.detach, useMiniAppPresentationStore: { getState: () => ({ release: runtime.release, snapshot: runtime.snapshot }) } }));
 vi.mock('@/shared/notification-system', () => ({ notificationService: { error: runtime.notify } }));
 
-const app = { id: 'slides', name: 'Slides', permissions: { node: { enabled: true }, agent: { enabled: true } } } as MiniAppMeta;
+const app = { id: 'slides', name: 'Slides', permissions: { node: { enabled: true }, agent: { enabled: true } } } as SparkMeta;
 const entry = { kind: 'miniapp' as const, surfaceId: 'local', appId: app.id, sessionId: 'deck', claimToken: 'slides#1', workspaceKey: 'app-data' };
 
-describe('explicit MiniApp shutdown', () => {
+describe('explicit Spark shutdown', () => {
   beforeEach(() => {
     activateSurface('local'); vi.resetAllMocks();
     runtime.snapshot = null;
@@ -24,30 +24,7 @@ describe('explicit MiniApp shutdown', () => {
     resetSceneStoreForTest();
     useMiniAppStore.setState({ ...useMiniAppStore.getInitialState(), apps: [app], runningWorkerIds: [app.id] });
     useMiniAppStore.getState().claimComposer(app.id, { token: entry.claimToken, sessionId: entry.sessionId });
-    useSceneStore.getState().openScene('miniapp:slides');
-  });
-
-  it('releases a transferred tab and its composer while the destination keeps running', async () => {
-    runtime.detach.mockResolvedValue(true);
-    runtime.snapshot = { instances: [{ appId: app.id }] };
-    await useSceneStore.getState().closeScene('miniapp:slides');
-    expect(runtime.release).toHaveBeenCalledExactlyOnceWith(app.id);
-    expect(useSceneStore.getState().openTabs).toEqual([]);
-    expect(useMiniAppStore.getState().composerClaims).toEqual({});
-    expect(runtime.stop).not.toHaveBeenCalled();
-    expect(runtime.cancel).not.toHaveBeenCalled();
-    expect(runtime.cancelStream).not.toHaveBeenCalled();
-    expect(useMiniAppStore.getState().runningWorkerIds).toContain(app.id);
-  });
-
-  it('reflects host-owned shutdown when the last managed view closes', async () => {
-    runtime.detach.mockResolvedValue(true);
-    runtime.snapshot = { instances: [] };
-    await useSceneStore.getState().closeScene('miniapp:slides');
-    expect(useSceneStore.getState().openTabs).toEqual([]);
-    expect(useMiniAppStore.getState().runningWorkerIds).toEqual([]);
-    expect(runtime.stop).not.toHaveBeenCalled(); // The host already performed cleanup.
-    expect(runtime.release).toHaveBeenCalledExactlyOnceWith(app.id);
+    useSceneStore.getState().openScene('spark:slides');
   });
 
   it('closes the app, its runs and streams through the scene close action', async () => {
@@ -56,7 +33,7 @@ describe('explicit MiniApp shutdown', () => {
       expect(useSceneStore.getState().openTabs).toHaveLength(1);
       expect(runtime.cancel).toHaveBeenCalledExactlyOnceWith(app.id);
     });
-    await useSceneStore.getState().closeScene('miniapp:slides');
+    await useSceneStore.getState().closeScene('spark:slides');
     expect(runtime.cancelStream).toHaveBeenCalledExactlyOnceWith(app.id, 'stream-1');
     expect(runtime.stop).toHaveBeenCalledExactlyOnceWith(app.id);
     expect(useSceneStore.getState().openTabs).toEqual([]);
@@ -66,15 +43,14 @@ describe('explicit MiniApp shutdown', () => {
 
   it('retains the app and conversation when a runtime shutdown request fails', async () => {
     runtime.stop.mockRejectedValue(new Error('Peer is offline'));
-    await useSceneStore.getState().closeScene('miniapp:slides');
-    expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual(['miniapp:slides']);
+    await useSceneStore.getState().closeScene('spark:slides');
+    expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual(['spark:slides']);
     expect(useMiniAppStore.getState().runningWorkerIds).toContain(app.id);
     expect(runtime.notify).toHaveBeenCalledTimes(1);
     expect(isMiniAppClosing(app.id)).toBe(false);
   });
 
-  it.each([false, true])('drains accepted starts and deduplicates close gestures (managed: %s)', async managed => {
-    runtime.detach.mockResolvedValue(managed);
+  it('drains accepted starts and deduplicates close gestures', async () => {
     const finish = beginMiniAppOperation(app.id, getActiveSurfaceScope());
     const close = vi.fn();
     const first = requestMiniAppClose(app.id, close);
@@ -82,17 +58,16 @@ describe('explicit MiniApp shutdown', () => {
     expect(first).toBe(second);
     await Promise.resolve();
     expect(runtime.cancel).not.toHaveBeenCalled();
-    expect(runtime.detach).not.toHaveBeenCalled();
-    expect(() => beginMiniAppOperation(app.id, getActiveSurfaceScope())).toThrow('MiniApp is closing');
+    expect(() => beginMiniAppOperation(app.id, getActiveSurfaceScope())).toThrow('Spark is closing');
     finish(); await first;
-    expect(runtime.stop).toHaveBeenCalledTimes(managed ? 0 : 1);
+    expect(runtime.stop).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('never stops a different device after an asynchronous surface switch', async () => {
     let finishCancel!: () => void;
     runtime.cancel.mockImplementation(() => new Promise<void>(resolve => { finishCancel = resolve; }));
-    const closed = useSceneStore.getState().closeScene('miniapp:slides');
+    const closed = useSceneStore.getState().closeScene('spark:slides');
     await vi.waitFor(() => expect(runtime.cancel).toHaveBeenCalled());
     activateSurface('peer'); finishCancel(); await closed;
     expect(runtime.stop).not.toHaveBeenCalled();
@@ -125,11 +100,11 @@ describe('explicit MiniApp shutdown', () => {
   it('retires a stopped app even if the fallback session cannot activate', async () => {
     const session = { sessionId: 'regular', surfaceId: 'local', workspaceKey: 'repo' };
     useSceneStore.getState().openSessionScene(session);
-    useSceneStore.getState().openScene('miniapp:slides');
+    useSceneStore.getState().openScene('spark:slides');
     const dispose = registerSessionSceneNavigation({ current: () => null, isActive: () => false, activate: async () => false });
     try {
-      await useSceneStore.getState().closeScene('miniapp:slides');
-      expect(useSceneStore.getState().openTabs.some(tab => tab.id === 'miniapp:slides')).toBe(false);
+      await useSceneStore.getState().closeScene('spark:slides');
+      expect(useSceneStore.getState().openTabs.some(tab => tab.id === 'spark:slides')).toBe(false);
       expect(useSceneStore.getState().activeTabId).toBeNull();
     } finally { dispose(); }
   });
@@ -137,7 +112,7 @@ describe('explicit MiniApp shutdown', () => {
   it('retires an already deleted app without invoking an invalid runtime resource', async () => {
     trackMiniAppStream(app.id, 'deleted-stream', getActiveSurfaceScope(), true);
     useMiniAppStore.getState().setApps([]);
-    await useSceneStore.getState().closeScene('miniapp:slides');
+    await useSceneStore.getState().closeScene('spark:slides');
     expect(runtime.stop).not.toHaveBeenCalled();
     expect(runtime.cancel).not.toHaveBeenCalled();
     expect(runtime.cancelStream).not.toHaveBeenCalled();

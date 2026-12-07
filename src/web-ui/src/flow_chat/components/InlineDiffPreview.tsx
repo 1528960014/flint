@@ -380,13 +380,29 @@ export const InlineDiffPreview: React.FC<InlineDiffPreviewProps> = memo(({
     // because their translateY positions are based on wrong estimates.
     setMeasureGeneration((g) => g + 1);
 
-    const ro = new ResizeObserver(() => {
-      // Container dimensions changed; re-render so the
-      // virtualizer picks up the new measureElement heights.
-      setMeasureGeneration((g) => g + 1);
+    let rafId: number | null = null;
+    let lastWidth = Math.round(el.clientWidth);
+    let lastHeight = Math.round(el.clientHeight);
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const nextWidth = Math.round(entry?.contentRect.width ?? el.clientWidth);
+      const nextHeight = Math.round(entry?.contentRect.height ?? el.clientHeight);
+      if (nextWidth === lastWidth && nextHeight === lastHeight) return;
+      lastWidth = nextWidth;
+      lastHeight = nextHeight;
+      if (rafId !== null) return;
+      // Defer virtualizer re-measure out of the ResizeObserver delivery tick to
+      // avoid `ResizeObserver loop completed with undelivered notifications`.
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setMeasureGeneration((g) => g + 1);
+      });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   const handleLineClick = useCallback(

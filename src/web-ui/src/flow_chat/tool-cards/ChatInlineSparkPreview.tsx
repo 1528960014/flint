@@ -7,7 +7,7 @@ import {
   type SparkTemplateContent,
 } from '@/features/sparks-kit';
 import { sparkRuntimeApi } from '@/features/sparks-runtime/sparkRuntimeApi';
-import { miniAppAPI, type MiniApp } from '@/infrastructure/api/service-api/MiniAppAPI';
+import { sparkAPI, type Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { isTauriRuntime } from '@/infrastructure/runtime';
 import { useSceneStore } from '@/app/stores/sceneStore';
@@ -51,7 +51,7 @@ function combineSparkHtml(html?: string, css?: string, js?: string): string | un
   return [styleBlock, trimmedHtml ?? '<div id="app"></div>', scriptBlock].filter(Boolean).join('\n');
 }
 
-function extractSparkPermissions(app: MiniApp | null): SparkPermission[] {
+function extractSparkPermissions(app: Spark | null): SparkPermission[] {
   if (!app?.permissions) return [];
   const list: SparkPermission[] = [];
   if (app.permissions.fs?.read?.length || app.permissions.fs?.write?.length) list.push('fs');
@@ -73,9 +73,9 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
   const { current } = useAppearance();
   // Miniapp navigation owns pinned Spark ids: its sidebar shortcuts resolve
   // title and icon from the catalog. The generic sidebar pin list has no
-  // contribution for `miniapp:<id>` and would render an unavailable entry.
+  // contribution for `spark:<id>` and would render an unavailable entry.
   const { pinnedAppIds, setPinned } = useMiniAppNavigation();
-  const [loadedApp, setLoadedApp] = useState<MiniApp | null>(null);
+  const [loadedApp, setLoadedApp] = useState<Spark | null>(null);
   const [loadError, setLoadError] = useState(false);
 
   const hasInlineContent = Boolean(inlineHtml?.trim() || inlineJs?.trim() || inlineJsx?.trim());
@@ -84,7 +84,7 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
     if (!sparkId || hasInlineContent || !isTauriRuntime()) return;
     let cancelled = false;
     const mode = current?.mode === 'light' ? 'light' : 'dark';
-    void miniAppAPI.getMiniApp(sparkId, mode)
+    void sparkAPI.getMiniApp(sparkId, mode)
       .then(app => {
         if (!cancelled) {
           setLoadedApp(app);
@@ -127,20 +127,20 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
   }, [pinned, setPinned, sparkId]);
 
   const handleOpenScene = useCallback(() => {
-    useSceneStore.getState().openScene(`miniapp:${sparkId}`);
+    useSceneStore.getState().openScene(`spark:${sparkId}`);
   }, [sparkId]);
 
   const handlePopOut = useCallback(() => {
-    const apiWithWindow = miniAppAPI as unknown as {
+    const apiWithWindow = sparkAPI as unknown as {
       openInWindow?: (id: string) => Promise<unknown>;
     };
     if (typeof apiWithWindow.openInWindow === 'function') {
       void apiWithWindow.openInWindow(sparkId).catch(() => {
-        useSceneStore.getState().openScene(`miniapp:${sparkId}`);
+        useSceneStore.getState().openScene(`spark:${sparkId}`);
       });
       return;
     }
-    useSceneStore.getState().openScene(`miniapp:${sparkId}`);
+    useSceneStore.getState().openScene(`spark:${sparkId}`);
   }, [sparkId]);
 
   const handleBridgeRequest = useCallback(async (request: SparkBridgeRequest): Promise<unknown> => {
@@ -150,10 +150,10 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
     if (request.namespace === 'storage') {
       const key = String(request.args[0] ?? '');
       if (request.method === 'get') {
-        return miniAppAPI.hostCall(sparkId, 'storage.get', { key });
+        return sparkAPI.hostCall(sparkId, 'storage.get', { key });
       }
       if (request.method === 'set') {
-        return miniAppAPI.hostCall(sparkId, 'storage.set', { key, value: request.args[1] });
+        return sparkAPI.hostCall(sparkId, 'storage.set', { key, value: request.args[1] });
       }
     }
     if (request.namespace === 'db') {

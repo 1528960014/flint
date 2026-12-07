@@ -35,15 +35,12 @@ server = [
     "openbitfun-core/agent-runtime",
     "openbitfun-core/document-read",
     "openbitfun-core/subscription-auth",
-    "openbitfun-core/external-sources",
     "openbitfun-core/tools-basic",
     "openbitfun-core/tools-git",
     "openbitfun-core/tools-mcp",
     "openbitfun-core/tools-browser-web",
-    "openbitfun-core/tools-computer-use",
     "openbitfun-core/tools-image-analysis",
     "openbitfun-core/tools-image-generation",
-    "openbitfun-core/tools-office-documents",
     "openbitfun-core/tools-agent-control",
 ]
 

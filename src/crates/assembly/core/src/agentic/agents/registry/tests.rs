@@ -371,7 +371,6 @@ fn primary_assistant_can_discover_frontend_tools_without_eager_schemas() {
     for name in [
         "DesktopCard",
         "FrontendWorkbench",
-        "GenOfficeFile",
         "generate_image",
         "InitSpark",
         "FinalizeSpark",

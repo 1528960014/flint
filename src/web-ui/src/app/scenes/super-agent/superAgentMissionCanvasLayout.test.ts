@@ -8,8 +8,11 @@ import type {
   WorkflowDraftStep,
 } from '@/core/super-agent';
 import {
+  applyNodePositionOverrides,
   buildMissionCanvasGraph,
   collectCanvasScopes,
+  findNearestSpliceEdge,
+  spliceDraftStepOnEdge,
   wouldCreateStepCycle,
 } from './superAgentMissionCanvasLayout';
 import { stripMarkdownSummary, type AssistantViewItem } from './superAgentViewModel';
@@ -234,5 +237,53 @@ describe('superAgentMissionCanvasLayout', () => {
     expect(cleaned).not.toContain('**');
     expect(cleaned).toContain('核心改动');
     expect(cleaned).toContain('重构技能页');
+  });
+
+  it('applies user-dragged node position overrides, detects spliceable draft edges, and splices inline steps', () => {
+    const steps: WorkflowDraftStep[] = [
+      { id: 's1', title: '实现', summary: '', leadAssistantId: 'ast-a', dependsOnStepIds: [] },
+      { id: 's2', title: '验收', summary: '', leadAssistantId: 'ast-b', dependsOnStepIds: ['s1'] },
+    ];
+    const draft: WorkflowDraftRecord = {
+      id: 'draft_splice',
+      title: '插队测试',
+      summary: '',
+      source: 'user',
+      status: 'draft',
+      steps,
+      createdAt: '2026-12-07T00:00:00Z',
+      updatedAt: '2026-12-07T00:00:00Z',
+    };
+    const scope = collectCanvasScopes({
+      missions: [],
+      workers: [],
+      delegations: [],
+      approvals: [],
+      workflowDrafts: [draft],
+      hiddenMissionIds: [],
+      assistantLookup: ASSISTANTS,
+    })[0];
+
+    const base = buildMissionCanvasGraph({ scope, assistantLookup: ASSISTANTS });
+    const moved = applyNodePositionOverrides(base, { 'draft:s2': { x: 480, y: 220 } });
+    const s2 = moved.nodes.find((n) => n.id === 'draft:s2')!;
+    expect(s2.x).toBe(480);
+    expect(s2.y).toBe(220);
+
+    const edge = moved.edges[0];
+    const hit = findNearestSpliceEdge(moved.edges, moved.nodes, edge.midX, edge.midY, 26);
+    expect(hit?.id).toBe(edge.id);
+    const miss = findNearestSpliceEdge(moved.edges, moved.nodes, 0, 0, 12);
+    expect(miss).toBeNull();
+
+    const spliced = spliceDraftStepOnEdge(steps, 's1', 's2', {
+      id: 's_mid',
+      title: '独立挑刺',
+      summary: '',
+      leadAssistantId: 'ast-b',
+      dependsOnStepIds: [],
+    });
+    expect(spliced.find((s) => s.id === 's_mid')?.dependsOnStepIds).toEqual(['s1']);
+    expect(spliced.find((s) => s.id === 's2')?.dependsOnStepIds).toEqual(['s_mid']);
   });
 });

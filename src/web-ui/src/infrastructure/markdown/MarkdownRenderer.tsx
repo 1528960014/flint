@@ -1988,10 +1988,32 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
       </React.Suspense>
     ) : basicFragment;
   }, [components, isStreaming]);
+  const basicRemarkPlugins = useMemo(
+    () => [
+      [remarkGfm, markdownGfmOptions],
+      ...(!isStreaming ? [remarkCachedParse] : []),
+      [remarkStreamingTableLinks, { isStreaming }],
+      remarkFlintVisual,
+      remarkAutolinkBoundaries,
+      remarkAutolinkInternalLinks,
+      remarkCjkEmphasis,
+    ] as any,
+    [isStreaming],
+  );
+  const basicRehypePlugins = useMemo(
+    () => [
+      rehypeRawIfNeeded,
+      [rehypeWindowsDrivePaths, { markdownSource: markdownContent }],
+      [rehypeSanitize, sanitizeSchema],
+      [rehypeSourceRange, sourceRange],
+      [rehypeImageThumbnails, { enabled: imageThumbnails }],
+    ] as any,
+    [markdownContent, sourceRange, imageThumbnails],
+  );
   const basicMarkdownRenderer = (
     <ReactMarkdown
-      remarkPlugins={[[remarkGfm, markdownGfmOptions], ...(!isStreaming ? [remarkCachedParse] : []), [remarkStreamingTableLinks, { isStreaming }], remarkFlintVisual, remarkAutolinkBoundaries, remarkAutolinkInternalLinks, remarkCjkEmphasis]}
-      rehypePlugins={[rehypeRawIfNeeded, [rehypeWindowsDrivePaths, { markdownSource: markdownContent }], [rehypeSanitize, sanitizeSchema], [rehypeSourceRange, sourceRange], [rehypeImageThumbnails, { enabled: imageThumbnails }]]}
+      remarkPlugins={basicRemarkPlugins}
+      rehypePlugins={basicRehypePlugins}
       urlTransform={markdownUrlTransform}
       components={components}
     >

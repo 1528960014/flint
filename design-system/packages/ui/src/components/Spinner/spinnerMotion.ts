@@ -18,9 +18,6 @@ const keyframes: Keyframe[] = Array.from({ length: FRAME_COUNT + 1 }, (_, index)
     offset: progress,
     transform: `rotate(${turn * 60}deg) scale(${scale})`,
     opacity: 0.96 - 0.62 * softness,
-    // The CSS transform also scales the filtered layer. Compensate so softness
-    // remains proportional to the allocated icon size, as in the preview.
-    filter: `blur(${0.035 * softness / scale}em)`,
   };
 });
 

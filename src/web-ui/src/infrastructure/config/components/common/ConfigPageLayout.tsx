@@ -1,11 +1,14 @@
 import {
+  Disclosure,
   FieldGroup,
   FieldAccessibilityProvider,
   FormSection,
   ScrollArea,
+  Tooltip,
   type FieldGroupFieldSurface,
   type FormSectionProps,
 } from '@openbitfun/ui';
+import { HelpCircle } from 'lucide-react';
 import React, { useId } from 'react';
 import { formatStandaloneUiCopy } from './standaloneUiCopy';
 import './ConfigPageLayout.scss';
@@ -169,10 +172,14 @@ export interface ConfigPageRowProps extends React.HTMLAttributes<HTMLDivElement>
   label: React.ReactNode;
   /** Marks the row label as required. The control still owns its native required or aria-required state. */
   required?: boolean;
+  /** Inline tooltip shown via a compact `?` icon next to the label to avoid multi-line wall-of-text descriptions. */
+  hint?: React.ReactNode;
   description?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   align?: 'start' | 'center';
+  /** Reduced vertical padding for dense single-line controls. */
+  compact?: boolean;
   /** Stack label above control for multi-line editors (textarea, code blocks, etc.) */
   multiline?: boolean;
   /** Gives long-form or complex controls a 2/8 fill layout instead of the standard field width. */
@@ -187,10 +194,12 @@ export interface ConfigPageRowProps extends React.HTMLAttributes<HTMLDivElement>
 export const ConfigPageRow: React.FC<ConfigPageRowProps> = ({
   label,
   required = false,
+  hint,
   description,
   children,
   className = '',
   align = 'start',
+  compact = false,
   multiline = false,
   wide = false,
   balanced = false,
@@ -203,6 +212,7 @@ export const ConfigPageRow: React.FC<ConfigPageRowProps> = ({
   const cls = [
     'openbitfun-config-page-row',
     `openbitfun-config-page-row--${align}`,
+    compact && 'openbitfun-config-page-row--compact',
     multiline && 'openbitfun-config-page-row--multiline',
     wide && 'openbitfun-config-page-row--wide',
     balanced && 'openbitfun-config-page-row--balanced',
@@ -226,7 +236,7 @@ export const ConfigPageRow: React.FC<ConfigPageRowProps> = ({
       <div className="openbitfun-config-page-row__meta">
         {/* div (not p): label may contain buttons; button-in-p freezes React event path */}
         <div id={labelId} className="openbitfun-config-page-row__label" data-openbitfun-component="config" data-openbitfun-part="rowLabel">
-          {label}
+          <span className="openbitfun-config-page-row__label-text">{label}</span>
           {required ? (
             <span
               aria-hidden="true"
@@ -236,6 +246,17 @@ export const ConfigPageRow: React.FC<ConfigPageRowProps> = ({
             >
               *
             </span>
+          ) : null}
+          {hint ? (
+            <Tooltip content={formatStandaloneUiCopy(hint)}>
+              <button
+                type="button"
+                className="openbitfun-config-page-row__hint-trigger"
+                aria-label={typeof hint === 'string' ? hint : 'More information'}
+              >
+                <HelpCircle size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
           ) : null}
         </div>
         {description ? (
@@ -250,6 +271,46 @@ export const ConfigPageRow: React.FC<ConfigPageRowProps> = ({
         </div>
       ) : null}
     </div>
+  );
+};
+
+export interface ConfigDisclosureGroupProps {
+  title: React.ReactNode;
+  /** Compact status summary rendered on the right edge while collapsed or expanded (e.g. "Concurrency 5/16 · Native"). */
+  summaryValue?: React.ReactNode;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export const ConfigDisclosureGroup: React.FC<ConfigDisclosureGroupProps> = ({
+  title,
+  summaryValue,
+  defaultOpen = false,
+  open,
+  onOpenChange,
+  className = '',
+  children,
+}) => {
+  return (
+    <Disclosure
+      className={`openbitfun-config-disclosure-group ${className}`.trim()}
+      summary={title}
+      actions={summaryValue ? (
+        <span className="openbitfun-config-disclosure-group__summary-value">
+          {summaryValue}
+        </span>
+      ) : undefined}
+      defaultOpen={defaultOpen}
+      open={open}
+      onOpenChange={onOpenChange}
+    >
+      <div className="openbitfun-config-disclosure-group__body">
+        {children}
+      </div>
+    </Disclosure>
   );
 };
 

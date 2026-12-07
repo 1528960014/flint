@@ -556,6 +556,7 @@ describe('ItemsPanel composer + optimistic pending comments', () => {
 describe('BackgroundWorkerBar', () => {
   beforeEach(() => {
     ensureOverlayHost();
+    useOrchestrationStore.setState({ workers: [], workersLoaded: false, workersLoadError: null });
     useSuperAgentStore.setState({ overview: null });
   });
 

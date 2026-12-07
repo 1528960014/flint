@@ -4,9 +4,7 @@ packages:
   - "design-system"
   - "design-system/packages/*"
   - "design-system/tooling/*"
-  - "design-system/apps/*"
   - "src/web-ui"
-  - "src/mobile-web"
   - "OpenBitFun-Installer"
   - "tests/e2e"
 

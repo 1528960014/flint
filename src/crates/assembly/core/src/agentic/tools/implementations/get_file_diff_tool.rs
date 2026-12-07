@@ -5,18 +5,14 @@ use crate::agentic::tools::workspace_paths::is_openbitfun_tool_uri;
 use crate::service::git::git_service::GitService;
 use crate::service::git::git_types::GitDiffParams;
 use crate::service::git::git_utils::get_repository_root;
-use crate::service::review_platform::{
-    ReviewPlatformError, ReviewPlatformKind, ReviewPlatformPullRequestFileDiff,
-    ReviewPlatformService, ReviewRepositoryLocator,
-};
 use crate::service::snapshot::manager::get_snapshot_manager_for_workspace;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
 use log::{debug, warn};
 use openbitfun_agent_runtime::deep_review::{
-    admit_review_provider_diff_acquisition, record_review_diff_limitation, record_review_diff_page,
-    record_review_target_stale, review_diff_budget_exhausted, review_diff_page_was_returned,
-    ReviewDiffBudgetAdmission, ReviewTargetEvidence, ReviewTargetEvidenceSource,
+    record_review_diff_limitation, record_review_diff_page, review_diff_budget_exhausted,
+    review_diff_page_was_returned, ReviewDiffBudgetAdmission, ReviewTargetEvidence,
+    ReviewTargetEvidenceSource,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -46,98 +42,6 @@ struct ExactReviewDiffRequest<'a> {
     cursor_binding: &'a str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ProviderFileDiffRoute {
-    Identity {
-        platform: ReviewPlatformKind,
-        host: String,
-        project_path: String,
-        pull_request_id: String,
-        base_revision: String,
-        head_revision: String,
-        file_path: String,
-        file_page_hint: Option<u32>,
-        repository: Option<ReviewRepositoryLocator>,
-    },
-    WorkspaceRemote {
-        repository: ReviewRepositoryLocator,
-        remote_id: String,
-        pull_request_id: String,
-        base_revision: String,
-        head_revision: String,
-        file_path: String,
-        file_page_hint: Option<u32>,
-    },
-    Unavailable,
-}
-
-#[async_trait]
-trait ProviderFileDiffService: Sync {
-    async fn acquire(
-        &self,
-        route: &ProviderFileDiffRoute,
-    ) -> Result<ReviewPlatformPullRequestFileDiff, ReviewPlatformError>;
-}
-
-struct CoreProviderFileDiffService;
-
-#[async_trait]
-impl ProviderFileDiffService for CoreProviderFileDiffService {
-    async fn acquire(
-        &self,
-        route: &ProviderFileDiffRoute,
-    ) -> Result<ReviewPlatformPullRequestFileDiff, ReviewPlatformError> {
-        match route {
-            ProviderFileDiffRoute::Identity {
-                platform,
-                host,
-                project_path,
-                pull_request_id,
-                base_revision,
-                head_revision,
-                file_path,
-                file_page_hint,
-                repository,
-            } => {
-                ReviewPlatformService::pull_request_file_diff_by_identity(
-                    *platform,
-                    host,
-                    project_path,
-                    pull_request_id,
-                    base_revision,
-                    head_revision,
-                    file_path,
-                    *file_page_hint,
-                    repository.as_ref(),
-                )
-                .await
-            }
-            ProviderFileDiffRoute::WorkspaceRemote {
-                repository,
-                remote_id,
-                pull_request_id,
-                base_revision,
-                head_revision,
-                file_path,
-                file_page_hint,
-            } => {
-                ReviewPlatformService::pull_request_file_diff(
-                    repository,
-                    remote_id,
-                    pull_request_id,
-                    base_revision,
-                    head_revision,
-                    file_path,
-                    *file_page_hint,
-                )
-                .await
-            }
-            ProviderFileDiffRoute::Unavailable => Err(ReviewPlatformError::Api(
-                "Prepared provider diff route is unavailable".to_string(),
-            )),
-        }
-    }
-}
 const REVIEW_NEW_FILE_CONTENT_LIMIT: u64 = 16 * 1024;
 // Keep prepared pages below the shared 50k-character persistence threshold so
 // every page remains directly visible even when live repository reads are
@@ -185,72 +89,6 @@ impl GetFileDiffTool {
         };
         ReviewTargetEvidence::from_context_value(manifest).map_err(|error| {
             OpenBitFunError::tool(format!("Invalid prepared Review target evidence: {error}"))
-        })
-    }
-
-    fn pull_request_file_diff_route(
-        context: &ToolUseContext,
-        evidence: &ReviewTargetEvidence,
-        logical_path: &str,
-    ) -> OpenBitFunResult<ProviderFileDiffRoute> {
-        let pull_request = evidence.pull_request().ok_or_else(|| {
-            OpenBitFunError::tool(
-                "Prepared pull request Review identity is unavailable".to_string(),
-            )
-        })?;
-        let platform = match pull_request.platform() {
-            "github" => Some(ReviewPlatformKind::Github),
-            "gitlab" => Some(ReviewPlatformKind::Gitlab),
-            "gitee" => Some(ReviewPlatformKind::Gitee),
-            "gitcode" => None,
-            value => {
-                return Err(OpenBitFunError::tool(format!(
-                    "Prepared pull request provider is unsupported: {value}"
-                )))
-            }
-        };
-        let base_revision = evidence.base_revision().ok_or_else(|| {
-            OpenBitFunError::tool("Prepared pull request base revision is unavailable".to_string())
-        })?;
-        let head_revision = evidence.head_revision().ok_or_else(|| {
-            OpenBitFunError::tool("Prepared pull request head revision is unavailable".to_string())
-        })?;
-        let file_page_hint = evidence.file_page_hint_for_path(logical_path, 100);
-        if let Some(platform) = platform {
-            return Ok(ProviderFileDiffRoute::Identity {
-                platform,
-                host: pull_request.host().to_string(),
-                project_path: pull_request.project_path().to_string(),
-                pull_request_id: pull_request.pull_request_id().to_string(),
-                base_revision: base_revision.to_string(),
-                head_revision: head_revision.to_string(),
-                file_path: logical_path.to_string(),
-                file_page_hint,
-                repository: context.workspace_root().map(|path| {
-                    ReviewRepositoryLocator::new(
-                        context.workspace_id().map(str::to_string),
-                        path.to_string_lossy().into_owned(),
-                    )
-                }),
-            });
-        }
-        let Some(repository_path) = context.workspace_root() else {
-            return Ok(ProviderFileDiffRoute::Unavailable);
-        };
-        if pull_request.remote_id().trim().is_empty() {
-            return Ok(ProviderFileDiffRoute::Unavailable);
-        }
-        Ok(ProviderFileDiffRoute::WorkspaceRemote {
-            repository: ReviewRepositoryLocator::new(
-                context.workspace_id().map(str::to_string),
-                repository_path.to_string_lossy().into_owned(),
-            ),
-            remote_id: pull_request.remote_id().to_string(),
-            pull_request_id: pull_request.pull_request_id().to_string(),
-            base_revision: base_revision.to_string(),
-            head_revision: head_revision.to_string(),
-            file_path: logical_path.to_string(),
-            file_page_hint,
         })
     }
 
@@ -389,25 +227,7 @@ impl GetFileDiffTool {
         context: &ToolUseContext,
         evidence: &ReviewTargetEvidence,
         logical_path: &str,
-        diff_offset: usize,
-    ) -> OpenBitFunResult<Option<Value>> {
-        self.pull_request_review_diff_with_service(
-            context,
-            evidence,
-            logical_path,
-            diff_offset,
-            &CoreProviderFileDiffService,
-        )
-        .await
-    }
-
-    async fn pull_request_review_diff_with_service(
-        &self,
-        context: &ToolUseContext,
-        evidence: &ReviewTargetEvidence,
-        logical_path: &str,
-        diff_offset: usize,
-        service: &dyn ProviderFileDiffService,
+        _diff_offset: usize,
     ) -> OpenBitFunResult<Option<Value>> {
         if evidence.source() != ReviewTargetEvidenceSource::PullRequest {
             return Ok(None);
@@ -417,109 +237,15 @@ impl GetFileDiffTool {
                 "Requested file is outside the prepared Review target evidence".to_string(),
             ));
         }
-        if evidence.file_completeness_for_path(logical_path) != Some("complete") {
-            if let Some((parent_turn_id, _)) = Self::review_budget_identity(context) {
-                record_review_diff_limitation(parent_turn_id);
-            }
-            return Ok(Some(Self::limited_review_diff_data(
-                logical_path,
-                "limited",
-                "provider_file_diff_unavailable",
-                "Exact provider diff is unavailable for this prepared pull request file",
-            )));
+        if let Some((parent_turn_id, _)) = Self::review_budget_identity(context) {
+            record_review_diff_limitation(parent_turn_id);
         }
-        let route = Self::pull_request_file_diff_route(context, evidence, logical_path)?;
-        if route == ProviderFileDiffRoute::Unavailable {
-            if let Some((parent_turn_id, _)) = Self::review_budget_identity(context) {
-                record_review_diff_limitation(parent_turn_id);
-            }
-            return Ok(Some(Self::limited_review_diff_data(
-                logical_path,
-                "limited",
-                "provider_file_diff_unavailable",
-                "Exact provider diff requires the prepared workspace remote binding",
-            )));
-        }
-        let Some((parent_turn_id, _)) = Self::review_budget_identity(context) else {
-            return Ok(Some(Self::limited_review_diff_data(
-                logical_path,
-                "limited",
-                "review_provider_acquisition_budget_unavailable",
-                "Provider diff acquisition allowance cannot be tracked for this Review turn",
-            )));
-        };
-        if !admit_review_provider_diff_acquisition(parent_turn_id) {
-            return Ok(Some(Self::limited_review_diff_data(
-                logical_path,
-                "limited",
-                "review_provider_acquisition_budget_exhausted",
-                "Provider diff acquisition allowance exhausted for this Review turn",
-            )));
-        }
-        let diff = match service.acquire(&route).await {
-            Ok(diff) => diff,
-            Err(ReviewPlatformError::StaleTarget(_)) => {
-                if let Some((parent_turn_id, _)) = Self::review_budget_identity(context) {
-                    record_review_target_stale(parent_turn_id);
-                }
-                return Ok(Some(Self::limited_review_diff_data(
-                    logical_path,
-                    "stale",
-                    "pull_request_head_changed",
-                    "Pull request head changed after Review target preparation",
-                )));
-            }
-            Err(error) => {
-                if let Some((parent_turn_id, _)) = Self::review_budget_identity(context) {
-                    record_review_diff_limitation(parent_turn_id);
-                }
-                let limitation = match error {
-                    ReviewPlatformError::Http {
-                        status: 401 | 403, ..
-                    } => "pull_request_auth_unavailable",
-                    ReviewPlatformError::Network(_) | ReviewPlatformError::Http { .. } => {
-                        "pull_request_provider_unavailable"
-                    }
-                    _ => "provider_file_diff_unavailable",
-                };
-                return Ok(Some(Self::limited_review_diff_data(
-                    logical_path,
-                    "limited",
-                    limitation,
-                    "Prepared pull request diff could not be read from the provider",
-                )));
-            }
-        };
-        let mut additions = 0usize;
-        let mut deletions = 0usize;
-        for line in diff.diff.lines() {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                additions += 1;
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                deletions += 1;
-            }
-        }
-        Ok(Some(Self::paginate_prepared_diff(
-            json!({
-                "file_path": logical_path,
-                "diff_type": "review_target",
-                "diff_format": "unified",
-                "diff_content": diff.diff,
-                "original_content": "",
-                "modified_content": "",
-                "base_revision": diff.base_revision,
-                "head_revision": diff.head_revision,
-                "target_fingerprint": evidence.fingerprint(),
-                "stats": {
-                    "additions": additions,
-                    "deletions": deletions
-                },
-                "message": "Diff from prepared pull request target"
-            }),
-            diff_offset,
-            evidence.fingerprint(),
+        Ok(Some(Self::limited_review_diff_data(
             logical_path,
-        )?))
+            "limited",
+            "provider_file_diff_unavailable",
+            "Provider pull request diff integration is not enabled",
+        )))
     }
 
     fn review_cursor(binding: &str, path: &str, offset: usize) -> String {
@@ -1881,37 +1607,6 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    #[derive(Default)]
-    struct RecordingProviderDiffService {
-        requests: Mutex<Vec<ProviderFileDiffRoute>>,
-    }
-
-    #[async_trait]
-    impl ProviderFileDiffService for RecordingProviderDiffService {
-        async fn acquire(
-            &self,
-            route: &ProviderFileDiffRoute,
-        ) -> Result<
-            crate::service::review_platform::ReviewPlatformPullRequestFileDiff,
-            ReviewPlatformError,
-        > {
-            self.requests
-                .lock()
-                .expect("recording service lock should be available")
-                .push(route.clone());
-            Ok(
-                crate::service::review_platform::ReviewPlatformPullRequestFileDiff {
-                    path: "src/lib.rs".to_string(),
-                    old_path: None,
-                    status: crate::service::review_platform::ReviewFileStatus::Modified,
-                    base_revision: "1111111111111111111111111111111111111111".to_string(),
-                    head_revision: "2222222222222222222222222222222222222222".to_string(),
-                    diff: "@@ -1 +1 @@\n-old\n+new".to_string(),
-                },
-            )
-        }
-    }
-
     fn git(root: &Path, args: &[&str]) {
         let output = crate::util::create_test_command("git")
             .current_dir(root)
@@ -2064,263 +1759,6 @@ mod tests {
 
         assert_eq!(data["evidence_limited"], true);
         assert_eq!(data["limitation"], "provider_file_diff_unavailable");
-    }
-
-    #[test]
-    fn pull_request_diff_route_uses_prepared_provider_identity_not_remote_id() {
-        for (platform_name, platform, host) in [
-            ("github", ReviewPlatformKind::Github, "github.com"),
-            ("gitee", ReviewPlatformKind::Gitee, "gitee.com"),
-        ] {
-            let mut context = prepared_context();
-            context.custom_data.insert(
-                "deep_review_run_manifest".to_string(),
-                json!({
-                    "evidencePack": {
-                        "reviewTarget": {
-                            "version": 1,
-                            "source": "pull_request",
-                            "fingerprint": "provider-route-fingerprint",
-                            "baseRevision": "1111111111111111111111111111111111111111",
-                            "headRevision": "2222222222222222222222222222222222222222",
-                            "completeness": "complete",
-                            "workspaceBinding": "unavailable",
-                            "pullRequest": {
-                                "remoteId": "fabricated-remote-that-must-not-route",
-                                "platform": platform_name,
-                                "host": host,
-                                "projectPath": "exact/project",
-                                "pullRequestId": "42",
-                                "number": 42,
-                                "webUrl": format!("https://{host}/exact/project/pulls/42")
-                            },
-                            "files": [{
-                                "path": "src/lib.rs",
-                                "status": "modified",
-                                "completeness": "complete"
-                            }],
-                            "limitations": []
-                        }
-                    }
-                }),
-            );
-            let evidence = GetFileDiffTool::target_evidence(&context)
-                .expect("evidence should parse")
-                .expect("evidence should exist");
-
-            let route =
-                GetFileDiffTool::pull_request_file_diff_route(&context, &evidence, "src/lib.rs")
-                    .expect("prepared provider route should be exact");
-
-            assert_eq!(
-                route,
-                ProviderFileDiffRoute::Identity {
-                    platform,
-                    host: host.to_string(),
-                    project_path: "exact/project".to_string(),
-                    pull_request_id: "42".to_string(),
-                    base_revision: "1111111111111111111111111111111111111111".to_string(),
-                    head_revision: "2222222222222222222222222222222222222222".to_string(),
-                    file_path: "src/lib.rs".to_string(),
-                    file_page_hint: Some(1),
-                    repository: None,
-                }
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn gitcode_prepared_diff_reaches_workspace_remote_service_boundary() {
-        let directory = tempfile::tempdir().expect("temporary workspace should be created");
-        let mut context = prepared_context();
-        attach_review_budget_identity(&mut context, "gitcode-workspace-route");
-        context.workspace = Some(crate::agentic::WorkspaceBinding::new(
-            Some("ws-gitcode-route".to_string()),
-            directory.path().to_path_buf(),
-        ));
-        context.custom_data.insert(
-            "deep_review_run_manifest".to_string(),
-            json!({
-                "evidencePack": {
-                    "reviewTarget": {
-                        "version": 1,
-                        "source": "pull_request",
-                        "fingerprint": "gitcode-provider-route-fingerprint",
-                        "baseRevision": "1111111111111111111111111111111111111111",
-                        "headRevision": "2222222222222222222222222222222222222222",
-                        "completeness": "complete",
-                        "workspaceBinding": "unavailable",
-                        "pullRequest": {
-                            "remoteId": "origin:gitcode:example__repo",
-                            "platform": "gitcode",
-                            "host": "gitcode.com",
-                            "projectPath": "example/repo",
-                            "pullRequestId": "42",
-                            "number": 42,
-                            "webUrl": "https://gitcode.com/example/repo/pull/42"
-                        },
-                        "files": [{
-                            "path": "src/lib.rs",
-                            "status": "modified",
-                            "completeness": "complete"
-                        }],
-                        "limitations": []
-                    }
-                }
-            }),
-        );
-        let evidence = GetFileDiffTool::target_evidence(&context)
-            .expect("GitCode evidence should parse")
-            .expect("GitCode evidence should exist");
-        let service = RecordingProviderDiffService::default();
-
-        let data = GetFileDiffTool::new()
-            .pull_request_review_diff_with_service(&context, &evidence, "src/lib.rs", 0, &service)
-            .await
-            .expect("GitCode provider diff should be structured")
-            .expect("GitCode evidence should be handled");
-
-        assert!(data["diff_content"]
-            .as_str()
-            .is_some_and(|diff| diff.contains("-old\n+new")));
-        assert_eq!(
-            service
-                .requests
-                .lock()
-                .expect("recording service lock should be available")
-                .as_slice(),
-            &[ProviderFileDiffRoute::WorkspaceRemote {
-                repository: ReviewRepositoryLocator::new(
-                    Some("ws-gitcode-route".to_string()),
-                    directory.path().to_string_lossy().into_owned(),
-                ),
-                remote_id: "origin:gitcode:example__repo".to_string(),
-                pull_request_id: "42".to_string(),
-                base_revision: "1111111111111111111111111111111111111111".to_string(),
-                head_revision: "2222222222222222222222222222222222222222".to_string(),
-                file_path: "src/lib.rs".to_string(),
-                file_page_hint: Some(1),
-            }]
-        );
-    }
-
-    #[tokio::test]
-    async fn gitcode_prepared_diff_without_workspace_binding_is_honestly_unavailable() {
-        let mut context = prepared_context();
-        attach_review_budget_identity(&mut context, "gitcode-missing-workspace-route");
-        context.custom_data.insert(
-            "deep_review_run_manifest".to_string(),
-            json!({
-                "evidencePack": {
-                    "reviewTarget": {
-                        "version": 1,
-                        "source": "pull_request",
-                        "fingerprint": "gitcode-missing-workspace-fingerprint",
-                        "baseRevision": "1111111111111111111111111111111111111111",
-                        "headRevision": "2222222222222222222222222222222222222222",
-                        "completeness": "complete",
-                        "workspaceBinding": "unavailable",
-                        "pullRequest": {
-                            "remoteId": "origin:gitcode:example__repo",
-                            "platform": "gitcode",
-                            "host": "gitcode.com",
-                            "projectPath": "example/repo",
-                            "pullRequestId": "42",
-                            "number": 42,
-                            "webUrl": "https://gitcode.com/example/repo/pull/42"
-                        },
-                        "files": [{
-                            "path": "src/lib.rs",
-                            "status": "modified",
-                            "completeness": "complete"
-                        }],
-                        "limitations": []
-                    }
-                }
-            }),
-        );
-        let evidence = GetFileDiffTool::target_evidence(&context)
-            .expect("GitCode evidence should parse")
-            .expect("GitCode evidence should exist");
-        let service = RecordingProviderDiffService::default();
-
-        let data = GetFileDiffTool::new()
-            .pull_request_review_diff_with_service(&context, &evidence, "src/lib.rs", 0, &service)
-            .await
-            .expect("missing GitCode binding should be structured")
-            .expect("GitCode evidence should be handled");
-
-        assert_eq!(data["evidence_limited"], true);
-        assert_eq!(data["limitation"], "provider_file_diff_unavailable");
-        assert!(service
-            .requests
-            .lock()
-            .expect("recording service lock should be available")
-            .is_empty());
-    }
-
-    #[tokio::test]
-    async fn provider_acquisition_budget_stops_pull_request_diff_before_provider_io() {
-        let directory = tempfile::tempdir().expect("temporary workspace should be created");
-        let mut context = prepared_context();
-        attach_review_budget_identity(&mut context, "provider-request-cap");
-        context.workspace = Some(crate::agentic::WorkspaceBinding::new(
-            None,
-            directory.path().to_path_buf(),
-        ));
-        context.custom_data.insert(
-            "deep_review_run_manifest".to_string(),
-            json!({
-                "evidencePack": {
-                    "reviewTarget": {
-                        "version": 1,
-                        "source": "pull_request",
-                        "fingerprint": "provider-request-cap-fingerprint",
-                        "baseRevision": "1111111111111111111111111111111111111111",
-                        "headRevision": "2222222222222222222222222222222222222222",
-                        "completeness": "complete",
-                        "workspaceBinding": "unavailable",
-                        "pullRequest": {
-                            "remoteId": "origin",
-                            "platform": "github",
-                            "host": "github.com",
-                            "projectPath": "example/repo",
-                            "pullRequestId": "42",
-                            "number": 42,
-                            "webUrl": "https://github.com/example/repo/pull/42"
-                        },
-                        "files": [{
-                            "path": "src/lib.rs",
-                            "status": "modified",
-                            "completeness": "complete"
-                        }],
-                        "limitations": []
-                    }
-                }
-            }),
-        );
-        let (parent_turn_id, _) = GetFileDiffTool::review_budget_identity(&context)
-            .expect("review budget identity should be available");
-        for _ in
-            0..openbitfun_agent_runtime::deep_review::REVIEW_PROVIDER_DIFF_MAX_ACQUISITIONS_PER_TURN
-        {
-            assert!(admit_review_provider_diff_acquisition(parent_turn_id));
-        }
-        let evidence = GetFileDiffTool::target_evidence(&context)
-            .expect("evidence should parse")
-            .expect("evidence should exist");
-
-        let data = GetFileDiffTool::new()
-            .pull_request_review_diff(&context, &evidence, "src/lib.rs", 0)
-            .await
-            .expect("request budget exhaustion should be structured")
-            .expect("pull request evidence should be handled");
-
-        assert_eq!(data["evidence_limited"], true);
-        assert_eq!(
-            data["limitation"],
-            "review_provider_acquisition_budget_exhausted"
-        );
     }
 
     #[test]

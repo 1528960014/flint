@@ -19,7 +19,6 @@ flint-memory2 = { path = "../memory2", optional = true }
 flint-super-agent = { path = "../super-agent", optional = true }
 hex = { workspace = true }
 hmac = { workspace = true }
-openbitfun-services-core = { path = "../../services/services-core", features = ["product-identity"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

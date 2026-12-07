@@ -1,5 +1,5 @@
 /**
- * Pick the best-matching localized string for a MiniApp meta field.
+ * Pick the best-matching localized string for a Spark meta field.
  *
  * Resolution order:
  *   0. `meta.display_name` (user rename override, `name` only)
@@ -11,7 +11,7 @@
  * Apps without an `i18n` block (legacy or user-authored) keep working transparently.
  */
 
-import type { MiniAppMeta, MiniAppLocaleStrings } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta, SparkLocaleStrings } from '@/infrastructure/api/service-api/SparkAPI';
 import { getLocaleFallbackChain } from '@/infrastructure/i18n/presets';
 
 function getFallbackChain(currentLanguage: string): string[] {
@@ -21,7 +21,7 @@ function getFallbackChain(currentLanguage: string): string[] {
 type LocalizableStringField = 'name' | 'description';
 
 export function pickLocalizedString(
-  meta: Pick<MiniAppMeta, LocalizableStringField | 'i18n'> & Partial<Pick<MiniAppMeta, 'display_name'>>,
+  meta: Pick<SparkMeta, LocalizableStringField | 'i18n'> & Partial<Pick<SparkMeta, 'display_name'>>,
   currentLanguage: string,
   field: LocalizableStringField,
 ): string {
@@ -43,14 +43,14 @@ export function pickLocalizedString(
 
 /** The author / localized name, ignoring any user rename override. */
 export function pickDefaultMiniAppName(
-  meta: Pick<MiniAppMeta, 'name' | 'description' | 'i18n'>,
+  meta: Pick<SparkMeta, 'name' | 'description' | 'i18n'>,
   currentLanguage: string,
 ): string {
   return pickLocalizedString({ ...meta, display_name: undefined }, currentLanguage, 'name');
 }
 
 export function pickLocalizedTags(
-  meta: Pick<MiniAppMeta, 'tags' | 'i18n'>,
+  meta: Pick<SparkMeta, 'tags' | 'i18n'>,
   currentLanguage: string,
 ): string[] {
   const fromCurrent = meta.i18n?.locales?.[currentLanguage]?.tags;
@@ -67,9 +67,9 @@ export function pickLocalizedTags(
 
 /** Convenience: project all localizable fields at once. */
 export function pickLocalizedMeta(
-  meta: MiniAppMeta,
+  meta: SparkMeta,
   currentLanguage: string,
-): MiniAppLocaleStrings & { name: string; description: string; tags: string[] } {
+): SparkLocaleStrings & { name: string; description: string; tags: string[] } {
   return {
     name: pickLocalizedString(meta, currentLanguage, 'name'),
     description: pickLocalizedString(meta, currentLanguage, 'description'),

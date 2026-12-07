@@ -15,8 +15,6 @@ use log::info;
 use openbitfun_product_domains::function_agents::ports::{
     FunctionAgentAiPort, FunctionAgentGitPort, FunctionAgentRuntimeFacade,
 };
-#[cfg(feature = "tools-miniapp")]
-use openbitfun_product_domains::miniapp::ports::{MiniAppRuntimeFacade, MiniAppStoragePort};
 
 #[cfg(feature = "function-agents")]
 use crate::function_agents::common::AgentResult;
@@ -32,13 +30,6 @@ use crate::infrastructure::ai::AIClientFactory;
 pub(crate) struct CoreProductDomainRuntime;
 
 impl CoreProductDomainRuntime {
-    #[cfg(feature = "tools-miniapp")]
-    pub(crate) fn miniapp_runtime_facade(
-        storage: &dyn MiniAppStoragePort,
-    ) -> MiniAppRuntimeFacade<'_> {
-        MiniAppRuntimeFacade::new(storage)
-    }
-
     #[cfg(feature = "function-agents")]
     pub(crate) fn function_agent_git_adapter() -> CoreFunctionAgentGitAdapter {
         CoreFunctionAgentGitAdapter

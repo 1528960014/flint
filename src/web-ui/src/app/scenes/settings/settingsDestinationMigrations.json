@@ -213,6 +213,23 @@
         "pageId": "tools.desktop-control"
       }
     },
+    "setting.application.general": {
+      "items": {
+        "remote-devices": {
+          "pageId": "application.remote"
+        }
+      }
+    },
+    "setting.ai.models": {
+      "items": {
+        "proxy": {
+          "pageId": "application.network"
+        },
+        "media-voice": {
+          "pageId": "ai.media"
+        }
+      }
+    },
     "setting.application.appearance": {
       "items": {
         "language": {

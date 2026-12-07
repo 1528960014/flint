@@ -1629,6 +1629,9 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       // prevents a visual scroll update from re-rendering the virtualizer and
       // evaluating the history boundary a second time for the same gesture.
       scroller.dataset.scrollAtStart = nextAttribute;
+      if (scroller.parentElement) {
+        scroller.parentElement.dataset.scrollAtStart = nextAttribute;
+      }
     }
   }, []);
 

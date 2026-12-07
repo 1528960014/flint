@@ -4133,5 +4133,25 @@
     "conversationOnlyUnsupported": "Conversation-only rewind is not available on this host",
     "cancel": "Cancel",
     "confirm": "Rewind"
+  },
+  "kernelPreset": {
+    "title": "Flint Preset",
+    "hotSwapHint": "Hot-swap in session",
+    "readonlyBadge": "Read-only"
+  },
+  "kernelBranchTree": {
+    "title": "Session Branches",
+    "tooltip": "Inspect and switch Flint Kernel session branches",
+    "stats": "{{entries}} nodes · {{branches}} branches",
+    "refresh": "Refresh branch tree",
+    "loading": "Loading session tree…",
+    "empty": "No branch entries recorded yet.",
+    "notKernelSession": "SessionTree branching is available for active Flint Kernel sessions.",
+    "forkPoint": "Branch fork point",
+    "currentLeaf": "Active",
+    "summaryPlaceholder": "Optional branch summary (lessons carried over)…",
+    "cancel": "Cancel",
+    "switchHere": "Switch here",
+    "switchFailed": "Failed to switch session branch"
   }
 }

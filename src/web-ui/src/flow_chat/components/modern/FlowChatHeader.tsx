@@ -4,7 +4,7 @@
  * standalone FlowChat hosts keep the inline fallback.
  */
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { Keyboard, Square } from 'lucide-react';
 import { captureConfirmationAnchor, subscribeOverlayInteraction, createOverlayPortal, OverflowText, Icon, IconButton, Menu, MenuItem, SearchField, Switch, ToolbarSeparator, Tooltip } from '@openbitfun/ui';
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
@@ -12,28 +12,13 @@ import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeC
 import { useTranslation } from 'react-i18next';
 import { SessionFilesBadge } from './SessionFilesBadge';
 import { SessionTreePopover, type SessionTreeSelection } from './SessionTreePopover';
+import { KernelBranchTreePopover } from './KernelBranchTreePopover';
 import { WorktreeSwitcher } from '@/modules/worktree';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
-import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
-import { useReviewPlatformSupport } from '@/infrastructure/peer-device/useReviewPlatformSupport';
-import { gitAPI, reviewPlatformAPI, type ReviewPlatformPullRequest } from '@/infrastructure/api';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance';
 import { computeFixedPopoverPosition } from '@/shared/utils/fixedPopoverViewport';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
-import {
-  createReviewPlatformPullRequestDetailTab,
-  createReviewPlatformTab,
-} from '@/shared/utils/tabUtils';
 import './FlowChatHeader.scss';
-
-const PULL_REQUEST_OVERVIEW_LIMIT = 3;
-
-interface PullRequestOverviewState {
-  status: 'idle' | 'loading' | 'loaded' | 'not-git' | 'no-workspace' | 'unsupported' | 'error';
-  ownerKey?: string;
-  items: ReviewPlatformPullRequest[];
-  totalCount: number;
-}
 
 export interface FlowChatHeaderCommandSummary {
   execSessionKey: string;
@@ -92,8 +77,10 @@ export interface FlowChatHeaderProps {
   isRightPanelOpen?: boolean;
   /** Toggle the host-owned session right panel. */
   onToggleRightPanel?: () => void;
+  /** Show the Flint Kernel SessionTree branch viewer/switcher button when enabled. */
+  showKernelBranchTree?: boolean;
 }
-export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
+export const FlowChatHeader: React.FC<FlowChatHeaderProps> = React.memo(({
   visible,
   sessionId,
   searchQuery = '',
@@ -117,16 +104,13 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
   onStopAllBackgroundCommands,
   isRightPanelOpen = false,
   onToggleRightPanel,
+  showKernelBranchTree = false,
 }) => {
   const { t } = useTranslation('flow-chat');
   const { currentWorkspace } = useWorkspaceContext();
   // Callbacks key on the workspace record's identifying facts, not the context
   // object, so a provider re-render cannot restart pull-request loading.
   const currentWorkspaceId = currentWorkspace?.id;
-  const currentWorkspaceRootPath = currentWorkspace?.rootPath;
-  const surface = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
-  const canViewPullRequests = useReviewPlatformSupport();
-  const overviewOwnerKey = surface.key(surface.epoch, currentWorkspaceId, currentWorkspaceRootPath);
   const sceneChrome = useSceneChromeContext();
   const isSceneChromeActive = sceneChrome?.activeSceneId === 'session';
   const [isSessionOverviewOpen, setIsSessionOverviewOpen] = useState(false);
@@ -139,22 +123,11 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
   const sessionOverviewPanelRef = useRef<HTMLDivElement | null>(null);
   const backgroundCommandMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
   const backgroundCommandMenuRef = useRef<HTMLDivElement | null>(null);
-  const pullRequestOverviewRequestRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [backgroundCommandMenuPosition, setBackgroundCommandMenuPosition] = useState<{
     top: number;
     left: number;
   } | null>(null);
-  const [storedPullRequestOverview, setPullRequestOverview] = useState<PullRequestOverviewState>({
-    status: 'idle',
-    items: [],
-    totalCount: 0,
-  });
-  const pullRequestOverview: PullRequestOverviewState = !canViewPullRequests
-    ? { status: 'unsupported', items: [], totalCount: 0 }
-    : storedPullRequestOverview.ownerKey === overviewOwnerKey
-      ? storedPullRequestOverview
-      : { status: 'idle', items: [], totalCount: 0 };
 
   const hasBackgroundCommands = backgroundCommands.length > 0;
   const backgroundCommandCount = backgroundCommands.length;
@@ -191,8 +164,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
       backgroundCommandCount,
       runningBackgroundCommandCount,
       hasActiveSessionTreeDescendants,
-      pullRequestOverview.status,
-      pullRequestOverview.items.length,
     ].join(':'),
   });
 
@@ -215,60 +186,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
     backgroundCommandMenuAnchorRef.current = anchor;
     updateBackgroundCommandMenuPosition();
   }, [updateBackgroundCommandMenuPosition]);
-
-  const loadPullRequestOverview = useCallback(async () => {
-    const requestId = pullRequestOverviewRequestRef.current + 1;
-    pullRequestOverviewRequestRef.current = requestId;
-    const workspaceId = currentWorkspaceId;
-    const repositoryPath = currentWorkspaceRootPath;
-    const isCurrent = () => surface.isCurrent() && pullRequestOverviewRequestRef.current === requestId;
-    const update = (next: PullRequestOverviewState) => {
-      if (isCurrent()) setPullRequestOverview({ ...next, ownerKey: overviewOwnerKey });
-    };
-
-    if (!canViewPullRequests || !surface.isCurrent()) return;
-
-    if (!workspaceId || !repositoryPath) {
-      update({ status: 'no-workspace', items: [], totalCount: 0 });
-      return;
-    }
-
-    update({ status: 'loading', items: [], totalCount: 0 });
-
-    try {
-      const isGitRepository = await gitAPI.isGitRepository({ workspaceId });
-      if (!isCurrent()) return;
-      if (!isGitRepository) {
-        update({ status: 'not-git', items: [], totalCount: 0 });
-        return;
-      }
-
-      const snapshot = await reviewPlatformAPI.getWorkspaceSnapshot(
-        { workspaceId, repositoryPath },
-        null,
-        1,
-        PULL_REQUEST_OVERVIEW_LIMIT,
-      );
-      if (!isCurrent()) return;
-
-      update({
-        status: 'loaded',
-        items: snapshot.pullRequests.slice(0, PULL_REQUEST_OVERVIEW_LIMIT),
-        totalCount: snapshot.pagination.total ?? snapshot.pullRequests.length,
-      });
-    } catch {
-      update({ status: 'error', items: [], totalCount: 0 });
-    }
-  }, [canViewPullRequests, currentWorkspaceId, currentWorkspaceRootPath, overviewOwnerKey, surface]);
-
-  useEffect(() => {
-    if (!isSessionOverviewOpen) return undefined;
-    void loadPullRequestOverview();
-
-    return () => {
-      pullRequestOverviewRequestRef.current += 1;
-    };
-  }, [isSessionOverviewOpen, loadPullRequestOverview]);
 
   const closeSessionOverview = useCallback((returnFocus = false) => {
     setIsSessionOverviewOpen(false);
@@ -407,25 +324,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
       requestAnimationFrame(() => sessionOverviewTriggerRef.current?.focus());
     }
   };
-
-  const handleOpenPullRequests = useCallback(() => {
-    if (!currentWorkspaceId || !canViewPullRequests || !surface.isCurrent()) return;
-    createReviewPlatformTab(currentWorkspaceId, currentWorkspaceRootPath);
-    closeSessionOverview(false);
-  }, [canViewPullRequests, closeSessionOverview, currentWorkspaceId, currentWorkspaceRootPath, surface]);
-
-  const handleOpenPullRequest = useCallback((pullRequest: ReviewPlatformPullRequest) => {
-    if (!currentWorkspaceId || !canViewPullRequests || !surface.isCurrent()) return;
-    createReviewPlatformPullRequestDetailTab({
-      workspaceId: currentWorkspaceId,
-      workspacePath: currentWorkspaceRootPath,
-      remoteId: pullRequest.providerId ?? undefined,
-      pullRequestId: pullRequest.id,
-      pullRequestUrl: pullRequest.webUrl,
-      title: `#${pullRequest.number} ${pullRequest.title}`,
-    });
-    closeSessionOverview(false);
-  }, [canViewPullRequests, closeSessionOverview, currentWorkspaceId, currentWorkspaceRootPath, surface]);
 
   const handleCommandSectionMenuToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -580,30 +478,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
           count: backgroundCommandCount,
         })
       : t('flowChatHeader.backgroundCommandEmpty');
-  let pullRequestOverviewSummary: string;
-  switch (pullRequestOverview.status) {
-    case 'unsupported':
-      pullRequestOverviewSummary = t('common:reviewPlatform.messages.hostUnsupported');
-      break;
-    case 'loading':
-      pullRequestOverviewSummary = t('flowChatHeader.pullRequestLoading');
-      break;
-    case 'not-git':
-      pullRequestOverviewSummary = t('flowChatHeader.pullRequestNotGitRepository');
-      break;
-    case 'no-workspace':
-      pullRequestOverviewSummary = t('flowChatHeader.pullRequestWorkspaceUnavailable');
-      break;
-    case 'error':
-      pullRequestOverviewSummary = t('flowChatHeader.pullRequestLoadFailed');
-      break;
-    default:
-      pullRequestOverviewSummary = pullRequestOverview.totalCount > 0
-        ? t('flowChatHeader.pullRequestCount', { count: pullRequestOverview.totalCount })
-        : t('flowChatHeader.pullRequestEmpty');
-  }
-  const isPullRequestOverviewUnavailable =
-    pullRequestOverview.status === 'unsupported' || pullRequestOverview.status === 'not-git' || pullRequestOverview.status === 'no-workspace';
   const rightPanelLabel = isRightPanelOpen
     ? t('common:header.collapseRightPanel')
     : t('common:header.expandRightPanel');
@@ -715,6 +589,9 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
               icon={<Icon name={onTrajectoryOpen ? "chart-spline" : "search"} size="sm" />}
             />
           </Tooltip>
+        ) : null}
+        {!isSearchMode && visible && showKernelBranchTree && sessionId ? (
+          <KernelBranchTreePopover sessionId={sessionId} />
         ) : null}
         {!isSearchMode ? (
           <div
@@ -938,98 +815,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
                     </div>
                   )}
                 </div>
-
-                <div
-                  className="flowchat-header__session-overview-section flowchat-header__session-overview-section--pull-requests"
-                  data-openbitfun-component="flow-chat-header"
-                  data-openbitfun-part="sessionOverviewItem"
-                  data-openbitfun-state={isPullRequestOverviewUnavailable ? 'unavailable' : pullRequestOverview.status}
-                  data-testid="flowchat-header-pull-requests"
-                >
-                  <button data-overflow-trigger
-                    type="button"
-                    className="flowchat-header__session-overview-section-header flowchat-header__session-overview-section-header--action"
-                    onClick={handleOpenPullRequests}
-                    aria-label={`${t('flowChatHeader.pullRequests')}, ${pullRequestOverviewSummary}`}
-                    disabled={isPullRequestOverviewUnavailable}
-                  >
-                    <OverflowText className="flowchat-header__session-overview-section-title">
-                      {t('flowChatHeader.pullRequests')}
-                    </OverflowText>
-                    {pullRequestOverview.status === 'loaded' ? (
-                      <span className="flowchat-header__session-overview-section-count" aria-hidden="true">
-                        {pullRequestOverview.totalCount}
-                      </span>
-                    ) : null}
-                  </button>
-
-                  {pullRequestOverview.status === 'unsupported' ? (
-                    <div
-                      className="flowchat-header__session-overview-empty-state"
-                      data-openbitfun-state="unavailable"
-                      data-testid="flowchat-header-pull-requests-unavailable"
-                    >
-                      {pullRequestOverviewSummary}
-                    </div>
-                  ) : pullRequestOverview.status === 'loading' || pullRequestOverview.status === 'idle' ? (
-                    <div
-                      className="flowchat-header__session-overview-empty-state"
-                      data-openbitfun-state="loading"
-                      aria-live="polite"
-                    >
-                      {t('flowChatHeader.pullRequestLoading')}
-                    </div>
-                  ) : pullRequestOverview.status === 'error' ? (
-                    <button
-                      type="button"
-                      className="flowchat-header__session-overview-empty-state flowchat-header__session-overview-empty-state--action flowchat-header__session-overview-empty-state--error"
-                      data-openbitfun-state="error"
-                      onClick={() => void loadPullRequestOverview()}
-                    >
-                      {t('flowChatHeader.pullRequestLoadFailed')}
-                    </button>
-                  ) : pullRequestOverview.status === 'not-git' ? (
-                    <div
-                      className="flowchat-header__session-overview-empty-state"
-                      data-openbitfun-state="unavailable"
-                      data-testid="flowchat-header-pull-requests-unavailable"
-                    >
-                      {t('flowChatHeader.pullRequestNotGitRepository')}
-                    </div>
-                  ) : pullRequestOverview.status === 'no-workspace' ? (
-                    <div
-                      className="flowchat-header__session-overview-empty-state"
-                      data-openbitfun-state="unavailable"
-                      data-testid="flowchat-header-pull-requests-unavailable"
-                    >
-                      {t('flowChatHeader.pullRequestWorkspaceUnavailable')}
-                    </div>
-                  ) : pullRequestOverview.items.length === 0 ? (
-                    <div
-                      className="flowchat-header__session-overview-empty-state"
-                      data-openbitfun-state="empty"
-                      data-testid="flowchat-header-pull-requests-empty"
-                    >
-                      {t('flowChatHeader.pullRequestEmpty')}
-                    </div>
-                  ) : (
-                    <div className="flowchat-header__pull-request-list">
-                      {pullRequestOverview.items.map(pullRequest => (
-                        <button data-overflow-trigger
-                          key={`${pullRequest.providerId ?? 'auto'}:${pullRequest.id}`}
-                          type="button"
-                          className="flowchat-header__pull-request-item"
-                          onClick={() => handleOpenPullRequest(pullRequest)}
-                          title={`#${pullRequest.number} ${pullRequest.title}`}
-                          data-testid="flowchat-header-pull-request-item"
-                        >
-                          <OverflowText>#{pullRequest.number} {pullRequest.title}</OverflowText>
-                          <Icon name="chevron-right" size="sm" aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
             </div>,
             getAppearanceOverlayHost(),
@@ -1098,6 +883,6 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = ({
       {rightActions}
     </div>
   );
-};
+});
 
 FlowChatHeader.displayName = 'FlowChatHeader';

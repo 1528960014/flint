@@ -1,15 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ActionCard, Avatar, Icon, Tooltip } from '@openbitfun/ui';
 import { Play } from 'lucide-react';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { pickLocalizedString } from '../sparks/utils/pickLocalizedString';
 import { renderMiniAppIcon } from '../sparks/utils/miniAppIcons';
 import './OverviewMiniAppLogos.scss';
 
 export function OverviewMiniAppLogos({ apps, onDetails, onLaunch, onViewAll, isActive = true }: {
-  apps: MiniAppMeta[];
-  onDetails: (app: MiniAppMeta) => void;
+  apps: SparkMeta[];
+  onDetails: (app: SparkMeta) => void;
   onLaunch: (appId: string) => void;
   onViewAll: () => void;
   isActive?: boolean;

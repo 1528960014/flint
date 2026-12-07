@@ -8,29 +8,8 @@ import {
   SceneChromeProvider,
 } from '@/app/components/SceneTopBar/SceneChrome';
 import { FlowChatHeader, type FlowChatHeaderProps } from './FlowChatHeader';
-import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
-import type { PeerHostCapabilities } from '@/infrastructure/peer-device/PeerConnectionManager';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-const peer = vi.hoisted(() => ({ active: false, capabilities: null as Partial<PeerHostCapabilities> | null }));
-vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({
-  usePeerDeviceModeOptional: () => peer.active
-    ? { peerMode: { active: true }, currentPeerCapabilities: peer.capabilities }
-    : null,
-}));
-
-const {
-  createReviewPlatformPullRequestDetailTabMock,
-  createReviewPlatformTabMock,
-  getWorkspaceSnapshotMock,
-  isGitRepositoryMock,
-} = vi.hoisted(() => ({
-  createReviewPlatformPullRequestDetailTabMock: vi.fn(),
-  createReviewPlatformTabMock: vi.fn(),
-  getWorkspaceSnapshotMock: vi.fn(),
-  isGitRepositoryMock: vi.fn(),
-}));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -88,23 +67,12 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
 }));
 
 vi.mock('@/infrastructure/api', () => ({
-  gitAPI: {
-    isGitRepository: isGitRepositoryMock,
-  },
-  reviewPlatformAPI: {
-    getWorkspaceSnapshot: getWorkspaceSnapshotMock,
-  },
   worktreeAPI: {
     status: vi.fn().mockResolvedValue({ isGitRepository: false }),
     list: vi.fn().mockResolvedValue([]),
     onChanged: vi.fn(() => vi.fn()),
   },
   WorktreeCommandError: class extends Error {},
-}));
-
-vi.mock('@/shared/utils/tabUtils', () => ({
-  createReviewPlatformPullRequestDetailTab: createReviewPlatformPullRequestDetailTabMock,
-  createReviewPlatformTab: createReviewPlatformTabMock,
 }));
 
 vi.mock('./SessionFilesBadge', () => ({
@@ -129,16 +97,6 @@ describe('FlowChatHeader', () => {
   let root: Root;
 
   beforeEach(() => {
-    activateSurface('local');
-    peer.active = false;
-    peer.capabilities = null;
-    isGitRepositoryMock.mockReset();
-    isGitRepositoryMock.mockResolvedValue(true);
-    getWorkspaceSnapshotMock.mockReset();
-    getWorkspaceSnapshotMock.mockResolvedValue({
-      pullRequests: [],
-      pagination: { total: 0 },
-    });
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -472,14 +430,13 @@ describe('FlowChatHeader', () => {
     expect(container.querySelector('[data-testid="flowchat-header-session-overview"]')).not.toBeNull();
   });
 
-  it('shows Agents, background terminals, and pull requests as one default list', async () => {
+  it('shows Agents and background terminals as one default list', async () => {
     act(() => {
       root.render(<FlowChatHeader {...createProps({ sessionId: 'session-1' })} />);
     });
 
     expect(container.querySelector('[data-testid="flowchat-header-session-tree"]')).toBeNull();
     expect(container.querySelector('[data-testid="flowchat-header-background-commands"]')).toBeNull();
-    expect(container.querySelector('[data-testid="flowchat-header-pull-requests"]')).toBeNull();
 
     const overviewButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="flowchat-header-session-overview"]',
@@ -499,19 +456,15 @@ describe('FlowChatHeader', () => {
     expect(items.map(item => item.dataset.testid)).toEqual([
       'flowchat-header-session-tree-section',
       'flowchat-header-background-commands',
-      'flowchat-header-pull-requests',
     ]);
     const sectionHeaders = panel?.querySelectorAll(
       '.flowchat-header__session-overview-section-header',
     ) ?? [];
     expect([...sectionHeaders].every(header => header.querySelector('svg') === null)).toBe(true);
     expect(panel?.querySelector('.flowchat-header__session-overview-item-meta')).toBeNull();
-    expect(items[2]?.querySelector('svg')).toBeNull();
     expect(panel?.querySelector('[data-testid="flowchat-header-session-tree-content"]')).not.toBeNull();
     expect(panel?.querySelector('[data-testid="flowchat-header-background-empty"]')?.textContent)
       .toBe('flowChatHeader.backgroundCommandEmpty');
-    expect(panel?.querySelector('[data-testid="flowchat-header-pull-requests-empty"]')?.textContent)
-      .toBe('flowChatHeader.pullRequestEmpty');
     expect(panel?.querySelector('[data-testid="flowchat-header-session-overview-back"]')).toBeNull();
     const activeSwitch = panel?.querySelector<HTMLInputElement>('[aria-label="flowChatHeader.agentTreeActiveOnly"]');
     expect(activeSwitch?.checked).toBe(true);
@@ -682,169 +635,5 @@ describe('FlowChatHeader', () => {
       })} />);
     });
     expect(container.querySelector('.flowchat-header__session-overview-status-dot')).not.toBeNull();
-  });
-
-  it('opens pull requests from the overview list and closes the popover', async () => {
-    act(() => {
-      root.render(<FlowChatHeader {...createProps()} />);
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="flowchat-header-session-overview"]',
-      )?.click();
-      await Promise.resolve();
-    });
-    act(() => {
-      document.querySelector<HTMLButtonElement>(
-        '[data-testid="flowchat-header-pull-requests"] .flowchat-header__session-overview-section-header--action',
-      )?.click();
-    });
-
-    expect(createReviewPlatformTabMock).toHaveBeenCalledWith('workspace-1', '/workspace');
-    expect(document.querySelector('[data-testid="flowchat-header-session-overview-panel"]')).toBeNull();
-  });
-
-  it.each([null, { hostKind: 'cli' }, { hostKind: 'desktop', reviewPlatformV1: false }] as const)(
-    'disables unsupported peer PR overview without querying its workspace: %j', async capabilities => {
-      peer.active = true;
-      peer.capabilities = capabilities;
-      act(() => root.render(<FlowChatHeader {...createProps()} />));
-      await act(async () => container.querySelector<HTMLButtonElement>(
-        '[data-testid="flowchat-header-session-overview"]',
-      )?.click());
-
-      const section = document.querySelector('[data-testid="flowchat-header-pull-requests"]');
-      expect(section?.textContent).toContain('common:reviewPlatform.messages.hostUnsupported');
-      expect(section?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
-      expect(isGitRepositoryMock).not.toHaveBeenCalled();
-      expect(getWorkspaceSnapshotMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it('stops an old workspace probe before sending a PR request to a newly selected CLI peer', async () => {
-    let resolveGit!: (value: boolean) => void;
-    isGitRepositoryMock.mockReturnValueOnce(new Promise<boolean>(resolve => { resolveGit = resolve; }));
-    act(() => root.render(<FlowChatHeader {...createProps()} />));
-    await act(async () => container.querySelector<HTMLButtonElement>(
-      '[data-testid="flowchat-header-session-overview"]',
-    )?.click());
-
-    await act(async () => {
-      peer.active = true;
-      peer.capabilities = { hostKind: 'cli' };
-      activateSurface('cli-peer');
-      root.render(<FlowChatHeader {...createProps()} />);
-      resolveGit(true);
-    });
-    expect(getWorkspaceSnapshotMock).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-testid="flowchat-header-pull-requests"]')?.textContent)
-      .toContain('common:reviewPlatform.messages.hostUnsupported');
-  });
-
-  it('reloads the same workspace ID on a device switch and ignores the previous device response', async () => {
-    let resolveOld!: (value: unknown) => void;
-    getWorkspaceSnapshotMock.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }));
-    act(() => root.render(<FlowChatHeader {...createProps()} />));
-    await act(async () => container.querySelector<HTMLButtonElement>(
-      '[data-testid="flowchat-header-session-overview"]',
-    )?.click());
-    expect(getWorkspaceSnapshotMock).toHaveBeenCalledTimes(1);
-
-    getWorkspaceSnapshotMock.mockResolvedValueOnce({
-      pullRequests: [{ id: '52', number: 52, title: 'Selected device PR' }], pagination: { total: 1 },
-    });
-    await act(async () => {
-      peer.active = true;
-      peer.capabilities = { hostKind: 'desktop' };
-      activateSurface('desktop-peer');
-      root.render(<FlowChatHeader {...createProps()} />);
-    });
-    await act(async () => resolveOld({
-      pullRequests: [{ id: '42', number: 42, title: 'Departed device PR' }], pagination: { total: 1 },
-    }));
-    expect(getWorkspaceSnapshotMock).toHaveBeenCalledTimes(2);
-    const section = document.querySelector('[data-testid="flowchat-header-pull-requests"]');
-    expect(section?.textContent).toContain('Selected device PR');
-    expect(section?.textContent).not.toContain('Departed device PR');
-  });
-
-  it('shows compact pull request rows and opens the selected request', async () => {
-    getWorkspaceSnapshotMock.mockResolvedValueOnce({
-      pullRequests: [{
-        id: '42',
-        providerId: 'origin:github:openbitfun',
-        number: 42,
-        title: 'Keep status lists compact',
-        webUrl: 'https://example.test/pull/42',
-      }],
-      pagination: { total: 1 },
-    });
-
-    act(() => {
-      root.render(<FlowChatHeader {...createProps()} />);
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="flowchat-header-session-overview"]',
-      )?.click();
-      await Promise.resolve();
-    });
-
-    const pullRequestItem = document.querySelector<HTMLButtonElement>(
-      '[data-testid="flowchat-header-pull-request-item"]',
-    );
-    expect(pullRequestItem?.textContent).toBe('#42 Keep status lists compact');
-    expect(
-      pullRequestItem?.querySelector('[data-openbitfun-component="icon"][data-openbitfun-name="chevron-right"]'),
-    ).not.toBeNull();
-
-    act(() => {
-      pullRequestItem?.click();
-    });
-
-    expect(getWorkspaceSnapshotMock).toHaveBeenCalledWith(
-      { workspaceId: 'workspace-1', repositoryPath: '/workspace' },
-      null,
-      1,
-      3,
-    );
-    expect(createReviewPlatformPullRequestDetailTabMock).toHaveBeenCalledWith({
-      workspaceId: 'workspace-1',
-      workspacePath: '/workspace',
-      remoteId: 'origin:github:openbitfun',
-      pullRequestId: '42',
-      pullRequestUrl: 'https://example.test/pull/42',
-      title: '#42 Keep status lists compact',
-    });
-    expect(document.querySelector('[data-testid="flowchat-header-session-overview-panel"]')).toBeNull();
-  });
-
-  it('shows a distinct unavailable state for non-Git workspaces without loading pull requests', async () => {
-    isGitRepositoryMock.mockResolvedValueOnce(false);
-
-    act(() => {
-      root.render(<FlowChatHeader {...createProps()} />);
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="flowchat-header-session-overview"]',
-      )?.click();
-      await Promise.resolve();
-    });
-
-    const section = document.querySelector<HTMLElement>(
-      '[data-testid="flowchat-header-pull-requests"]',
-    );
-    const unavailable = section?.querySelector<HTMLElement>(
-      '[data-testid="flowchat-header-pull-requests-unavailable"]',
-    );
-    const headerButton = section?.querySelector<HTMLButtonElement>(
-      '.flowchat-header__session-overview-section-header--action',
-    );
-
-    expect(section?.dataset.openbitfunState).toBe('unavailable');
-    expect(unavailable?.textContent).toBe('flowChatHeader.pullRequestNotGitRepository');
-    expect(headerButton?.disabled).toBe(true);
-    expect(getWorkspaceSnapshotMock).not.toHaveBeenCalled();
   });
 });

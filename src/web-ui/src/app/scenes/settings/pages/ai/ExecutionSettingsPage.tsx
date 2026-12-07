@@ -11,6 +11,7 @@ import ToolJsonRepairSection from '@/app/scenes/settings/pages/ai/ToolJsonRepair
 import '@/app/scenes/settings/pages/shared/RuntimeSettings.scss';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import {
+  ConfigDisclosureGroup,
   ConfigLoadingState,
   ConfigPageRow,
   ConfigPageSection,
@@ -27,7 +28,6 @@ import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
   Combobox,
-  Disclosure,
   Icon,
   IconButton,
   NumberInput,
@@ -65,7 +65,7 @@ function normalizeSubagentBatchExecutionPolicy(value: unknown): SubagentBatchExe
 }
 
 const ExecutionSettingsPage: React.FC = () => {
-  const { t } = useTranslation('settings/runtime');
+  const { t, i18n } = useTranslation('settings/runtime');
 
   const { t: tTools } = useTranslation('settings/agentic-tools');
 
@@ -406,8 +406,34 @@ const ExecutionSettingsPage: React.FC = () => {
       </div>
     );
   };
+  const isZh = i18n.language?.startsWith('zh');
+  const concurrencySummary = isZh
+    ? `并发 ${subagentMaxConcurrency} / Swarm ${swarmMaxConcurrency}`
+    : `Subagent ${subagentMaxConcurrency} · Swarm ${swarmMaxConcurrency}`;
+  const toolModeLabel = toolPresentationMode === 'native'
+    ? t('toolPresentation.native')
+    : toolPresentationMode === 'ptc'
+      ? t('toolPresentation.ptc')
+      : t('toolPresentation.ptcPython');
+  const advancedSummary = `${toolModeLabel} · ${
+    enableDeferredToolLoading
+      ? (isZh ? '延迟加载开' : 'Deferred on')
+      : (isZh ? '延迟加载关' : 'Deferred off')
+  }`;
+  const askAiPrompt = isZh
+    ? '帮我查看当前的执行与子智能体并发/超时配置，并按我的日常工作流给一份优化建议。'
+    : 'Inspect my current execution, subagent concurrency, and timeout settings and recommend improvements.';
+
   return (
-    <SettingsPage pageId="ai.execution" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="execution">
+    <SettingsPage
+      pageId="ai.execution"
+      hideSubtitle
+      askAiPrompt={askAiPrompt}
+      className="openbitfun-runtime-settings"
+      data-openbitfun-component="runtime-settings"
+      data-openbitfun-part="root"
+      data-openbitfun-view="execution"
+    >
       {loadError ? (
         <ConfigRetryState message={t('loading.failed')} retryLabel={t('loading.retry')} onRetry={() => void loadPageData()} />
       ) : isLoading ? (
@@ -436,81 +462,97 @@ const ExecutionSettingsPage: React.FC = () => {
                   </Tooltip>
                 </span>
               }
-              description={tTools('config.subagentDefaultModelDesc')}
+              hint={tTools('config.subagentDefaultModelDesc')}
               align="center"
+              compact
             >
               {renderSubagentModelControl('default', tTools('config.subagentDefaultModel'))}
             </ConfigPageRow>
             <ConfigPageRow
               className="openbitfun-runtime-settings__subagent-model-row"
               label={tTools('config.forkSubagentDefaultModel')}
-              description={tTools('config.forkSubagentDefaultModelDesc')}
+              hint={tTools('config.forkSubagentDefaultModelDesc')}
               align="center"
+              compact
             >
               {renderSubagentModelControl('fork', tTools('config.forkSubagentDefaultModel'))}
-            </ConfigPageRow>
-            <SubagentModelOverrideSection />
-            <ConfigPageRow
-              label={tTools('config.subagentBatchPolicy.label')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <Select
-                  value={subagentBatchExecutionPolicy}
-                  options={subagentBatchExecutionPolicyOptions.map(option => ({
-                    disabled: option.disabled,
-                    label: option.description
-                      ? `${option.label} — ${formatStandaloneUiText(option.description)}`
-                      : option.label,
-                    value: option.value,
-                  }))}
-                  size="sm"
-                  disabled={toolExecConfigLoading}
-                  onValueChange={handleSubagentBatchExecutionPolicyChange}
-                />
-              </div>
-            </ConfigPageRow>
-            <ConfigPageRow
-              label={tTools('config.subagentMaxConcurrency')}
-              description={tTools('config.subagentMaxConcurrencyDesc')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <NumberInput
-                  value={subagentMaxConcurrency}
-                  onValueChange={(val) => void handleSubagentMaxConcurrencyChange(val)}
-                  min={1}
-                  max={SUBAGENT_MAX_CONCURRENCY_LIMIT}
-                  step={1}
-                  size="sm"
-                  variant="compact"
-                  disabled={toolExecConfigLoading}
-                />
-              </div>
-            </ConfigPageRow>
-            <ConfigPageRow
-              label={tTools('config.swarmMaxConcurrency')}
-              description={tTools('config.swarmMaxConcurrencyDesc')}
-              align="center"
-            >
-              <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-                <NumberInput
-                  value={swarmMaxConcurrency}
-                  onValueChange={(val) => void handleSwarmMaxConcurrencyChange(val)}
-                  min={1}
-                  max={SWARM_MAX_CONCURRENCY_LIMIT}
-                  step={1}
-                  size="sm"
-                  variant="compact"
-                  disabled={toolExecConfigLoading}
-                />
-              </div>
             </ConfigPageRow>
           </ConfigPageSection>
 
           <ExecutionBudgetSection />
 
-          <Disclosure summary={t('executionAdvanced.summary', { defaultValue: '高级引擎、工具协议与审核容量' })}>
+          <ConfigDisclosureGroup
+            title={isZh ? '并发与调度调优' : 'Concurrency & Scheduling Tuning'}
+            summaryValue={concurrencySummary}
+          >
+            <ConfigPageSection title={isZh ? '并发上限与批次策略' : 'Concurrency & Batch Policy'}>
+              <ConfigPageRow
+                label={tTools('config.subagentBatchPolicy.label')}
+                align="center"
+                compact
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <Select
+                    value={subagentBatchExecutionPolicy}
+                    options={subagentBatchExecutionPolicyOptions.map(option => ({
+                      disabled: option.disabled,
+                      label: option.description
+                        ? `${option.label} — ${formatStandaloneUiText(option.description)}`
+                        : option.label,
+                      value: option.value,
+                    }))}
+                    size="sm"
+                    disabled={toolExecConfigLoading}
+                    onValueChange={handleSubagentBatchExecutionPolicyChange}
+                  />
+                </div>
+              </ConfigPageRow>
+              <ConfigPageRow
+                label={tTools('config.subagentMaxConcurrency')}
+                hint={tTools('config.subagentMaxConcurrencyDesc')}
+                align="center"
+                compact
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <NumberInput
+                    value={subagentMaxConcurrency}
+                    onValueChange={(val) => void handleSubagentMaxConcurrencyChange(val)}
+                    min={1}
+                    max={SUBAGENT_MAX_CONCURRENCY_LIMIT}
+                    step={1}
+                    size="sm"
+                    variant="compact"
+                    disabled={toolExecConfigLoading}
+                  />
+                </div>
+              </ConfigPageRow>
+              <ConfigPageRow
+                label={tTools('config.swarmMaxConcurrency')}
+                hint={tTools('config.swarmMaxConcurrencyDesc')}
+                align="center"
+                compact
+              >
+                <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+                  <NumberInput
+                    value={swarmMaxConcurrency}
+                    onValueChange={(val) => void handleSwarmMaxConcurrencyChange(val)}
+                    min={1}
+                    max={SWARM_MAX_CONCURRENCY_LIMIT}
+                    step={1}
+                    size="sm"
+                    variant="compact"
+                    disabled={toolExecConfigLoading}
+                  />
+                </div>
+              </ConfigPageRow>
+            </ConfigPageSection>
+            <SubagentModelOverrideSection />
+          </ConfigDisclosureGroup>
+
+          <ConfigDisclosureGroup
+            title={t('executionAdvanced.summary', { defaultValue: '高级引擎、工具协议与审核容量' })}
+            summaryValue={advancedSummary}
+          >
             <ConfigPageSection
               title={t('deferredToolLoading.sectionTitle')}
             >
@@ -518,6 +560,7 @@ const ExecutionSettingsPage: React.FC = () => {
                 label={t('common.enable')}
                 description={!enableDeferredToolLoading ? t('deferredToolLoading.warning') : undefined}
                 align="center"
+                compact
               >
                 <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
                   <Switch
@@ -534,8 +577,9 @@ const ExecutionSettingsPage: React.FC = () => {
             >
               <ConfigPageRow
                 label={t('toolPresentation.mode')}
-                description={t('toolPresentation.description')}
+                hint={t('toolPresentation.description')}
                 align="center"
+                compact
               >
                 <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
                   <Select
@@ -558,8 +602,9 @@ const ExecutionSettingsPage: React.FC = () => {
             >
               <ConfigPageRow
                 label={tTools('config.executionTimeout')}
-                description={tTools('config.executionTimeoutDesc')}
+                hint={tTools('config.executionTimeoutDesc')}
                 align="center"
+                compact
               >
                 <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
                   <NumberInput
@@ -577,8 +622,9 @@ const ExecutionSettingsPage: React.FC = () => {
               </ConfigPageRow>
               <ConfigPageRow
                 label={tTools('config.userQuestionTimeout')}
-                description={tTools('config.userQuestionTimeoutDesc')}
+                hint={tTools('config.userQuestionTimeoutDesc')}
                 align="center"
+                compact
               >
                 <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
                   <NumberInput
@@ -598,7 +644,7 @@ const ExecutionSettingsPage: React.FC = () => {
 
             <ToolJsonRepairSection />
             <ReviewCapacitySection />
-          </Disclosure>
+          </ConfigDisclosureGroup>
 
         </>
       )}

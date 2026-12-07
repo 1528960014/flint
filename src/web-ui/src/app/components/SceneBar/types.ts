@@ -23,7 +23,7 @@ export type SceneTabId =
   | 'agents'
   | 'skills'
   | 'ecosystem-compatibility'
-  | 'miniapps'
+  | 'sparks'
   | 'browser'
   | 'assistant'
   | 'super-agent'
@@ -32,8 +32,23 @@ export type SceneTabId =
   | `content:${string}`
   | `project-resources:${string}`
   | `session:${string}`
-  | `miniapp:${string}`
+  | `spark:${string}`
   | `plugin:${string}`;
+
+export function isSparkSceneId(id: string | null | undefined): id is `spark:${string}` {
+  return Boolean(id && id.startsWith('spark:'));
+}
+
+export function parseSparkSceneId(id: string | null | undefined): string | null {
+  return isSparkSceneId(id) ? id.slice('spark:'.length) : null;
+}
+
+/** Normalize legacy persisted `'miniapps'` / `'miniapp:<id>'` scene IDs on load. */
+export function normalizeLegacySceneTabId(id: string): SceneTabId {
+  if (id === 'miniapps') return 'sparks';
+  if (id.startsWith('miniapp:')) return `spark:${id.slice('miniapp:'.length)}`;
+  return id as SceneTabId;
+}
 
 /** A tab owns a resource reference, never a copy of the runtime session. */
 export interface SessionSceneTarget {

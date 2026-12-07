@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { MiniAppCustomizationMetadata } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkCustomizationMetadata } from '@/infrastructure/api/service-api/SparkAPI';
 import { getMiniAppBuiltinUpdateNotice } from './miniAppCustomizationMetadata';
 
-const baseMetadata: MiniAppCustomizationMetadata = {
+const baseMetadata: SparkCustomizationMetadata = {
   origin: {
     kind: 'builtin',
     builtin_id: 'builtin-gomoku',

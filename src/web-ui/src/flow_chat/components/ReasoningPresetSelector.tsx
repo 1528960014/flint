@@ -8,7 +8,7 @@ import type { ReasoningCatalogProjection } from '@/infrastructure/config/types';
 import { getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
 import { isAutomaticReasoningPreset, presetLabel, presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices, reasoningSelectionLabel, resolveReasoningPresetChoice } from './reasoningPresetPresentation';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { PrismEffortSlider } from '@/features/prism-suite/PrismEffortSlider';
+import { LazyPrismEffortSlider as PrismEffortSlider } from '@/features/prism-suite/lazy';
 import './ReasoningPresetSelector.scss';
 
 interface ReasoningPresetSelectorProps {

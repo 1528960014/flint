@@ -1,6 +1,6 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { createTauriCommandError } from '@/infrastructure/api/errors/TauriCommandError';
-import type { MiniAppMeta } from '@/infrastructure/api/service-api/MiniAppAPI';
+import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 
 /** Canonical Spark permission set, in manifest order. */
 export const SPARK_PERMISSIONS = [
@@ -158,15 +158,15 @@ export interface SparkBundleExportRequest {
 }
 
 export const SPARK_RUNTIME_COMMANDS = {
-  execute: 'spark_db_execute',
-  query: 'spark_db_query',
-  listSnapshots: 'spark_snapshot_list',
-  captureSnapshot: 'spark_snapshot_capture',
-  rollbackSnapshot: 'spark_snapshot_rollback',
-  exportBundle: 'spark_bundle_export',
-  inspectBundle: 'spark_bundle_inspect',
-  importBundle: 'spark_bundle_import',
-  authorizeFlintBus: 'spark_flint_bus_authorize',
+  execute: 'flint_spark_db_execute',
+  query: 'flint_spark_db_query',
+  listSnapshots: 'flint_spark_snapshot_list',
+  captureSnapshot: 'flint_spark_snapshot_capture',
+  rollbackSnapshot: 'flint_spark_snapshot_rollback',
+  exportBundle: 'flint_spark_bundle_export',
+  inspectBundle: 'flint_spark_bundle_inspect',
+  importBundle: 'flint_spark_bundle_import',
+  authorizeFlintBus: 'flint_spark_bus_authorize',
 } as const;
 
 async function invokeSpark<T>(command: string, request: unknown): Promise<T> {
@@ -233,7 +233,7 @@ export const sparkRuntimeApi = {
 
 /** Builds the export request from the only Spark metadata this surface owns. */
 export function buildSparkBundleExportRequest(
-  app: MiniAppMeta,
+  app: SparkMeta,
   archivePath: string,
 ): SparkBundleExportRequest {
   const permissions = app.permissions;
