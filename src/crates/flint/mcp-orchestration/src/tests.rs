@@ -1643,6 +1643,7 @@ fn super_agent_dismiss_alert_and_cancel_mission_mcp_tools() {
                 session_id: "sess-6",
                 turn_id: "turn-6",
                 engine: "Standard",
+                reused_session: false,
             },
         )
         .unwrap());
@@ -1846,7 +1847,7 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
     let emitted: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let emitted_ref = Arc::clone(&emitted);
     let bridge = Arc::new(
-        SuperAgentMcpBackend::from_coordinator(coord).with_state_changed_hook(Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord.clone()).with_state_changed_hook(Arc::new(
             move |event, _payload| {
                 emitted_ref.lock().unwrap().push(event);
             },
@@ -1893,4 +1894,40 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
 
     let overview = call(&tools, "super_agent_overview", json!({}));
     assert_eq!(overview["workflowDrafts"].as_array().map(Vec::len), Some(1));
+
+    // Verify super_agent_list_sessions is exposed and dispatches cleanly when wired.
+    assert!(tools
+        .list_tools()
+        .iter()
+        .any(|t| t.name == "super_agent_list_sessions"));
+    let tools_with_sessions = self::tools().with_super_agent(Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord).with_assistant_session_lister(Arc::new(
+            |req| {
+                Ok(flint_super_agent::ListAssistantSessionsResponse {
+                    assistant_id: req.assistant_id,
+                    workspace_id: "ws-relay".into(),
+                    sessions: vec![flint_super_agent::AssistantSessionSummary {
+                        session_id: "sess-relay-42".into(),
+                        title: "更新中转站".into(),
+                        assistant_id: "ast-1".into(),
+                        workspace_id: "ws-relay".into(),
+                        agent_type: "Standard".into(),
+                        model_name: "gpt-6".into(),
+                        status: "active".into(),
+                        turn_count: 14,
+                        message_count: 42,
+                        last_active_at: 1_796_500_000_000,
+                        last_turn_status: Some("completed".into()),
+                    }],
+                })
+            },
+        )),
+    ));
+    let listed = call(
+        &tools_with_sessions,
+        "super_agent_list_sessions",
+        json!({ "assistantId": "ast-1", "query": "中转站", "limit": 5 }),
+    );
+    assert_eq!(listed["sessions"][0]["sessionId"], json!("sess-relay-42"));
+    assert_eq!(listed["sessions"][0]["title"], json!("更新中转站"));
 }

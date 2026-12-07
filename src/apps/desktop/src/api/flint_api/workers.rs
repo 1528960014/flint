@@ -10,8 +10,9 @@ use openbitfun_core::{
     flint_items::{AddItemLink, ItemKey, LinkKind},
     flint_orchestration::{FlintBackgroundWorker, WorkerStatus},
     flint_super_agent::{
-        item_claim_key, DelegationBinding, DelegationRecord, DelegationStatus, MissionRecord,
-        MissionStatus, SuperAgentStore, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
+        item_claim_key, select_reusable_assistant_session, DelegationBinding, DelegationRecord,
+        DelegationStatus, ListAssistantSessionsRequest, MissionRecord, MissionStatus,
+        SessionReusePolicy, SuperAgentStore, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
         DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
     },
     service::workspace::{WorkspaceInfo, WorkspaceService},
@@ -31,7 +32,8 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex;
 
 use crate::api::flint_super_agent_api::{
-    product_coordinator, settle_super_agent_completion, settle_super_agent_exit,
+    list_assistant_sessions_for_host, product_coordinator, settle_super_agent_completion,
+    settle_super_agent_exit,
 };
 use crate::api::{
     acp_client_api::{
@@ -40,6 +42,8 @@ use crate::api::{
     },
     AppState,
 };
+use crate::runtime::{DesktopRuntimeContext, DesktopSessionScopeRequest};
+use openbitfun_services_core::session::SessionStatus;
 
 use super::{db, emit, runtime, turns};
 
@@ -479,7 +483,153 @@ pub(crate) async fn launch_delegation(
             .is_some_and(|row| row.status.is_active()) {
             return Err("Delegation was cancelled before launch".to_owned());
         }
-        let session_id = if let Some(client) = engine.strip_prefix("acp:") {
+        let default_engine = engine.clone();
+        let effective_policy = mandate.session_policy.unwrap_or_else(|| {
+            if mandate
+                .target_session_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|sid| !sid.is_empty())
+            {
+                SessionReusePolicy::Reuse
+            } else {
+                SessionReusePolicy::New
+            }
+        });
+
+        let mut reused_session = false;
+        let mut resolved_engine = default_engine.clone();
+        let mut candidate_session_id = mandate
+            .target_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|sid| !sid.is_empty())
+            .map(str::to_owned);
+
+        if matches!(effective_policy, SessionReusePolicy::Auto | SessionReusePolicy::Reuse)
+            && candidate_session_id.is_none()
+        {
+            if let Ok(listed) = list_assistant_sessions_for_host(
+                app,
+                ListAssistantSessionsRequest {
+                    assistant_id: workspace_id.clone(),
+                    query: None,
+                    limit: Some(25),
+                    include_archived: false,
+                },
+            )
+            .await
+            {
+                if let Some(matched) = select_reusable_assistant_session(
+                    &listed.sessions,
+                    &delegation.title,
+                    &delegation.summary,
+                ) {
+                    candidate_session_id = Some(matched.session_id.clone());
+                }
+            }
+        }
+
+        let mut reused_sid: Option<String> = None;
+        if matches!(effective_policy, SessionReusePolicy::Auto | SessionReusePolicy::Reuse) {
+            if let Some(target_sid) = candidate_session_id {
+                let scope = DesktopSessionScopeRequest {
+                    workspace_id: Some(workspace_id.clone()),
+                    workspace_path: root.clone(),
+                    remote_connection_id: None,
+                    remote_ssh_host: None,
+                };
+                let runtime_ctx = app.state::<DesktopRuntimeContext>();
+                let meta = runtime_ctx
+                    .session_application()
+                    .load_session_metadata(scope.clone(), &target_sid)
+                    .await
+                    .map_err(|error| format!("Failed to inspect target session {target_sid}: {error}"))?;
+                match meta {
+                    Some(metadata) if metadata.status != SessionStatus::Archived => {
+                        let session_engine = if metadata.agent_type.trim().is_empty() {
+                            default_engine.clone()
+                        } else {
+                            metadata.agent_type.clone()
+                        };
+                        if let Some(client) = session_engine.strip_prefix("acp:") {
+                            if let Some(model_id) = mandate
+                                .model_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|m| !m.is_empty())
+                            {
+                                if let Some(acp) = app.state::<AppState>().acp_client_service.as_ref() {
+                                    let _ = acp
+                                        .set_session_model(
+                                            openbitfun_acp::client::SetAcpSessionModelRequest {
+                                                client_id: client.to_owned(),
+                                                session_id: target_sid.clone(),
+                                                workspace_id: Some(workspace_id.clone()),
+                                                workspace_path: Some(root.clone()),
+                                                remote_connection_id: None,
+                                                remote_ssh_host: None,
+                                                model_id: model_id.to_owned(),
+                                            },
+                                            None,
+                                        )
+                                        .await;
+                                }
+                            }
+                        } else if let Err(error) = runtime_ctx
+                            .session_application()
+                            .restore_session(scope, &target_sid, false)
+                            .await
+                        {
+                            if effective_policy == SessionReusePolicy::Reuse {
+                                return Err(format!(
+                                    "Failed to restore target historical session {target_sid}: {error}"
+                                ));
+                            }
+                            log::warn!(
+                                "Super-Agent auto session reuse fell back to new session after restore failure for {target_sid}: {error}"
+                            );
+                        }
+                        if effective_policy == SessionReusePolicy::Reuse
+                            || session_engine.starts_with("acp:")
+                            || runtime(app)
+                                .resolve_session_agent_type(&target_sid)
+                                .await
+                                .ok()
+                                .flatten()
+                                .is_some()
+                        {
+                            resolved_engine = session_engine;
+                            reused_session = true;
+                            reused_sid = Some(target_sid);
+                        }
+                    }
+                    Some(_) => {
+                        if effective_policy == SessionReusePolicy::Reuse {
+                            return Err(format!(
+                                "Target historical session is archived and cannot be reused: {target_sid}"
+                            ));
+                        }
+                    }
+                    None => {
+                        if effective_policy == SessionReusePolicy::Reuse {
+                            return Err(format!(
+                                "Target historical session not found in target assistant workspace: {target_sid}"
+                            ));
+                        }
+                    }
+                }
+            } else if effective_policy == SessionReusePolicy::Reuse {
+                return Err(
+                    "No matching active historical session found in target assistant workspace"
+                        .to_owned(),
+                );
+            }
+        }
+
+        let session_id = if let Some(existing_sid) = reused_sid {
+            existing_sid
+        } else if let Some(client) = resolved_engine.strip_prefix("acp:") {
             let sid = create_acp_flow_session_for_host(
                 app.state::<AppState>().inner(), app.clone(), CreateAcpFlowSessionRequest {
                     client_id: client.into(), session_name: Some(delegation.title.clone()),
@@ -506,7 +656,7 @@ pub(crate) async fn launch_delegation(
             sid
         } else {
             runtime(app).create_session(AgentSessionCreateRequest {
-                session_name: delegation.title.clone(), agent_type: engine.clone(), agent_route_key: None,
+                session_name: delegation.title.clone(), agent_type: resolved_engine.clone(), agent_route_key: None,
                 workspace_path: Some(root), workspace_id: Some(workspace_id.clone()),
                 project_workspace_path: None, execution_target: None, remote_connection_id: None,
                 remote_ssh_host: None, model_id: mandate.model_id.clone(), metadata: Default::default(),
@@ -515,13 +665,20 @@ pub(crate) async fn launch_delegation(
         let turn_id = uuid::Uuid::new_v4().to_string();
         let bound = store.bind_delegation(&delegation.delegation_id, DelegationBinding {
             target_workspace_id: &workspace_id, project_workspace_id: project.as_ref().map(|row| row.id.as_str()),
-            session_id: &session_id, turn_id: &turn_id, engine: &engine,
+            session_id: &session_id, turn_id: &turn_id, engine: &resolved_engine,
+            reused_session,
         }).map_err(|error| error.to_string())?;
         if !bound { return Err("Delegation was cancelled while creating its session".to_owned()); }
         live.view.session_id = Some(session_id.clone());
+        live.view.engine = resolved_engine.clone();
         sync_worker_view(app, &live.view);
         live.turn_id = Some(turn_id.clone());
-        let mut content = format!("Receive this Flint Chief delegation as the lead assistant. Mission ID: {}.\n\n{}",
+        let intro = if reused_session {
+            "Continue in this existing assistant session for a Flint Chief delegation (preserve and build upon the prior context in this chat)."
+        } else {
+            "Receive this Flint Chief delegation as the lead assistant."
+        };
+        let mut content = format!("{intro} Mission ID: {}.\n\n{}",
             delegation.mission_id, mandate.execution_prompt());
         if let Some(project) = project.as_ref() {
             use std::fmt::Write;

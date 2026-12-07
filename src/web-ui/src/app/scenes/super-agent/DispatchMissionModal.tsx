@@ -18,9 +18,12 @@ import {
 import {
   localizeEngineLabel,
   localizeTemplate,
+  superAgentApi,
   type AgentTier,
+  type AssistantSessionSummary,
   type DispatchMissionRequest,
   type MissionKind,
+  type SessionReusePolicy,
   type SubagentTemplate,
 } from '@/core/super-agent';
 
@@ -106,6 +109,9 @@ function normalizeSelect(value: string | number | (string | number)[]): string {
   return String(value ?? '');
 }
 
+const SESSION_TARGET_AUTO = '__auto__';
+const SESSION_TARGET_NEW = '__new__';
+
 const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   open,
   onOpenChange,
@@ -137,6 +143,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>(['coder']);
   const [delegationReadonly, setDelegationReadonly] = useState(false);
   const [dependsOnMissionId, setDependsOnMissionId] = useState('');
+  const [sessionTarget, setSessionTarget] = useState<string>(SESSION_TARGET_AUTO);
+  const [assistantSessions, setAssistantSessions] = useState<AssistantSessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
   const wasOpenRef = useRef(false);
 
   // Only reset form state when modal transitions from closed -> open
@@ -172,9 +181,41 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       setSummary('');
       setDoneMeans('');
       setDependsOnMissionId('');
+      setSessionTarget(SESSION_TARGET_AUTO);
     }
     wasOpenRef.current = open;
   }, [assistants, defaultLeadId, isDelegation, open, preset, projectRepos]);
+
+  useEffect(() => {
+    if (!open || !isDelegation || playbook !== 'single' || !leadAssistantId) {
+      setAssistantSessions([]);
+      setLoadingSessions(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSessions(true);
+    setSessionTarget((prev) => (prev === SESSION_TARGET_NEW ? prev : SESSION_TARGET_AUTO));
+    void superAgentApi
+      .listAssistantSessions({ assistantId: leadAssistantId, limit: 15, includeArchived: false })
+      .then((res) => {
+        if (!cancelled) {
+          setAssistantSessions(res.sessions ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAssistantSessions([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingSessions(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDelegation, leadAssistantId, open, playbook]);
 
   const leadOptions = useMemo<SelectOption[]>(() => {
     if (assistants.length === 0) {
@@ -200,6 +241,24 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     { value: '', label: '立即启动（不等待前置任务）' },
     ...upstreamMissions.map((m) => ({ value: m.id, label: m.label })),
   ], [upstreamMissions]);
+
+  const sessionTargetOptions = useMemo<SelectOption[]>(() => [
+    {
+      value: SESSION_TARGET_AUTO,
+      label: loadingSessions
+        ? '自动匹配历史窗口（加载历史列表中…）'
+        : '自动匹配历史窗口（命中相关历史则原地续跑，否则新建）',
+    },
+    { value: SESSION_TARGET_NEW, label: '新建独立窗口（不复用历史上下文）' },
+    ...assistantSessions.map((session) => {
+      const cleanTitle = session.title.trim() || session.sessionId.slice(0, 8);
+      const turnsLabel = session.turnCount > 0 ? ` · ${session.turnCount} 轮` : '';
+      return {
+        value: session.sessionId,
+        label: `续跑：${cleanTitle}${turnsLabel}`,
+      };
+    }),
+  ], [assistantSessions, loadingSessions]);
 
   const targetRepo = projectRepos.find((repo) => repo.id === targetRepoId);
   // Only L1 -> L0 isolated worktree write workers require an opened Git project repo.
@@ -348,6 +407,18 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     const effectiveTemplates = isDelegation
       ? (delegationReadonly ? ['researcher'] : [])
       : selectedTemplates;
+    const resolvedSessionPolicy: SessionReusePolicy | undefined = isDelegation
+      ? sessionTarget === SESSION_TARGET_NEW
+        ? 'new'
+        : sessionTarget === SESSION_TARGET_AUTO
+          ? 'auto'
+          : 'reuse'
+      : undefined;
+    const resolvedTargetSessionId = isDelegation
+      && sessionTarget !== SESSION_TARGET_AUTO
+      && sessionTarget !== SESSION_TARGET_NEW
+      ? sessionTarget
+      : undefined;
     try {
       await onSubmit({
         callerTier: defaultCallerTier,
@@ -360,6 +431,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         projectWorkspaceId: targetRepo?.id,
         templateIds: effectiveTemplates,
         doneMeans: trimmedDoneMeans || undefined,
+        sessionPolicy: resolvedSessionPolicy,
+        targetSessionId: resolvedTargetSessionId,
       });
       onOpenChange(false);
     } catch {
@@ -385,6 +458,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     raceInvalid,
     reviewerAssistantId,
     selectedTemplates,
+    sessionTarget,
     submitting,
     summary,
     targetRepo,
@@ -526,6 +600,19 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                   />
                 </label>
               </div>
+            )}
+
+            {isDelegation && playbook === 'single' && (
+              <label className="sa-field">
+                <span className="sa-field__label">执行窗口（复用历史上下文与缓存）</span>
+                <Select
+                  size="sm"
+                  value={sessionTarget}
+                  options={sessionTargetOptions}
+                  aria-label="执行窗口"
+                  onValueChange={(v) => setSessionTarget(normalizeSelect(v) || SESSION_TARGET_AUTO)}
+                />
+              </label>
             )}
 
             {isDelegation && playbook !== 'single' && (

@@ -24,7 +24,12 @@ use crate::types::{
     WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus, WorkflowDraftStep, DEFAULT_CHIEF_ID,
 };
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
+
+const MIGRATE_V8: &str = "
+    ALTER TABLE delegations ADD COLUMN reused_session INTEGER NOT NULL DEFAULT 0;
+    PRAGMA user_version = 8;
+";
 
 const MIGRATE_V7: &str = "
     CREATE TABLE IF NOT EXISTS workflow_drafts (
@@ -88,7 +93,8 @@ const MIGRATE_V4: &str = "
 ";
 
 const DELEGATION_COLUMNS: &str = "delegation_id, mission_id, target_assistant_id, target_workspace_id,
-    project_workspace_id, session_id, turn_id, engine, status, title, summary, last_report, created_at, updated_at";
+    project_workspace_id, session_id, turn_id, engine, status, title, summary, last_report, created_at, updated_at,
+    reused_session";
 
 const MIGRATE_V3: &str = "
     ALTER TABLE worker_runs ADD COLUMN superseded_by TEXT;
@@ -389,6 +395,9 @@ impl SuperAgentStore {
             if current < 7 {
                 tx.execute_batch(MIGRATE_V7)?;
             }
+            if current < 8 {
+                tx.execute_batch(MIGRATE_V8)?;
+            }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
                 log::warn!(
@@ -612,14 +621,15 @@ impl SuperAgentStore {
     pub fn bind_delegation(&self, id: &str, binding: DelegationBinding<'_>) -> Result<bool> {
         let updated = self.connect()?.execute(
             "UPDATE delegations SET target_workspace_id = ?1, project_workspace_id = ?2,
-                 session_id = ?3, turn_id = ?4, engine = ?5, updated_at = ?6
-             WHERE delegation_id = ?7 AND status = 'starting' AND session_id IS NULL",
+                 session_id = ?3, turn_id = ?4, engine = ?5, reused_session = ?6, updated_at = ?7
+             WHERE delegation_id = ?8 AND status = 'starting' AND session_id IS NULL",
             params![
                 binding.target_workspace_id,
                 binding.project_workspace_id,
                 binding.session_id,
                 binding.turn_id,
                 binding.engine,
+                i32::from(binding.reused_session),
                 now_rfc3339(),
                 id
             ],
@@ -664,7 +674,7 @@ impl SuperAgentStore {
                 "SELECT d.delegation_id, d.mission_id, d.target_assistant_id, d.target_workspace_id,
                         d.project_workspace_id, d.session_id, d.turn_id, d.engine, d.status,
                         d.title, d.summary, d.last_report, d.created_at, d.updated_at,
-                        m.workspace_path, d.mandate_json
+                        d.reused_session, m.workspace_path, d.mandate_json
                  FROM delegations d
                  JOIN missions m ON m.id = d.mission_id
                  WHERE d.status = 'queued'
@@ -678,8 +688,8 @@ impl SuperAgentStore {
             )?;
             let rows = stmt.query_map([], |row| {
                 let delegation = read_delegation(row)?;
-                let workspace_path: Option<String> = row.get(14)?;
-                let mandate_json: String = row.get(15)?;
+                let workspace_path: Option<String> = row.get(15)?;
+                let mandate_json: String = row.get(16)?;
                 Ok((delegation, workspace_path, mandate_json))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -2364,6 +2374,7 @@ fn read_delegation(row: &Row<'_>) -> rusqlite::Result<DelegationRecord> {
         last_report: row.get(11)?,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
+        reused_session: row.get::<_, i32>(14).unwrap_or(0) != 0,
     })
 }
 

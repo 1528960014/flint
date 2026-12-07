@@ -9,15 +9,16 @@ use crate::orchestrator::{
 };
 use crate::store::SuperAgentStore;
 use crate::types::{
-    item_claim_key, now_rfc3339, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
-    AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalStatus, AssistantProfileCard,
-    ChiefConfig, ChiefConfigPatch, CooldownSignal, DelegationBinding, DelegationStatus,
-    DigestCategory, DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
+    item_claim_key, now_rfc3339, select_reusable_assistant_session, validate_delegation_edge,
+    ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind,
+    ApprovalStatus, AssistantProfileCard, AssistantSessionSummary, ChiefConfig, ChiefConfigPatch,
+    CooldownSignal, DelegationBinding, DelegationRecord, DelegationStatus, DigestCategory,
+    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
     MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
-    UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest, VectorModelConfig,
-    VectorModelConfigWrite, VectorProviderKind, WorkerHandoff, WorkerMandate, WorkerRunRecord,
-    WorkerRunStatus, WorkflowDraftStatus, WorkflowDraftStep,
+    SessionReusePolicy, UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest,
+    VectorModelConfig, VectorModelConfigWrite, VectorProviderKind, WorkerHandoff, WorkerMandate,
+    WorkerRunRecord, WorkerRunStatus, WorkflowDraftStatus, WorkflowDraftStep, AUTO_REUSE_MAX_TURNS,
 };
 use flint_memory2::embedding::{HashEmbeddingProvider, OpenAiEmbeddingClient};
 use flint_memory2::engine::InMemorySecretStore;
@@ -1194,6 +1195,7 @@ async fn chief_delegation_persists_the_receiving_turn_and_its_lifecycle() {
                     session_id: "receiving-session",
                     turn_id: "receiving-turn",
                     engine: "acp:omp",
+                    reused_session: false,
                 },
             )
             .unwrap()
@@ -1464,6 +1466,7 @@ async fn cross_assistant_mission_dag_auto_unlocks_and_records_artifacts() {
                 session_id: "sess-a",
                 turn_id: "turn-a",
                 engine: "acp:antigravity",
+                reused_session: false,
             },
         )
         .unwrap());
@@ -1928,6 +1931,7 @@ async fn delegation_completion_auto_closes_stalled_alert_and_directory_conflict_
                     session_id: sess,
                     turn_id: "turn-1",
                     engine: "Standard",
+                    reused_session: false,
                 },
             )
             .unwrap());
@@ -2017,6 +2021,7 @@ async fn delegation_completion_auto_closes_stalled_alert_and_directory_conflict_
                 session_id: "sess-c",
                 turn_id: "turn-c",
                 engine: "Standard",
+                reused_session: false,
             },
         )
         .unwrap());
@@ -2264,4 +2269,142 @@ async fn workflow_draft_validates_cycles_persists_and_launches_topologically() {
         .unwrap();
     assert!(coord.discard_workflow_draft(&temp_draft.id).unwrap());
     assert!(!coord.discard_workflow_draft(&temp_draft.id).unwrap());
+}
+
+#[test]
+fn select_reusable_assistant_session_matches_cjk_and_english_and_skips_archived_or_oversized() {
+    let sessions = vec![
+        AssistantSessionSummary {
+            session_id: "sess-archived".into(),
+            title: "更新中转站配置".into(),
+            status: "archived".into(),
+            turn_count: 8,
+            last_active_at: 900,
+            ..Default::default()
+        },
+        AssistantSessionSummary {
+            session_id: "sess-giant".into(),
+            title: "中转站长期维护".into(),
+            status: "active".into(),
+            turn_count: AUTO_REUSE_MAX_TURNS + 20,
+            last_active_at: 850,
+            ..Default::default()
+        },
+        AssistantSessionSummary {
+            session_id: "sess-relay".into(),
+            title: "清理多余镜像和备份并保留中转站".into(),
+            status: "active".into(),
+            turn_count: 18,
+            last_active_at: 800,
+            ..Default::default()
+        },
+        AssistantSessionSummary {
+            session_id: "sess-seo".into(),
+            title: "kejike website SEO audit".into(),
+            status: "active".into(),
+            turn_count: 12,
+            last_active_at: 700,
+            ..Default::default()
+        },
+    ];
+
+    let matched_cjk = select_reusable_assistant_session(
+        &sessions,
+        "更新中转站",
+        "继续在原有中转站窗口拉取最新镜像并重启服务",
+    )
+    .expect("should match active relay session");
+    assert_eq!(matched_cjk.session_id, "sess-relay");
+
+    let matched_en =
+        select_reusable_assistant_session(&sessions, "Check kejike rankings", "review sitemap")
+            .expect("should match English keyword session");
+    assert_eq!(matched_en.session_id, "sess-seo");
+
+    assert!(
+        select_reusable_assistant_session(&sessions, "写一篇旅行游记", "周末去海边拍照").is_none(),
+        "unrelated mission must not reuse an existing session"
+    );
+}
+
+#[test]
+fn delegation_and_workflow_draft_preserve_session_reuse_intent_and_binding() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched: Arc<Mutex<Vec<(DelegationRecord, WorkerMandate)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&launched);
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(move |delegation, _path, mandate| {
+            captured.lock().unwrap().push((delegation, mandate));
+        }));
+
+    let direct = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-relay".into(),
+            title: "更新中转站".into(),
+            summary: Some("沿用历史中转站窗口完成镜像升级".into()),
+            target_session_id: Some("  sess-relay-001  ".into()),
+            session_policy: Some(SessionReusePolicy::Reuse),
+            ..Default::default()
+        })
+        .unwrap();
+    let del = direct.delegation.expect("delegation created");
+    {
+        let items = launched.lock().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1.target_session_id.as_deref(), Some("sess-relay-001"));
+        assert_eq!(items[0].1.session_policy, Some(SessionReusePolicy::Reuse));
+    }
+
+    assert!(coord
+        .store()
+        .bind_delegation(
+            &del.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws-relay",
+                project_workspace_id: None,
+                session_id: "sess-relay-001",
+                turn_id: "turn-reused-1",
+                engine: "Standard",
+                reused_session: true,
+            },
+        )
+        .unwrap());
+    let reloaded = coord
+        .store()
+        .get_delegation(&del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.reused_session);
+    assert_eq!(reloaded.session_id.as_deref(), Some("sess-relay-001"));
+
+    // Workflow draft step should also round-trip targetSessionId & sessionPolicy through launch.
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "中转站例行更新".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "update".into(),
+                title: "拉取镜像并验证".into(),
+                lead_assistant_id: "assistant-relay".into(),
+                target_session_id: Some("sess-relay-001".into()),
+                session_policy: Some(SessionReusePolicy::Auto),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        draft.steps[0].target_session_id.as_deref(),
+        Some("sess-relay-001")
+    );
+    assert_eq!(draft.steps[0].session_policy, Some(SessionReusePolicy::Auto));
+
+    coord.launch_workflow_draft(&draft.id).unwrap();
+    let items = launched.lock().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].1.target_session_id.as_deref(), Some("sess-relay-001"));
+    assert_eq!(items[1].1.session_policy, Some(SessionReusePolicy::Auto));
 }

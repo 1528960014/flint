@@ -295,6 +295,8 @@ fn preserved_mcp_or_orchestration_tool_name(candidate: &str, title: &str) -> Opt
         "super_agent_reinforce",
         "super_agent_handoff",
         "super_agent_overview",
+        "super_agent_list_sessions",
+        "super_agent_propose_workflow",
         "super_agent_chief_search",
         "super_agent_distill_cooldown",
         "super_agent_patrol",

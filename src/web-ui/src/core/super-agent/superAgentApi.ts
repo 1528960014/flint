@@ -29,6 +29,8 @@ import {
   type DistillCooldownResult,
   type GlobalPoolStats,
   type LaunchWorkflowDraftResult,
+  type ListAssistantSessionsRequest,
+  type ListAssistantSessionsResponse,
   type MissionRecord,
   type ProactiveAlert,
   type ReinforceSquadRequest,
@@ -192,6 +194,14 @@ async function withFallback<T>(command: string, args: unknown, fallback: () => T
 export const superAgentApi = {
   overview(): Promise<SuperAgentOverview> {
     return withFallback('flint_super_agent_overview', { request: {} }, () => readLocalOverview());
+  },
+
+  listAssistantSessions(request: ListAssistantSessionsRequest): Promise<ListAssistantSessionsResponse> {
+    return withFallback('flint_super_agent_list_sessions', { request }, () => ({
+      assistantId: request.assistantId,
+      workspaceId: '',
+      sessions: [],
+    }));
   },
 
   updateChiefConfig(patch: ChiefConfigPatch): Promise<ChiefConfig> {

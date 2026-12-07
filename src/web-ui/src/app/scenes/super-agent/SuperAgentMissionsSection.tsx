@@ -400,6 +400,7 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                     {owner?.engineLabel
                       ?? (delegation?.engine ? shortEngineBadge(delegation.engine) : '')
                       ?? (latestWorker ? shortEngineBadge(latestWorker.engine) : '')}
+                    {delegation?.reusedSession ? ' · 续跑历史窗' : ''}
                   </span>
                   <div className="sa2-card-foot-actions">
                     {(isRunning || isQueuedRelay) && onCancelMission && (

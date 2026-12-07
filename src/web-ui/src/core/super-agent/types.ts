@@ -18,6 +18,35 @@ export const SUPER_AGENT_EVENTS = {
 
 export type AgentTier = 'chief' | 'assistant' | 'worker';
 
+export type SessionReusePolicy = 'auto' | 'reuse' | 'new';
+
+export interface AssistantSessionSummary {
+  sessionId: string;
+  title: string;
+  assistantId: string;
+  workspaceId: string;
+  agentType: string;
+  modelName: string;
+  status: string;
+  turnCount: number;
+  messageCount: number;
+  lastActiveAt: number;
+  lastTurnStatus?: string | null;
+}
+
+export interface ListAssistantSessionsRequest {
+  assistantId: string;
+  query?: string;
+  limit?: number;
+  includeArchived?: boolean;
+}
+
+export interface ListAssistantSessionsResponse {
+  assistantId: string;
+  workspaceId: string;
+  sessions: AssistantSessionSummary[];
+}
+
 export type MissionKind = 'solo' | 'squad';
 
 export type MissionStatus =
@@ -170,6 +199,7 @@ export interface DelegationRecord {
   sessionId?: string | null;
   turnId?: string | null;
   engine?: string | null;
+  reusedSession?: boolean;
   status: 'queued' | 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
   title: string;
   summary: string;
@@ -368,6 +398,9 @@ export interface DispatchMissionRequest {
   allowedPaths?: string[];
   forbiddenPaths?: string[];
   doneMeans?: string;
+  modelId?: string;
+  targetSessionId?: string;
+  sessionPolicy?: SessionReusePolicy;
 }
 
 export interface DispatchMissionResult {
@@ -459,6 +492,8 @@ export interface WorkflowDraftStep {
   readonly?: boolean;
   workspacePath?: string | null;
   modelId?: string | null;
+  targetSessionId?: string | null;
+  sessionPolicy?: SessionReusePolicy | null;
 }
 
 export interface WorkflowDraftRecord {
