@@ -315,6 +315,7 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("flint_super_agent_dispatch_mission",                         Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("flint_super_agent_distill_cooldown",                         Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("flint_super_agent_launch_workflow_draft",                    Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
+    op("flint_super_agent_list_sessions",                            Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("flint_super_agent_overview",                                 Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("flint_super_agent_reconcile_startup",                        Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),
     op("flint_super_agent_record_handoff",                           Unsupported, Proxied,          CLI_NOT_IMPLEMENTED),

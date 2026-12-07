@@ -1588,6 +1588,7 @@ pub async fn run() {
             api::flint_kernel_api::flint_kernel_switch_branch,
             api::flint_kernel_api::flint_kernel_resolve_permission,
             api::flint_super_agent_api::flint_super_agent_overview,
+            api::flint_super_agent_api::flint_super_agent_list_sessions,
             api::flint_super_agent_api::flint_super_agent_update_chief_config,
             api::flint_super_agent_api::flint_super_agent_dispatch_mission,
             api::flint_super_agent_api::flint_super_agent_cancel_mission,

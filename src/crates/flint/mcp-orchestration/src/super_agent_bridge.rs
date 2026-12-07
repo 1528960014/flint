@@ -12,13 +12,16 @@ use serde_json::{json, Value};
 use crate::primitives::SuperAgentBackend;
 use crate::protocol::McpToolError;
 use flint_super_agent::{
-    DispatchMissionRequest, DistillCooldownRequest, MissionStatus, ProactiveAlertKind,
-    ProactiveAlertStatus, ReinforceSquadRequest, SuperAgentCoordinator, UpsertWorkflowDraftRequest,
-    WorkerHandoff, WorkerLaunchHook, CHIEF_ALERT_EVENT, SUPER_AGENT_UPDATED_EVENT,
+    DispatchMissionRequest, DistillCooldownRequest, ListAssistantSessionsRequest,
+    ListAssistantSessionsResponse, MissionStatus, ProactiveAlertKind, ProactiveAlertStatus,
+    ReinforceSquadRequest, SuperAgentCoordinator, UpsertWorkflowDraftRequest, WorkerHandoff,
+    WorkerLaunchHook, CHIEF_ALERT_EVENT, SUPER_AGENT_UPDATED_EVENT,
 };
 
 type CoordinatorFactory = Arc<dyn Fn() -> Result<SuperAgentCoordinator, String> + Send + Sync>;
 pub type AssistantWorkspaceResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+pub type AssistantSessionLister =
+    Arc<dyn Fn(ListAssistantSessionsRequest) -> Result<ListAssistantSessionsResponse, String> + Send + Sync>;
 pub type StateChangedHook = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
 pub type WorkerStopHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
@@ -32,6 +35,7 @@ pub struct SuperAgentMcpBackend {
     on_workers_launched: Option<WorkerLaunchHook>,
     on_workers_stopped: Option<WorkerStopHook>,
     resolve_assistant_workspace: Option<AssistantWorkspaceResolver>,
+    list_assistant_sessions: Option<AssistantSessionLister>,
     on_state_changed: Option<StateChangedHook>,
 }
 
@@ -42,6 +46,7 @@ impl SuperAgentMcpBackend {
             on_workers_launched: None,
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
+            list_assistant_sessions: None,
             on_state_changed: None,
         }
     }
@@ -52,6 +57,7 @@ impl SuperAgentMcpBackend {
             on_workers_launched: None,
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
+            list_assistant_sessions: None,
             on_state_changed: None,
         }
     }
@@ -71,6 +77,11 @@ impl SuperAgentMcpBackend {
         resolver: AssistantWorkspaceResolver,
     ) -> Self {
         self.resolve_assistant_workspace = Some(resolver);
+        self
+    }
+
+    pub fn with_assistant_session_lister(mut self, lister: AssistantSessionLister) -> Self {
+        self.list_assistant_sessions = Some(lister);
         self
     }
 
@@ -524,5 +535,31 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
         let val = to_json(&draft)?;
         self.emit_state(SUPER_AGENT_UPDATED_EVENT, val.clone());
         Ok(val)
+    }
+
+    fn super_agent_list_sessions(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let mut request: ListAssistantSessionsRequest =
+            serde_json::from_value(arguments).map_err(|e| {
+                McpToolError::invalid_params(format!("Invalid list sessions arguments: {e}"))
+            })?;
+        request.assistant_id = request.assistant_id.trim().to_string();
+        if request.assistant_id.is_empty() {
+            return Err(McpToolError::invalid_params(
+                "assistantId must not be empty",
+            ));
+        }
+        let lister = self.list_assistant_sessions.as_ref().ok_or_else(|| {
+            McpToolError::unavailable(
+                "super_agent_list_sessions is not wired on this host",
+            )
+        })?;
+        let response = lister(request).map_err(|msg| {
+            if msg.contains("unavailable") || msg.contains("not found") {
+                McpToolError::not_found(msg)
+            } else {
+                McpToolError::internal(msg)
+            }
+        })?;
+        to_json(&response)
     }
 }

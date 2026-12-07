@@ -840,6 +840,7 @@ impl FlintMcpServerState {
             None,
         ));
         let coordinator_app = app.clone();
+        let sessions_app = app.clone();
         let event_app = app.clone();
         let stop_app = app.clone();
         let super_agent = Arc::new(
@@ -849,6 +850,16 @@ impl FlintMcpServerState {
             .with_assistant_workspace_resolver(Arc::new(
                 crate::api::flint_super_agent_api::resolve_assistant_workspace,
             ))
+            .with_assistant_session_lister(Arc::new(move |request| {
+                let app = sessions_app.clone();
+                block_on_tauri(async move {
+                    crate::api::flint_super_agent_api::list_assistant_sessions_for_host(
+                        &app, request,
+                    )
+                    .await
+                })
+                .map_err(|error| error.message)?
+            }))
             .with_worker_stop_hook(Arc::new(move |worker_ids| {
                 let app = stop_app.clone();
                 tauri::async_runtime::spawn(async move {

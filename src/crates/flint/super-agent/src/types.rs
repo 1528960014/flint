@@ -67,10 +67,18 @@ pub fn build_chief_orchestration_prompt(
         "## Super Agent Chief-of-Staff Orchestration (L2)\n\n\
          You are the L2 Chief-of-Staff of Flint's shell-wide scheduling layer. \
          You coordinate L1 peer assistants via `flint-orchestration` MCP tools \
-         (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_propose_workflow`, \
-         `super_agent_overview`, `super_agent_chief_search`, `super_agent_patrol`, \
-         `super_agent_dismiss_alert`, `super_agent_cancel_mission`).\n\n\
+         (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_list_sessions`, \
+         `super_agent_propose_workflow`, `super_agent_overview`, `super_agent_chief_search`, \
+         `super_agent_patrol`, `super_agent_dismiss_alert`, `super_agent_cancel_mission`).\n\n\
          ### Orchestration Patterns\n\
+         - **Reuse Existing History Windows (Context & Prompt-Cache Continuity)**: before delegating an \
+         ongoing or recurring topic (e.g., updating a relay server, continuing an existing project thread), \
+         call `super_agent_list_sessions(assistantId, query?)` to inspect the target assistant's active \
+         historical sessions. When a matching active session already exists, pass `targetSessionId` \
+         (or `sessionPolicy=\"auto\"`) to `super_agent_dispatch` / `super_agent_propose_workflow` so the \
+         assistant continues directly inside that historical window, preserving prior context and prompt \
+         cache instead of opening a cold new window. Only open a new window (`sessionPolicy=\"new\"`) for \
+         genuinely unrelated topics or when the user asks for a fresh chat.\n\
          - **Visual Workflow Planning (Draft on Canvas)**: when the user asks to plan/design a multi-step \
          workflow before running it, or when a complex fork/join/relay plan benefits from human review first, \
          call `super_agent_propose_workflow` to push an editable DAG draft onto the Super Agent canvas. \
@@ -412,6 +420,174 @@ impl MissionStatus {
     }
 }
 
+/// How Chief->L1 delegation should choose the receiving chat window in the target assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionReusePolicy {
+    /// Match and reuse a relevant active historical session (or explicit `targetSessionId`),
+    /// falling back to a fresh receiving session if no strong match is available.
+    Auto,
+    /// Strictly continue inside `targetSessionId` (or a matched active session); fail instead
+    /// of silently opening a fresh window if the target session is unavailable or archived.
+    Reuse,
+    /// Always open a brand-new receiving session window.
+    New,
+}
+
+impl SessionReusePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Reuse => "reuse",
+            Self::New => "new",
+        }
+    }
+}
+
+/// Compact summary of one historical session owned by an L1 assistant workspace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AssistantSessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub assistant_id: String,
+    pub workspace_id: String,
+    pub agent_type: String,
+    pub model_name: String,
+    pub status: String,
+    pub turn_count: usize,
+    pub message_count: usize,
+    pub last_active_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListAssistantSessionsRequest {
+    pub assistant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListAssistantSessionsResponse {
+    pub assistant_id: String,
+    pub workspace_id: String,
+    pub sessions: Vec<AssistantSessionSummary>,
+}
+
+/// Conservative turn ceiling for automatic session reuse (`sessionPolicy = "auto"`).
+/// Explicit `targetSessionId` selections always bypass this ceiling.
+pub const AUTO_REUSE_MAX_TURNS: usize = 120;
+
+fn extract_match_tokens(text: &str) -> std::collections::HashSet<String> {
+    let mut tokens = std::collections::HashSet::new();
+    let mut ascii_buf = String::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String, out: &mut std::collections::HashSet<String>| {
+        if buf.len() >= 2 {
+            out.insert(buf.to_ascii_lowercase());
+        }
+        buf.clear();
+    };
+    let flush_cjk = |run: &mut Vec<char>, out: &mut std::collections::HashSet<String>| {
+        if run.len() >= 2 {
+            for pair in run.windows(2) {
+                let mut s = String::with_capacity(8);
+                s.push(pair[0]);
+                s.push(pair[1]);
+                out.insert(s);
+            }
+        }
+        run.clear();
+    };
+
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            flush_cjk(&mut cjk_run, &mut tokens);
+            ascii_buf.push(ch);
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+            || ('\u{3400}'..='\u{4DBF}').contains(&ch)
+        {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            cjk_run.push(ch);
+        } else {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            flush_cjk(&mut cjk_run, &mut tokens);
+        }
+    }
+    flush_ascii(&mut ascii_buf, &mut tokens);
+    flush_cjk(&mut cjk_run, &mut tokens);
+    tokens
+}
+
+/// Picks the best active historical session for `sessionPolicy = "auto"` by scoring
+/// keyword & CJK-bigram overlap between the incoming mission `(title, summary)` and
+/// candidate session titles, breaking ties by recency.
+///
+/// Archived sessions, empty titles, and oversized sessions (`turn_count > AUTO_REUSE_MAX_TURNS`)
+/// are skipped so auto-reuse never overloads a degraded giant history window.
+pub fn select_reusable_assistant_session<'a>(
+    candidates: &'a [AssistantSessionSummary],
+    mission_title: &str,
+    mission_summary: &str,
+) -> Option<&'a AssistantSessionSummary> {
+    let query_tokens = extract_match_tokens(&format!("{mission_title} {mission_summary}"));
+    if query_tokens.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(&AssistantSessionSummary, usize, u64)> = None;
+    for candidate in candidates {
+        if candidate.status.eq_ignore_ascii_case("archived")
+            || candidate.turn_count > AUTO_REUSE_MAX_TURNS
+            || candidate.title.trim().is_empty()
+        {
+            continue;
+        }
+        let title_tokens = extract_match_tokens(&candidate.title);
+        if title_tokens.is_empty() {
+            continue;
+        }
+        let overlap = title_tokens.intersection(&query_tokens).count();
+        if overlap == 0 {
+            continue;
+        }
+        // Require either >= 2 matching tokens (e.g. a 3-char CJK topic like "中转站"
+        // produces 2 bigrams "中转" + "转站") or a single long ASCII keyword (>= 4 chars)
+        // or exact title containment.
+        let has_strong_token = title_tokens
+            .intersection(&query_tokens)
+            .any(|tok| tok.is_ascii() && tok.len() >= 4);
+        let title_lower = candidate.title.trim().to_ascii_lowercase();
+        let query_lower = format!("{mission_title} {mission_summary}").to_ascii_lowercase();
+        let direct_hit = !title_lower.is_empty() && query_lower.contains(&title_lower);
+        if overlap < 2 && !has_strong_token && !direct_hit {
+            continue;
+        }
+        let score = overlap * 10 + usize::from(direct_hit) * 20;
+        match best {
+            None => best = Some((candidate, score, candidate.last_active_at)),
+            Some((_, best_score, best_ts))
+                if score > best_score
+                    || (score == best_score && candidate.last_active_at > best_ts) =>
+            {
+                best = Some((candidate, score, candidate.last_active_at));
+            }
+            _ => {}
+        }
+    }
+
+    best.map(|(session, _, _)| session)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkerMandate {
@@ -424,6 +600,10 @@ pub struct WorkerMandate {
     pub readonly: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_policy: Option<SessionReusePolicy>,
 }
 
 impl WorkerMandate {
@@ -517,6 +697,8 @@ pub struct DelegationRecord {
     pub session_id: Option<String>,
     pub turn_id: Option<String>,
     pub engine: Option<String>,
+    #[serde(default)]
+    pub reused_session: bool,
     pub status: DelegationStatus,
     pub title: String,
     pub summary: String,
@@ -531,6 +713,7 @@ pub struct DelegationBinding<'a> {
     pub session_id: &'a str,
     pub turn_id: &'a str,
     pub engine: &'a str,
+    pub reused_session: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1234,6 +1417,12 @@ pub struct DispatchMissionRequest {
     pub done_means: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Optional existing historical session ID owned by the target assistant to continue in-place.
+    #[serde(default)]
+    pub target_session_id: Option<String>,
+    /// Optional session selection policy (`auto`, `reuse`, `new`).
+    #[serde(default)]
+    pub session_policy: Option<SessionReusePolicy>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1370,6 +1559,10 @@ pub struct WorkflowDraftStep {
     pub workspace_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_policy: Option<SessionReusePolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

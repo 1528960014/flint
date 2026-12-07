@@ -507,6 +507,9 @@ pub trait SuperAgentBackend: Send + Sync {
     fn super_agent_propose_workflow(&self, _arguments: Value) -> Result<Value, McpToolError> {
         Err(not_available("super_agent_propose_workflow"))
     }
+    fn super_agent_list_sessions(&self, _arguments: Value) -> Result<Value, McpToolError> {
+        Err(not_available("super_agent_list_sessions"))
+    }
 }
 
 /// Optional host-managed detached background job adapter (`job_*`).
@@ -862,6 +865,9 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             "super_agent_propose_workflow" => Ok(McpToolCallResult::write(
                 sa.super_agent_propose_workflow(arguments.clone())?,
             )),
+            "super_agent_list_sessions" => Ok(McpToolCallResult::read(
+                sa.super_agent_list_sessions(arguments.clone())?,
+            )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown super_agent tool: {other}"
             ))),
@@ -1196,9 +1202,25 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                 super::protocol::object_schema(props(vec![]), &[]),
             ));
             tools.push(McpToolDefinition::new(
+                "super_agent_list_sessions",
+                "List an L1 assistant's existing historical chat sessions (newest first, optionally filtered by keyword query) \
+                 so Chief can inspect prior work and pass targetSessionId to super_agent_dispatch / super_agent_propose_workflow \
+                 to continue directly inside an existing window instead of opening a cold new window.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("assistantId", schema::non_empty_string()),
+                        ("query", schema::string()),
+                        ("limit", schema::integer(1)),
+                        ("includeArchived", schema::boolean()),
+                    ]),
+                    &["assistantId"],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
                 "super_agent_dispatch",
                 "Dispatch a Solo or Squad mission, or delegate a task to another Flint assistant. \
-                 Pass callerTier='chief' to open a real receiving turn in the target assistant (visible in its sidebar & active worker bar; works with or without a registered project workspace, and optional workspacePath passes target directory context). \
+                 Pass callerTier='chief' to open or continue a real receiving turn in the target assistant (visible in its sidebar & active worker bar; works with or without a registered project workspace, and optional workspacePath passes target directory context). \
+                 To avoid opening a cold new window when the assistant already has a relevant history thread, call super_agent_list_sessions first and pass targetSessionId (or sessionPolicy='auto' to auto-match, 'reuse' to require reuse, 'new' to force a new window). \
                  Pass dependsOnMissionIds (and optional workflowId) to chain cross-assistant missions: downstream missions stay queued/planned and auto-launch once every upstream mission completes (or auto-cancel if an upstream mission fails or is cancelled). \
                  leadAssistantId may be an assistant workspace ID, assistantId, or display name (e.g. 'Researcher', 'Coder'). \
                  Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
@@ -1225,6 +1247,11 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                         ("forbiddenPaths", schema::array_of(schema::string())),
                         ("doneMeans", schema::string()),
                         ("modelId", schema::string()),
+                        ("targetSessionId", schema::string()),
+                        (
+                            "sessionPolicy",
+                            json!({ "type": "string", "enum": ["auto", "reuse", "new"] }),
+                        ),
                     ]),
                     &["leadAssistantId", "title"],
                 ),
@@ -1369,7 +1396,12 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                                         "doneMeans": { "type": "string" },
                                         "readonly": { "type": "boolean" },
                                         "workspacePath": { "type": "string" },
-                                        "modelId": { "type": "string" }
+                                        "modelId": { "type": "string" },
+                                        "targetSessionId": { "type": "string" },
+                                        "sessionPolicy": {
+                                            "type": "string",
+                                            "enum": ["auto", "reuse", "new"]
+                                        }
                                     },
                                     "required": ["id", "title", "leadAssistantId"],
                                     "additionalProperties": false
@@ -1477,7 +1509,8 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             | "super_agent_patrol"
             | "super_agent_dismiss_alert"
             | "super_agent_cancel_mission"
-            | "super_agent_propose_workflow" => self.call_super_agent(name, arguments),
+            | "super_agent_propose_workflow"
+            | "super_agent_list_sessions" => self.call_super_agent(name, arguments),
             "job_start" | "job_status" | "job_list" | "job_cancel" => {
                 self.call_background_job(name, arguments)
             }

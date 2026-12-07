@@ -518,6 +518,8 @@ impl SuperAgentCoordinator {
                 forbidden_paths: Vec::new(),
                 done_means: step.done_means.clone(),
                 model_id: step.model_id.clone(),
+                target_session_id: step.target_session_id.clone(),
+                session_policy: step.session_policy,
             })?;
             step_to_mission_id.insert(step.id.clone(), result.mission.id.clone());
             launched_missions.push(result.mission);
@@ -838,6 +840,11 @@ impl SuperAgentCoordinator {
                 let trimmed = m.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
             }),
+            target_session_id: req.target_session_id.and_then(|sid| {
+                let trimmed = sid.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }),
+            session_policy: req.session_policy,
             ..Default::default()
         };
         if caller == AgentTier::Chief {
@@ -865,6 +872,7 @@ impl SuperAgentCoordinator {
                 session_id: None,
                 turn_id: None,
                 engine: None,
+                reused_session: false,
                 status: initial_delegation_status,
                 title,
                 summary: mission.summary.clone(),
@@ -2627,6 +2635,11 @@ fn normalize_and_validate_draft_steps(
                 .model_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            target_session_id: step
+                .target_session_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            session_policy: step.session_policy,
         });
     }
     for step in &normalized {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:0c9d44d8b9c38666",
+  "digest": "fnv1a64:36cf72fefc5fab67",
   "retiredCommandPrefixes": [
     {
       "prefix": "lsp_",
@@ -2721,6 +2721,18 @@
     },
     {
       "id": "flint_super_agent_launch_workflow_draft",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the CLI peer host has no handler for this command"
+      }
+    },
+    {
+      "id": "flint_super_agent_list_sessions",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {

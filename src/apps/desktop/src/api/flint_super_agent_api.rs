@@ -13,29 +13,32 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use async_trait::async_trait;
 use openbitfun_core::flint_super_agent::{
-    AgentTier, ApprovalDecision, ApprovalItem, AssistantProfileCard, BatchApprovalResult,
-    ChiefConfig, ChiefConfigPatch, ChiefMemoryBridge, ChiefMemorySearchResponse, DelegationRecord,
-    DelegationStatus, DispatchMissionRequest, DispatchMissionResult, DistillCooldownRequest,
-    DistillCooldownResult, LaunchWorkflowDraftRequest, LaunchWorkflowDraftResult, MergeExecutor,
-    MergeOutcome, MergeRequest, MergeReview, ProactiveAlert, ReinforceSquadRequest,
-    ResumeWorkerRequest, SuperAgentCoordinator, SuperAgentOverview, SuperAgentStore,
-    UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest, VectorModelConfig,
-    VectorModelConfigWrite, WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus,
-    WorkflowDraftRecord, CHIEF_ALERT_EVENT, DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
+    AgentTier, ApprovalDecision, ApprovalItem, AssistantProfileCard, AssistantSessionSummary,
+    BatchApprovalResult, ChiefConfig, ChiefConfigPatch, ChiefMemoryBridge,
+    ChiefMemorySearchResponse, DelegationRecord, DelegationStatus, DispatchMissionRequest,
+    DispatchMissionResult, DistillCooldownRequest, DistillCooldownResult,
+    LaunchWorkflowDraftRequest, LaunchWorkflowDraftResult, ListAssistantSessionsRequest,
+    ListAssistantSessionsResponse, MergeExecutor, MergeOutcome, MergeRequest, MergeReview,
+    ProactiveAlert, ReinforceSquadRequest, ResumeWorkerRequest, SuperAgentCoordinator,
+    SuperAgentOverview, SuperAgentStore, UpdateAssistantProfileRequest,
+    UpsertWorkflowDraftRequest, VectorModelConfig, VectorModelConfigWrite, WorkerHandoff,
+    WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, CHIEF_ALERT_EVENT,
+    DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
 };
 use openbitfun_core::service::workspace::WorkspaceInfo;
 use openbitfun_core::service::worktree::{
     WorktreeListRequest, WorktreeRemoveRequest, WorktreeService,
 };
-use openbitfun_core_types::WorkspaceKind;
-use openbitfun_core_types::WorktreeSummary;
+use openbitfun_core_types::{SessionKind, WorkspaceKind, WorktreeSummary};
 use openbitfun_services_core::process_manager::create_tokio_command;
+use openbitfun_services_core::session::SessionStatus;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::api::flint_api::workers as desktop_workers;
 use crate::api::AppState;
+use crate::runtime::{DesktopRuntimeContext, DesktopSessionScopeRequest};
 
 /// Desktop merge executor plugged into the serial Merge Queue.
 /// Performs clean Git merges via `create_tokio_command`, detects conflict files,
@@ -403,6 +406,122 @@ async fn target_assistant(state: &AppState, id: &str) -> Result<WorkspaceInfo, S
                 || (trimmed == "assistant-default" && workspace.assistant_id.is_none())
         })
         .ok_or_else(|| format!("Assistant workspace is unavailable: {id}"))
+}
+
+fn session_status_label(status: &SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Active => "active",
+        SessionStatus::Archived => "archived",
+        SessionStatus::Completed => "completed",
+    }
+}
+
+fn is_child_session_metadata(meta: &openbitfun_services_core::session::SessionMetadata) -> bool {
+    if meta.session_kind == SessionKind::Subagent {
+        return true;
+    }
+    if meta
+        .relationship
+        .as_ref()
+        .and_then(|rel| rel.parent_session_id.as_deref())
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return true;
+    }
+    meta.custom_metadata
+        .as_ref()
+        .and_then(|value| value.get("parentSessionId"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty())
+}
+
+pub(crate) async fn list_assistant_sessions_for_host(
+    app: &AppHandle,
+    request: ListAssistantSessionsRequest,
+) -> Result<ListAssistantSessionsResponse, String> {
+    let state = app.state::<AppState>();
+    let assistant = target_assistant(state.inner(), &request.assistant_id).await?;
+    let canonical_assistant_id = assistant
+        .assistant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(assistant.id.as_str())
+        .to_string();
+    let root = assistant.root_path.to_string_lossy().into_owned();
+    let runtime_ctx = app.state::<DesktopRuntimeContext>();
+    let mut rows = runtime_ctx
+        .session_application()
+        .list_persisted_sessions(DesktopSessionScopeRequest {
+            workspace_id: Some(assistant.id.clone()),
+            workspace_path: root,
+            remote_connection_id: None,
+            remote_ssh_host: None,
+        })
+        .await
+        .map_err(|error| format!("Failed to list assistant sessions: {error}"))?;
+
+    let query = request
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_lowercase);
+    let limit = request.limit.unwrap_or(15).clamp(1, 50);
+
+    rows.retain(|meta| {
+        if is_child_session_metadata(meta) {
+            return false;
+        }
+        if !request.include_archived && meta.status == SessionStatus::Archived {
+            return false;
+        }
+        if let Some(needle) = query.as_deref() {
+            let name_lower = meta.session_name.to_lowercase();
+            let id_lower = meta.session_id.to_lowercase();
+            if !name_lower.contains(needle) && !id_lower.contains(needle) {
+                return false;
+            }
+        }
+        true
+    });
+    rows.sort_by(|a, b| {
+        b.last_active_at
+            .cmp(&a.last_active_at)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    rows.truncate(limit);
+
+    let sessions = rows
+        .into_iter()
+        .map(|meta| {
+            let last_turn_status = meta
+                .last_turn
+                .as_ref()
+                .map(|turn| format!("{:?}", turn.status).to_lowercase());
+            AssistantSessionSummary {
+                session_id: meta.session_id,
+                title: meta.session_name,
+                assistant_id: canonical_assistant_id.clone(),
+                workspace_id: assistant.id.clone(),
+                agent_type: meta.agent_type,
+                model_name: meta.model_name,
+                status: session_status_label(&meta.status).to_string(),
+                turn_count: meta.turn_count,
+                message_count: meta.message_count,
+                last_active_at: meta.last_active_at,
+                last_turn_status,
+            }
+        })
+        .collect();
+
+    Ok(ListAssistantSessionsResponse {
+        assistant_id: canonical_assistant_id,
+        workspace_id: assistant.id,
+        sessions,
+    })
 }
 
 async fn delegation_project(
@@ -932,6 +1051,17 @@ pub async fn flint_super_agent_overview(
 ) -> Result<SuperAgentOverview, String> {
     let coord = open_coordinator(&app, state.inner()).await?;
     coord.overview().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_list_sessions(
+    app: AppHandle,
+    request: ListAssistantSessionsRequest,
+) -> Result<ListAssistantSessionsResponse, String> {
+    if request.assistant_id.trim().is_empty() {
+        return Err("assistantId must not be empty".to_string());
+    }
+    list_assistant_sessions_for_host(&app, request).await
 }
 
 #[tauri::command]
