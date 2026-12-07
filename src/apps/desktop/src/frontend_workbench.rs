@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use openbitfun_core::agentic::tools::frontend_workbench_host::{
+use openbitfun_core::service::host_bridges::frontend_workbench_host::{
     set_frontend_workbench_handler, FrontendWorkbenchHostRequest,
 };
 use serde::{Deserialize, Serialize};

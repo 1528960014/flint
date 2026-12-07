@@ -5,10 +5,6 @@ pub mod agent_collaboration;
 pub mod analyze_image_tool;
 pub mod ask_user_question_tool;
 pub mod code_review_tool;
-#[cfg(feature = "tools-browser-web")]
-pub mod control_hub;
-#[cfg(feature = "tools-browser-web")]
-pub mod control_hub_tool;
 #[cfg(feature = "tools-agent-control")]
 pub mod cron_tool;
 pub mod delete_file_tool;
@@ -76,8 +72,6 @@ pub use agent_collaboration::{
 pub use analyze_image_tool::AnalyzeImageTool;
 pub use ask_user_question_tool::AskUserQuestionTool;
 pub use code_review_tool::CodeReviewTool;
-#[cfg(feature = "tools-browser-web")]
-pub use control_hub_tool::ControlHubTool;
 #[cfg(feature = "tools-agent-control")]
 pub use cron_tool::CronTool;
 pub use delete_file_tool::DeleteFileTool;

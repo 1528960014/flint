@@ -2325,6 +2325,51 @@ fn select_reusable_assistant_session_matches_cjk_and_english_and_skips_archived_
         select_reusable_assistant_session(&sessions, "写一篇旅行游记", "周末去海边拍照").is_none(),
         "unrelated mission must not reuse an existing session"
     );
+
+    let generic_and_stopword_sessions = vec![
+        AssistantSessionSummary {
+            session_id: "sess-generic-zh".into(),
+            title: "新建对话".into(),
+            status: "active".into(),
+            turn_count: 3,
+            last_active_at: 950,
+            ..Default::default()
+        },
+        AssistantSessionSummary {
+            session_id: "sess-short-verb".into(),
+            title: "更新".into(),
+            status: "active".into(),
+            turn_count: 4,
+            last_active_at: 940,
+            ..Default::default()
+        },
+        AssistantSessionSummary {
+            session_id: "sess-stopword-en".into(),
+            title: "check weather forecast".into(),
+            status: "active".into(),
+            turn_count: 5,
+            last_active_at: 930,
+            ..Default::default()
+        },
+    ];
+    assert!(
+        select_reusable_assistant_session(
+            &generic_and_stopword_sessions,
+            "Check deployment logs",
+            "review server status"
+        )
+        .is_none(),
+        "generic English stopwords like check/review/server must not trigger false reuse"
+    );
+    assert!(
+        select_reusable_assistant_session(
+            &generic_and_stopword_sessions,
+            "更新账单并修复排版",
+            "在新建对话里检查一下任务问题"
+        )
+        .is_none(),
+        "generic titles and filler CJK action words must not trigger false reuse"
+    );
 }
 
 #[test]

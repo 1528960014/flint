@@ -8,7 +8,7 @@ use crate::agentic::events::AgenticEvent;
 use crate::agentic::session::revert::{
     resolve_targeted, SessionRevertPhase, SessionRevertTransition,
 };
-use crate::agentic::session::CoreSessionStorePort;
+use crate::service::session::CoreSessionStorePort;
 use std::sync::Arc;
 use std::time::Duration;
 

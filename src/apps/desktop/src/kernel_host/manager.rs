@@ -112,6 +112,14 @@ impl DesktopKernelManager {
         self.sessions.contains_key(session_id)
     }
 
+    pub fn has_session_on_disk(&self, session_id: &str) -> bool {
+        self.sessions_root.join(session_id).join("session.jsonl").is_file()
+    }
+
+    pub fn catalog(&self) -> &DesktopModelCatalog {
+        self.catalog.as_ref()
+    }
+
     /// Reads `ai.use_flint_kernel` from `ConfigService` (defaults to `true` in Phase 4).
     pub async fn is_config_enabled(&self) -> bool {
         self.config_service
@@ -441,6 +449,199 @@ impl DesktopKernelManager {
             .await
             .map_err(|e| e.to_string())?;
         Ok(summarize(session_id, &guard))
+    }
+
+    /// Run an ephemeral `/btw` side question on `flint-kernel` inheriting a read-only snapshot of
+    /// the parent session's active branch (without mutating or blocking the parent session).
+    /// Streams standard `agentic://*` events on `child_session_id` via `DesktopEventBridge`.
+    pub async fn run_btw_turn(
+        &self,
+        parent_session_id: &str,
+        child_session_id: String,
+        question: String,
+        model_id: Option<String>,
+        app_handle: AppHandle,
+    ) -> Result<String, String> {
+        // Snapshot the parent session's active branch (in-memory first, fallback to disk JSONL).
+        let (seed_entries, parent_workdir, parent_model_name) =
+            if let Some(sess_entry) = self.sessions.get(parent_session_id) {
+                let sess = Arc::clone(sess_entry.value());
+                let guard = sess.lock().await;
+                let entries = guard
+                    .tree()
+                    .active_branch()
+                    .into_iter()
+                    .map(|e| e.kind.clone())
+                    .collect::<Vec<_>>();
+                (
+                    entries,
+                    guard.config().workdir.clone(),
+                    Some(guard.config().model.clone()),
+                )
+            } else {
+                let tree_path = self.sessions_root.join(parent_session_id).join("session.jsonl");
+                if !tree_path.is_file() {
+                    return Err(format!(
+                        "parent session `{parent_session_id}` not found in flint-kernel"
+                    ));
+                }
+                let tree = flint_kernel::SessionTree::load(&tree_path)
+                    .map_err(|e| format!("failed to load parent session tree: {e}"))?;
+                let entries = tree
+                    .active_branch()
+                    .into_iter()
+                    .map(|e| e.kind.clone())
+                    .collect::<Vec<_>>();
+                (entries, self.sessions_root.clone(), None)
+            };
+
+        let target_model_ref = model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(parent_model_name.as_deref())
+            .unwrap_or("primary");
+        let resolved = self
+            .catalog
+            .resolve_model(target_model_ref)
+            .await
+            .or(self.catalog.resolve_model("primary").await)
+            .ok_or_else(|| "no configured AI model available for /btw".to_string())?;
+
+        let mut cfg = KernelConfig::default();
+        cfg.provider = resolved.provider;
+        cfg.model = resolved.model_name;
+        cfg.api_base = resolved.api_base;
+        cfg.request_url = resolved.request_url;
+        cfg.api_key = resolved.api_key;
+        cfg.custom_headers = resolved.custom_headers;
+        cfg.skip_ssl_verify = resolved.skip_ssl_verify;
+        cfg.proxy_url = resolved.proxy_url;
+        cfg.proxy_username = resolved.proxy_username;
+        cfg.proxy_password = resolved.proxy_password;
+        cfg.context_window = resolved.context_window;
+        cfg.max_output_tokens = resolved.max_output_tokens;
+        cfg.reasoning_effort = resolved.default_reasoning_effort;
+        cfg.workdir = parent_workdir.clone();
+        cfg.compaction.enabled = false;
+
+        let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+            let _ = app_handle.emit(name, payload);
+        });
+        let events_bridge = Arc::new(DesktopEventBridge::with_publisher(
+            &child_session_id,
+            Arc::clone(&publisher),
+        ));
+        events_bridge.set_next_turn_metadata(TurnStartMetadata {
+            user_input: question.clone(),
+            workspace_path: Some(parent_workdir.to_string_lossy().into_owned()),
+            ..Default::default()
+        });
+        let events: Arc<dyn flint_kernel::EventSinkPort> = events_bridge.clone();
+        let ports = HostPorts {
+            workspace: Arc::new(flint_kernel::LocalWorkspacePort::new(&parent_workdir)),
+            permissions: Arc::new(flint_kernel::AutoApprovePermissionPort),
+            user_input: None,
+            checkpoints: Arc::new(NoopCheckpointPort),
+            events,
+        };
+
+        let btw_prompt = "You are answering a quick, read-only /btw side question based on the inherited conversation context. Answer directly and concisely without running tools or modifying files.";
+        let mut session = KernelSession::open_ephemeral(
+            child_session_id.clone(),
+            "btw",
+            btw_prompt,
+            cfg,
+            ports,
+            seed_entries,
+        )
+        .map_err(|e| format!("failed to open ephemeral /btw kernel session: {e}"))?;
+
+        let queue = session.queue();
+        let turn_id = format!("btw-{}", uuid::Uuid::new_v4());
+        self.queues.insert(child_session_id.clone(), queue);
+        self.bridges.insert(child_session_id.clone(), events_bridge);
+
+        let queues = self.queues.clone();
+        let bridges = self.bridges.clone();
+        let cid = child_session_id.clone();
+        tokio::spawn(async move {
+            let _ = session.submit_turn(question, Vec::new()).await;
+            queues.remove(&cid);
+            bridges.remove(&cid);
+        });
+
+        Ok(turn_id)
+    }
+
+    /// Return the latest assistant text recorded in a `flint-kernel` session's active branch
+    /// (used by Spark MiniApp fallback `flint_spark_agent_turn_text` after webview reloads).
+    pub async fn last_assistant_text(&self, session_id: &str) -> Option<String> {
+        let extract_from_entries = |entries: Vec<flint_kernel::SessionEntryKind>| -> Option<String> {
+            for kind in entries.into_iter().rev() {
+                if let flint_kernel::SessionEntryKind::WireItem { wire: item, .. } = kind {
+                    let role = item.get("role").and_then(|v| v.as_str());
+                    if role == Some("assistant") {
+                        if let Some(s) = item.get("content").and_then(|v| v.as_str()) {
+                            let t = s.trim();
+                            if !t.is_empty() {
+                                return Some(t.to_string());
+                            }
+                        }
+                        if let Some(arr) = item.get("content").and_then(|v| v.as_array()) {
+                            let mut buf = String::new();
+                            for part in arr {
+                                if let Some(txt) = part.get("text").and_then(|v| v.as_str()) {
+                                    buf.push_str(txt);
+                                }
+                            }
+                            if !buf.trim().is_empty() {
+                                return Some(buf.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        if let Some(sess_entry) = self.sessions.get(session_id) {
+            let sess = Arc::clone(sess_entry.value());
+            let guard = sess.lock().await;
+            let kinds = guard
+                .tree()
+                .active_branch()
+                .into_iter()
+                .map(|e| e.kind.clone())
+                .collect();
+            return extract_from_entries(kinds);
+        }
+        let tree_path = self.sessions_root.join(session_id).join("session.jsonl");
+        if tree_path.is_file() {
+            if let Ok(tree) = flint_kernel::SessionTree::load(&tree_path) {
+                let kinds = tree
+                    .active_branch()
+                    .into_iter()
+                    .map(|e| e.kind.clone())
+                    .collect();
+                return extract_from_entries(kinds);
+            }
+        }
+        None
+    }
+
+    /// Close an in-memory `flint-kernel` session (cancelling any active turn) and remove its
+    /// persisted `kernel-sessions/<session_id>` directory if present.
+    pub async fn close_and_delete_session(&self, session_id: &str) {
+        if let Some((_, q)) = self.queues.remove(session_id) {
+            q.cancel();
+        }
+        self.bridges.remove(session_id);
+        self.sessions.remove(session_id);
+        let session_dir = self.sessions_root.join(session_id);
+        if session_dir.exists() {
+            let _ = tokio::fs::remove_dir_all(&session_dir).await;
+        }
     }
 }
 

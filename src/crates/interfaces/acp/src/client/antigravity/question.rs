@@ -7,7 +7,7 @@ use agent_client_protocol::schema::{
 };
 use agent_client_protocol::Error;
 use dashmap::DashMap;
-use openbitfun_core::agentic::tools::user_input_manager::{
+use openbitfun_core::service::host_bridges::user_input_manager::{
     get_user_input_manager, wait_for_user_question_response, PendingUserQuestion,
     UserQuestionWaitOutcome,
 };

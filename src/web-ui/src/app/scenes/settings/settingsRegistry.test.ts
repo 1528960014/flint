@@ -40,13 +40,13 @@ describe('settings information architecture', () => {
     expect(getSettingsPageManifest('tools.automation').sections?.map(section => section.id)).toEqual(['quick-actions', 'hooks']);
   });
 
-  it('keeps review with execution, permissions separate, and browser control with desktop control', () => {
+  it('keeps review with execution, permissions separate, and desktop/external control together', () => {
     expect(getSettingsPageManifest('ai.execution').searchPhrases).toContainEqual({ namespace: 'settings/review-capacity', key: 'capacity.title' });
     expect(getSettingsPageManifest('ai.execution').searchPhrases).not.toContainEqual({ namespace: 'settings/runtime', key: 'permissionPolicy.sectionTitle' });
     expect(getSettingsPageManifest('ai.permissions').searchPhrases).toContainEqual({ namespace: 'settings/runtime', key: 'permissionPolicy.sectionTitle' });
     expect(getSettingsPageManifest('tools.desktop-control').searchPhrases).toEqual(expect.arrayContaining([
       { namespace: 'settings/runtime', key: 'computerUse.sectionTitle' },
-      { namespace: 'settings/runtime', key: 'browserControl.sectionTitle' },
+      { namespace: 'settings/runtime', key: 'externalControl.title' },
     ]));
   });
 

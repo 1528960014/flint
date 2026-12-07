@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeviceControlSettingsPage from '../tools/DeviceControlSettingsPage';
 import ExecutionSettingsPage from '../ai/ExecutionSettingsPage';
 import WorkspaceSearchSection from '../development/WorkspaceSearchSection';
-import { BROWSER_LINK_TARGET_STORAGE_KEY, browserLinkPreferenceStore } from '@/infrastructure/config/services/browserLinkPreference';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 const mocks = vi.hoisted(() => {
@@ -20,10 +19,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/infrastructure/config/hooks', () => ({ useAIExperienceSettings: () => ({ settings: { enable_workspace_search: true }, isLoading: false, error: null, reload: vi.fn() }) }));
 vi.mock('@/infrastructure/api', () => ({ globalAPI: {}, workspaceAPI: {} }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({ useCurrentWorkspace: () => ({ workspace: mocks.workspace }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: 'en-US' } }) }));
 vi.mock('@/infrastructure/i18n', () => ({
   i18nService: { formatNumber: String },
-  useI18n: () => ({ t: mocks.t }),
+  useI18n: () => ({ t: mocks.t, i18n: { language: 'en-US' } }),
 }));
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({ api: { invoke: mocks.invoke } }));
 vi.mock('@/infrastructure/api/service-api/DesktopExternalControlAPI', () => ({
@@ -70,31 +69,21 @@ vi.mock('@openbitfun/ui', async (original) => ({
   ),
 }));
 
-const readyStatus = { cdpAvailable: false, defaultCdpSupported: true, defaultCdpEnabled: true, browserReady: true, browserKind: 'Chrome', browserVersion: '146', pageCount: 3 };
-let status = { ...readyStatus };
 let container: HTMLDivElement;
 let root: Root;
 const button = (label: string) => Array.from(container.querySelectorAll('button')).find(el => el.textContent === label || el.getAttribute('aria-label') === label)!;
-const selectFor = (label: string) => Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
-  .find(row => row.querySelector('[data-openbitfun-part="rowLabel"]')?.textContent === label)
-  ?.querySelector<HTMLSelectElement>('select') ?? null;
 const render = async () => { await act(async () => root.render(<DeviceControlSettingsPage />)); };
 
 beforeEach(() => {
   mocks.workspace = null;
   mocks.computerUseEnabled = false;
-  browserLinkPreferenceStore.setState({ target: 'builtin' });
-  localStorage.removeItem(BROWSER_LINK_TARGET_STORAGE_KEY);
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  status = { ...readyStatus };
   mocks.getConfig.mockReset().mockResolvedValue(null);
   mocks.setConfig.mockReset().mockResolvedValue(undefined);
   mocks.error.mockReset();
   mocks.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'computer_use_get_status') return { computerUseEnabled: false, accessibilityGranted: true, screenCaptureGranted: false, platformNote: null };
-    if (command === 'browser_control_get_status') return { ...status };
-    if (command === 'browser_control_list_browsers') return { options: [{ value: 'default', label: 'Default browser', installed: true }] };
-    return { success: true, status: 'connected', browserKind: 'Chrome' };
+    return { success: true };
   });
   container = document.createElement('div');
   document.body.append(container);
@@ -174,8 +163,6 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   activateSurface('local');
-  browserLinkPreferenceStore.setState({ target: 'builtin' });
-  localStorage.removeItem(BROWSER_LINK_TARGET_STORAGE_KEY);
 });
 
 describe('Browser and desktop control settings', () => {
@@ -258,120 +245,14 @@ describe('Browser and desktop control settings', () => {
     await render();
     await act(async () => button('computerUse.slipwing.start').click());
     expect(mocks.invoke).toHaveBeenCalledWith('slipwing_sync_runtime', { request: { restart: false } });
-  });
-  it('localizes the browser choice and puts the single connect action next to connection status', async () => {
-    await render();
-    expect(selectFor('browserControl.preferredBrowser')?.querySelector('option')?.textContent).toBe('browserControl.defaultBrowser');
-    const connect = button('browserControl.connect');
-    expect(connect.closest('[data-openbitfun-part="row"]')?.textContent).toContain('browserControl.status');
-    expect(container.textContent).toContain('browserControl.readyNotConnected');
-    expect(Array.from(container.querySelectorAll('button')).filter(el => el.textContent === 'browserControl.connect')).toHaveLength(1);
-    await act(async () => connect.click());
-    expect(mocks.invoke).toHaveBeenCalledWith('browser_control_enable_default_cdp', expect.anything(), expect.anything());
-  });
-
-  it('gives browser setup commands a deadline beyond the backend consent budget', async () => {
-    await render();
-    await act(async () => button('browserControl.connect').click());
-    const call = mocks.invoke.mock.calls.find(([name]) => name === 'browser_control_enable_default_cdp');
-    expect(call?.[1]).toEqual({ request: { port: 9222 } });
-    // Backend waits up to 60 s for the setting and 90 s for approval; the
-    // default 30 s deadline used to report "Request timeout" mid-approval.
-    expect((call?.[2] as { timeout: number }).timeout).toBeGreaterThan(150_000);
-  });
-
-  it('uses the existing launch path when the browser cannot reuse its current profile', async () => {
-    status.defaultCdpSupported = false;
-    await render();
-    await act(async () => button('browserControl.connect').click());
-    expect(mocks.invoke).toHaveBeenCalledWith(
-      'browser_control_launch',
-      { request: { port: 9222 } },
-      { timeout: expect.any(Number) },
-    );
-    const call = mocks.invoke.mock.calls.find(([name]) => name === 'browser_control_launch');
-    expect((call?.[2] as { timeout: number }).timeout).toBeGreaterThan(150_000);
-    expect(mocks.invoke).not.toHaveBeenCalledWith('browser_control_enable_default_cdp', expect.anything(), expect.anything());
-  });
-
-  it.each([false, true])('revokes previous browser access before saving a new choice (disconnect fails: %s)', async (fails) => {
-    const original = mocks.invoke.getMockImplementation()!;
-    const order: string[] = [];
-    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
-      if (command === 'browser_control_list_browsers') return { options: [
-        { value: 'default', label: 'Default browser', installed: true },
-        { value: 'edge', label: 'Edge', installed: true },
-      ] };
-      if (command === 'browser_control_disconnect') {
-        order.push('disconnect');
-        if (fails) throw new Error('Disconnect failed');
-      }
-      return original(command, ...args);
-    });
-    mocks.setConfig.mockImplementation(async () => { order.push('save'); });
-    await render();
-    const select = selectFor('browserControl.preferredBrowser')!;
-    await act(async () => {
-      select.value = 'edge';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(order).toEqual(fails ? ['disconnect'] : ['disconnect', 'save']);
-    if (fails) {
-      expect(mocks.setConfig).not.toHaveBeenCalled();
-      expect(select.value).toBe('default');
-    } else {
-      expect(mocks.setConfig).toHaveBeenCalledWith('ai.browser_control_preferred_browser', 'edge');
-    }
-  });
-
-  it('keeps the selected browser visible while connected and disconnects through the existing command', async () => {
-    status.cdpAvailable = true;
-    await render();
-    expect(selectFor('browserControl.preferredBrowser')?.disabled).toBe(true);
-    expect(container.textContent).toContain('browserControl.connected');
-    expect(container.textContent).toContain('Chrome · 3');
-    await act(async () => button('browserControl.disconnect').click());
-    expect(mocks.invoke).toHaveBeenCalledWith('browser_control_disconnect', expect.anything());
-  });
-
-  it('does not show stale connected status as current after a refresh fails', async () => {
-    status.cdpAvailable = true;
-    await render();
-    mocks.invoke.mockRejectedValue(new Error('Host is offline'));
-    await act(async () => button('browserControl.refreshStatus').click());
-    const connectionRow = button('browserControl.disconnect').closest('[data-openbitfun-part="row"]');
-    expect(connectionRow?.textContent).toContain('browserControl.statusUnavailable');
-    expect(connectionRow?.textContent).not.toContain('browserControl.connected');
-    expect(button('browserControl.disconnect').disabled).toBe(true);
-    expect(button('browserControl.refreshStatus').disabled).toBe(false);
+    expect(mocks.invoke.mock.calls.filter(([name]) => String(name).startsWith('browser_control_'))).toHaveLength(0);
   });
 
   it('retains an explicit unsupported state when a CLI peer rejects control commands', async () => {
     mocks.invoke.mockRejectedValue(new Error('Command is not supported on CLI peer host'));
     await render();
     expect(container.textContent).toContain('computerUse.peerUnsupported');
-    expect(container.textContent).toContain('browserControl.peerUnsupported');
-    expect(selectFor('browserControl.preferredBrowser')).toBeNull();
-    expect(selectFor('browserLinks.defaultTarget')?.disabled).toBe(false);
-  });
-
-  it('saves the controller link preference while host configuration is unavailable', async () => {
-    mocks.getConfig.mockRejectedValue(new Error('Host is offline'));
-    await render();
-    expect(container.textContent).toContain('loading.failed');
-    const select = selectFor('browserLinks.defaultTarget')!;
-    expect(select.disabled).toBe(false);
-    expect(select.value).toBe('builtin');
-    mocks.invoke.mockClear();
-
-    await act(async () => {
-      select.value = 'external';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(browserLinkPreferenceStore.getState().target).toBe('external');
-    expect(localStorage.getItem(BROWSER_LINK_TARGET_STORAGE_KEY)).toBe('external');
-    expect(mocks.setConfig).not.toHaveBeenCalled();
-    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('browserControl.');
   });
 });
 

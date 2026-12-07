@@ -1,7 +1,7 @@
 //! Desktop-only access to host-owned Session storage, including remote mirrors.
 
 use super::app_state::AppState;
-use openbitfun_core::agentic::session::CoreSessionStorePort;
+use openbitfun_core::service::session::CoreSessionStorePort;
 use openbitfun_core::service::session::SessionStorageLayout;
 use openbitfun_runtime_ports::SessionStorePort;
 use serde::Deserialize;

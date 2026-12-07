@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use log::{info, warn};
 use openbitfun_acp::client::{AcpClientService, AcpExtraStdioMcpServer};
-use openbitfun_core::agentic::tools::registry::get_global_tool_registry;
 use openbitfun_core::infrastructure::try_get_path_manager_arc;
 use openbitfun_core::service::config::types::AIConfig;
 use openbitfun_core::service::config::ConfigService;
@@ -189,18 +188,18 @@ fn build_slipwing_mcp_config(
     }
 }
 
-async fn count_slipwing_registered_tools() -> usize {
-    let registry = get_global_tool_registry();
-    let lock = registry.read().await;
-    let id_prefix = format!("mcp__{}__", SLIPWING_MCP_SERVER_ID);
-    let name_prefix = format!("mcp__{}__", SLIPWING_MCP_SERVER_NAME);
-    lock.get_all_tools()
-        .iter()
-        .filter(|tool| {
-            let name = tool.name();
-            name.starts_with(&id_prefix) || name.starts_with(&name_prefix)
-        })
-        .count()
+async fn count_slipwing_registered_tools(mcp_service: Option<&Arc<MCPService>>) -> usize {
+    let Some(mcp) = mcp_service else {
+        return 0;
+    };
+    let manager = mcp.server_manager();
+    let Some(conn) = manager.get_connection(SLIPWING_MCP_SERVER_ID).await else {
+        return 0;
+    };
+    match conn.list_tools(None).await {
+        Ok(result) => result.tools.len(),
+        Err(_) => 0,
+    }
 }
 
 /// Synchronizes the bundled Slipwing MCP sidecar and ACP passthrough with current config.
@@ -362,7 +361,7 @@ pub async fn get_slipwing_status(
     };
 
     let tool_count = if running {
-        count_slipwing_registered_tools().await
+        count_slipwing_registered_tools(mcp_service).await
     } else {
         0
     };

@@ -25,8 +25,6 @@ pub use flint_super_agent;
 pub use flint_mcp_orchestration::orchestration as flint_orchestration;
 #[cfg(any(feature = "flint-spark-runtime", feature = "tools-miniapp"))]
 pub use flint_spark_runtime;
-#[cfg(feature = "function-agents")]
-pub mod function_agents; // Function-based agents
 pub mod infrastructure; // AI clients, storage, logging, events
 pub mod legacy_migration;
 #[cfg(any(feature = "flint-spark-runtime", feature = "tools-miniapp"))]
@@ -41,8 +39,6 @@ pub mod plugin_source;
 pub mod product_assembly;
 #[cfg(all(test, feature = "product-full"))]
 mod product_assembly_tests;
-#[cfg(feature = "function-agents")]
-pub(crate) mod product_domain_runtime;
 #[cfg(feature = "agent-runtime")]
 pub mod product_runtime;
 #[cfg(feature = "agent-runtime")]

@@ -12,7 +12,7 @@ crate-type = ["rlib"]
 [dependencies]
 # Inherit shared dependencies from workspace
 tokio = { workspace = true, features = ["fs", "sync"] }
-tokio-util = { workspace = true, optional = true }
+tokio-util = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true, optional = true }
 
@@ -102,9 +102,6 @@ urlencoding = { workspace = true }
 
 # QR code generation
 
-# WebSocket client
-tokio-tungstenite = { workspace = true, default-features = true, optional = true }
-
 # Flint standalone runtime crates (extracted from openbitfun-core)
 flint-host-paths = { path = "../../flint/host-paths" }
 flint-items = { path = "../../flint/items", default-features = false, optional = true }
@@ -117,7 +114,7 @@ flint-spark-runtime = { path = "../../flint/spark-runtime", optional = true }
 # Event layer dependency (lowest layer)
 openbitfun-core-types = { path = "../../contracts/core-types" }
 openbitfun-events = { path = "../../contracts/events" }
-openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", features = ["permission", "workspace-ports"] }
+openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", features = ["permission", "user-questions", "workspace-ports"] }
 openbitfun-runtime-services = { path = "../../execution/runtime-services", optional = true }
 
 [features]
@@ -154,7 +151,6 @@ product-full = [
     "mcp-runtime",
     "remote-connect",
     "workspace-search",
-    "browser-control",
     "web-tools",
     "scheduled-jobs",
     "tools-basic",
@@ -166,7 +162,6 @@ product-full = [
     "tools-miniapp",
     "tools-creation",
     "tools-agent-control",
-    "function-agents",
     "file-watch",
     "workspace-watch",
     "workspace-icons",
@@ -178,6 +173,7 @@ product-full = [
     "local-storage",
     "process-runtime",
     "remote-workspace",
+    "skills",
     "terminal",
     "workspace-runtime",
     "product-capabilities",
@@ -251,7 +247,6 @@ agent-runtime = [
     "dep:rusqlite",
     "dep:regex",
     "dep:similar",
-    "dep:tokio-util",
     "dep:tool-runtime",
     "tool-runtime/shell-analysis",
     "openbitfun-services-core/permission",
@@ -263,6 +258,7 @@ agent-runtime = [
     "filesystem",
     "local-storage",
     "process-runtime",
+    "skills",
     "terminal",
     "workspace-runtime",
     "product-capabilities",
@@ -313,13 +309,6 @@ workspace-search = [
     "workspace-runtime",
     "openbitfun-services-integrations/workspace-search",
 ]
-browser-control = [
-    "dep:tokio-tungstenite",
-    "openbitfun-services-integrations/browser-control",
-    "tokio/net",
-    "tokio/rt",
-    "tokio/time",
-]
 web-tools = [
     "openbitfun-runtime-ports/web-search-port",
     "openbitfun-services-core/credential-vault",
@@ -361,16 +350,18 @@ tools-mcp = [
 ]
 tools-browser-web = [
     "openbitfun-tool-packs/browser-web",
-    "browser-control",
     "web-tools",
 ]
 tools-image-analysis = [
     "openbitfun-tool-packs/image-analysis",
 ]
-tools-image-generation = [
-    "openbitfun-tool-packs/image-generation",
+image-generation = [
     "ai-adapter-runtime",
     "openbitfun-ai-adapters/image-generation",
+]
+tools-image-generation = [
+    "image-generation",
+    "openbitfun-tool-packs/image-generation",
 ]
 tools-miniapp = [
     "dep:flint-spark-runtime",
@@ -397,13 +388,6 @@ plugin-source = [
     "openbitfun-product-domains/plugin-source",
     "openbitfun-services-integrations/plugin-source",
 ]
-function-agents = [
-    "dep:openbitfun-product-domains",
-    "ai-adapter-runtime",
-    "openbitfun-product-domains/function-agents",
-    "openbitfun-services-integrations/function-agents",
-    "runtime-services",
-]
 runtime-services = ["dep:openbitfun-runtime-services"]
 file-watch = ["openbitfun-services-integrations/file-watch"]
 git = ["openbitfun-services-integrations/git"]
@@ -413,6 +397,19 @@ diff = ["openbitfun-services-core/diff"]
 dispatch-store = ["dep:base64", "local-storage", "openbitfun-services-core/dispatch-workspace"]
 filesystem = ["openbitfun-services-core/filesystem"]
 local-storage = ["dep:openbitfun-agent-tools", "openbitfun-services-core/local-storage"]
+skills = [
+    "workspace-runtime",
+    "openbitfun-services-core/workspace-text-runtime",
+    "dep:fs2",
+    "dep:futures",
+    "dep:include_dir",
+    "dep:regex",
+    "dep:serde_yaml",
+    "tokio/io-util",
+    "tokio/macros",
+    "tokio/rt",
+    "tokio/time",
+]
 process-runtime = ["openbitfun-services-core/process-runtime"]
 terminal = ["dep:terminal-core"]
 workspace-icons = ["workspace-runtime", "openbitfun-services-core/workspace-icons"]

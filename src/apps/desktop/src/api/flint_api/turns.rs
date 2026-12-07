@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use openbitfun_core::agentic::image_analysis::ImageContextData;
+use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::flint_orchestration::TurnQueueManager;
 use openbitfun_runtime_ports::{
     AgentSessionWorkspaceBinding, AgentSessionWorkspaceRequest, DialogQueueAction,
@@ -360,7 +360,7 @@ pub async fn flint_turn_queue_set_mode(
     Ok(Some(prompt))
 }
 
-fn persisted_acp_agent(
+pub(super) fn persisted_acp_agent(
     metadata: &openbitfun_core::service::session::SessionMetadata,
 ) -> Result<Option<String>, String> {
     use openbitfun_core::service::session::{SESSION_PROVIDER_ACP, SESSION_PROVIDER_METADATA_KEY};

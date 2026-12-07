@@ -450,7 +450,7 @@ mod tests {
     #[tokio::test]
     async fn remote_answer_question_preserves_user_input_manager_path() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        crate::agentic::tools::user_input_manager::get_user_input_manager()
+        crate::service::host_bridges::user_input_manager::get_user_input_manager()
             .register_channel("question-tool".to_string(), sender);
         let bridge = RemoteServer::new([7; 32]);
         let answers = serde_json::json!({ "choice": "yes" });
@@ -468,10 +468,11 @@ mod tests {
 
     #[tokio::test]
     async fn remote_question_interaction_stops_timeout_without_answering() {
-        use openbitfun_agent_runtime::user_questions::{
-            wait_for_user_question_response, PendingUserQuestion, UserQuestionWaitOutcome,
+        use crate::service::host_bridges::user_input_manager::{
+            get_user_input_manager, wait_for_user_question_response, PendingUserQuestion,
+            UserQuestionWaitOutcome,
         };
-        let manager = crate::agentic::tools::user_input_manager::get_user_input_manager();
+        let manager = get_user_input_manager();
         let tool_id = format!("activity-{}", uuid::Uuid::new_v4());
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let registration = manager.register_question(

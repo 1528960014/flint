@@ -2310,7 +2310,7 @@ async fn antigravity_new_session_fails_after_the_model_retry_limit() -> OpenBitF
 #[tokio::test]
 async fn antigravity_automatic_permissions_wait_for_interactions_and_forms() -> OpenBitFunResult<()>
 {
-    use openbitfun_core::agentic::tools::user_input_manager::get_user_input_manager;
+    use openbitfun_core::service::host_bridges::user_input_manager::get_user_input_manager;
 
     let session = TestSession::new().await?;
     let mut config = default_config_for_builtin_client(antigravity::ID).unwrap();

@@ -486,6 +486,113 @@ pub struct ListAssistantSessionsResponse {
 /// Explicit `targetSessionId` selections always bypass this ceiling.
 pub const AUTO_REUSE_MAX_TURNS: usize = 120;
 
+fn is_generic_session_title(trimmed_lower: &str) -> bool {
+    matches!(
+        trimmed_lower,
+        "新对话"
+            | "新建对话"
+            | "新会话"
+            | "新建会话"
+            | "测试"
+            | "更新"
+            | "修复"
+            | "new chat"
+            | "new session"
+            | "untitled"
+            | "chat"
+            | "test"
+            | "fix"
+            | "update"
+            | "general"
+    )
+}
+
+fn is_stop_token(token: &str) -> bool {
+    matches!(
+        token,
+        // Common English glue / generic action words that should not trigger auto-reuse alone
+        "about"
+            | "after"
+            | "again"
+            | "also"
+            | "build"
+            | "change"
+            | "check"
+            | "clean"
+            | "code"
+            | "config"
+            | "continue"
+            | "create"
+            | "current"
+            | "debug"
+            | "delete"
+            | "done"
+            | "error"
+            | "file"
+            | "files"
+            | "find"
+            | "from"
+            | "have"
+            | "help"
+            | "into"
+            | "issue"
+            | "just"
+            | "list"
+            | "make"
+            | "more"
+            | "need"
+            | "next"
+            | "open"
+            | "plan"
+            | "please"
+            | "project"
+            | "read"
+            | "remove"
+            | "restart"
+            | "review"
+            | "server"
+            | "session"
+            | "show"
+            | "some"
+            | "start"
+            | "status"
+            | "stop"
+            | "task"
+            | "test"
+            | "tests"
+            | "that"
+            | "then"
+            | "this"
+            | "update"
+            | "using"
+            | "verify"
+            | "what"
+            | "when"
+            | "window"
+            | "with"
+            | "work"
+            | "write"
+            | "your"
+            // Common 2-char CJK generic action/filler bigrams
+            | "一下"
+            | "一个"
+            | "继续"
+            | "更新"
+            | "修复"
+            | "检查"
+            | "测试"
+            | "处理"
+            | "查看"
+            | "帮我"
+            | "进行"
+            | "问题"
+            | "任务"
+            | "窗口"
+            | "对话"
+            | "会话"
+    )
+}
+
 fn extract_match_tokens(text: &str) -> std::collections::HashSet<String> {
     let mut tokens = std::collections::HashSet::new();
     let mut ascii_buf = String::new();
@@ -493,7 +600,10 @@ fn extract_match_tokens(text: &str) -> std::collections::HashSet<String> {
 
     let flush_ascii = |buf: &mut String, out: &mut std::collections::HashSet<String>| {
         if buf.len() >= 2 {
-            out.insert(buf.to_ascii_lowercase());
+            let lowered = buf.to_ascii_lowercase();
+            if !is_stop_token(&lowered) {
+                out.insert(lowered);
+            }
         }
         buf.clear();
     };
@@ -503,7 +613,9 @@ fn extract_match_tokens(text: &str) -> std::collections::HashSet<String> {
                 let mut s = String::with_capacity(8);
                 s.push(pair[0]);
                 s.push(pair[1]);
-                out.insert(s);
+                if !is_stop_token(&s) {
+                    out.insert(s);
+                }
             }
         }
         run.clear();
@@ -532,8 +644,9 @@ fn extract_match_tokens(text: &str) -> std::collections::HashSet<String> {
 /// keyword & CJK-bigram overlap between the incoming mission `(title, summary)` and
 /// candidate session titles, breaking ties by recency.
 ///
-/// Archived sessions, empty titles, and oversized sessions (`turn_count > AUTO_REUSE_MAX_TURNS`)
-/// are skipped so auto-reuse never overloads a degraded giant history window.
+/// Archived sessions, empty/generic titles, and oversized sessions (`turn_count > AUTO_REUSE_MAX_TURNS`)
+/// are skipped so auto-reuse never overloads a degraded giant history window or hijacks
+/// an unrelated thread on a generic stopword.
 pub fn select_reusable_assistant_session<'a>(
     candidates: &'a [AssistantSessionSummary],
     mission_title: &str,
@@ -544,11 +657,14 @@ pub fn select_reusable_assistant_session<'a>(
         return None;
     }
 
+    let query_lower = format!("{mission_title} {mission_summary}").to_ascii_lowercase();
     let mut best: Option<(&AssistantSessionSummary, usize, u64)> = None;
     for candidate in candidates {
+        let title_lower = candidate.title.trim().to_ascii_lowercase();
         if candidate.status.eq_ignore_ascii_case("archived")
             || candidate.turn_count > AUTO_REUSE_MAX_TURNS
-            || candidate.title.trim().is_empty()
+            || title_lower.is_empty()
+            || is_generic_session_title(&title_lower)
         {
             continue;
         }
@@ -560,15 +676,14 @@ pub fn select_reusable_assistant_session<'a>(
         if overlap == 0 {
             continue;
         }
-        // Require either >= 2 matching tokens (e.g. a 3-char CJK topic like "中转站"
-        // produces 2 bigrams "中转" + "转站") or a single long ASCII keyword (>= 4 chars)
-        // or exact title containment.
+        // Require either >= 2 matching topic tokens (e.g. a 3-char CJK topic like "中转站"
+        // produces 2 bigrams "中转" + "转站") or a single long non-stopword ASCII keyword (>= 4 chars)
+        // or exact containment of a non-trivial title (>= 4 non-whitespace chars).
         let has_strong_token = title_tokens
             .intersection(&query_tokens)
             .any(|tok| tok.is_ascii() && tok.len() >= 4);
-        let title_lower = candidate.title.trim().to_ascii_lowercase();
-        let query_lower = format!("{mission_title} {mission_summary}").to_ascii_lowercase();
-        let direct_hit = !title_lower.is_empty() && query_lower.contains(&title_lower);
+        let title_compact_chars = title_lower.chars().filter(|c| !c.is_whitespace()).count();
+        let direct_hit = title_compact_chars >= 4 && query_lower.contains(&title_lower);
         if overlap < 2 && !has_strong_token && !direct_hit {
             continue;
         }

@@ -588,20 +588,33 @@ pub struct MCPAppResourceContent {
 
 #[tauri::command]
 pub async fn get_mcp_tool_ui_uri(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     tool_name: String,
 ) -> Result<Option<String>, String> {
-    let registry = openbitfun_core::agentic::tools::registry::get_global_tool_registry();
-    let guard = registry.read().await;
-    let is_mcp_tool = guard
-        .get_dynamic_tool_info(&tool_name)
-        .is_some_and(|info| info.mcp.is_some());
-    let tool = guard.get_tool(&tool_name);
-    drop(guard);
-    if !is_mcp_tool {
+    let Some(mcp_service) = state.mcp_service.as_ref() else {
         return Ok(None);
+    };
+    let manager = mcp_service.server_manager();
+    let server_ids = manager.get_all_server_ids().await;
+    for server_id in server_ids {
+        let Some(conn) = manager.get_connection(&server_id).await else {
+            continue;
+        };
+        let Ok(list) = conn.list_tools(None).await else {
+            continue;
+        };
+        let prefix = format!("mcp__{server_id}__");
+        for tool in list.tools {
+            if tool.name == tool_name || format!("{prefix}{}", tool.name) == tool_name {
+                return Ok(tool
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.ui.as_ref())
+                    .and_then(|u| u.resource_uri.clone()));
+            }
+        }
     }
-    Ok(tool.and_then(|t| t.ui_resource_uri()))
+    Ok(None)
 }
 
 #[tauri::command]

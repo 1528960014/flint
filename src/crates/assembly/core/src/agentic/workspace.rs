@@ -1,6 +1,7 @@
 use crate::agentic::core::SessionConfig;
-use crate::service::workspace_runtime::WorkspaceRuntimeService;
-use openbitfun_core_types::SessionExecutionTarget;
+pub use crate::service::workspace_binding::{
+    reject_session_storage_root, WorkspaceBackend, WorkspaceBinding,
+};
 pub use openbitfun_runtime_ports::{
     WorkspaceCommandOptions, WorkspaceCommandResult, WorkspaceDirEntry, WorkspaceFileSystem,
     WorkspaceServices, WorkspaceShell,
@@ -8,14 +9,11 @@ pub use openbitfun_runtime_ports::{
 pub use openbitfun_services_core::workspace::{
     local_workspace_services, LocalWorkspaceFs, LocalWorkspaceShell,
 };
-use openbitfun_services_core::workspace_identity::{
-    WorkspaceSessionIdentity, LOCAL_WORKSPACE_SSH_HOST,
-};
 #[cfg(feature = "remote-workspace")]
 pub use openbitfun_services_integrations::remote_ssh::{
     remote_workspace_services, RemoteWorkspaceFs, RemoteWorkspaceShell,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Workspace routing identity. Filesystem projections must never enter this key.
 #[cfg(any(feature = "external-sources", feature = "mcp-runtime"))]
@@ -23,199 +21,6 @@ pub(crate) fn workspace_route_key(workspace_id: Option<&str>) -> String {
     workspace_id
         .map(|id| format!("workspace:{id}"))
         .unwrap_or_else(|| "<global>".to_string())
-}
-
-/// Describes whether the workspace is local or remote via SSH.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum WorkspaceBackend {
-    Local,
-    Remote {
-        connection_id: String,
-        connection_name: String,
-    },
-}
-
-/// Session-bound workspace information used during agent execution.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct WorkspaceBinding {
-    pub project_workspace_id: Option<String>,
-    pub workspace_id: Option<String>,
-    /// For local workspaces this is a local path; for remote workspaces it is
-    /// the path on the remote server (e.g. `/root/project`).
-    pub root_path: PathBuf,
-    /// Main project root used for persistence and product-level orchestration.
-    /// It equals `root_path` for legacy, local, and remote sessions.
-    pub project_root_path: PathBuf,
-    /// Resolved execution target persisted with the session.
-    pub execution_target: Option<SessionExecutionTarget>,
-    pub backend: WorkspaceBackend,
-    /// Resolved persistence projection. Workspace kind selects the backend;
-    /// hostname and paths describe IO locations, never workspace identity.
-    pub session_identity: WorkspaceSessionIdentity,
-}
-
-impl WorkspaceBinding {
-    /// Construct an execution binding from the owning host's authoritative record.
-    pub async fn resolve(workspace_id: &str) -> crate::OpenBitFunResult<Self> {
-        let service = crate::service::workspace::get_global_workspace_service()
-            .ok_or_else(|| crate::OpenBitFunError::service("Workspace service is unavailable"))?;
-        let record = service.require_workspace(workspace_id).await?;
-        let mut config = SessionConfig::default();
-        apply_workspace_record(&mut config, &record)?;
-        normalize_session_workspace(&mut config).await?;
-        if config.is_remote_workspace() {
-            let connection_id = config
-                .remote_connection_id
-                .expect("validated remote record");
-            let host = config.remote_ssh_host.expect("validated remote record");
-            let identity = WorkspaceSessionIdentity {
-                workspace_kind: record.workspace_kind,
-                hostname: host.clone(),
-                logical_workspace_path: record.root_path.to_string_lossy().into_owned(),
-                remote_connection_id: Some(connection_id.clone()),
-            };
-            Ok(Self::new_remote(
-                Some(record.id),
-                record.root_path,
-                connection_id,
-                host,
-                identity,
-            ))
-        } else {
-            let project_id = config.project_workspace_id.ok_or_else(|| {
-                crate::OpenBitFunError::service("Project workspace ID is required")
-            })?;
-            let project = service.require_workspace(&project_id).await?;
-            let mut binding = Self::new(Some(record.id), record.root_path)
-                .with_project_root_path(project.root_path);
-            binding.project_workspace_id = Some(project_id);
-            binding.session_identity.workspace_kind = record.workspace_kind;
-            Ok(binding)
-        }
-    }
-
-    pub fn new(workspace_id: Option<String>, root_path: PathBuf) -> Self {
-        let logical_workspace_path = root_path.to_string_lossy().to_string();
-        let session_identity = WorkspaceSessionIdentity {
-            workspace_kind: openbitfun_core_types::WorkspaceKind::Normal,
-            hostname: LOCAL_WORKSPACE_SSH_HOST.to_string(),
-            logical_workspace_path,
-            remote_connection_id: None,
-        };
-        Self {
-            project_workspace_id: workspace_id.clone(),
-            workspace_id,
-            project_root_path: root_path.clone(),
-            execution_target: None,
-            root_path,
-            backend: WorkspaceBackend::Local,
-            session_identity,
-        }
-    }
-
-    pub fn new_remote(
-        workspace_id: Option<String>,
-        root_path: PathBuf,
-        connection_id: String,
-        connection_name: String,
-        session_identity: WorkspaceSessionIdentity,
-    ) -> Self {
-        Self {
-            project_workspace_id: workspace_id.clone(),
-            workspace_id,
-            project_root_path: root_path.clone(),
-            execution_target: None,
-            root_path,
-            backend: WorkspaceBackend::Remote {
-                connection_id,
-                connection_name,
-            },
-            session_identity,
-        }
-    }
-
-    pub fn root_path(&self) -> &Path {
-        &self.root_path
-    }
-
-    pub fn root_path_string(&self) -> String {
-        self.root_path.to_string_lossy().to_string()
-    }
-
-    pub fn project_root_path(&self) -> &Path {
-        &self.project_root_path
-    }
-
-    pub fn project_root_path_string(&self) -> String {
-        self.project_root_path.to_string_lossy().to_string()
-    }
-
-    /// Binds a local execution root to the main project that owns its session
-    /// data. Remote workspaces intentionally keep a single root.
-    pub fn with_project_root_path(mut self, project_root_path: PathBuf) -> Self {
-        if !self.is_remote() {
-            self.project_root_path = project_root_path;
-        }
-        self
-    }
-
-    pub fn with_execution_target(
-        mut self,
-        execution_target: Option<SessionExecutionTarget>,
-    ) -> Self {
-        self.execution_target = execution_target;
-        self
-    }
-
-    /// Logical workspace root used by tools, display, and workspace-bound IO.
-    ///
-    /// For local workspaces this is the local project root. For remote SSH
-    /// workspaces this is the root path on the remote host.
-    pub fn logical_workspace_path(&self) -> &Path {
-        &self.root_path
-    }
-
-    pub fn logical_workspace_path_string(&self) -> String {
-        self.logical_workspace_path().to_string_lossy().to_string()
-    }
-
-    pub fn is_remote(&self) -> bool {
-        matches!(self.backend, WorkspaceBackend::Remote { .. })
-    }
-
-    pub fn connection_id(&self) -> Option<&str> {
-        match &self.backend {
-            WorkspaceBackend::Remote { connection_id, .. } => Some(connection_id),
-            WorkspaceBackend::Local => None,
-        }
-    }
-
-    /// Final on-disk sessions directory for this workspace binding.
-    pub fn session_storage_dir(&self) -> PathBuf {
-        let runtime_service =
-            WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc());
-        if self.is_remote() {
-            if self.session_identity.hostname == "_unresolved" {
-                if let Some(connection_id) = self.session_identity.remote_connection_id.as_deref() {
-                    return openbitfun_services_core::workspace_identity::unresolved_remote_session_storage_dir(
-                        crate::infrastructure::get_path_manager_arc().remote_ssh_mirror_root_dir(),
-                        connection_id,
-                        self.session_identity.logical_workspace_path(),
-                    );
-                }
-            }
-            return runtime_service
-                .context_for_remote_workspace(
-                    &self.session_identity.identity_host(),
-                    self.session_identity.logical_workspace_path(),
-                )
-                .sessions_dir;
-        }
-
-        runtime_service
-            .context_for_local_workspace(self.project_root_path())
-            .sessions_dir
-    }
 }
 
 #[cfg(test)]
@@ -400,21 +205,5 @@ pub(crate) fn apply_workspace_record(
     config.workspace_id = Some(record.id.clone());
     config.remote_connection_id = connection_id;
     config.remote_ssh_host = host;
-    Ok(())
-}
-
-/// Persistence roots never become execution roots, even if they exist locally.
-pub(crate) fn reject_session_storage_root(
-    path: &Path,
-    projects_root: &Path,
-    ssh_mirror_root: &Path,
-) -> crate::OpenBitFunResult<()> {
-    if [projects_root, ssh_mirror_root].iter().any(|root| {
-        path.starts_with(root) || dunce::canonicalize(path).is_ok_and(|path| path.starts_with(root))
-    }) {
-        return Err(crate::OpenBitFunError::service(
-            "Session storage directories cannot be used as workspace execution roots",
-        ));
-    }
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use log::warn;
-use openbitfun_core::agentic::tools::image_context::{
+use openbitfun_core::service::host_bridges::image_context::{
     create_image_context_provider as create_core_image_context_provider, store_image_contexts,
     GlobalImageContextProvider, ImageContextData as CoreImageContextData,
 };

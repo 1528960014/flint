@@ -1,5 +1,7 @@
 fn main() {
-    if std::env::var_os("CARGO_FEATURE_AGENT_RUNTIME").is_some() {
+    if std::env::var_os("CARGO_FEATURE_AGENT_RUNTIME").is_some()
+        || std::env::var_os("CARGO_FEATURE_SKILLS").is_some()
+    {
         emit_rerun_if_changed(std::path::Path::new("builtin_skills"));
         build_embedded_builtin_skills_metadata()
             .expect("could not prepare embedded built-in skills");

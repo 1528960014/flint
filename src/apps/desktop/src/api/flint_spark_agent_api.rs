@@ -20,11 +20,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 use crate::api::app_state::AppState;
+use crate::kernel_host::{
+    DesktopKernelManager, EnvEngineOverride, OpenKernelSessionRequest, TurnStartMetadata,
+};
 use openbitfun_core::agentic::coordination::{
     ConversationCoordinator, DialogScheduler, DialogSubmissionPolicy, DialogTriggerSource,
 };
 use openbitfun_core::agentic::core::{MessageContent, MessageRole, Session, SessionConfig};
-use openbitfun_core::agentic::image_analysis::ImageContextData;
+use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::spark::agent_bridge::{
     agent_prompt_with_context_paths, agent_run_id_from_request, build_agent_submission_plan,
     extract_agent_turn_text, require_agent_prompt, require_enabled_agent_permissions,
@@ -504,9 +507,11 @@ pub async fn flint_spark_agent_ensure_session(
 /// Start a full agent turn for a MiniApp inside a hidden subagent session.
 #[tauri::command]
 pub async fn flint_spark_agent_run(
+    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
     scheduler: State<'_, Arc<DialogScheduler>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: SparkAgentRunRequest,
 ) -> Result<MiniAppAgentRunResponse, String> {
     let mut request = request;
@@ -557,15 +562,21 @@ pub async fn flint_spark_agent_run(
 
     let validated_existing_session =
         if let Some(existing_session_id) = submission_plan.requested_session_id.clone() {
-            load_and_validate_miniapp_agent_session(
-                coordinator.inner().as_ref(),
-                &existing_session_id,
-                &request.app_id,
-                &submission_plan.workspace_path,
-            )
-            .await?
-            .ok_or_else(|| UNKNOWN_AGENT_SESSION_MESSAGE.to_string())?;
-            Some(existing_session_id)
+            if kernel_manager.has_session(&existing_session_id)
+                || kernel_manager.has_session_on_disk(&existing_session_id)
+            {
+                Some(existing_session_id)
+            } else {
+                load_and_validate_miniapp_agent_session(
+                    coordinator.inner().as_ref(),
+                    &existing_session_id,
+                    &request.app_id,
+                    &submission_plan.workspace_path,
+                )
+                .await?
+                .ok_or_else(|| UNKNOWN_AGENT_SESSION_MESSAGE.to_string())?;
+                Some(existing_session_id)
+            }
         } else {
             None
         };
@@ -594,6 +605,80 @@ pub async fn flint_spark_agent_run(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+
+    // Phase 5B-2: Route Spark agent turns natively through `flint-kernel` when enabled
+    // (preserving `agentic://*` iframe streaming, market-strict read-only presets, and
+    // run-registry ownership tracking).
+    let use_kernel = !matches!(
+        EnvEngineOverride::from_process_env(),
+        Some(EnvEngineOverride::ForceLegacy)
+    ) && kernel_manager.is_config_enabled().await;
+    if use_kernel {
+        let session_id = submission_plan
+            .requested_session_id
+            .clone()
+            .unwrap_or_else(|| format!("spark-{}-{}", request.app_id, uuid::Uuid::new_v4()));
+        if let Some(lease) = context_lease.as_ref() {
+            lease.bind_session(&session_id)?;
+        }
+        let preset_id = if market_strict || request.enable_tools == Some(false) {
+            "research".to_string()
+        } else {
+            "standard".to_string()
+        };
+        let permission_policy = if market_strict {
+            Some("readonly".to_string())
+        } else {
+            Some("auto".to_string())
+        };
+        if !kernel_manager.has_session(&session_id) {
+            kernel_manager
+                .open_session(
+                    OpenKernelSessionRequest {
+                        session_id: session_id.clone(),
+                        workspace_path: submission_plan.workspace_path.clone(),
+                        workspace_id: None,
+                        remote_connection_id: None,
+                        preset_id: Some(preset_id),
+                        model_id: requested_model.clone(),
+                        permission_policy,
+                        assistant_id: None,
+                        is_assistant_workspace: Some(false),
+                        inject_chief_context: Some(false),
+                        legacy_session_dir: None,
+                    },
+                    app_handle,
+                    None,
+                    None,
+                )
+                .await?;
+        } else if let Some(model_id) = requested_model.as_deref() {
+            let _ = kernel_manager.switch_model(&session_id, model_id).await;
+        }
+        kernel_manager.prepare_turn_context(
+            &session_id,
+            TurnStartMetadata {
+                user_input: resolve_agent_display_text(request.display_text.as_deref()),
+                workspace_path: Some(submission_plan.workspace_path.clone()),
+                ..Default::default()
+            },
+        );
+        kernel_manager.submit_turn(&session_id, submitted_prompt, Vec::new())?;
+        if let Some(lease) = context_lease {
+            lease.retain();
+        }
+        agent_run_registry().register(MiniAppAgentRunRecord {
+            app_id: request.app_id.clone(),
+            session_id: session_id.clone(),
+            turn_id: submission_plan.run_id.clone(),
+        });
+        return Ok(MiniAppAgentRunResponse {
+            session_id,
+            turn_id: submission_plan.run_id.clone(),
+            action_run_id: submission_plan.run_id,
+            status: "started".to_string(),
+        });
+    }
 
     let policy = DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopApi);
     let display_text = resolve_agent_display_text(request.display_text.as_deref());
@@ -680,6 +765,7 @@ pub async fn flint_spark_agent_run(
 pub async fn flint_spark_agent_cancel(
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentCancelRequest,
 ) -> Result<(), String> {
     require_agent_permission(&state, &request.app_id).await?;
@@ -689,10 +775,12 @@ pub async fn flint_spark_agent_cancel(
     {
         return Err(UNKNOWN_AGENT_RUN_MESSAGE.to_string());
     }
-    coordinator
-        .cancel_dialog_turn(&request.session_id, &request.turn_id)
-        .await
-        .map_err(|e| e.to_string())?;
+    if kernel_manager.cancel_turn(&request.session_id).is_err() {
+        coordinator
+            .cancel_dialog_turn(&request.session_id, &request.turn_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     remove_agent_context_snapshot(&request.session_id, &request.turn_id);
     agent_run_registry().remove(&request.turn_id);
     Ok(())
@@ -705,6 +793,7 @@ pub async fn flint_spark_agent_cancel(
 pub async fn flint_spark_agent_turn_text(
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentTurnTextRequest,
 ) -> Result<MiniAppAgentTurnTextResponse, String> {
     require_agent_permission(&state, &request.app_id).await?;
@@ -713,6 +802,13 @@ pub async fn flint_spark_agent_turn_text(
         .is_none()
     {
         return Err(UNKNOWN_AGENT_RUN_MESSAGE.to_string());
+    }
+
+    if let Some(text) = kernel_manager
+        .last_assistant_text(&request.session_id)
+        .await
+    {
+        return Ok(MiniAppAgentTurnTextResponse { text });
     }
 
     let messages = coordinator
@@ -755,6 +851,7 @@ pub async fn flint_spark_agent_turn_text(
 pub async fn flint_spark_agent_cancel_stale_runs(
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: MiniAppAgentCancelStaleRunsRequest,
 ) -> Result<MiniAppAgentCancelStaleRunsResponse, String> {
     require_agent_permission(&state, &request.app_id).await?;
@@ -762,9 +859,14 @@ pub async fn flint_spark_agent_cancel_stale_runs(
     let runs = agent_run_registry().take_for_app(&request.app_id);
     let mut cancelled = 0u32;
     for run in runs {
-        let cancel_result = coordinator
-            .cancel_dialog_turn(&run.session_id, &run.turn_id)
-            .await;
+        let cancel_result = if kernel_manager.cancel_turn(&run.session_id).is_ok() {
+            Ok(())
+        } else {
+            coordinator
+                .cancel_dialog_turn(&run.session_id, &run.turn_id)
+                .await
+                .map_err(|e| e.to_string())
+        };
         remove_agent_context_snapshot(&run.session_id, &run.turn_id);
         match cancel_result {
             Ok(()) => cancelled += 1,

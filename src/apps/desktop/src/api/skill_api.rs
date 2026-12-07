@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::{timeout, Duration};
 
 use crate::api::app_state::AppState;
-use openbitfun_core::agentic::tools::implementations::skills::mode_overrides::{
+use openbitfun_core::service::skills::mode_overrides::{
     clear_user_mode_skill_overrides, load_globally_disabled_project_skills,
     load_globally_disabled_user_skills, load_project_mode_skills_document_local,
     project_mode_skills_path_for_remote, save_project_mode_skills_document_local,
@@ -24,14 +24,14 @@ use openbitfun_core::agentic::tools::implementations::skills::mode_overrides::{
     set_global_user_skill_disabled, set_mode_skill_disabled_in_document, set_user_mode_skill_state,
     SkillPolicyWorkspace,
 };
-use openbitfun_core::agentic::tools::implementations::skills::registry::imports::{
+use openbitfun_core::service::skills::registry::imports::{
     self as skill_imports, SkillImportPreview,
 };
-use openbitfun_core::agentic::tools::implementations::skills::{
+use openbitfun_core::service::skills::{
     resolver::resolve_skill_default_enabled_for_mode, ModeSkillInfo, SkillData, SkillInfo,
     SkillLocation, SkillRegistry, SkillScanReport,
 };
-use openbitfun_core::agentic::workspace::RemoteWorkspaceFs;
+use openbitfun_services_integrations::remote_ssh::RemoteWorkspaceFs;
 use openbitfun_core::infrastructure::get_path_manager_arc;
 use openbitfun_core::service::config::agent_profile_project_store::{
     deserialize_project_agent_profiles_document, serialize_project_agent_profiles_document,
@@ -1666,7 +1666,7 @@ mod tests {
         let report = super::SkillScanReport {
             skills: vec!["existing"],
             diagnostics: vec![
-                openbitfun_core::agentic::tools::implementations::skills::SkillScanDiagnostic {
+                openbitfun_core::service::skills::SkillScanDiagnostic {
                     path: "/remote/denied".into(),
                     source_id: "codex".into(),
                     message: "permission denied".into(),

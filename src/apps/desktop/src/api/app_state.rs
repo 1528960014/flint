@@ -3,7 +3,7 @@
 use crate::api::workspace_activation::{
     spawn_restored_workspace_auto_index, spawn_workspace_background_warmup,
 };
-use openbitfun_core::agentic::side_question::SideQuestionRuntime;
+use openbitfun_core::service::host_bridges::side_question::SideQuestionRuntime;
 use openbitfun_core::agentic::{agents, tools};
 use openbitfun_core::infrastructure::ai::{AIClient, AIClientFactory};
 use openbitfun_core::spark::{

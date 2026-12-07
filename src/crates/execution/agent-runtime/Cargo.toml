@@ -78,7 +78,7 @@ openbitfun-agent-stream = { path = "../agent-stream", optional = true }
 openbitfun-agent-tools = { path = "../tool-contracts", optional = true }
 openbitfun-core-types = { path = "../../contracts/core-types", optional = true }
 openbitfun-events = { path = "../../contracts/events", optional = true }
-openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", optional = true, features = ["agent-api", "git-port", "permission", "plugin-runtime", "remote-workspace-ports", "runtime-event-port", "terminal-port", "workspace-ports"] }
+openbitfun-runtime-ports = { path = "../../contracts/runtime-ports", optional = true, features = ["agent-api", "git-port", "permission", "plugin-runtime", "remote-workspace-ports", "runtime-event-port", "terminal-port", "user-questions", "workspace-ports"] }
 openbitfun-runtime-services = { path = "../runtime-services", optional = true }
 dashmap = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }

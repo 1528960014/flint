@@ -11,12 +11,13 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::api::app_state::AppState;
+use crate::kernel_host::DesktopKernelManager;
 
 use openbitfun_core::agentic::coordination::{
     ConversationCoordinator, DialogSubmissionPolicy, DialogTriggerSource,
 };
-use openbitfun_core::agentic::image_analysis::ImageContextData;
-use openbitfun_core::agentic::side_question::{BtwTurnWatch, BTW_TURN_POLL_INTERVAL};
+use openbitfun_core::service::host_bridges::ImageContextData;
+use openbitfun_core::service::host_bridges::side_question::{BtwTurnWatch, BTW_TURN_POLL_INTERVAL};
 
 fn desktop_btw_submission_policy() -> DialogSubmissionPolicy {
     DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi)
@@ -64,6 +65,7 @@ pub struct BtwCancelRequest {
 pub async fn btw_cancel(
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: BtwCancelRequest,
 ) -> Result<(), String> {
     if request.request_id.trim().is_empty() {
@@ -79,10 +81,12 @@ pub async fn btw_cancel(
         .get_btw_turn(&request.request_id)
         .await
     {
-        coordinator
-            .cancel_dialog_turn(&active_turn.session_id, &active_turn.turn_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        if kernel_manager.cancel_turn(&active_turn.session_id).is_err() {
+            coordinator
+                .cancel_dialog_turn(&active_turn.session_id, &active_turn.turn_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         state
             .side_question_runtime
             .remove(&request.request_id)
@@ -93,8 +97,10 @@ pub async fn btw_cancel(
 
 #[tauri::command]
 pub async fn btw_ask_stream(
+    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
     coordinator: State<'_, Arc<ConversationCoordinator>>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: BtwAskStreamRequest,
 ) -> Result<BtwAskStreamResponse, String> {
     if request.request_id.trim().is_empty() {
@@ -114,6 +120,30 @@ pub async fn btw_ask_stream(
     let child_session_name = request.child_session_name.clone();
     let model_id = request.model_id.clone();
     let image_contexts = request.image_contexts;
+
+    // Phase 5B-2: If the parent session is hosted by `flint-kernel`, answer `/btw` natively via
+    // an ephemeral read-only `KernelSession` inheriting the parent's `SessionTree` snapshot.
+    if kernel_manager.has_session(&request.session_id)
+        || kernel_manager.has_session_on_disk(&request.session_id)
+    {
+        let turn_id = kernel_manager
+            .run_btw_turn(
+                &request.session_id,
+                child_session_id.clone(),
+                request.question.clone(),
+                model_id.clone(),
+                app_handle,
+            )
+            .await?;
+        state
+            .side_question_runtime
+            .register_btw_turn(request.request_id.clone(), child_session_id, turn_id)
+            .await;
+        return Ok(BtwAskStreamResponse {
+            ok: true,
+            model_target: None,
+        });
+    }
 
     let turn_id = coordinator
         .start_btw_turn(

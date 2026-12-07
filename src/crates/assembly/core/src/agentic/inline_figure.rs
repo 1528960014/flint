@@ -53,39 +53,10 @@ pub(super) fn reference_hint(uri: &str) -> String {
     format!("\nFlowChat attaches this figure to your final reply automatically. Reply in ordinary prose. For explicit placement among several figures, the optional standalone reference is:\nvisualize{}", serde_json::json!({ "path": uri }))
 }
 
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FigureCheckRequest {
-    pub source: String,
-    pub user_request: Option<String>,
-    pub uri: String,
-    pub session_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub tool_call_id: Option<String>,
-}
-
-#[derive(serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct FigureCheckResult {
-    pub rendered_source: Option<String>,
-    pub bindings: Option<serde_json::Map<String, serde_json::Value>>,
-    #[serde(default)]
-    pub deferred: bool,
-}
-
-/// Implemented by the producing host. Headless runtimes defer the check to the reader.
-pub type FigureVerifier = std::sync::Arc<
-    dyn Fn(
-            FigureCheckRequest,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<FigureCheckResult, String>> + Send>,
-        > + Send
-        + Sync,
->;
-static VERIFIER: std::sync::OnceLock<FigureVerifier> = std::sync::OnceLock::new();
-pub fn register_figure_verifier(verifier: FigureVerifier) {
-    let _ = VERIFIER.set(verifier);
-}
+pub use crate::service::host_bridges::inline_figure::{
+    get_figure_verifier, register_figure_verifier, FigureCheckRequest, FigureCheckResult,
+    FigureVerifier,
+};
 
 pub(super) async fn verify_written_figure(
     context: &ToolUseContext,
@@ -109,7 +80,7 @@ pub(super) async fn verify_written_figure(
         message.push_str("\nThis revision cannot be published. Write a nonempty figure of at most 1 MiB before replying.");
         return;
     }
-    let Some(verifier) = VERIFIER.get() else {
+    let Some(verifier) = get_figure_verifier() else {
         data["visualization_check_deferred"] = true.into();
         message.push_str("\nThis runtime has no background renderer. FlowChat will check this revision on display.");
         message.push_str(&reference_hint(uri));

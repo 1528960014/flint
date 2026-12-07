@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use openbitfun_core::agentic::tools::desktop_card_host::DesktopCardRecord;
+use openbitfun_core::service::host_bridges::desktop_card_host::DesktopCardRecord;
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::State;

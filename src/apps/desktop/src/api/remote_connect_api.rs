@@ -1,6 +1,6 @@
 //! Tauri commands for Remote Connect.
 
-use openbitfun_core::agentic::tools::account_login_capability::set_account_login_available;
+use openbitfun_core::service::host_bridges::account_login_capability::set_account_login_available;
 use openbitfun_core::service::remote_connect::session_store::{
     clear_credential_hint, load_credential_hint, save_credential_hint, AccountHint,
 };
@@ -185,11 +185,19 @@ async fn begin_account_transition_if_current(
 static DIALOG_SCHEDULER: OnceLock<Arc<openbitfun_core::agentic::coordination::DialogScheduler>> =
     OnceLock::new();
 
+/// Global handle to `DesktopKernelManager` so `ExecuteOnDevice` routes natively to `flint-kernel`.
+static KERNEL_MANAGER: OnceLock<Arc<crate::kernel_host::DesktopKernelManager>> = OnceLock::new();
+
 /// Set the global scheduler handle. Called once during app startup.
 pub fn set_dialog_scheduler(
     scheduler: Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
 ) {
     let _ = DIALOG_SCHEDULER.set(scheduler);
+}
+
+/// Set the global `DesktopKernelManager` handle. Called once during app startup.
+pub fn set_kernel_manager(manager: Arc<crate::kernel_host::DesktopKernelManager>) {
+    let _ = KERNEL_MANAGER.set(manager);
 }
 
 /// AppHandle used by the device-routing background task to emit UI events
@@ -2587,51 +2595,118 @@ async fn connect_route_devices_for_generation(
                                         session_id,
                                         content.len()
                                     );
-                                    if let Some(scheduler) = DIALOG_SCHEDULER.get() {
-                                        use openbitfun_core::agentic::coordination::{
-                                            DialogSubmissionPolicy, DialogTriggerSource,
-                                        };
-                                        let session_id = session_id
-                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                                        let policy = DialogSubmissionPolicy::for_source(
-                                            DialogTriggerSource::RemoteRelay,
-                                        );
-                                        let wp = match resolve_requested_local_workspace_path(
-                                            workspace_path.as_deref(),
-                                        ) {
-                                            Ok(path) => path,
-                                            Err(error) => {
-                                                log::warn!(
-                                                    "ExecuteOnDevice rejected invalid workspace: {error}"
-                                                );
-                                                continue;
-                                            }
-                                        };
-                                        let agent =
-                                            agent_type.unwrap_or_else(|| "Standard".to_string());
-                                        if let Err(e) = scheduler
-                                            .submit(
-                                                session_id,
-                                                content,
-                                                None,
-                                                None,
-                                                agent,
-                                                Some(wp),
-                                                None,
-                                                None,
-                                                policy,
-                                                None,
-                                                None,
-                                                None,
-                                            )
-                                            .await
-                                        {
-                                            log::warn!("ExecuteOnDevice failed: {e}");
+                                    let session_id = session_id
+                                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                                    let wp = match resolve_requested_local_workspace_path(
+                                        workspace_path.as_deref(),
+                                    ) {
+                                        Ok(path) => path,
+                                        Err(error) => {
+                                            log::warn!(
+                                                "ExecuteOnDevice rejected invalid workspace: {error}"
+                                            );
+                                            continue;
                                         }
-                                    } else {
-                                        log::warn!(
-                                            "DialogScheduler not available for ExecuteOnDevice"
+                                    };
+                                    let agent =
+                                        agent_type.unwrap_or_else(|| "Standard".to_string());
+
+                                    // Phase 5B-3: Route ExecuteOnDevice natively to `flint-kernel` when eligible.
+                                    let mut handled_by_kernel = false;
+                                    if let (Some(km), Some(app_handle)) =
+                                        (KERNEL_MANAGER.get(), ACCOUNT_APP_HANDLE.get())
+                                    {
+                                        let route = crate::kernel_host::SessionEngineRouter::resolve(
+                                            &crate::kernel_host::RouteDecisionInput {
+                                                agent_type: &agent,
+                                                workspace_path: Some(&wp),
+                                                config_use_flint_kernel: km.is_config_enabled().await,
+                                                env_override: crate::kernel_host::EnvEngineOverride::from_process_env(),
+                                                already_open_in_kernel: km.has_session(&session_id),
+                                                active_legacy_turn: false,
+                                                requested_preset_override: None,
+                                            },
                                         );
+                                        if let crate::kernel_host::EngineRoute::FlintKernel { preset_id } = route {
+                                            let open_res = if km.has_session(&session_id) {
+                                                Ok(())
+                                            } else {
+                                                km.open_session(
+                                                    crate::kernel_host::OpenKernelSessionRequest {
+                                                        session_id: session_id.clone(),
+                                                        workspace_path: wp.clone(),
+                                                        workspace_id: None,
+                                                        remote_connection_id: None,
+                                                        preset_id: Some(preset_id),
+                                                        model_id: None,
+                                                        permission_policy: None,
+                                                        assistant_id: None,
+                                                        is_assistant_workspace: Some(false),
+                                                        inject_chief_context: Some(false),
+                                                        legacy_session_dir: None,
+                                                    },
+                                                    app_handle.clone(),
+                                                    None,
+                                                    None,
+                                                )
+                                                .await
+                                                .map(|_| ())
+                                            };
+                                            match open_res {
+                                                Ok(()) => {
+                                                    km.prepare_turn_context(
+                                                        &session_id,
+                                                        crate::kernel_host::TurnStartMetadata {
+                                                            user_input: content.clone(),
+                                                            workspace_path: Some(wp.clone()),
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    if let Err(e) = km.submit_turn(&session_id, content.clone(), Vec::new()) {
+                                                        log::warn!("ExecuteOnDevice flint-kernel submit failed: {e}");
+                                                    } else {
+                                                        handled_by_kernel = true;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    log::warn!("ExecuteOnDevice flint-kernel open failed, falling back: {e}");
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !handled_by_kernel {
+                                        if let Some(scheduler) = DIALOG_SCHEDULER.get() {
+                                            use openbitfun_core::agentic::coordination::{
+                                                DialogSubmissionPolicy, DialogTriggerSource,
+                                            };
+                                            let policy = DialogSubmissionPolicy::for_source(
+                                                DialogTriggerSource::RemoteRelay,
+                                            );
+                                            if let Err(e) = scheduler
+                                                .submit(
+                                                    session_id,
+                                                    content,
+                                                    None,
+                                                    None,
+                                                    agent,
+                                                    Some(wp),
+                                                    None,
+                                                    None,
+                                                    policy,
+                                                    None,
+                                                    None,
+                                                    None,
+                                                )
+                                                .await
+                                            {
+                                                log::warn!("ExecuteOnDevice failed: {e}");
+                                            }
+                                        } else {
+                                            log::warn!(
+                                                "DialogScheduler not available for ExecuteOnDevice"
+                                            );
+                                        }
                                     }
                                     if !device_routing_owner_is_current(&event_owner).await {
                                         break 'routing_events;
@@ -3075,8 +3150,7 @@ pub async fn account_delete_device(targetDeviceId: String) -> Result<(), String>
 const ACCOUNT_DEVICE_RPC_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const ACCOUNT_DEVICE_RPC_MIN_TIMEOUT_MS: u64 = 1_000;
 /// Upper bound for a controller-requested deadline. Ordinary commands keep
-/// the 120 s default; Browser Control setup asks for 185 s because it waits
-/// on browser-owned consent (see `peer_host_invoke::invoke_timeout_for`).
+/// the 120 s default.
 const ACCOUNT_DEVICE_RPC_MAX_TIMEOUT_MS: u64 = 190_000;
 
 fn account_device_rpc_timeout_ms(requested: Option<u64>) -> u64 {
@@ -3458,14 +3532,7 @@ mod sync_state_tests {
             account_device_rpc_timeout_ms(Some(u64::MAX)),
             ACCOUNT_DEVICE_RPC_MAX_TIMEOUT_MS
         );
-        // Browser Control setup's Peer budget must survive the clamp and
-        // still exceed the host invoke limit for those commands.
         assert_eq!(account_device_rpc_timeout_ms(Some(185_000)), 185_000);
-        assert!(
-            account_device_rpc_timeout_ms(Some(185_000))
-                > crate::api::peer_host_invoke::BROWSER_CONTROL_SETUP_INVOKE_TIMEOUT.as_millis()
-                    as u64
-        );
     }
 
     #[test]

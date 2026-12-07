@@ -3,6 +3,11 @@
 pub use openbitfun_services_core::session::types;
 pub use openbitfun_services_core::session::*;
 
+#[cfg(feature = "workspace-runtime")]
+pub mod session_store_port;
+#[cfg(feature = "workspace-runtime")]
+pub use session_store_port::CoreSessionStorePort;
+
 pub fn effective_tool_identity(item: &ToolItemData) -> (&str, &serde_json::Value) {
     openbitfun_agent_tools::effective_tool_invocation(&item.tool_name, &item.tool_call.input)
 }

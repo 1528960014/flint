@@ -105,7 +105,6 @@ models-dev = [
     "tokio/time",
     "windows",
 ]
-browser-control = ["anyhow", "openbitfun-services-core/process-runtime", "openbitfun-services-core/tls-provider", "dirs", "reqwest", "reqwest/json", "reqwest/rustls-no-provider", "thiserror", "tokio/rt", "tokio/time"]
 git = [
     "async-trait",
     "openbitfun-runtime-ports/git-port",
@@ -120,11 +119,6 @@ git = [
     "tokio/time",
 ]
 file-watch = ["notify", "tokio/rt", "tokio/sync"]
-function-agents = [
-    "openbitfun-product-domains/function-agents",
-    "dep:openbitfun-product-domains",
-    "git",
-]
 mcp = [
     "aes-gcm",
     "anyhow",
@@ -362,9 +356,7 @@ web-tools = [
 ]
 product-full = [
     "models-dev",
-    "browser-control",
     "file-watch",
-    "function-agents",
     "git",
     "hook-import",
     "mcp",
@@ -396,11 +388,6 @@ required-features = ["script-tool-runtime"]
 name = "file_watch_contracts"
 path = "tests/file_watch_contracts.rs"
 required-features = ["file-watch"]
-
-[[test]]
-name = "function_agent_contracts"
-path = "tests/function_agent_contracts.rs"
-required-features = ["function-agents"]
 
 [[test]]
 name = "git_contracts"

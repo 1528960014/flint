@@ -18,16 +18,15 @@ use openbitfun_agent_runtime::sdk::{
 };
 use openbitfun_core::agentic::coordination::{ConversationCoordinator, DialogScheduler};
 use openbitfun_core::agentic::core::{ProcessingPhase, Session, SessionState};
-use openbitfun_core::agentic::persistence::{SessionBranchResult, SessionMetadataPage};
 use openbitfun_core::agentic::session::SessionViewRestoreTiming;
 use openbitfun_core::product_runtime::{CoreAgentRuntimeCompatibility, CoreProductAgentRuntime};
 #[cfg(test)]
 use openbitfun_core::service::remote_ssh::workspace_state::get_effective_session_path;
 use openbitfun_core::service::remote_ssh::SSHConnectionManager;
 use openbitfun_core::service::session::{
-    DialogTurnData, DialogTurnKind, SessionContextUsage, SessionMetadata, SessionStatus,
-    SessionTurnCatalog,
-    SessionTurnWindowResponse, SESSION_PROVIDER_ACP, SESSION_PROVIDER_METADATA_KEY,
+    DialogTurnData, DialogTurnKind, SessionBranchResult, SessionContextUsage, SessionMetadata,
+    SessionMetadataPage, SessionStatus, SessionTurnCatalog, SessionTurnWindowResponse,
+    SESSION_PROVIDER_ACP, SESSION_PROVIDER_METADATA_KEY,
 };
 use openbitfun_core::service::session_usage::SessionUsageReport;
 use openbitfun_core::service::token_usage::TokenUsageService;
@@ -197,7 +196,7 @@ impl DesktopSessionScopeResolver {
         }
         .map_err(desktop_core_session_error)?;
         use openbitfun_runtime_ports::SessionStorePort;
-        let storage = openbitfun_core::agentic::session::CoreSessionStorePort::default()
+        let storage = openbitfun_core::service::session::CoreSessionStorePort::default()
             .resolve_workspace_storage(&workspace.id)
             .await
             .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?;

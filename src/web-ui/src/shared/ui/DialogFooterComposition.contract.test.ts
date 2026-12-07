@@ -52,10 +52,6 @@ const footerSurfaces: FooterSurfaceContract[] = [
     selector: '&__actions',
   },
   {
-    source: '../../app/scenes/settings/pages/tools/DeviceControlSettingsPage.tsx',
-    marker: 'className="openbitfun-debug-config__modal-footer"',
-  },
-  {
     source: '../../app/scenes/settings/pages/tools/HooksSettingsSection.tsx',
     marker: '<DialogFooter separator>',
   },

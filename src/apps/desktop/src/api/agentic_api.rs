@@ -42,10 +42,9 @@ use openbitfun_core::agentic::deep_review_policy::{
     ReviewTeamDefinition,
 };
 use openbitfun_core::agentic::goal_mode::{ThreadGoal, ThreadGoalStatus};
-use openbitfun_core::agentic::image_analysis::ImageContextData;
-use openbitfun_core::agentic::memories::{db::MemoryDatabase, workspace::reset_memory_workspace};
+use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::agentic::session::SessionViewRestoreTiming;
-use openbitfun_core::agentic::tools::image_context::get_image_context;
+use openbitfun_core::service::host_bridges::image_context::get_image_context;
 use openbitfun_core::agentic::tools::implementations::exec_command::{
     background_command_output_capture, control_exec_command_session, send_exec_command_input,
     ExecCommandControlAction, ExecCommandControlOrigin, ExecCommandControlRequest,
@@ -1220,7 +1219,7 @@ async fn permission_project_id_for_workspace(
     let remote = workspace.workspace_kind == WorkspaceKind::Remote;
     // The record already names the workspace; its persistence identity is a
     // projection of that record, never a path lookup.
-    let binding = openbitfun_core::agentic::workspace::WorkspaceBinding::resolve(&workspace.id)
+    let binding = openbitfun_core::service::workspace_binding::WorkspaceBinding::resolve(&workspace.id)
         .await
         .map_err(|error| format!("Workspace identity is unavailable: {workspace_id}: {error}"))?;
     openbitfun_core::agentic::tools::pipeline::permission_project_id_for_workspace_identity(
@@ -1761,7 +1760,7 @@ pub(crate) async fn create_desktop_session(
             .ok_or_else(|| "ACP client service not initialized".to_string())?;
         let session_storage_path =
             openbitfun_runtime_ports::SessionStorePort::resolve_workspace_storage(
-                &openbitfun_core::agentic::session::CoreSessionStorePort::default(),
+                &openbitfun_core::service::session::CoreSessionStorePort::default(),
                 &source_workspace.id,
             )
             .await
@@ -2250,11 +2249,23 @@ pub(crate) async fn create_desktop_session(
 #[tauri::command]
 pub async fn update_session_mode(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateSessionModeRequest,
 ) -> Result<(), String> {
     let session_id = request.session_id.trim().to_string();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
+    }
+    if kernel_manager.has_session(&session_id) {
+        if let Some(preset_id) = SessionEngineRouter::map_agent_type_to_preset(&request.mode_id) {
+            if let Err(err) = kernel_manager.switch_preset(&session_id, &preset_id).await {
+                log::warn!(
+                    "Failed to hot-swap flint-kernel preset for session {}: {}",
+                    session_id,
+                    err
+                );
+            }
+        }
     }
     ensure_session_loaded_for_selector_update(
         runtime.inner(),
@@ -2280,11 +2291,24 @@ pub async fn update_session_mode(
 #[tauri::command]
 pub async fn update_session_model(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: UpdateSessionModelRequest,
 ) -> Result<(), String> {
     let session_id = request.session_id.trim().to_string();
     if session_id.is_empty() {
         return Err("session_id is required".to_string());
+    }
+    if kernel_manager.has_session(&session_id) {
+        if let Err(err) = kernel_manager
+            .switch_model(&session_id, &request.model_name)
+            .await
+        {
+            log::warn!(
+                "Failed to hot-swap flint-kernel model for session {}: {}",
+                session_id,
+                err
+            );
+        }
     }
     if runtime
         .session_application()
@@ -2365,32 +2389,22 @@ pub struct ModelRoutingStatusRequest {
 pub async fn get_model_routing_status(
     runtime: State<'_, DesktopRuntimeContext>,
     request: ModelRoutingStatusRequest,
-) -> Result<
-    openbitfun_core::agentic::execution::round_model_routing::configuration::ModelRoutingStatus,
-    String,
-> {
-    let session = if let Some(id) = request.session_id.as_deref() {
-        Some(
-            read_session_header_for_selector(
-                runtime.inner(),
-                id,
-                request.workspace_id,
-                request.workspace_path,
-                request.remote_connection_id,
-                request.remote_ssh_host,
-                request.include_internal,
-            )
-            .await?,
+) -> Result<openbitfun_core::service::host_bridges::model_routing::ModelRoutingStatus, String> {
+    if let Some(id) = request.session_id.as_deref() {
+        let _ = read_session_header_for_selector(
+            runtime.inner(),
+            id,
+            request.workspace_id,
+            request.workspace_path,
+            request.remote_connection_id,
+            request.remote_ssh_host,
+            request.include_internal,
         )
-    } else {
-        None
-    };
-    openbitfun_core::agentic::execution::round_model_routing::configuration::session_status(
-        session.as_ref(),
-        request.probe,
+        .await?;
+    }
+    Ok(
+        openbitfun_core::service::host_bridges::model_routing::unavailable_model_routing_status(),
     )
-    .await
-    .map_err(|error| error.to_string())
 }
 
 fn map_session_permission_mode_to_acp(
@@ -3197,14 +3211,19 @@ pub async fn get_session_thread_goal(
 #[tauri::command]
 pub async fn reset_memory(state: State<'_, AppState>) -> Result<ResetMemoryResponse, String> {
     let path_manager = state.workspace_service.path_manager().clone();
-    let db = MemoryDatabase::new(path_manager.clone());
-
-    db.reset_memory_state()
+    let memories_root = path_manager.memories_root_dir();
+    if memories_root.exists() {
+        tokio::fs::remove_dir_all(&memories_root)
+            .await
+            .map_err(|error| format!("Failed to clear memory workspace: {}", error))?;
+    }
+    tokio::fs::create_dir_all(&memories_root)
         .await
-        .map_err(|error| format!("Failed to reset memory database: {}", error))?;
-    reset_memory_workspace(&path_manager.memories_root_dir())
-        .await
-        .map_err(|error| format!("Failed to reset memory workspace: {}", error))?;
+        .map_err(|error| format!("Failed to recreate memory workspace: {}", error))?;
+    let legacy_db = path_manager.user_data_dir().join("memory.db");
+    if legacy_db.exists() {
+        let _ = tokio::fs::remove_file(&legacy_db).await;
+    }
 
     Ok(ResetMemoryResponse { success: true })
 }
@@ -4065,8 +4084,12 @@ pub async fn cancel_tool(
 #[tauri::command]
 pub async fn delete_session(
     runtime: State<'_, DesktopRuntimeContext>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
     request: DeleteSessionRequest,
 ) -> Result<(), String> {
+    kernel_manager
+        .close_and_delete_session(&request.session_id)
+        .await;
     runtime
         .session_application()
         .delete_session(
@@ -4481,7 +4504,7 @@ pub async fn list_sessions(
 ) -> Result<Vec<SessionResponse>, String> {
     let effective_path = if let Some(id) = request.workspace_id.as_deref() {
         use openbitfun_runtime_ports::SessionStorePort;
-        openbitfun_core::agentic::session::CoreSessionStorePort::default()
+        openbitfun_core::service::session::CoreSessionStorePort::default()
             .resolve_workspace_storage(id)
             .await
             .map_err(|error| error.to_string())?

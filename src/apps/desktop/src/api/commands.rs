@@ -1152,7 +1152,7 @@ pub async fn test_ai_config_connection(
     request: TestAIConfigConnectionRequest,
 ) -> Result<openbitfun_core::util::types::ConnectionTestResult, String> {
     let model_name = request.config.name.clone();
-    if let Some(result) = openbitfun_core::agentic::execution::round_model_routing::configuration::test_configured_router_connection(&request.config)
+    if let Some(result) = openbitfun_core::service::host_bridges::model_routing::test_configured_router_connection(&request.config)
         .await.map_err(|error| error.to_string())?
     {
         info!("Router model connection test completed: model={}, success={}, response_time={}ms",
@@ -1253,7 +1253,7 @@ pub async fn test_ai_config_connection(
 #[tauri::command]
 pub async fn test_image_generation_service(
     request: TestImageGenerationServiceRequest,
-) -> Result<openbitfun_core::agentic::image_generation::ImageServiceTestOutcome, String> {
+) -> Result<openbitfun_core::service::image_generation::ImageServiceTestOutcome, String> {
     const DEFAULT_PROMPT: &str =
         "A cute minimalist mascot icon with a rounded-rectangle body, two small friendly oval eyes, and a short top antenna ending in a round joystick knob. Use a playful, harmonious color palette selected randomly for each generation, with no fixed colors. Centered composition, clean uncluttered background, polished product illustration.";
 
@@ -1267,7 +1267,7 @@ pub async fn test_image_generation_service(
     let service_id = request.service.id.clone();
 
     let outcome =
-        openbitfun_core::agentic::image_generation::test_service(&request.service, prompt).await;
+        openbitfun_core::service::image_generation::test_service(&request.service, prompt).await;
 
     info!(
         "Image generation service test completed: service={}, dialect={:?}, success={}, elapsed={}ms",

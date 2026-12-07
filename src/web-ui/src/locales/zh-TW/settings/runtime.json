@@ -193,7 +193,7 @@
     "sectionTitle": "桌面控制",
     "sectionDescription": "允許 Flint 查看螢幕並操作滑鼠和鍵盤。",
     "enable": "允許桌面控制",
-    "enableDesc": "關閉後，Flint 將不再操作桌面應用程式。瀏覽器控制可單獨設定",
+    "enableDesc": "關閉後，Flint 將不再透過 Slipwing 操作桌面應用程式與瀏覽器。",
     "accessibility": "輔助功能",
     "accessibilityDesc": "允許 Flint 識別並操作其他應用程式中的介面",
     "screenCapture": "螢幕錄製",

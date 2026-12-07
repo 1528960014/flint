@@ -21,7 +21,10 @@ pub mod dispatch; // Outbound dispatch observer index and target contracts
 pub mod filesystem; // FileSystem management
 #[cfg(feature = "git")]
 pub mod git; // Git service
+pub mod host_bridges; // Desktop/host callback registries & image context store
 pub mod i18n; // I18n service
+#[cfg(feature = "image-generation")]
+pub mod image_generation; // Configured image generation service & probe
 #[cfg(feature = "agent-runtime")]
 pub(crate) mod instruction_context; // Workspace instruction file prompt helpers
 #[cfg(feature = "mcp-runtime")]
@@ -45,6 +48,8 @@ pub(crate) mod session_projection_format;
 pub mod session_projection_store; // Durable append-only log of the executing Turn
 #[cfg(feature = "agent-runtime")]
 pub mod session_usage; // Session runtime usage reports
+#[cfg(feature = "skills")]
+pub mod skills; // Skill registry, built-in skill bundle, and mode overrides
 #[cfg(feature = "agent-runtime")]
 pub mod snapshot; // Snapshot-based change tracking
 #[cfg(feature = "agent-runtime")]
@@ -53,6 +58,8 @@ pub mod token_usage; // Token usage tracking
 pub mod web_search; // Provider-neutral WebSearch runtime and local credentials
 #[cfg(feature = "workspace-runtime")]
 pub mod workspace; // Workspace management // Diff calculation and merge service
+#[cfg(feature = "workspace-runtime")]
+pub mod workspace_binding; // Canonical local/SSH workspace execution & storage binding
 #[cfg(feature = "workspace-runtime")]
 pub mod workspace_runtime; // Workspace runtime layout / migration / initialization
 #[cfg(all(feature = "agent-runtime", feature = "git"))]

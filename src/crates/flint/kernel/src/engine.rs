@@ -170,6 +170,49 @@ impl KernelSession {
         })
     }
 
+    /// Open a zero-disk, in-memory ephemeral session (used for single-shot utilities such as
+    /// AI git commit message generation and `/btw` side-question overlays that inherit a read-only
+    /// snapshot of the parent session's active branch).
+    pub fn open_ephemeral(
+        session_id: impl Into<String>,
+        preset_id: impl Into<String>,
+        base_system_prompt: impl Into<String>,
+        config: KernelConfig,
+        ports: HostPorts,
+        seed_entries: Vec<SessionEntryKind>,
+    ) -> Result<Self, KernelError> {
+        let preset_id = preset_id.into();
+        let workspace_hint = ports.workspace.root_path().to_string_lossy().into_owned();
+        let mut tree = SessionTree::in_memory(workspace_hint, &preset_id);
+        for kind in seed_entries {
+            tree.append(None, kind)?;
+        }
+        let session_id = session_id.into();
+        let mut meta = SessionMeta::default();
+        meta.session_id = session_id.clone();
+
+        Ok(Self {
+            session_id,
+            session_dir: config.workdir.clone(),
+            preset_id,
+            base_system_prompt: base_system_prompt.into(),
+            config,
+            meta,
+            tree,
+            queue: DualInputQueue::new(),
+            tools: ToolRegistry::new(),
+            extensions: ExtensionRuntime::new(),
+            ports,
+            http: ModelHttpPool::default(),
+            calltrace: None,
+            request_ends: Vec::new(),
+            no_stream_options: false,
+            unsupported_reasoning_fields: HashSet::new(),
+            prev_cached_tokens: 0,
+            active_preset_scope: None,
+        })
+    }
+
     pub fn session_id(&self) -> &str {
         &self.session_id
     }

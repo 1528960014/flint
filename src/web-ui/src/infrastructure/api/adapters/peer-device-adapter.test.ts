@@ -1,7 +1,6 @@
 import { isOutcomeUnknownError } from '../errors/TauriCommandError';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  PEER_BROWSER_CONTROL_SETUP_TIMEOUT_MS,
   PEER_HOT_READ_REQUEST_TIMEOUT_MS,
   PEER_MUTATION_REQUEST_TIMEOUT_MS,
   PEER_READ_DEADLINE_MS,
@@ -185,32 +184,6 @@ describe('whole-session copy capability', () => {
   });
 });
 
-describe('browser control setup deadline', () => {
-  it.each([
-    'browser_control_launch',
-    'browser_control_enable_default_cdp',
-    'browser_control_restart_with_cdp',
-  ])('gives %s the browser consent budget without retrying', async command => {
-    const deviceRpc = vi.fn().mockResolvedValue(JSON.stringify({
-      resp: 'host_invoke_result', ok: true, value: { success: true },
-    }));
-    const adapter = new PeerDeviceTransportAdapter('peer-1', deviceRpc);
-    await adapter.request(command, { request: { port: 9222 } });
-    expect(deviceRpc).toHaveBeenCalledTimes(1);
-    expect(deviceRpc.mock.calls[0][2]).toBe(PEER_BROWSER_CONTROL_SETUP_TIMEOUT_MS);
-    expect(PEER_BROWSER_CONTROL_SETUP_TIMEOUT_MS).toBeGreaterThan(150_000);
-  });
-
-  it('keeps the ordinary deadline for browser control status reads', async () => {
-    const deviceRpc = vi.fn().mockResolvedValue(JSON.stringify({
-      resp: 'host_invoke_result', ok: true, value: {},
-    }));
-    const adapter = new PeerDeviceTransportAdapter('peer-1', deviceRpc);
-    await adapter.request('browser_control_get_status', { request: { port: 9222 } });
-    expect(deviceRpc.mock.calls[0][2]).toBe(PEER_READ_REQUEST_TIMEOUT_MS);
-  });
-});
-
 describe('isPeerLocalOnlyCommand', () => {
   it('keeps file-search streaming on the negotiated response path', () => {
     const adapter = new PeerDeviceTransportAdapter('peer-1', vi.fn());
@@ -262,19 +235,7 @@ describe('isPeerLocalOnlyCommand', () => {
     expect(isPeerLocalOnlyCommand('append_flow_chat_diagnostics')).toBe(true);
   });
 
-  it('routes Browser Control and Computer Use to the host that runs the Tool', () => {
-    // Browser Control / Computer Use run the agent Tool, so they must reach the
-    // host that executes it: Desktop Peer B bridges them to its own webview
-    // (reads B's browser/OS), CLI Peer refuses them in deny.rs, and the UI
-    // gates the section on host type. They must NOT be LOCAL_ONLY, otherwise
-    // config is written to the peer while status/launch/repair run on the
-    // controller (split across hosts). See PR #2428 review #4 issue #1.
-    expect(isPeerLocalOnlyCommand('browser_control_launch')).toBe(false);
-    expect(isPeerLocalOnlyCommand('browser_control_list_browsers')).toBe(false);
-    expect(isPeerLocalOnlyCommand('browser_control_get_status')).toBe(false);
-    expect(isPeerLocalOnlyCommand('browser_control_restart_with_cdp')).toBe(false);
-    expect(isPeerLocalOnlyCommand('browser_control_enable_default_cdp')).toBe(false);
-    expect(isPeerLocalOnlyCommand('browser_control_disconnect')).toBe(false);
+  it('routes Computer Use to the host that runs the Tool', () => {
     expect(isPeerLocalOnlyCommand('computer_use_get_status')).toBe(false);
     expect(isPeerLocalOnlyCommand('computer_use_request_permissions')).toBe(false);
     expect(isPeerLocalOnlyCommand('computer_use_open_system_settings')).toBe(false);
@@ -369,17 +330,8 @@ describe('peerInvokePriorityFor', () => {
     })).toBe(false);
   });
 
-  it('retries Browser Control / Computer Use status reads but not their mutations', () => {
-    // The pure reads start with `browser_`/`computer_`, not `get_`/`read_`/
-    // `list_`, so they are listed explicitly; the side-effecting commands in
-    // the same family stay non-retryable mutations. See PR #2428 round 5 #3.
-    expect(isPeerRetryableReadCommand('browser_control_get_status')).toBe(true);
-    expect(isPeerRetryableReadCommand('browser_control_list_browsers')).toBe(true);
+  it('retries Computer Use status reads but not their mutations', () => {
     expect(isPeerRetryableReadCommand('computer_use_get_status')).toBe(true);
-    expect(isPeerRetryableReadCommand('browser_control_launch')).toBe(false);
-    expect(isPeerRetryableReadCommand('browser_control_restart_with_cdp')).toBe(false);
-    expect(isPeerRetryableReadCommand('browser_control_enable_default_cdp')).toBe(false);
-    expect(isPeerRetryableReadCommand('browser_control_disconnect')).toBe(false);
     expect(isPeerRetryableReadCommand('computer_use_request_permissions')).toBe(false);
     expect(isPeerRetryableReadCommand('computer_use_open_system_settings')).toBe(false);
   });

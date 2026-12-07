@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use openbitfun_core::agentic::tools::desktop_card_host::{
+use openbitfun_core::service::host_bridges::desktop_card_host::{
     desktop_card_command_argv, DesktopCardDataParse, DesktopCardDataSourceKind,
     DESKTOP_CARD_DEFAULT_COMMAND_TIMEOUT_SECONDS,
 };

@@ -1,7 +1,7 @@
 //! Snapshot Service API
 
 use log::{info, warn};
-use openbitfun_core::agentic::workspace::WorkspaceBinding;
+use openbitfun_core::service::workspace_binding::WorkspaceBinding;
 use openbitfun_core::product_runtime::{
     CoreSessionMaintenancePermit, CoreSessionMutationPermit, CoreSessionReadPermit,
 };
@@ -451,7 +451,7 @@ async fn begin_snapshot_history_read_for_scope(
             .map_err(|error| format!("Failed to open snapshot view: {error}"))?;
     }
     let compatibility = runtime.session_application().compatibility();
-    let storage_path = openbitfun_core::agentic::session::CoreSessionStorePort::default()
+    let storage_path = openbitfun_core::service::session::CoreSessionStorePort::default()
         .resolve_workspace_storage(remote_scope.id()?)
         .await
         .map_err(|e| e.to_string())?
@@ -478,7 +478,7 @@ async fn begin_snapshot_history_mutation(
     session_id: &str,
 ) -> Result<SnapshotHistoryMutation, String> {
     let compatibility = runtime.session_application().compatibility();
-    let storage_path = openbitfun_core::agentic::session::CoreSessionStorePort::default()
+    let storage_path = openbitfun_core::service::session::CoreSessionStorePort::default()
         .resolve_workspace_storage(remote_scope.id()?)
         .await
         .map_err(|e| e.to_string())?

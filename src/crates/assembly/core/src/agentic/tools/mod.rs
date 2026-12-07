@@ -1,26 +1,24 @@
 //! Tool system - includes Tool interface, tool registry and tool executor
 
-pub mod account_login_capability;
-#[cfg(feature = "browser-control")]
-pub mod browser_control;
-pub mod computer_use_capability;
+pub use crate::service::host_bridges::account_login_capability;
+pub use crate::service::host_bridges::computer_use_capability;
 pub mod computer_use_host;
 pub mod computer_use_optimizer;
 #[cfg(feature = "tools-agent-control")]
-pub mod desktop_card_host;
+pub use crate::service::host_bridges::desktop_card_host;
 pub(crate) mod file_permissions;
 pub mod file_tool_guidance;
 pub mod framework;
 #[cfg(feature = "tools-creation")]
-pub mod frontend_workbench_host;
-pub mod image_context;
+pub use crate::service::host_bridges::frontend_workbench_host;
+pub use crate::service::host_bridges::image_context;
 pub mod implementations;
 mod integer_parser;
 pub mod manifest_resolver;
 #[cfg(feature = "tools-miniapp")]
 pub(crate) mod miniapp_context_runtime;
 #[cfg(feature = "tools-miniapp")]
-pub mod miniapp_surface;
+pub use crate::service::host_bridges::miniapp_surface;
 pub mod openbitfun_control_config;
 pub mod openbitfun_control_host;
 pub mod openbitfun_control_models;

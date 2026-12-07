@@ -36,7 +36,8 @@ describe('Runtime settings information architecture', () => {
     expect(permissions).toContain('permissionPolicy.sectionTitle');
     expect(permissions).not.toContain('toolExecution.sectionTitle');
     expect(permissions).not.toContain('toolPresentation.mode');
-    expect(control.indexOf("title={t('computerUse.sectionTitle')}")).toBeLessThan(control.indexOf("title={t('browserControl.sectionTitle')}"));
+    expect(control).toContain("title={t('computerUse.sectionTitle')}");
+    expect(control).not.toContain('browser_control_');
     for (const source of [execution, permissions, control]) {
       expect(source).not.toContain('SettingsViewPage');
       expect(source).not.toContain('<Tabs');

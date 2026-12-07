@@ -2,7 +2,7 @@
 
 use crate::api::app_state::AppState;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use openbitfun_core::agentic::tools::workspace_paths::{
+use openbitfun_core::service::host_bridges::runtime_uri::{
     is_openbitfun_runtime_uri, parse_openbitfun_runtime_uri, ParsedOpenBitFunRuntimeUri,
 };
 use openbitfun_core::infrastructure::get_path_manager_arc;

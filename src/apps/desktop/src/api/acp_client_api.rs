@@ -9,7 +9,7 @@ use openbitfun_acp::client::{
     SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
 };
-use openbitfun_core::agentic::image_analysis::ImageContextData;
+use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::service::workspace::WorkspaceInfo;
 use openbitfun_core_types::SessionExecutionTarget;
 use openbitfun_runtime_ports::SessionStorePort;
@@ -39,7 +39,7 @@ struct AcpWorkspaceScope {
 impl AcpWorkspaceScope {
     async fn from_workspace(workspace: WorkspaceInfo) -> Result<Self, String> {
         let session_storage_path =
-            openbitfun_core::agentic::session::CoreSessionStorePort::default()
+            openbitfun_core::service::session::CoreSessionStorePort::default()
                 .resolve_workspace_storage(&workspace.id)
                 .await
                 .map(|resolution| resolution.effective_storage_path)

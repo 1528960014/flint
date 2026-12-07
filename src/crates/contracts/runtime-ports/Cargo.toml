@@ -43,10 +43,12 @@ required-features = ["workspace-ports"]
 [dependencies]
 anyhow = { workspace = true, optional = true }
 async-trait = { workspace = true }
+log = { workspace = true, optional = true }
 openbitfun-product-domains = { path = "../product-domains", optional = true }
 openbitfun-core-types = { path = "../core-types", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"], optional = true }
 tokio-util = { workspace = true, optional = true }
 ts-rs = { workspace = true, optional = true }
@@ -71,6 +73,7 @@ remote-workspace-ports = ["dep:openbitfun-core-types"]
 git-port = []
 runtime-event-port = []
 permission = ["dep:openbitfun-product-domains", "dep:tokio-util"]
+user-questions = ["dep:log", "dep:thiserror", "dep:tokio", "tokio/macros", "tokio/sync", "tokio/time"]
 product-search = ["dep:openbitfun-product-domains"]
 # Derive `ts_rs::TS` on the wire types so downstream crates (app-server) can
 # export TypeScript bindings. The `permission` feature gates the product
@@ -89,7 +92,7 @@ ts = [
 ]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

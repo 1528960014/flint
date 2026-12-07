@@ -738,7 +738,7 @@ mod tests {
 
     #[tokio::test]
     async fn id_only_restore_uses_record_type_and_separates_execution_from_storage() {
-        use crate::agentic::session::CoreSessionStorePort;
+        use crate::service::session::CoreSessionStorePort;
         use openbitfun_runtime_ports::{SessionStorageKind, SessionStorePort};
         let logical_root = format!("/srv/id-only-{}", uuid::Uuid::new_v4());
         let record = register_remote_fixture(&logical_root, "ssh-localhost", "localhost").await;
@@ -1450,7 +1450,7 @@ impl WorkspaceService {
             {
                 if let Some(id) = binding.workspace_id.as_deref() {
                     use openbitfun_runtime_ports::SessionStorePort;
-                    let storage = crate::agentic::session::CoreSessionStorePort::with_path_manager(
+                    let storage = crate::service::session::CoreSessionStorePort::with_path_manager(
                         sessions.persistence_manager().path_manager().clone(),
                     )
                     .resolve_workspace_storage(id)

@@ -2,7 +2,6 @@
 //!
 //! A complete configuration management system based on the Provider mechanism.
 
-#[cfg(feature = "agent-runtime")]
 pub mod agent_profile_project_store;
 pub mod app_language;
 pub mod factory;

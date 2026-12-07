@@ -5709,10 +5709,12 @@ version = "1.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
+ "log",
  "openbitfun-core-types",
  "openbitfun-product-domains",
  "serde",
  "serde_json",
+ "thiserror 2.0.19",
  "tokio",
  "tokio-util",
  "ts-rs",

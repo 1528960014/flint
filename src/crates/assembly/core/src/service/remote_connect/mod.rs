@@ -720,7 +720,7 @@ pub fn start_session_interaction_publication(hub: &Arc<host_stream::HostStreamHu
     start_host_catalog_publication(hub);
     let mut closed = hub.subscribe_closed();
     let weak = Arc::downgrade(hub);
-    let manager = crate::agentic::tools::user_input_manager::get_user_input_manager();
+    let manager = crate::service::host_bridges::user_input_manager::get_user_input_manager();
     let mut changes = manager.subscribe_changes();
     tokio::spawn(async move {
         let mut previous = std::collections::HashSet::<String>::new();

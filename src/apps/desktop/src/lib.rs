@@ -58,7 +58,7 @@ mod window_state_support;
 mod window_webview_geometry;
 
 use openbitfun_agent_runtime::sdk::{attach_session_event_cursor, SessionEventJournal};
-use openbitfun_core::agentic::tools::computer_use_capability::set_computer_use_host_available;
+use openbitfun_core::service::host_bridges::computer_use_capability::set_computer_use_host_available;
 use openbitfun_core::infrastructure::ai::AIClientFactory;
 use openbitfun_core::infrastructure::{get_path_manager_arc, try_get_path_manager_arc};
 use openbitfun_core::service::search::get_global_workspace_search_service;
@@ -604,14 +604,6 @@ pub async fn run() {
     startup_trace.record_elapsed_step("native_pre_tauri", "init_agentic_system", step_started);
 
     let step_started = Instant::now();
-    if let Err(e) = init_function_agents(ai_client_factory.clone()).await {
-        log::error!("Failed to initialize function agents: {}", e);
-        return;
-    }
-    startup_timings.record_elapsed("init_function_agents", step_started);
-    startup_trace.record_elapsed_step("native_pre_tauri", "init_function_agents", step_started);
-
-    let step_started = Instant::now();
     let workspace_search_enabled =
         openbitfun_core::service::search::workspace_search_feature_enabled().await;
     startup_trace.record_elapsed_step(
@@ -708,6 +700,7 @@ pub async fn run() {
         Arc::clone(&app_state.config_service),
         Some(Arc::clone(&turn_checkpoint_service)),
     ));
+    api::remote_connect_api::set_kernel_manager(Arc::clone(&desktop_kernel_manager));
     let voice_input_service = Arc::new(
         api::flint_voice_input::service::VoiceInputService::new(
             path_manager.user_data_dir().to_path_buf(),
@@ -2127,14 +2120,6 @@ async fn init_agentic_system() -> anyhow::Result<(
         ai_client_factory,
         token_usage_service,
     ))
-}
-
-async fn init_function_agents(ai_client_factory: Arc<AIClientFactory>) -> anyhow::Result<()> {
-    let _ = openbitfun_core::function_agents::git_func_agent::GitFunctionAgent::new(
-        ai_client_factory.clone(),
-    );
-
-    Ok(())
 }
 
 fn init_mcp_servers(app_handle: tauri::AppHandle) {

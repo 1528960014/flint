@@ -36,9 +36,8 @@ import { getPrismLanguageFromAlias } from '@/infrastructure/language-detection';
 import { useAppearance } from '@/infrastructure/appearance';
 import { contextMenuController } from '@/shared/context-menu-system/core/ContextMenuController';
 import { ContextType, type CustomContext, type MenuItem } from '@/shared/context-menu-system/types';
-import { createTab, openFileInBestTarget } from '@/shared/utils/tabUtils';
+import { openFileInBestTarget } from '@/shared/utils/tabUtils';
 import { isHtmlFilePath, openHtmlFileInExternalBrowser } from '@/shared/utils/htmlFilePreview';
-import { browserLinkPreferenceStore } from '@/infrastructure/config/services/browserLinkPreference';
 import { createLogger } from '@/shared/utils/logger';
 import type { LineRange } from '@/shared/editor/LineRange';
 import {
@@ -1273,24 +1272,6 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
     }
   }, []);
 
-  const handleOpenBuiltInBrowserLink = useCallback((url: string) => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    const duplicateCheckKey = `browser-panel:${url}`;
-    createTab({
-      type: 'browser',
-      title: translateMarkdownLabel('markdown.openInBuiltInBrowser'),
-      data: { url },
-      metadata: { duplicateCheckKey },
-      checkDuplicate: true,
-      duplicateCheckKey,
-      replaceExisting: false,
-      mode: 'agent',
-    });
-  }, []);
-
   const handleLocalFileContextMenu = useCallback((
     event: React.MouseEvent<HTMLElement>,
     filePath: string,
@@ -1393,19 +1374,7 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   ]);
 
   const handleWebLinkContextMenu = useCallback((event: React.MouseEvent<HTMLElement>, url: string) => {
-    const targetElement = event.currentTarget;
-    const items: MenuItem[] = [];
-
-    if (canOpenInBuiltInBrowser(targetElement)) {
-      items.push({
-        id: 'markdown-open-in-built-in-browser',
-        label: translateMarkdownLabel('markdown.openInBuiltInBrowser'),
-        icon: 'PanelRightOpen',
-        onClick: () => handleOpenBuiltInBrowserLink(url),
-      });
-    }
-
-    items.push(
+    const items: MenuItem[] = [
       {
         id: 'markdown-open-in-browser',
         label: translateMarkdownLabel('markdown.openInBrowser'),
@@ -1418,13 +1387,11 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
         icon: 'Copy',
         onClick: () => void handleCopyLink(url),
       },
-    );
+    ];
 
     showLinkContextMenu(event, items, 'markdown-web-link', { url });
   }, [
-    canOpenInBuiltInBrowser,
     handleCopyLink,
-    handleOpenBuiltInBrowserLink,
     handleOpenExternalLink,
     showLinkContextMenu,
   ]);
@@ -1740,15 +1707,6 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
               if (onHttpLinkClickRef.current?.(hrefValue, e)) {
                 return;
               }
-              const hasExternalOpenModifier = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
-              if (
-                browserLinkPreferenceStore.getState().target === 'builtin' &&
-                canOpenInBuiltInBrowser(e.currentTarget) &&
-                !hasExternalOpenModifier
-              ) {
-                handleOpenBuiltInBrowserLink(hrefValue);
-                return;
-              }
               try {
                 await systemAPI.openExternal(hrefValue);
               } catch (error) {
@@ -1929,8 +1887,6 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
     handleRevealInExplorer,
     handleLocalFileContextMenu,
     handleWebLinkContextMenu,
-    canOpenInBuiltInBrowser,
-    handleOpenBuiltInBrowserLink,
     handleOpenVisualization,
     handleTabOpen,
     basePathRef,

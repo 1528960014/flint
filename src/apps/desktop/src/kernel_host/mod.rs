@@ -2,6 +2,7 @@
 //! `ConfigService`, Local/Remote SSH workspaces, Git turn checkpoints, and FlowChat `agentic://*`
 //! events.
 
+pub mod commit_message;
 pub mod event_bridge;
 pub mod manager;
 pub mod mcp_invoker;

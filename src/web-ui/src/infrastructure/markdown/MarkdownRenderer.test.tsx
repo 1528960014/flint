@@ -22,7 +22,6 @@ import type { PeerHostCapabilities } from '@/infrastructure/peer-device/PeerConn
 import { useFlowChatHttpLinkClick } from '@/flow_chat/components/modern/useFlowChatHttpLinkClick';
 import { FlowTextBlock } from '@/flow_chat/components/FlowTextBlock';
 import { captureFlowChatSelection } from '@/flow_chat/selection/flowChatSelection';
-import { browserLinkPreferenceStore, BROWSER_LINK_TARGET_STORAGE_KEY } from '@/infrastructure/config/services/browserLinkPreference';
 
 /** The chat session's workspace record; content opened from chat links is routed by its ID. */
 const SESSION_WORKSPACE = vi.hoisted(() => ({
@@ -199,7 +198,6 @@ describe('Markdown file links', () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
     activateSurface('local');
-    browserLinkPreferenceStore.setState({ target: 'builtin' });
     flowChatStore.setState(state => ({ ...state, sessions: new Map(), activeSessionId: null }));
     useContentResourceStore.setState({ resources: {} });
     resetSceneStoreForTest();
@@ -231,8 +229,6 @@ describe('Markdown file links', () => {
     });
     activateSurface('local');
     container.remove();
-    browserLinkPreferenceStore.setState({ target: 'builtin' });
-    localStorage.removeItem(BROWSER_LINK_TARGET_STORAGE_KEY);
     flowChatStore.setState(state => ({ ...state, sessions: new Map(), activeSessionId: null }));
     useContentResourceStore.setState({ resources: {} });
     resetSceneStoreForTest();
@@ -733,7 +729,7 @@ Second paragraph.
     expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
   });
 
-  it('opens chat http links in the built-in browser by default', async () => {
+  it('opens chat http links in the system browser without creating a browser panel tab', async () => {
     container.className = 'openbitfun-session-scene modern-flowchat-container';
     openSessionHost();
 
@@ -751,57 +747,16 @@ Second paragraph.
         await Promise.resolve();
       });
 
-      expect(mocks.openExternal).not.toHaveBeenCalled();
-      expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(1);
-      expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content).toMatchObject({
-        type: 'browser',
-        data: { url: 'https://example.com/docs' },
-        metadata: { duplicateCheckKey: 'browser-panel:https://example.com/docs' },
-      });
+      expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/docs');
+      expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
     } finally {
       useAgentCanvasStore.getState().reset();
     }
   });
 
-  it.each(['local', 'linux-peer'])('uses the current browser preference without remounting links on %s', async surface => {
-    container.className = 'openbitfun-session-scene modern-flowchat-container';
-    activateSurface(surface);
-    openSessionHost();
-    const url = 'https://example.com/docs';
-    await act(async () => root.render(<MarkdownRenderer content={`[Example](${url})`} />));
-    const link = container.querySelector<HTMLAnchorElement>('a')!;
-
-    act(() => browserLinkPreferenceStore.getState().setTarget('external'));
-    await act(async () => link.click());
-    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
-
-    act(() => browserLinkPreferenceStore.getState().setTarget('builtin'));
-    expect(container.querySelector('a')).toBe(link);
-    await act(async () => link.click());
-    expect(mocks.openExternal).toHaveBeenCalledTimes(1);
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content).toMatchObject({
-      type: 'browser', data: { url },
-    });
-  });
-
-  it('retains the controller preference across selected device changes', async () => {
-    container.className = 'openbitfun-session-scene modern-flowchat-container';
-    browserLinkPreferenceStore.getState().setTarget('external');
-    const url = 'https://example.com/docs';
-    await act(async () => root.render(<MarkdownRenderer content={`[Example](${url})`} />));
-    for (const surface of ['local', 'linux-peer', 'local']) {
-      await act(async () => activateSurface(surface));
-      await act(async () => container.querySelector<HTMLAnchorElement>('a')!.click());
-    }
-    expect(mocks.openExternal.mock.calls).toEqual([[url], [url], [url]]);
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
-  });
-
-  it.each(['builtin', 'external'] as const)('keeps both explicit context menu choices with the %s default', async target => {
+  it('offers external browser and copy link actions in the web link context menu', async () => {
     container.className = 'openbitfun-session-scene modern-flowchat-container';
     openSessionHost();
-    browserLinkPreferenceStore.getState().setTarget(target);
     const url = 'https://example.com/docs';
     await act(async () => root.render(<MarkdownRenderer content={`[Example](${url})`} />));
     act(() => container.querySelector('a')!.dispatchEvent(new MouseEvent('contextmenu', {
@@ -809,47 +764,17 @@ Second paragraph.
     })));
     const items = mocks.showContextMenu.mock.calls[0][1] as MenuItem[];
     const context = mocks.showContextMenu.mock.calls[0][2];
+    expect(items.some(item => item.id === 'markdown-open-in-built-in-browser')).toBe(false);
     await act(async () => items.find(item => item.id === 'markdown-open-in-browser')!.onClick?.(context));
     expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
-    act(() => items.find(item => item.id === 'markdown-open-in-built-in-browser')!.onClick?.(context));
-    expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content).toMatchObject({
-      type: 'browser', data: { url },
-    });
-    expect(browserLinkPreferenceStore.getState().target).toBe(target);
   });
 
-  it('opens links outside conversations externally even with the built-in default', async () => {
+  it('opens links outside conversations externally', async () => {
     const url = 'https://example.com/docs';
     await act(async () => root.render(<MarkdownRenderer content={`[Example](${url})`} />));
     await act(async () => container.querySelector<HTMLAnchorElement>('a')!.click());
     expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
     expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(0);
-  });
-
-  it('commits a browser view and explicitly reveals its inline host', async () => {
-    container.className = 'openbitfun-session-scene modern-flowchat-container';
-    openSessionHost();
-
-    try {
-      await act(async () => {
-        root.render(<MarkdownRenderer content={'[Example](https://example.com/docs)'} />);
-        await Promise.resolve();
-      });
-
-      const link = container.querySelector<HTMLAnchorElement>('a[href="https://example.com/docs"]');
-      expect(link).not.toBeNull();
-      expect(selectSessionPaneMode(sessionPaneLayoutStore.getState())).toBe('chat-only');
-
-      act(() => {
-        link?.click();
-      });
-
-      expect(selectSessionPaneMode(sessionPaneLayoutStore.getState())).toBe('split');
-      expect(useAgentCanvasStore.getState().primaryGroup.tabs).toHaveLength(1);
-      expect(useAgentCanvasStore.getState().primaryGroup.tabs[0].content.data.url).toBe('https://example.com/docs');
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('opens modified chat link clicks in the external browser', async () => {

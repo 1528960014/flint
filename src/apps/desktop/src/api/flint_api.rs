@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, Listener, Manager};
 
-use openbitfun_core::agentic::image_analysis::ImageContextData;
+use openbitfun_core::service::host_bridges::ImageContextData;
 
 use crate::runtime::DesktopRuntimeContext;
 

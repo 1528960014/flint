@@ -664,7 +664,15 @@
       "filesChangedLabel": "改动文件",
       "pitfallsLabel": "注意事项",
       "mandateLabel": "任务目标",
-      "doneMeansLabel": "验收标准"
+      "doneMeansLabel": "验收标准",
+      "sessionWindowLabel": "执行窗口（复用历史上下文与缓存）",
+      "sessionWindowAriaLabel": "执行窗口",
+      "sessionWindowAutoLoading": "自动匹配历史窗口（加载历史列表中…）",
+      "sessionWindowAuto": "自动匹配历史窗口（命中相关历史则原地续跑，否则新建）",
+      "sessionWindowNew": "新建独立窗口（不复用历史上下文）",
+      "sessionWindowContinue": "续跑：{{title}}",
+      "sessionWindowTurns": " · {{count}} 轮",
+      "reusedSessionBadge": " · 续跑历史窗"
     }
   }
 }

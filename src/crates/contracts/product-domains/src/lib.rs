@@ -49,8 +49,5 @@ pub mod workspace_references;
 #[cfg(feature = "plugin-source")]
 pub mod plugin_source;
 
-#[cfg(feature = "function-agents")]
-pub mod function_agents;
-
 #[cfg(feature = "legacy-migration")]
 pub mod legacy_migration;

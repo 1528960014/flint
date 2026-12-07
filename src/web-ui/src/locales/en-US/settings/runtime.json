@@ -193,7 +193,7 @@
     "sectionTitle": "Desktop control",
     "sectionDescription": "Allow Flint to view the screen and use the mouse and keyboard.",
     "enable": "Allow desktop control",
-    "enableDesc": "When off, Flint cannot control desktop apps. Browser access is managed separately.",
+    "enableDesc": "When off, Flint cannot control desktop apps or browsers via Slipwing.",
     "accessibility": "Accessibility",
     "accessibilityDesc": "Allows Flint to identify and interact with controls in other apps.",
     "screenCapture": "Screen recording",

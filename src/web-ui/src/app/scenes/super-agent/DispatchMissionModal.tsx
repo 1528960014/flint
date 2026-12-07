@@ -246,19 +246,21 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     {
       value: SESSION_TARGET_AUTO,
       label: loadingSessions
-        ? '自动匹配历史窗口（加载历史列表中…）'
-        : '自动匹配历史窗口（命中相关历史则原地续跑，否则新建）',
+        ? t('superAgent.mc.sessionWindowAutoLoading')
+        : t('superAgent.mc.sessionWindowAuto'),
     },
-    { value: SESSION_TARGET_NEW, label: '新建独立窗口（不复用历史上下文）' },
+    { value: SESSION_TARGET_NEW, label: t('superAgent.mc.sessionWindowNew') },
     ...assistantSessions.map((session) => {
       const cleanTitle = session.title.trim() || session.sessionId.slice(0, 8);
-      const turnsLabel = session.turnCount > 0 ? ` · ${session.turnCount} 轮` : '';
+      const turnsLabel = session.turnCount > 0
+        ? t('superAgent.mc.sessionWindowTurns', { count: session.turnCount })
+        : '';
       return {
         value: session.sessionId,
-        label: `续跑：${cleanTitle}${turnsLabel}`,
+        label: `${t('superAgent.mc.sessionWindowContinue', { title: cleanTitle })}${turnsLabel}`,
       };
     }),
-  ], [assistantSessions, loadingSessions]);
+  ], [assistantSessions, loadingSessions, t]);
 
   const targetRepo = projectRepos.find((repo) => repo.id === targetRepoId);
   // Only L1 -> L0 isolated worktree write workers require an opened Git project repo.
@@ -604,12 +606,12 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
 
             {isDelegation && playbook === 'single' && (
               <label className="sa-field">
-                <span className="sa-field__label">执行窗口（复用历史上下文与缓存）</span>
+                <span className="sa-field__label">{t('superAgent.mc.sessionWindowLabel')}</span>
                 <Select
                   size="sm"
                   value={sessionTarget}
                   options={sessionTargetOptions}
-                  aria-label="执行窗口"
+                  aria-label={t('superAgent.mc.sessionWindowAriaLabel')}
                   onValueChange={(v) => setSessionTarget(normalizeSelect(v) || SESSION_TARGET_AUTO)}
                 />
               </label>

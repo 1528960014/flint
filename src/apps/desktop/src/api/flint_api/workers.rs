@@ -23,8 +23,8 @@ use openbitfun_core_types::{
     SessionExecutionTarget, SessionExecutionTargetKind, SessionKind, WorkspaceKind, WorktreeSummary,
 };
 use openbitfun_runtime_ports::{
-    AgentSessionCreateRequest, AgentTurnCancellationRequest, SessionTranscriptRequest,
-    TranscriptContent,
+    AgentSessionCreateRequest, AgentSessionModelUpdateRequest, AgentTurnCancellationRequest,
+    SessionTranscriptRequest, TranscriptContent,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -540,68 +540,125 @@ pub(crate) async fn launch_delegation(
                     remote_ssh_host: None,
                 };
                 let runtime_ctx = app.state::<DesktopRuntimeContext>();
-                let meta = runtime_ctx
+                let meta_result = runtime_ctx
                     .session_application()
                     .load_session_metadata(scope.clone(), &target_sid)
-                    .await
-                    .map_err(|error| format!("Failed to inspect target session {target_sid}: {error}"))?;
+                    .await;
+                let meta = match meta_result {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        if effective_policy == SessionReusePolicy::Reuse {
+                            return Err(format!(
+                                "Failed to inspect target session {target_sid}: {error}"
+                            ));
+                        }
+                        log::warn!(
+                            "Super-Agent auto session reuse fell back to new session after metadata load failure for {target_sid}: {error}"
+                        );
+                        None
+                    }
+                };
                 match meta {
                     Some(metadata) if metadata.status != SessionStatus::Archived => {
-                        let session_engine = if metadata.agent_type.trim().is_empty() {
-                            default_engine.clone()
-                        } else {
-                            metadata.agent_type.clone()
+                        let persisted_acp = match turns::persisted_acp_agent(&metadata) {
+                            Ok(agent) => Some(agent),
+                            Err(error) => {
+                                if effective_policy == SessionReusePolicy::Reuse {
+                                    return Err(format!(
+                                        "Failed to resolve ACP binding for target session {target_sid}: {error}"
+                                    ));
+                                }
+                                log::warn!(
+                                    "Super-Agent auto session reuse fell back to new session after ACP binding error for {target_sid}: {error}"
+                                );
+                                None
+                            }
                         };
-                        if let Some(client) = session_engine.strip_prefix("acp:") {
-                            if let Some(model_id) = mandate
+                        if let Some(persisted_acp) = persisted_acp {
+                            let session_engine = if let Some(acp_engine) = persisted_acp {
+                                acp_engine
+                            } else if metadata.agent_type.trim().is_empty() {
+                                default_engine.clone()
+                            } else {
+                                metadata.agent_type.clone()
+                            };
+                            let override_model = mandate
                                 .model_id
                                 .as_deref()
                                 .map(str::trim)
-                                .filter(|m| !m.is_empty())
-                            {
-                                if let Some(acp) = app.state::<AppState>().acp_client_service.as_ref() {
-                                    let _ = acp
-                                        .set_session_model(
-                                            openbitfun_acp::client::SetAcpSessionModelRequest {
-                                                client_id: client.to_owned(),
-                                                session_id: target_sid.clone(),
-                                                workspace_id: Some(workspace_id.clone()),
-                                                workspace_path: Some(root.clone()),
-                                                remote_connection_id: None,
-                                                remote_ssh_host: None,
-                                                model_id: model_id.to_owned(),
-                                            },
-                                            None,
-                                        )
-                                        .await;
+                                .filter(|m| !m.is_empty());
+                            if let Some(client) = session_engine.strip_prefix("acp:") {
+                                if let Some(model_id) = override_model {
+                                    if let Some(acp) =
+                                        app.state::<AppState>().acp_client_service.as_ref()
+                                    {
+                                        let _ = acp
+                                            .set_session_model(
+                                                openbitfun_acp::client::SetAcpSessionModelRequest {
+                                                    client_id: client.to_owned(),
+                                                    session_id: target_sid.clone(),
+                                                    workspace_id: Some(workspace_id.clone()),
+                                                    workspace_path: Some(root.clone()),
+                                                    remote_connection_id: None,
+                                                    remote_ssh_host: None,
+                                                    model_id: model_id.to_owned(),
+                                                },
+                                                None,
+                                            )
+                                            .await;
+                                    }
+                                }
+                                resolved_engine = session_engine;
+                                reused_session = true;
+                                reused_sid = Some(target_sid);
+                            } else {
+                                match runtime_ctx
+                                    .session_application()
+                                    .restore_session(scope, &target_sid, false)
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        if let Some(model_id) = override_model {
+                                            if let Err(error) = runtime(app)
+                                                .update_session_model(
+                                                    AgentSessionModelUpdateRequest {
+                                                        session_id: target_sid.clone(),
+                                                        model_id: model_id.to_owned(),
+                                                    },
+                                                )
+                                                .await
+                                            {
+                                                log::warn!(
+                                                    "Super-Agent session reuse could not override model for {target_sid}: {}",
+                                                    error.into_message()
+                                                );
+                                            }
+                                        }
+                                        if effective_policy == SessionReusePolicy::Reuse
+                                            || runtime(app)
+                                                .resolve_session_agent_type(&target_sid)
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                                .is_some()
+                                        {
+                                            resolved_engine = session_engine;
+                                            reused_session = true;
+                                            reused_sid = Some(target_sid);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        if effective_policy == SessionReusePolicy::Reuse {
+                                            return Err(format!(
+                                                "Failed to restore target historical session {target_sid}: {error}"
+                                            ));
+                                        }
+                                        log::warn!(
+                                            "Super-Agent auto session reuse fell back to new session after restore failure for {target_sid}: {error}"
+                                        );
+                                    }
                                 }
                             }
-                        } else if let Err(error) = runtime_ctx
-                            .session_application()
-                            .restore_session(scope, &target_sid, false)
-                            .await
-                        {
-                            if effective_policy == SessionReusePolicy::Reuse {
-                                return Err(format!(
-                                    "Failed to restore target historical session {target_sid}: {error}"
-                                ));
-                            }
-                            log::warn!(
-                                "Super-Agent auto session reuse fell back to new session after restore failure for {target_sid}: {error}"
-                            );
-                        }
-                        if effective_policy == SessionReusePolicy::Reuse
-                            || session_engine.starts_with("acp:")
-                            || runtime(app)
-                                .resolve_session_agent_type(&target_sid)
-                                .await
-                                .ok()
-                                .flatten()
-                                .is_some()
-                        {
-                            resolved_engine = session_engine;
-                            reused_session = true;
-                            reused_sid = Some(target_sid);
                         }
                     }
                     Some(_) => {
@@ -955,6 +1012,7 @@ pub(crate) async fn stop_worker_runtime(app: &AppHandle, worker_id: &str) -> Res
         .await;
         return Ok(true);
     };
+    let is_delegation = worker.view.id.starts_with("dlg_");
     if turns::flint_turn_queue_cancel(
         app.clone(),
         turns::Target {
@@ -963,7 +1021,7 @@ pub(crate) async fn stop_worker_runtime(app: &AppHandle, worker_id: &str) -> Res
     )
     .await?
     {
-        if worker.view.engine.starts_with("acp:") {
+        if !is_delegation && worker.view.engine.starts_with("acp:") {
             turns::cancel_acp_followups(app, &session).await;
         }
         finish(
@@ -990,7 +1048,9 @@ pub(crate) async fn stop_worker_runtime(app: &AppHandle, worker_id: &str) -> Res
             },
         )
         .await?;
-        turns::cancel_acp_followups(app, &session).await;
+        if !is_delegation {
+            turns::cancel_acp_followups(app, &session).await;
+        }
     } else if !runtime(app)
         .cancel_turn(AgentTurnCancellationRequest {
             session_id: session,
@@ -1058,9 +1118,16 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
             continue;
         }
         if name == "permission://event" {
+            let turn_matches = match event["request"]["turnId"].as_str() {
+                Some(event_turn) => worker.turn_id.as_deref() == Some(event_turn),
+                None => true,
+            };
             let changed = match event["event"].as_str() {
                 Some("asked")
-                    if session.is_some() && session == event["request"]["sessionId"].as_str() =>
+                    if session.is_some()
+                        && session == event["request"]["sessionId"].as_str()
+                        && turn_matches
+                        && !(delegation && worker.view.status == WorkerStatus::Starting) =>
                 {
                     event["request"]["requestId"]
                         .as_str()
@@ -1123,7 +1190,10 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
             continue;
         };
         // ACP agents without in-flight input steer through a follow-up turn.
-        if name == "agentic://dialog-turn-interrupted" && worker.view.engine.starts_with("acp:") {
+        if !delegation
+            && name == "agentic://dialog-turn-interrupted"
+            && worker.view.engine.starts_with("acp:")
+        {
             turns::cancel_acp_followups(app, session).await;
         } else if !delegation && !worker.stop_requested && worker.view.engine.starts_with("acp:") {
             if let Some(next) = turns::advance_acp(app, session).await {

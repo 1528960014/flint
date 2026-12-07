@@ -85,7 +85,6 @@ const PRODUCT_TOOL_REGISTRATION_ORDER: &[&str] = &[
     "FinalizeSpark",
     "SparkBrowser",
     "FrontendWorkbench",
-    "ControlHub",
     "Playbook",
 ];
 
@@ -198,8 +197,6 @@ impl StaticToolProviderFactory<dyn Tool> for ProductConcreteToolFactory {
             "SparkBrowser" => Some(Arc::new(MiniAppBrowserTool::new())),
             #[cfg(feature = "tools-creation")]
             "FrontendWorkbench" => Some(Arc::new(FrontendWorkbenchTool::new())),
-            #[cfg(feature = "tools-browser-web")]
-            "ControlHub" => Some(Arc::new(ControlHubTool::new())),
             #[cfg(feature = "tools-miniapp")]
             "Playbook" => Some(Arc::new(PlaybookTool::new())),
             _ => None,

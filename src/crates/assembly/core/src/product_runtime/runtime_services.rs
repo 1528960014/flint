@@ -17,7 +17,6 @@ use openbitfun_runtime_ports::{SessionStorePort, TerminalPort};
     feature = "model-catalog",
     feature = "mcp-runtime",
     feature = "remote-connect",
-    feature = "browser-control",
     feature = "web-tools",
     feature = "tools-miniapp",
     feature = "git"
@@ -99,7 +98,6 @@ impl RuntimeServicesProvider for CoreRuntimeServicesProvider {
             feature = "model-catalog",
             feature = "mcp-runtime",
             feature = "remote-connect",
-            feature = "browser-control",
             feature = "web-tools",
             feature = "tools-miniapp"
         ))]

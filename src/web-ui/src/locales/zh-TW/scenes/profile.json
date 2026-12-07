@@ -661,7 +661,15 @@
       "filesChangedLabel": "改動檔案",
       "pitfallsLabel": "注意事項",
       "mandateLabel": "任務目標",
-      "doneMeansLabel": "驗收標準"
+      "doneMeansLabel": "驗收標準",
+      "sessionWindowLabel": "執行視窗（重用歷史上下文與快取）",
+      "sessionWindowAriaLabel": "執行視窗",
+      "sessionWindowAutoLoading": "自動配對歷史視窗（載入歷史清單中…）",
+      "sessionWindowAuto": "自動配對歷史視窗（命中相關歷史則原地續跑，否則新建）",
+      "sessionWindowNew": "新建獨立視窗（不重用歷史上下文）",
+      "sessionWindowContinue": "續跑：{{title}}",
+      "sessionWindowTurns": " · {{count}} 輪",
+      "reusedSessionBadge": " · 續跑歷史窗"
     }
   }
 }

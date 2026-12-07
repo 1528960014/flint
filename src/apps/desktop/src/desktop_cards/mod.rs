@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use openbitfun_core::agentic::tools::desktop_card_host::{
+use openbitfun_core::service::host_bridges::desktop_card_host::{
     clamp_size, set_desktop_card_handler, DesktopCardDataSnapshot, DesktopCardDataSource,
     DesktopCardDataSourceKind, DesktopCardDraft, DesktopCardHostRequest, DesktopCardOrigin,
     DesktopCardPatch, DesktopCardPosition, DesktopCardRecord, DesktopCardSize, DesktopCardTemplate,

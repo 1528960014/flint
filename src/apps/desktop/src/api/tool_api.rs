@@ -11,12 +11,13 @@ use openbitfun_core::agentic::tools::product_runtime::{build_tool_info, ToolInfo
 use openbitfun_core::agentic::{
     tools::framework::ToolUseContext,
     tools::{get_all_tools, get_readonly_tools},
-    workspace::{local_workspace_services, remote_workspace_services},
-    WorkspaceBinding,
 };
 use openbitfun_core::product_runtime::CoreRuntimeServicesProvider;
 use openbitfun_core::service::remote_ssh::workspace_state::get_remote_workspace_manager;
+use openbitfun_core::service::workspace_binding::WorkspaceBinding;
 use openbitfun_core::util::elapsed_ms_u64;
+use openbitfun_services_core::workspace::local_workspace_services;
+use openbitfun_services_integrations::remote_ssh::remote_workspace_services;
 
 use crate::runtime::DesktopRuntimeContext;
 

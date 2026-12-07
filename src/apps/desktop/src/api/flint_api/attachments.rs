@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use openbitfun_core::agentic::image_analysis::ImageContextData;
+use openbitfun_core::service::host_bridges::ImageContextData;
 use openbitfun_core::flint_items::CommentImage;
 use tempfile::{Builder, TempPath};
 use uuid::Uuid;

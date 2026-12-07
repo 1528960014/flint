@@ -18,7 +18,7 @@ const CONFIG_PATHS: Partial<Record<SettingsPageId, readonly string[]>> = {
   'development.workspace': ['app.ai_experience', 'app.worktrees', 'workspace'],
   'development.terminal': ['terminal'],
   'tools.automation': ['app.ai_experience', 'app.hooks'],
-  'tools.desktop-control': ['ai.computer_use_enabled', 'ai.browser_control_preferred_browser', 'ai.browser_control_auto_connect_on_startup'],
+  'tools.desktop-control': ['ai.computer_use_enabled'],
   'data.diagnostics': ['app.logging.level', 'app.logging.include_sensitive_diagnostics', 'app.logging.flow_chat_diagnostics', 'app.logging.model_exchange_tracing'],
 };
 

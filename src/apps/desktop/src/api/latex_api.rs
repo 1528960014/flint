@@ -1,7 +1,7 @@
 //! Run the user's TeX installation on the host that owns the workspace.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use openbitfun_core::agentic::WorkspaceBinding;
+use openbitfun_core::service::workspace_binding::WorkspaceBinding;
 use openbitfun_core::service::remote_ssh::workspace_state::get_remote_workspace_manager;
 use openbitfun_services_core::{
     bounded_fs::{is_symlink_or_reparse, read_bounded_file, BoundedFileRead},

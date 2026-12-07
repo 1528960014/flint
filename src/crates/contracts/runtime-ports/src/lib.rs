@@ -27,6 +27,8 @@ mod product_search;
 mod ptc_tool;
 #[cfg(feature = "script-tool-runtime")]
 mod script_tool;
+#[cfg(feature = "user-questions")]
+pub mod user_questions;
 #[cfg(feature = "web-search-port")]
 mod web_search;
 #[cfg(feature = "hook-function-runtime")]

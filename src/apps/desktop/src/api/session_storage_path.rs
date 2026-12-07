@@ -50,7 +50,7 @@ pub async fn desktop_effective_session_storage_path(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Workspace ID is unavailable".to_string())?;
-    openbitfun_core::agentic::session::CoreSessionStorePort::default()
+    openbitfun_core::service::session::CoreSessionStorePort::default()
         .resolve_workspace_storage(&workspace.id)
         .await
         .map(|resolution| resolution.effective_storage_path)

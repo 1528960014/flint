@@ -644,7 +644,6 @@ mod tests {
             "FinalizeSpark",
             "SparkBrowser",
             "FrontendWorkbench",
-            "ControlHub",
             "ComputerUse",
             "Playbook",
         ];

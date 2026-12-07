@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use openbitfun_core::agentic::tools::miniapp_surface::{
+use openbitfun_core::service::host_bridges::miniapp_surface::{
     set_miniapp_web_host, MiniAppWebCommand, MiniAppWebHost, MiniAppWebOpenRequest,
 };
 use openbitfun_core::infrastructure::events::{emit_global_event, BackendEvent};

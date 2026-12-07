@@ -98,7 +98,7 @@ pub fn tool_feature_group(tool_name: &str) -> Option<ToolPackFeatureGroup> {
         "ListMCPResources" | "ReadMCPResource" | "ListMCPPrompts" | "GetMCPPrompt" => {
             Some(ToolPackFeatureGroup::Mcp)
         }
-        "WebSearch" | "WebFetch" | "ControlHub" => Some(ToolPackFeatureGroup::BrowserWeb),
+        "WebSearch" | "WebFetch" => Some(ToolPackFeatureGroup::BrowserWeb),
         "ComputerUse" => Some(ToolPackFeatureGroup::ComputerUse),
         "view_image" | "analyze_image" => Some(ToolPackFeatureGroup::ImageAnalysis),
         "generate_image" => Some(ToolPackFeatureGroup::ImageGeneration),
@@ -246,7 +246,7 @@ const PRODUCT_TOOL_PROVIDER_GROUP_PLAN: &[ToolProviderGroupPlan] = &[
     ToolProviderGroupPlan {
         provider_id: "core.web",
         feature_groups: CORE_WEB_FEATURE_GROUPS,
-        tool_names: &["WebSearch", "WebFetch", "ControlHub"],
+        tool_names: &["WebSearch", "WebFetch"],
     },
     ToolProviderGroupPlan {
         provider_id: "core.mcp",
@@ -592,7 +592,6 @@ mod tests {
                 "Worktree",
                 "WebSearch",
                 "WebFetch",
-                "ControlHub",
                 "ListMCPResources",
                 "ReadMCPResource",
                 "ListMCPPrompts",
@@ -678,5 +677,6 @@ mod retired_tools {
     fn generative_ui_has_no_generation_provider() {
         assert!(super::tool_feature_group("GenerativeUI").is_none());
         assert!(super::tool_feature_group("GenOfficeFile").is_none());
+        assert!(super::tool_feature_group("ControlHub").is_none());
     }
 }

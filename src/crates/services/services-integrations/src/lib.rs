@@ -18,7 +18,6 @@ pub(crate) fn reqwest_client_builder() -> reqwest::ClientBuilder {
 }
 
 #[cfg(any(
-    feature = "browser-control",
     feature = "mcp",
     feature = "remote-connect",
 ))]
@@ -27,14 +26,8 @@ pub(crate) fn reqwest_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-#[cfg(feature = "browser-control")]
-pub mod browser_control;
-
 #[cfg(feature = "file-watch")]
 pub mod file_watch;
-
-#[cfg(feature = "function-agents")]
-pub mod function_agents;
 
 #[cfg(feature = "git")]
 pub mod git;

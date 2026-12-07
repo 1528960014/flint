@@ -1,5 +1,5 @@
 //! The producing desktop shell checks a figure without navigating a webview.
-use openbitfun_core::agentic::inline_figure::{register_figure_verifier, FigureCheckResult};
+use openbitfun_core::service::host_bridges::inline_figure::{register_figure_verifier, FigureCheckResult};
 use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, EventTarget, Listener, Manager};
 

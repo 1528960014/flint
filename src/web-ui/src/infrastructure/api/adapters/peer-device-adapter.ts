@@ -149,15 +149,9 @@ const RETRYABLE_READ_COMMANDS = new Set([
   'list_files',
   'check_path_exists',
   'get_system_info',
-  // Browser Control / Computer Use status reads. These are pure reads with no
-  // side effects (the launch / restart / CDP-enable / permission-prompt /
-  // open-settings commands stay mutation below). They start with `browser_`
-  // / `computer_`, not `get_`/`read_`/`list_`, so the prefix rules in
-  // isPeerRetryableReadCommand miss them — list them explicitly so a Desktop
-  // Peer settings page survives a brief relay blip with a read retry instead of
-  // a 30 s mutation timeout. See PR #2428 round 5 #3.
-  'browser_control_get_status',
-  'browser_control_list_browsers',
+  // Computer Use status read. This is a pure read with no side effects; it
+  // starts with `computer_`, not `get_`/`read_`/`list_`, so list it explicitly
+  // to allow read retries across brief relay blips.
   'computer_use_get_status',
 ]);
 
@@ -418,28 +412,6 @@ const IDEMPOTENT_MUTATION_RPC_POLICY: PeerRpcPolicy = {
   maxRetries: PEER_IDEMPOTENT_MUTATION_MAX_RETRIES,
   retryKind: 'idempotent-mutation',
 };
-
-/**
- * Browser Control setup waits on browser-owned consent on the host: up to one
- * minute for the Remote debugging toggle and up to 90 seconds for the
- * connection approval prompt. Updated hosts allow 180 s for these commands;
- * the controller waits slightly longer so the host's own outcome arrives
- * first. An older host still answers with its 120 s timeout error.
- */
-export const PEER_BROWSER_CONTROL_SETUP_TIMEOUT_MS = 185_000;
-
-const BROWSER_CONTROL_SETUP_COMMANDS = new Set([
-  'browser_control_launch',
-  'browser_control_enable_default_cdp',
-  'browser_control_restart_with_cdp',
-]);
-
-const BROWSER_CONTROL_SETUP_RPC_POLICY: PeerRpcPolicy = {
-  timeoutMs: PEER_BROWSER_CONTROL_SETUP_TIMEOUT_MS,
-  maxRetries: 0,
-  retryKind: 'none',
-};
-
 
 type DeviceRpcFn = (
   targetDeviceId: string,
@@ -1165,14 +1137,12 @@ export class PeerDeviceTransportAdapter implements ITransportAdapter {
       command: action,
       args: translateAgentIdentityCommand(action, params ?? {}, 'legacy'),
     });
-    const rpcPolicy = BROWSER_CONTROL_SETUP_COMMANDS.has(action)
-      ? BROWSER_CONTROL_SETUP_RPC_POLICY
-      : isPeerRetryableReadCommand(action)
-        ? (isPeerHotPathRead(action, params) ? HOT_PATH_READ_RPC_POLICY : READ_RPC_POLICY)
-        : this.hooks.supportsIdempotentDialogSubmit === true &&
-            isPeerRetryableIdempotentMutation(action, params)
-          ? IDEMPOTENT_MUTATION_RPC_POLICY
-          : MUTATION_RPC_POLICY;
+    const rpcPolicy = isPeerRetryableReadCommand(action)
+      ? (isPeerHotPathRead(action, params) ? HOT_PATH_READ_RPC_POLICY : READ_RPC_POLICY)
+      : this.hooks.supportsIdempotentDialogSubmit === true &&
+          isPeerRetryableIdempotentMutation(action, params)
+        ? IDEMPOTENT_MUTATION_RPC_POLICY
+        : MUTATION_RPC_POLICY;
 
     const attempts: PeerRpcAttempts = { count: 0 };
     try {

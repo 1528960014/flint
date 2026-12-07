@@ -664,7 +664,15 @@
       "filesChangedLabel": "Changed Files",
       "pitfallsLabel": "Notes & Pitfalls",
       "mandateLabel": "Goal",
-      "doneMeansLabel": "Acceptance Criteria"
+      "doneMeansLabel": "Acceptance Criteria",
+      "sessionWindowLabel": "Execution Window (Reuse History & Cache)",
+      "sessionWindowAriaLabel": "Execution Window",
+      "sessionWindowAutoLoading": "Auto-match history window (loading sessions…)",
+      "sessionWindowAuto": "Auto-match history window (continue matching thread or open new)",
+      "sessionWindowNew": "Open fresh window (do not reuse history)",
+      "sessionWindowContinue": "Continue: {{title}}",
+      "sessionWindowTurns": " · {{count}} turns",
+      "reusedSessionBadge": " · Continued"
     }
   }
 }

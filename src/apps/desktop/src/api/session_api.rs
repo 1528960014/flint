@@ -8,10 +8,10 @@ use crate::runtime::{
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_agent_runtime::sdk::AgentSessionLineageSnapshot;
 use openbitfun_core::agentic::coordination::get_global_scheduler;
-use openbitfun_core::agentic::persistence::{SessionBranchResult, SessionMetadataPage};
 use openbitfun_core::service::remote_ssh::normalize_remote_workspace_path;
 use openbitfun_core::service::session::{
-    DialogTurnData, SessionKind, SessionMetadata, SessionStatus,
+    DialogTurnData, SessionBranchResult, SessionKind, SessionMetadata, SessionMetadataPage,
+    SessionStatus,
 };
 use openbitfun_core::service::session_usage::SessionUsageReport;
 use openbitfun_core::service::workspace::WorkspaceKind;

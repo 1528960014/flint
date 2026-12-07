@@ -389,30 +389,6 @@ mod permission_defaults_tests {
                 json!({"action":"list"}),
                 json!({"action":"delete","session_id":"other"}),
             ),
-            #[cfg(feature = "tools-browser-web")]
-            (
-                Box::new(ControlHubTool::new()),
-                json!({"domain":"browser","action":"snapshot"}),
-                json!({"domain":"browser","action":"evaluate","params":{"expression":"submit()"}}),
-            ),
-            #[cfg(feature = "tools-browser-web")]
-            (
-                Box::new(ControlHubTool::new()),
-                json!({"domain":"browser","action":"read_article"}),
-                json!({"domain":"browser","action":"read_article","params":{"url":"https://example.com"}}),
-            ),
-            #[cfg(feature = "tools-browser-web")]
-            (
-                Box::new(ControlHubTool::new()),
-                json!({"domain":"browser","action":"get","params":{"selector":"@e1"}}),
-                json!({"domain":"browser","action":"click","params":{"selector":"@e1"}}),
-            ),
-            #[cfg(feature = "tools-browser-web")]
-            (
-                Box::new(ControlHubTool::new()),
-                json!({"domain":"terminal","action":"list_sessions"}),
-                json!({"domain":"terminal","action":"kill"}),
-            ),
             #[cfg(feature = "tools-miniapp")]
             (
                 Box::new(MiniAppBrowserTool::new()),
@@ -492,37 +468,6 @@ mod permission_defaults_tests {
             ["/target/workspace:session:recipient"]
         );
         assert!(!format!("{:?}", message[0]).contains("private body"));
-        #[cfg(feature = "tools-browser-web")]
-        {
-            let tool = ControlHubTool::new();
-            let browser = tool.permission_intents(&json!({"domain":"browser","action":"click","params":{"target":"builtin","session_id":"page-1"}}), &context).unwrap();
-            assert_eq!(browser[0].action, "browser.interact");
-            assert_eq!(browser[0].resources, ["builtin:page-1"]);
-            assert_eq!(browser[0].save_resources, browser[0].resources);
-            let implicit = tool
-                .permission_intents(&json!({"domain":"browser","action":"click"}), &context)
-                .unwrap();
-            assert!(implicit[0].save_resources.is_empty());
-            let terminal = tool.permission_intents(&json!({"domain":"terminal","action":"kill","params":{"terminal_session_id":"user-shell"}}), &context).unwrap();
-            assert_eq!(terminal[0].action, "terminal.control");
-            assert_eq!(terminal[0].resources, ["terminal:user-shell"]);
-            assert!(matches!(
-                plan(
-                    &tool,
-                    json!({"domain":"terminal","action":"kill"}),
-                    &context,
-                    vec![PermissionRule::new(
-                        "process.control",
-                        "*",
-                        PermissionEffect::Allow
-                    )]
-                ),
-                PermissionIntentPlan::RequiresApproval(_)
-            ));
-            assert!(tool
-                .permission_intents(&json!({"domain":"unknown", "action":"read"}), &context)
-                .is_err());
-        }
         #[cfg(feature = "tools-miniapp")]
         {
             let browser = MiniAppBrowserTool::new()
