@@ -20,10 +20,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/infrastructure/config/hooks', () => ({ useAIExperienceSettings: () => ({ settings: { enable_workspace_search: true }, isLoading: false, error: null, reload: vi.fn() }) }));
 vi.mock('@/infrastructure/api', () => ({ globalAPI: {}, workspaceAPI: {} }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({ useCurrentWorkspace: () => ({ workspace: mocks.workspace }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: 'en-US' } }) }));
 vi.mock('@/infrastructure/i18n', () => ({
   i18nService: { formatNumber: String },
-  useI18n: () => ({ t: mocks.t }),
+  useI18n: () => ({ t: mocks.t, i18n: { language: 'en-US' } }),
 }));
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({ api: { invoke: mocks.invoke } }));
 vi.mock('@/infrastructure/api/service-api/DesktopExternalControlAPI', () => ({
@@ -372,6 +372,21 @@ describe('Browser and desktop control settings', () => {
     expect(localStorage.getItem(BROWSER_LINK_TARGET_STORAGE_KEY)).toBe('external');
     expect(mocks.setConfig).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it('hides the legacy CDP browser control section when backend commands are retired', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'browser_control_get_status') {
+        throw new Error('Command browser_control_get_status not found');
+      }
+      return original(command, ...args);
+    });
+    await render();
+    expect(container.textContent).not.toContain('browserControl.sectionTitle');
+    expect(container.textContent).not.toContain('browserControl.statusLoadFailed');
+    expect(selectFor('browserControl.preferredBrowser')).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith('browser_control_list_browsers');
   });
 });
 

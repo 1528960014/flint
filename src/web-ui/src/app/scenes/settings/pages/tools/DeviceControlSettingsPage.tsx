@@ -45,6 +45,11 @@ function isPeerUnsupportedBrowserControlError(error: unknown): boolean {
   return /is local-only and cannot run on peer|is not supported on CLI peer host/i.test(message);
 }
 
+function isUnavailableBrowserControlCommandError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /Command\s+browser_control_\w+\s+not found|unknown command.*browser_control_/i.test(message);
+}
+
 type SlipwingStatusPayload = {
   supported: boolean;
   engine: string;
@@ -128,6 +133,8 @@ const DeviceControlSettingsPage: React.FC = () => {
 
   const [peerBrowserControlUnsupported, setPeerBrowserControlUnsupported] = useState(false);
 
+  const [browserControlCommandUnavailable, setBrowserControlCommandUnavailable] = useState(false);
+
   const [computerUseBusy, setComputerUseBusy] = useState(false);
 
   const [computerUseStatusLoading, setComputerUseStatusLoading] = useState(false);
@@ -199,21 +206,20 @@ const DeviceControlSettingsPage: React.FC = () => {
     setBrowserStatusLoading(true);
     setBrowserStatusError(false);
     try {
-      const [s, browsers] = await Promise.all([
-        api.invoke<{
-          cdpAvailable: boolean;
-          defaultCdpSupported: boolean;
-          defaultCdpEnabled: boolean;
-          setupUrl?: string;
-          browserReady: boolean;
-          browserKind: string;
-          browserVersion: string | null;
-          port: number;
-          pageCount: number;
-        }>('browser_control_get_status', { request: { port: 9222 } }),
-        api.invoke<{ options: BrowserControlBrowserOption[] }>('browser_control_list_browsers'),
-      ]);
+      const s = await api.invoke<{
+        cdpAvailable: boolean;
+        defaultCdpSupported: boolean;
+        defaultCdpEnabled: boolean;
+        setupUrl?: string;
+        browserReady: boolean;
+        browserKind: string;
+        browserVersion: string | null;
+        port: number;
+        pageCount: number;
+      }>('browser_control_get_status', { request: { port: 9222 } });
+      const browsers = await api.invoke<{ options: BrowserControlBrowserOption[] }>('browser_control_list_browsers');
       setPeerBrowserControlUnsupported(false);
+      setBrowserControlCommandUnavailable(false);
       setBrowserCdpAvailable(s.cdpAvailable);
       setBrowserDefaultCdpSupported(s.defaultCdpSupported);
       setBrowserDefaultCdpEnabled(s.defaultCdpEnabled);
@@ -224,10 +230,16 @@ const DeviceControlSettingsPage: React.FC = () => {
       setBrowserPageCount(s.pageCount);
       setBrowserOptions(browsers.options);
     } catch (error) {
-      if (isPeerUnsupportedBrowserControlError(error)) {
+      if (isUnavailableBrowserControlCommandError(error)) {
+        setBrowserControlCommandUnavailable(true);
+        setPeerBrowserControlUnsupported(false);
+        setBrowserStatusError(false);
+      } else if (isPeerUnsupportedBrowserControlError(error)) {
         setPeerBrowserControlUnsupported(true);
+        setBrowserControlCommandUnavailable(false);
         setBrowserStatusError(false);
       } else {
+        setBrowserControlCommandUnavailable(false);
         setBrowserStatusError(true);
         log.error('browser_control_get_status failed', error);
       }
@@ -770,6 +782,7 @@ const DeviceControlSettingsPage: React.FC = () => {
           </ConfigPageSection>
 
           {/* ── Browser control (CDP) ──────────────────────────────── */}
+          {!browserControlCommandUnavailable && (
           <ConfigPageSection
             title={t('browserControl.sectionTitle')}
             extra={IS_TAURI_DESKTOP && !peerBrowserControlUnsupported ? (
@@ -901,6 +914,7 @@ const DeviceControlSettingsPage: React.FC = () => {
               </ConfigPageRow>
             )}
           </ConfigPageSection>
+          )}
 
           <Dialog
             open={browserRestartPrompt !== null}
