@@ -6,6 +6,7 @@
 //!   of queued tasks without disturbing the current tool loop.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -35,6 +36,7 @@ pub struct DualInputQueue {
     steering: Arc<Mutex<VecDeque<QueuedInput>>>,
     follow_up: Arc<Mutex<VecDeque<QueuedInput>>>,
     cancel: Arc<Mutex<CancellationToken>>,
+    cancel_epoch: Arc<AtomicU64>,
 }
 
 impl DualInputQueue {
@@ -43,6 +45,7 @@ impl DualInputQueue {
             steering: Arc::new(Mutex::new(VecDeque::new())),
             follow_up: Arc::new(Mutex::new(VecDeque::new())),
             cancel: Arc::new(Mutex::new(CancellationToken::new())),
+            cancel_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -87,17 +90,44 @@ impl DualInputQueue {
         self.follow_up.lock().map(|q| q.len()).unwrap_or(0)
     }
 
-    /// Immediately cancel the active model call or running tool batch.
+    /// Immediately cancel the active model call or running tool batch and clear queued inputs.
     pub fn cancel(&self) {
         if let Ok(tok) = self.cancel.lock() {
+            self.cancel_epoch.fetch_add(1, Ordering::SeqCst);
             tok.cancel();
         }
+        if let Ok(mut q) = self.steering.lock() {
+            q.clear();
+        }
+        if let Ok(mut q) = self.follow_up.lock() {
+            q.clear();
+        }
+    }
+
+    /// Current monotonic cancellation generation (incremented on every [`Self::cancel`] call).
+    pub fn cancel_epoch(&self) -> u64 {
+        self.cancel_epoch.load(Ordering::SeqCst)
     }
 
     /// Replace the cancellation token at the start of a new interactive turn.
     pub fn reset_cancel(&self) -> CancellationToken {
         let fresh = CancellationToken::new();
         if let Ok(mut tok) = self.cancel.lock() {
+            *tok = fresh.clone();
+        }
+        fresh
+    }
+
+    /// Atomically replace the cancellation token only if no [`Self::cancel`] occurred since
+    /// `expected_epoch`. If a cancel arrived in the meantime, returns an already-cancelled token
+    /// so startup cancellation is never swallowed.
+    pub fn reset_cancel_since(&self, expected_epoch: u64) -> CancellationToken {
+        let fresh = CancellationToken::new();
+        if let Ok(mut tok) = self.cancel.lock() {
+            if self.cancel_epoch.load(Ordering::SeqCst) != expected_epoch {
+                fresh.cancel();
+                return fresh;
+            }
             *tok = fresh.clone();
         }
         fresh
@@ -137,5 +167,29 @@ mod tests {
         assert_eq!(q.pop_follow_up().unwrap().text, "next task 1");
         assert_eq!(q.pop_follow_up().unwrap().text, "next task 2");
         assert!(q.pop_follow_up().is_none());
+    }
+
+    #[test]
+    fn cancel_clears_steering_and_follow_up_and_preserves_startup_cancel() {
+        let q = DualInputQueue::new();
+        q.push_steering("redirect", vec![]);
+        q.push_follow_up("follow-up", vec![]);
+        let epoch_before = q.cancel_epoch();
+
+        q.cancel();
+        assert_eq!(q.pending_steering_count(), 0);
+        assert_eq!(q.pending_follow_up_count(), 0);
+        assert_eq!(q.cancel_epoch(), epoch_before + 1);
+
+        // Startup cancel must not be swallowed when arming against the pre-cancel epoch.
+        let stale_tok = q.reset_cancel_since(epoch_before);
+        assert!(stale_tok.is_cancelled());
+
+        // Arming with the current epoch succeeds with a live uncancelled token.
+        let fresh_epoch = q.cancel_epoch();
+        let live_tok = q.reset_cancel_since(fresh_epoch);
+        assert!(!live_tok.is_cancelled());
+        q.cancel();
+        assert!(live_tok.is_cancelled());
     }
 }

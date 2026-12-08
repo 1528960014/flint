@@ -3897,7 +3897,7 @@ impl AcpClientService {
                     }
                 }
                 AcpRemoteSessionStrategy::New => {
-                    let mut req = NewSessionRequest::new(cwd.clone());
+                    let mut req = NewSessionRequest::new(cwd);
                     let servers = self.build_session_mcp_servers(client, cwd).await;
                     if !servers.is_empty() {
                         req = req.mcp_servers(servers);

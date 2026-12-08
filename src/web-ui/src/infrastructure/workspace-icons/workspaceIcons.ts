@@ -1,7 +1,7 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { getActiveSurfaceScope, isLocalSurface, onSurfaceActivated, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { peerConnectionManager } from '@/infrastructure/peer-device/PeerConnectionManager';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 
 export const iconColors = ['default', 'blue', 'cyan', 'green', 'yellow', 'orange', 'red', 'purple', 'pink'] as const;
 export const workspaceIconGlyphs = ['default', 'code', 'learning', 'design', 'documents', 'research', 'web', 'mobile', 'games', 'data', 'business', 'tools', 'travel', 'food', 'fitness', 'music', 'reading', 'home', 'finance', 'photography', 'pets', 'nature', 'shopping', 'movies'] as const;
@@ -17,7 +17,7 @@ let generation = 0;
 const notify = () => { for (const listener of listeners) listener(); };
 
 export function supportsWorkspaceIcons(scope = getActiveSurfaceScope()): boolean {
-  return isLocalSurface(scope.surfaceId) ? isTauriRuntime()
+  return isLocalSurface(scope.surfaceId) ? isDesktopRuntime()
     : peerConnectionManager.get(scope.surfaceId)?.getState().capabilities.workspaceIconV1 === true;
 }
 const presetColors: Record<string, string> = {

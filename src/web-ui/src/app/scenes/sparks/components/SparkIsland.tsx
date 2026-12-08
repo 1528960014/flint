@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   deliverSparkSurfaceAction,
   useSparkSurfaceStore,
@@ -55,7 +55,7 @@ export const SparkIsland: React.FC = () => {
   const dismissIsland = useSparkSurfaceStore((state) => state.dismissIsland);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return undefined;
+    if (!isDesktopRuntime()) return undefined;
     return api.listen('spark-pip-closed', () => {
       useSparkSurfaceStore.getState().setPipState(null);
     });

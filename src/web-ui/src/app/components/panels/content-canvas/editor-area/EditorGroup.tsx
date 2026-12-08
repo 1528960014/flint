@@ -143,12 +143,13 @@ export const EditorGroup: React.FC<EditorGroupProps> = ({
     tab.content.type === 'terminal',
   []);
   
-  // Cache recently visited tabs (max 5) for instant switching
+  // Bounded LRU cache for inactive non-dirty tabs (never evicts active or dirty tabs).
+  const MAX_CACHED_INACTIVE_TABS = 4;
+  const MAX_KEEP_ALIVE_HIDDEN_TERMINALS = 4;
   const cachedTabsRef = useRef<Set<string>>(new Set());
-  
-  // Update cache: keep active tab and 4 most recent tabs
+
+  // Keep LRU order updated synchronously for valid tabs; also re-prune on tab changes.
   useEffect(() => {
-    // Remove closed tabs
     const validTabIds = new Set(
       group.tabs
         .filter(t => !t.isHidden || isKeepAliveTerminalTab(t))
@@ -157,34 +158,60 @@ export const EditorGroup: React.FC<EditorGroupProps> = ({
     cachedTabsRef.current = new Set(
       Array.from(cachedTabsRef.current).filter(id => validTabIds.has(id))
     );
-    
-    // Add active tab
+
     if (group.activeTabId && validTabIds.has(group.activeTabId)) {
       cachedTabsRef.current.add(group.activeTabId);
-      
-      // If cache exceeds 5, keep active and 4 most recent
-      if (cachedTabsRef.current.size > 5) {
-        const sortedTabs = [...group.tabs]
-          .filter(t => !t.isHidden && t.id !== group.activeTabId)
-          .sort((a, b) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0))
-          .slice(0, 4)
-          .map(t => t.id);
-        
-        cachedTabsRef.current = new Set([group.activeTabId, ...sortedTabs]);
-      }
     }
+
+    // Evict least recently used inactive non-dirty tabs beyond the cap.
+    const inactiveNonDirty = group.tabs
+      .filter(t =>
+        !t.isHidden
+        && !t.isDirty
+        && t.id !== group.activeTabId
+        && cachedTabsRef.current.has(t.id),
+      )
+      .sort((a, b) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0))
+      .slice(0, MAX_CACHED_INACTIVE_TABS)
+      .map(t => t.id);
+
+    const dirtyIds = group.tabs.filter(t => t.isDirty).map(t => t.id);
+    const nextCache = new Set<string>(dirtyIds);
+    if (group.activeTabId && validTabIds.has(group.activeTabId)) {
+      nextCache.add(group.activeTabId);
+    }
+    for (const id of inactiveNonDirty) {
+      nextCache.add(id);
+    }
+    cachedTabsRef.current = nextCache;
   }, [group.activeTabId, group.tabs, isKeepAliveTerminalTab]);
-  
-  // Tabs to render (active + cached). Hidden terminal tabs stay mounted so
-  // reopening a terminal reuses the xterm buffer instead of replaying history.
-  // Child-session tabs retain only their lightweight wrapper; that wrapper
-  // unmounts its transcript while inactive and owns reading state until close.
+
+  // Tabs to render: active + dirty + bounded LRU inactive tabs + bounded hidden keep-alive terminals.
   const tabsToRender = useMemo(() => {
-    const result = group.tabs.filter(t => 
-        (!t.isHidden && isCanvasTabVisibleForSession(t, activeSessionId) && (t.content.type === 'btw-session' || t.id === effectiveActiveTabId || cachedTabsRef.current.has(t.id))) ||
-      (t.isHidden && isKeepAliveTerminalTab(t))
+    const inactiveCandidates = group.tabs
+      .filter(t => !t.isHidden && isCanvasTabVisibleForSession(t, activeSessionId) && !t.isDirty && t.id !== effectiveActiveTabId)
+      .sort((a, b) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0));
+    const lruInactiveIds = new Set(
+      inactiveCandidates
+        .filter(t => cachedTabsRef.current.has(t.id))
+        .slice(0, MAX_CACHED_INACTIVE_TABS)
+        .map(t => t.id),
     );
-    return result;
+    const hiddenKeepAliveTerminalIds = new Set(
+      group.tabs
+        .filter(t => t.isHidden && isKeepAliveTerminalTab(t))
+        .sort((a, b) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0))
+        .slice(0, MAX_KEEP_ALIVE_HIDDEN_TERMINALS)
+        .map(t => t.id),
+    );
+    return group.tabs.filter(t =>
+      (!t.isHidden && isCanvasTabVisibleForSession(t, activeSessionId) && (
+        t.id === effectiveActiveTabId
+        || t.isDirty
+        || lruInactiveIds.has(t.id)
+      ))
+      || hiddenKeepAliveTerminalIds.has(t.id),
+    );
   }, [group.tabs, effectiveActiveTabId, activeSessionId, isKeepAliveTerminalTab]);
 
   const handleContentChange = useCallback((content: PanelContent | null) => {

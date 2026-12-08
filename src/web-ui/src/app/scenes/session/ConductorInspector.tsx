@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { Button, IconButton, OverflowText, Tooltip } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { useNavSceneStore } from '@/app/stores/navSceneStore';
@@ -177,8 +177,8 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
   );
   const gitState = useGitState({
     repositoryPath: gitScope,
-    isActive: Boolean(target?.id && isTauriRuntime()),
-    refreshOnMount: Boolean(target?.id && isTauriRuntime()),
+    isActive: Boolean(target?.id && isDesktopRuntime()),
+    refreshOnMount: Boolean(target?.id && isDesktopRuntime()),
     refreshOnActive: false,
     layers: ['basic', 'status'],
   });
@@ -286,7 +286,7 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
   const branchName = gitState.currentBranch || 'main';
   const totalAdded = changeRows.reduce((sum, row) => sum + (row.added ?? 0), 0);
   const totalRemoved = changeRows.reduce((sum, row) => sum + (row.removed ?? 0), 0);
-  const canSwitchBranch = Boolean(canOpen && isTauriRuntime() && target?.id);
+  const canSwitchBranch = Boolean(canOpen && isDesktopRuntime() && target?.id);
 
   const browseFiles = useCallback(() => {
     if (!canOpen || !target || !scope.isCurrent()) return;

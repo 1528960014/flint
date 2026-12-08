@@ -17,9 +17,9 @@ use flint_kernel::{KernelExtension, KernelSession, KernelTool, ModelCatalogPort}
 use flint_spark_runtime::SparkManager;
 
 use crate::extensions::{
-    McpExtension, McpToolInvoker, Memory2Extension, Memory2ExtensionConfig,
+    ChildEventSinkFactory, McpExtension, McpToolInvoker, Memory2Extension, Memory2ExtensionConfig,
     ProgressReminderExtension, ShellHooksExtension, SkillsExtension, SparkExtension,
-    SubagentExtension, SuperAgentExtension,
+    SubagentExtension, SubagentLinkCallback, SuperAgentExtension,
 };
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::tools::{
@@ -44,6 +44,8 @@ pub struct StandardPresetOptions {
     pub mcp_invoker: Option<Arc<dyn McpToolInvoker>>,
     pub inject_chief_context: bool,
     pub max_subagent_concurrency: usize,
+    pub subagent_child_event_sink_factory: Option<ChildEventSinkFactory>,
+    pub subagent_on_session_linked: Option<SubagentLinkCallback>,
 }
 
 #[derive(Default)]
@@ -147,15 +149,24 @@ impl HarnessPreset for StandardPreset {
             },
             Arc::new(SuperAgentExtension::new(inject_chief)),
             Arc::new(SkillsExtension::for_workspace(&workdir)),
-            Arc::new(SubagentExtension::new(
-                workdir.clone(),
-                self.options.model_catalog.clone(),
-                if self.options.max_subagent_concurrency == 0 {
-                    4
-                } else {
-                    self.options.max_subagent_concurrency
-                },
-            )),
+            {
+                let mut subagent_ext = SubagentExtension::new(
+                    workdir.clone(),
+                    self.options.model_catalog.clone(),
+                    if self.options.max_subagent_concurrency == 0 {
+                        4
+                    } else {
+                        self.options.max_subagent_concurrency
+                    },
+                );
+                if let Some(factory) = &self.options.subagent_child_event_sink_factory {
+                    subagent_ext = subagent_ext.with_child_event_sink_factory(Arc::clone(factory));
+                }
+                if let Some(callback) = &self.options.subagent_on_session_linked {
+                    subagent_ext = subagent_ext.with_on_session_linked(Arc::clone(callback));
+                }
+                Arc::new(subagent_ext)
+            },
         ];
 
         if let Some(invoker) = &self.options.mcp_invoker {

@@ -408,13 +408,17 @@ async fn get_mode_defaults() -> HashMap<String, Vec<String>> {
 /// selection, so a mode-only lookup rejects writes for agents the UI already
 /// lets users configure (`ComputerUse` being the built-in case).
 async fn get_agent_defaults() -> HashMap<String, Vec<String>> {
-    let mut defaults = get_mode_defaults().await;
+    let defaults = get_mode_defaults().await;
     #[cfg(feature = "agent-runtime")]
-    for subagent in get_agent_registry().get_subagents_info(None).await {
+    let defaults = {
+        let mut defaults = defaults;
+        for subagent in get_agent_registry().get_subagents_info(None).await {
+            defaults
+                .entry(subagent.id)
+                .or_insert(subagent.default_tools);
+        }
         defaults
-            .entry(subagent.id)
-            .or_insert(subagent.default_tools);
-    }
+    };
     defaults
 }
 

@@ -30,6 +30,7 @@ import {
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { resolveAssistantName } from '@/shared/utils/assistantName';
 import { notificationService } from '@/shared/notification-system';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
 import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeContext';
@@ -192,7 +193,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   useEffect(() => {
     if (chiefWorkspace || autoProvisionChiefRef.current || !isActive) return;
     // Only auto-provision when running in a real host with workspaceManager available.
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    if (!isDesktopRuntime()) return;
     autoProvisionChiefRef.current = true;
     void ensureChiefAssistantWorkspace(overview?.chiefConfig)
       .then((ws) => {

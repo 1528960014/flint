@@ -52,7 +52,7 @@ import {
 } from '@/infrastructure/config/skillSourcePresentation';
 import { systemAPI, workspaceAPI } from '@/infrastructure/api';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { useNotification } from '@/shared/notification-system';
 import { isRemoteWorkspace } from '@/shared/types';
@@ -111,7 +111,7 @@ const SkillsScene: React.FC = () => {
   const notification = useNotification();
   const peerDevice = usePeerDeviceModeOptional();
   const remoteConnectionActive = peerDevice?.peerMode.active === true;
-  const desktopConfigAvailable = isTauriRuntime() && !remoteConnectionActive;
+  const desktopConfigAvailable = isDesktopRuntime() && !remoteConnectionActive;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const marketListRef = useRef<HTMLDivElement>(null);

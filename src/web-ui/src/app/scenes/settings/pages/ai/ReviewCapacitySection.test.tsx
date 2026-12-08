@@ -116,6 +116,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: isTauriRuntimeMock,
   isTauriRuntime: isTauriRuntimeMock,
 }));
 

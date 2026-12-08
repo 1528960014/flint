@@ -134,7 +134,10 @@ import {
 } from '../services/ReviewService';
 import { isReviewSlashCommand } from '../deep-review/launch/commandParser';
 import { createLogger } from '@/shared/utils/logger';
-import { chatInputSessionSubscriptionKey } from '../utils/chatInputSessionSubscription';
+import {
+  areChatInputSessionsSnapshotsEqual,
+  selectChatInputSessionsSnapshot,
+} from '../utils/chatInputSessionSubscription';
 import { isUnmaterializedSessionDraft } from '../utils/sessionDraft';
 import {
   sessionProjectWorkspacePath,
@@ -142,7 +145,7 @@ import {
 } from '../utils/sessionWorkspace';
 import { sessionOwningWorkspaceId } from '../utils/sessionOrdering';
 import { findWorkspaceForSession } from '../utils/workspaceScope';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { subscribeOverlayInteraction, createOverlayPortal, OverflowText } from '@openbitfun/ui';
 import { useShortcut } from '@/infrastructure/hooks/useShortcut';
 import { confirmDanger, confirmWarning } from '@/infrastructure/confirm-dialog';
@@ -397,7 +400,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const localizedByIdentity = useSkillPresentationStore((state) => state.localizedByIdentity);
   const usageByIdentity = useSkillPresentationStore((state) => state.usageByIdentity);
   const chatLocale = i18n?.language;
-  const canLaunchReview = isTauriRuntime();
+  const canLaunchReview = isDesktopRuntime();
   
   const [inputState, dispatchLocalInput] = useReducer(inputReducer, initialInputState);
   const [modeState, dispatchMode] = useReducer(modeReducer, initialModeState);
@@ -625,7 +628,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   );
   const isAcpInputSession = Boolean(acpSessionForInput);
   const reloadContextSupported = supportsLocalReloadContext({
-    desktopRuntime: isTauriRuntime(),
+    desktopRuntime: isDesktopRuntime(),
     acpSession: isAcpInputSession,
     dispatchTransport: caps.dispatchTransport,
   });
@@ -1148,7 +1151,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           || contextWorkspace?.connectionId
         )
   )?.trim() || undefined;
-  const canUseFlintQueue = Boolean(effectiveTargetSessionId && isTauriRuntime()
+  const canUseFlintQueue = Boolean(effectiveTargetSessionId && isDesktopRuntime()
     && isLocalSurface(deviceSurfaceScope.surfaceId) && !sessionBoundRemoteConnectionId
     && contextWorkspace?.workspaceKind !== 'remote' && !registration?.onSubmit
     && !isBtwSession && !isSubagentInputTarget && !dispatchObserverJob);
@@ -1293,23 +1296,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const store = FlowChatStore.getInstance();
 
     const unsubscribe = store.subscribeSelector(
-      (state: FlowChatState): string => {
-        const parts: string[] = [state.activeSessionId ?? ''];
-        // Track sessions that ChatInput reads in render body (lines 278, 288, 304, 619)
-        const sessionIds = [
-          state.activeSessionId,
-          currentSessionId,
-          effectiveTargetSessionId,
-          activeBtwSessionId,
-        ].filter((id): id is string => !!id);
-        for (const id of sessionIds) {
-          const s = state.sessions.get(id);
-          if (s) {
-            parts.push(chatInputSessionSubscriptionKey(s));
-          }
-        }
-        return parts.join(';');
-      },
+      (state: FlowChatState) => selectChatInputSessionsSnapshot(state, [
+        currentSessionId,
+        effectiveTargetSessionId,
+        activeBtwSessionId,
+      ]),
       () => {
         const state = store.getState();
         setFlowChatState(state);
@@ -1320,7 +1311,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           }
         }
       },
-      { isEqual: (a: string, b: string) => a === b },
+      { isEqual: areChatInputSessionsSnapshotsEqual },
     );
 
     // A newly opened pane may already exist in the store before this selector
@@ -2541,7 +2532,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         // once per Session so it cannot pass for that Session's own selection.
         if (permissionModeRequestGenerationRef.current === generation) {
           setSessionPermissionMode(null);
-          if (!isTauriRuntime()) {
+          if (!isDesktopRuntime()) {
             setSessionPermissionModeUnread(false);
             return;
           }
@@ -4709,7 +4700,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       executionIdle:
         derivedState?.sendButtonMode === 'send'
         && !caps.transferInFlight,
-      desktopRuntime: isTauriRuntime(),
+      desktopRuntime: isDesktopRuntime(),
       peerMode: isPeerDeviceModeActive(),
       acpSession: Boolean(acpSessionForInput || isAcpTargetSession),
       modeChangePending: isModeChangePending,

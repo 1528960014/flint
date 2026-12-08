@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { gitAPI } from '@/infrastructure/api/service-api/GitAPI';
 import { getActiveSurfaceScope, isLocalSurface, onSurfaceActivated, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { BoundedResourceCache } from '@/shared/utils/BoundedResourceCache';
 import { gitEventService } from '../services/GitEventService';
 
@@ -61,7 +61,7 @@ export function useTrackedChangeCount(workspaceId: string, remoteWorkspace: bool
   const surface = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
   const peer = usePeerDeviceModeOptional();
   const attachment = peer?.attachments.find(item => item.deviceId === surface.surfaceId);
-  const supported = isLocalSurface(surface.surfaceId) ? isTauriRuntime()
+  const supported = isLocalSurface(surface.surfaceId) ? isDesktopRuntime()
     : attachment?.health === 'ready' && attachment.capabilities?.gitTrackedChangeCountV1 === true
       && !(remoteWorkspace && attachment.capabilities.hostKind === 'cli');
   const key = surface.key('tracked-changes', surface.epoch, workspaceId);

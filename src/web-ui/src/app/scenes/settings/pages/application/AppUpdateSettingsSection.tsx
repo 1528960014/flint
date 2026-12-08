@@ -13,6 +13,7 @@ import {
   type DownloadProgressState,
 } from '@/infrastructure/api/service-api/AppUpdateAPI';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import './AppUpdateSettingsSection.scss';
 
@@ -32,7 +33,7 @@ function formatBytes(bytes?: number | null): string {
 
 export const AppUpdateSettingsSection: React.FC = () => {
   const { t } = useTranslation('settings/application');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktop = isDesktopRuntime();
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
@@ -45,7 +46,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
   } | null>(null);
 
   const loadStatus = useCallback(async () => {
-    if (!isTauri) {
+    if (!isDesktop) {
       setLoading(false);
       return;
     }
@@ -57,7 +58,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [isTauri]);
+  }, [isDesktop]);
 
   useEffect(() => {
     void loadStatus();
@@ -84,7 +85,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
   }, [autoUpdate]);
 
   useEffect(() => {
-    if (!isTauri) return;
+    if (!isDesktop) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void appUpdateAPI
@@ -104,7 +105,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
       active = false;
       unlisten?.();
     };
-  }, [isTauri]);
+  }, [isDesktop]);
 
   const handleCheck = useCallback(async () => {
     setChecking(true);
@@ -183,7 +184,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
     }
   }, [t]);
 
-  if (!isTauri) {
+  if (!isDesktop) {
     return null;
   }
 

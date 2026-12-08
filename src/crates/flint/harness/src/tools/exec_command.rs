@@ -103,6 +103,7 @@ impl KernelTool for ExecCommandTool {
         let base_env: std::collections::HashMap<String, String> = std::env::vars().collect();
         let env = filter_env(&base_env, ctx.config.shell_environment_policy.as_ref());
 
+        let workdir_display = workdir.to_string_lossy().into_owned();
         let res = ctx
             .ports
             .workspace
@@ -121,11 +122,15 @@ impl KernelTool for ExecCommandTool {
             .await
             .map_err(|e| ToolError::Execution(e.to_string()))?;
 
+        let output_text = res.formatted_output;
         Ok(ToolOutput {
-            content_for_llm: res.formatted_output,
+            content_for_llm: output_text.clone(),
             structured_result: Some(json!({
+                "output": output_text,
                 "exit_code": res.exit_code,
                 "duration_s": res.duration_s,
+                "wall_time_seconds": res.duration_s,
+                "workdir": workdir_display,
                 "timed_out": res.killed_by_timeout,
                 "cancelled": res.cancelled,
                 "output_path": output_path,
@@ -134,5 +139,52 @@ impl KernelTool for ExecCommandTool {
             output_path: Some(output_path),
             is_error: res.killed_by_timeout || res.cancelled || res.exit_code != 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use flint_kernel::{HostPorts, KernelConfig};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn exec_command_structured_result_includes_output_and_wall_time_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ctx = ToolCtx {
+            session_id: "sess-exec-test".into(),
+            session_dir: dir.path().join("sess"),
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            config: Arc::new(cfg),
+            ports: HostPorts::local_default(dir.path()),
+            cancel: CancellationToken::new(),
+        };
+
+        let out = ExecCommandTool
+            .execute(
+                json!({
+                    "command": "echo hello-exec",
+                    "description": "Echo greeting"
+                }),
+                &ctx,
+                flint_kernel::noop_update_sink(),
+            )
+            .await
+            .unwrap();
+
+        let structured = out.structured_result.expect("structured_result");
+        assert!(structured
+            .get("output")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("hello-exec")));
+        assert!(structured
+            .get("wall_time_seconds")
+            .and_then(Value::as_f64)
+            .is_some());
+        assert_eq!(structured.get("exit_code").and_then(Value::as_i64), Some(0));
     }
 }

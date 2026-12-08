@@ -210,6 +210,8 @@ function settleInterruptedItem(
           ? 'app_restart'
           : item.interruptionReason,
       isParamsStreaming: false,
+      partialParams: undefined,
+      _paramsBuffer: undefined,
       endTime: item.endTime ?? settledAt,
     };
   }

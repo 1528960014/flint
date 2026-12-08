@@ -26,6 +26,7 @@ vi.mock('@/infrastructure/i18n', () => ({
 vi.mock('@/shared/notification-system', () => ({ useNotification: () => mocks }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mocks.save }));
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 vi.mock('@/features/sparks-runtime/sparkRuntimeApi', async importOriginal => {

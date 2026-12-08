@@ -20,21 +20,23 @@ const log = createLogger('NativeClipboard');
 /** Desktop command that decodes a PNG request body onto the system clipboard. */
 export const WRITE_CLIPBOARD_IMAGE_COMMAND = 'write_clipboard_image';
 
-let controllerAdapter: Promise<ITransportAdapter> | null = null;
+let electronControllerAdapter: Promise<ITransportAdapter> | null = null;
+let tauriControllerAdapter: Promise<ITransportAdapter> | null = null;
 
 /**
- * This machine's own Tauri host. The clipboard belongs to the device the user
+ * This machine's own desktop host. The clipboard belongs to the device the user
  * is sitting at, so an image write never follows the rendered Peer device.
  * Loaded on first use: text clipboard callers never need the transport.
  */
 function controllerHost(): Promise<ITransportAdapter> {
   if (isElectronDesktopHost()) {
-    return import('@/infrastructure/api/adapters/electron-adapter')
+    electronControllerAdapter ??= import('@/infrastructure/api/adapters/electron-adapter')
       .then(({ ElectronTransportAdapter }) => new ElectronTransportAdapter());
+    return electronControllerAdapter;
   }
-  controllerAdapter ??= import('@/infrastructure/api/adapters/tauri-adapter')
+  tauriControllerAdapter ??= import('@/infrastructure/api/adapters/tauri-adapter')
     .then(({ TauriTransportAdapter }) => new TauriTransportAdapter());
-  return controllerAdapter;
+  return tauriControllerAdapter;
 }
 
 /** True when a native clipboard host can serve the request. */

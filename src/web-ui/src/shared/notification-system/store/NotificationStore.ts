@@ -73,26 +73,24 @@ class NotificationStore {
     
     
     const shouldAddToHistory = notification.variant !== 'progress' && notification.variant !== 'loading';
-    
-    if (shouldAddToHistory) {
-      this.addToHistory(notification);
-      
-      
-      if (notification.variant === 'silent') {
-        this.setState({
-          notificationHistory: this.state.notificationHistory,
-          unreadCount: this.state.unreadCount + 1
-        });
-        return;
-      }
+    const nextHistory = shouldAddToHistory
+      ? this.buildNextHistory(notification)
+      : this.state.notificationHistory;
+
+    if (shouldAddToHistory && notification.variant === 'silent') {
+      this.setState({
+        notificationHistory: nextHistory,
+        unreadCount: this.state.unreadCount + 1
+      });
+      return;
     }
 
-    
     const shouldIncreaseUnread = shouldAddToHistory;
     const unreadIncrement = shouldIncreaseUnread ? 1 : 0;
-    
+
     this.setState({
       activeNotifications,
+      ...(shouldAddToHistory ? { notificationHistory: nextHistory } : {}),
       unreadCount: this.state.unreadCount + unreadIncrement
     });
   }
@@ -196,20 +194,18 @@ class NotificationStore {
   }
 
    
-  private addToHistory(notification: Notification): void {
+  private buildNextHistory(notification: Notification): NotificationRecord[] {
     const record: NotificationRecord = {
       ...notification,
       showInCenter: true
     };
 
     const notificationHistory = [record, ...this.state.notificationHistory];
-
-    
     if (notificationHistory.length > 100) {
-      notificationHistory.splice(100);
+      return notificationHistory.slice(0, 100);
     }
 
-    this.state.notificationHistory = notificationHistory;
+    return notificationHistory;
   }
 
    

@@ -2,7 +2,7 @@ import {
   appendFlowChatDiagnosticEntries,
   type FlowChatDiagnosticTransportEntry,
 } from './flowChatDiagnosticsTransport';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 
 const FLUSH_INTERVAL_MS = 150;
 const FLUSH_BATCH_SIZE = 128;
@@ -37,7 +37,7 @@ class FlowChatDiagnosticsRecorder {
   }
 
   setEnabled(enabled: boolean): void {
-    const supportedEnabled = enabled && isTauriRuntime();
+    const supportedEnabled = enabled && isDesktopRuntime();
     if (this.enabled === supportedEnabled) {
       return;
     }

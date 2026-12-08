@@ -75,7 +75,7 @@ import { getModelDisplayName } from '@/infrastructure/config/services/modelConfi
 import type { AIModelConfig, MemoriesConfig as MemoriesConfigShape } from '@/infrastructure/config/types';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import { WorkspaceKind } from '@/shared/types';
 import { createLogger } from '@/shared/utils/logger';
@@ -409,7 +409,7 @@ const AssistantConfigPage: React.FC = () => {
         });
     }
 
-    if (isTauriRuntime()) {
+    if (isDesktopRuntime()) {
       Promise.allSettled([
         ACPClientAPI.getClients(),
         ACPClientAPI.probeClientRequirements(),
@@ -441,7 +441,7 @@ const AssistantConfigPage: React.FC = () => {
 
   // Load ACP client models when a non-builtin harness is selected
   useEffect(() => {
-    if (currentHarnessType === 'builtin' || !isTauriRuntime()) {
+    if (currentHarnessType === 'builtin' || !isDesktopRuntime()) {
       setAcpModels([]);
       setLoadingModels(false);
       return;
@@ -520,7 +520,7 @@ const AssistantConfigPage: React.FC = () => {
   const harnessOptions = useMemo<SelectOption[]>(() => {
     const options: SelectOption[] = BUILTIN_HARNESS_IDS.map((id) => {
       const baseLabel = getHarnessLabel(id);
-      if (id === 'builtin' || !isTauriRuntime()) {
+      if (id === 'builtin' || !isDesktopRuntime()) {
         return { value: id, label: baseLabel };
       }
       const aliases = HARNESS_ACP_ALIASES[id];

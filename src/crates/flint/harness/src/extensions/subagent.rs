@@ -15,9 +15,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use dashmap::DashMap;
 use flint_kernel::{
-    ExtensionMountCtx, HostPorts, KernelConfig, KernelExtension, KernelSession, KernelTool,
-    KernelTurnOutcome, ModelCatalogPort, NoopCheckpointPort, NoopEventSink, PermissionIntent,
-    ScopeId, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
+    EventSinkPort, ExtensionMountCtx, HostPorts, KernelConfig, KernelExtension, KernelSession,
+    KernelTool, KernelTurnOutcome, ModelCatalogPort, NoopCheckpointPort, NoopEventSink,
+    PermissionIntent, ScopeId, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
 };
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
@@ -29,12 +29,34 @@ use crate::presets::subagents::{load_subagent_catalog, SubagentPreset, SubagentS
 const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 const DEFAULT_SUBAGENT_MAX_TURNS: u64 = 24;
 
+/// Metadata emitted when a child subagent `KernelSession` is linked to its parent turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentLinkInfo {
+    pub parent_session_id: String,
+    pub parent_turn_id: String,
+    pub parent_tool_call_id: String,
+    pub child_session_id: String,
+    pub agent_type: String,
+    pub model_id: String,
+    pub background_task_id: Option<String>,
+}
+
+/// Factory invoked as `(parent_session_id, child_session_id) -> Arc<dyn EventSinkPort>`
+/// so hosts (e.g. `DaemonKernelManager`) can forward child subagent `KernelEvent`s to UI buses.
+pub type ChildEventSinkFactory = Arc<dyn Fn(&str, &str) -> Arc<dyn EventSinkPort> + Send + Sync>;
+
+/// Callback invoked once a child subagent session is opened and linked to its parent turn,
+/// allowing hosts to emit `agentic://subagent-session-linked`.
+pub type SubagentLinkCallback = Arc<dyn Fn(SubagentLinkInfo) + Send + Sync>;
+
 #[derive(Clone)]
 struct SubagentRuntimeState {
     catalog: Arc<HashMap<String, SubagentSpec>>,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     limiter: Arc<Semaphore>,
     background_tasks: Arc<DashMap<String, BackgroundTaskEntry>>,
+    child_event_sink_factory: Option<ChildEventSinkFactory>,
+    on_session_linked: Option<SubagentLinkCallback>,
 }
 
 struct BackgroundTaskEntry {
@@ -45,6 +67,7 @@ struct BackgroundTaskEntry {
 #[derive(Debug, Clone)]
 struct SubagentRunResult {
     subagent_id: String,
+    child_session_id: String,
     status: String,
     summary: String,
     tool_calls: u64,
@@ -95,6 +118,7 @@ async fn execute_child_subagent(
     prompt: String,
     parent_ctx: ToolCtx,
     requested_model: Option<String>,
+    background_task_id: Option<String>,
     state: SubagentRuntimeState,
 ) -> SubagentRunResult {
     let _permit = state.limiter.acquire_owned().await;
@@ -107,19 +131,28 @@ async fn execute_child_subagent(
     .await;
     let model_used = child_cfg.model.clone();
 
-    let child_id = format!("sub_{}_{}", spec.id.to_lowercase(), &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let child_id = format!(
+        "sub_{}_{}",
+        spec.id.to_lowercase(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
     let child_dir = parent_ctx.session_dir.join("subagents").join(&child_id);
+    let child_events: Arc<dyn EventSinkPort> = match &state.child_event_sink_factory {
+        Some(factory) => factory(&parent_ctx.session_id, &child_id),
+        None => Arc::new(NoopEventSink),
+    };
     let child_ports = HostPorts {
         workspace: Arc::clone(&parent_ctx.ports.workspace),
         permissions: Arc::clone(&parent_ctx.ports.permissions),
         user_input: None,
         checkpoints: Arc::new(NoopCheckpointPort),
-        events: Arc::new(NoopEventSink),
+        events: child_events,
     };
 
     let preset = SubagentPreset::new(spec.clone());
-    let mut session = match KernelSession::open(
+    let mut session = match KernelSession::open_with_session_id(
         child_dir,
+        Some(&child_id),
         &spec.id,
         &spec.system_prompt,
         child_cfg,
@@ -129,6 +162,7 @@ async fn execute_child_subagent(
         Err(err) => {
             return SubagentRunResult {
                 subagent_id: spec.id,
+                child_session_id: child_id,
                 status: "error".into(),
                 summary: format!("failed to create subagent session: {err}"),
                 tool_calls: 0,
@@ -136,6 +170,19 @@ async fn execute_child_subagent(
             };
         }
     };
+
+    let linked_child_session_id = session.session_id().to_string();
+    if let Some(on_linked) = &state.on_session_linked {
+        on_linked(SubagentLinkInfo {
+            parent_session_id: parent_ctx.session_id.clone(),
+            parent_turn_id: parent_ctx.turn_id.clone(),
+            parent_tool_call_id: parent_ctx.call_id.clone(),
+            child_session_id: linked_child_session_id.clone(),
+            agent_type: spec.id.clone(),
+            model_id: model_used.clone(),
+            background_task_id,
+        });
+    }
 
     let scope = ScopeId::new();
     for tool in preset.build_tools(&session) {
@@ -151,6 +198,7 @@ async fn execute_child_subagent(
 
     SubagentRunResult {
         subagent_id: spec.id,
+        child_session_id: linked_child_session_id,
         status,
         summary,
         tool_calls: session.meta().tool_calls,
@@ -334,6 +382,7 @@ impl KernelTool for AgentSpawnTool {
                 prompt,
                 ctx.clone(),
                 model_id,
+                Some(task_id.clone()),
                 self.state.clone(),
             ));
             self.state.background_tasks.insert(
@@ -357,7 +406,15 @@ impl KernelTool for AgentSpawnTool {
             });
         }
 
-        let res = execute_child_subagent(spec, prompt, ctx.clone(), model_id, self.state.clone()).await;
+        let res = execute_child_subagent(
+            spec,
+            prompt,
+            ctx.clone(),
+            model_id,
+            None,
+            self.state.clone(),
+        )
+        .await;
         Ok(ToolOutput {
             content_for_llm: format!(
                 "[Subagent {} | status={} | model={} | tool_calls={}]\n{}",
@@ -365,6 +422,7 @@ impl KernelTool for AgentSpawnTool {
             ),
             structured_result: Some(json!({
                 "subagent": res.subagent_id,
+                "child_session_id": res.child_session_id,
                 "status": res.status,
                 "model": res.model,
                 "tool_calls": res.tool_calls,
@@ -433,6 +491,7 @@ impl KernelTool for AgentWaitTool {
                 structured_result: Some(json!({
                     "task_id": task_id,
                     "subagent": res.subagent_id,
+                    "child_session_id": res.child_session_id,
                     "status": res.status,
                     "model": res.model,
                     "tool_calls": res.tool_calls,
@@ -453,6 +512,8 @@ pub struct SubagentExtension {
     workspace_root: PathBuf,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     max_concurrency: usize,
+    child_event_sink_factory: Option<ChildEventSinkFactory>,
+    on_session_linked: Option<SubagentLinkCallback>,
 }
 
 impl SubagentExtension {
@@ -465,11 +526,27 @@ impl SubagentExtension {
             workspace_root,
             model_catalog,
             max_concurrency: max_concurrency.max(1),
+            child_event_sink_factory: None,
+            on_session_linked: None,
         }
     }
 
     pub fn for_workspace(workspace_root: PathBuf) -> Self {
         Self::new(workspace_root, None, DEFAULT_MAX_CONCURRENT_SUBAGENTS)
+    }
+
+    /// Configures a factory creating a live `EventSinkPort` for each spawned child session,
+    /// invoked with `(parent_session_id, child_session_id)`.
+    pub fn with_child_event_sink_factory(mut self, factory: ChildEventSinkFactory) -> Self {
+        self.child_event_sink_factory = Some(factory);
+        self
+    }
+
+    /// Configures a callback notified whenever a child subagent session is opened and linked
+    /// to its parent turn (e.g. to emit `agentic://subagent-session-linked`).
+    pub fn with_on_session_linked(mut self, callback: SubagentLinkCallback) -> Self {
+        self.on_session_linked = Some(callback);
+        self
     }
 }
 
@@ -486,6 +563,8 @@ impl KernelExtension for SubagentExtension {
             model_catalog: self.model_catalog.clone(),
             limiter: Arc::new(Semaphore::new(self.max_concurrency)),
             background_tasks: Arc::new(DashMap::new()),
+            child_event_sink_factory: self.child_event_sink_factory.clone(),
+            on_session_linked: self.on_session_linked.clone(),
         };
         ctx.register_tool(Arc::new(AgentListTool {
             state: state.clone(),
@@ -600,5 +679,160 @@ mod tests {
             .await
             .unwrap();
         assert!(waited.content_for_llm.contains("Found 3 matching files."));
+    }
+
+    #[tokio::test]
+    async fn subagent_spawn_uses_custom_child_event_sink_and_link_callback() {
+        use flint_kernel::KernelEvent;
+        use std::sync::Mutex;
+
+        struct RecordingSink {
+            events: Arc<Mutex<Vec<KernelEvent>>>,
+        }
+
+        impl EventSinkPort for RecordingSink {
+            fn emit(&self, event: KernelEvent) {
+                self.events.lock().unwrap().push(event);
+            }
+        }
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "id": "sub_2",
+                    "model": "mock-fast",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "Child event sink verified." },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 30, "completion_tokens": 6 }
+                }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.provider = ProviderKind::OpenAiChat;
+        cfg.model = "mock-fast".into();
+        cfg.api_base = format!("http://{addr}/v1");
+        cfg.stream = false;
+        cfg.workdir = dir.path().to_path_buf();
+
+        let ports = HostPorts::local_default(dir.path());
+        let session = KernelSession::open(
+            dir.path().join("parent-sink"),
+            "standard",
+            "",
+            cfg.clone(),
+            ports.clone(),
+        )
+        .unwrap();
+
+        let factory_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_events: Arc<Mutex<Vec<KernelEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let linked_records: Arc<Mutex<Vec<SubagentLinkInfo>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let factory_calls_clone = Arc::clone(&factory_calls);
+        let recorded_events_clone = Arc::clone(&recorded_events);
+        let linked_records_clone = Arc::clone(&linked_records);
+
+        let ext = Arc::new(
+            SubagentExtension::for_workspace(dir.path().to_path_buf())
+                .with_child_event_sink_factory(Arc::new(move |parent_sid, child_sid| {
+                    factory_calls_clone
+                        .lock()
+                        .unwrap()
+                        .push((parent_sid.to_string(), child_sid.to_string()));
+                    Arc::new(RecordingSink {
+                        events: Arc::clone(&recorded_events_clone),
+                    })
+                }))
+                .with_on_session_linked(Arc::new(move |info| {
+                    linked_records_clone.lock().unwrap().push(info);
+                })),
+        );
+
+        let scope = ScopeId::new();
+        session
+            .extensions()
+            .mount(
+                scope,
+                ext,
+                session.tools(),
+                session.session_id(),
+                &session.session_dir().to_path_buf(),
+                &cfg,
+                &ports,
+            )
+            .await
+            .unwrap();
+
+        let ctx = ToolCtx {
+            session_id: session.session_id().to_string(),
+            session_dir: session.session_dir().to_path_buf(),
+            turn_id: "turn_parent_1".into(),
+            call_id: "call_spawn_1".into(),
+            config: Arc::new(cfg),
+            ports,
+            cancel: CancellationToken::new(),
+        };
+
+        let spawn = session.tools().get("AgentSpawn").unwrap();
+        let out = spawn
+            .execute(
+                json!({ "agent": "Explore", "prompt": "Check child event sink" }),
+                &ctx,
+                noop_update_sink(),
+            )
+            .await
+            .unwrap();
+
+        assert!(!out.is_error);
+        assert!(out.content_for_llm.contains("Child event sink verified."));
+        let child_sid = out
+            .structured_result
+            .as_ref()
+            .and_then(|v| v.get("child_session_id"))
+            .and_then(Value::as_str)
+            .expect("child_session_id in structured_result")
+            .to_string();
+
+        let calls = factory_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, session.session_id());
+        assert_eq!(calls[0].1, child_sid);
+
+        let links = linked_records.lock().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].parent_session_id, session.session_id());
+        assert_eq!(links[0].parent_turn_id, "turn_parent_1");
+        assert_eq!(links[0].parent_tool_call_id, "call_spawn_1");
+        assert_eq!(links[0].child_session_id, child_sid);
+        assert_eq!(links[0].agent_type, "Explore");
+        assert_eq!(links[0].model_id, "mock-fast");
+        assert_eq!(links[0].background_task_id, None);
+
+        let events = recorded_events.lock().unwrap();
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                KernelEvent::TurnStarted { session_id, .. } if session_id == &child_sid
+            )),
+            "expected TurnStarted event for child session {child_sid}, got {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                KernelEvent::TurnCompleted { session_id, .. } if session_id == &child_sid
+            )),
+            "expected TurnCompleted event for child session {child_sid}, got {events:?}"
+        );
     }
 }

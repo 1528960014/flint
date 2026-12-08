@@ -11,7 +11,16 @@ function isSelection(value: unknown, allowInherit: boolean): boolean {
     || (choice.kind === 'pool' && typeof choice.pool_id === 'string' && Boolean(choice.pool_id.trim()));
 }
 
-export function effectiveModelSelections(config?: AgentModelDefaultsConfig | AgentModelSelections | null, path = modelSelectionsConfigPath()): AgentModelSelections {
+export function effectiveModelSelections(
+  config?: AgentModelDefaultsConfig | AgentModelSelections | null,
+  path = modelSelectionsConfigPath(),
+  options?: { allowUnconfigured?: boolean },
+): AgentModelSelections {
+  if (config === undefined && options?.allowUnconfigured) {
+    // An untouched profile can open a conversation before a provider exists.
+    // Use symbolic roles only; do not write invented defaults or hide read errors.
+    return effectiveModelSelections(undefined, 'ai.agent_model_defaults');
+  }
   if (path === 'ai.agent_model_selections') {
     const value = config as AgentModelSelections;
     if (!value || !isSelection(value.mode, false) || !value.subagents
@@ -40,15 +49,17 @@ export function modelSelectionsConfigPath(): 'ai.agent_model_selections' | 'ai.a
     ? 'ai.agent_model_selections' : 'ai.agent_model_defaults';
 }
 
-export async function readModelSelections(): Promise<AgentModelSelections> {
+export async function readModelSelections(options?: { allowUnconfigured?: boolean }): Promise<AgentModelSelections> {
   // Strict read, including waiting for queued related writes. Read failures must
   // not replace a remembered pool with a synthesized single-model default.
   const scope = getActiveSurfaceScope();
   const path = modelSelectionsConfigPath();
   const defaults = await configManager.getOptionalConfig<AgentModelDefaultsConfig | AgentModelSelections>(path);
   scope.assertCurrent('read model selections');
-  if (!defaults) throw new Error('Agent model defaults are unavailable');
-  return effectiveModelSelections(defaults, path);
+  if (defaults === null || (defaults === undefined && !options?.allowUnconfigured)) {
+    throw new Error('Agent model defaults are unavailable');
+  }
+  return effectiveModelSelections(defaults, path, options);
 }
 
 export function rememberModeSelection(selection: ModelTargetSelection): Promise<void> {

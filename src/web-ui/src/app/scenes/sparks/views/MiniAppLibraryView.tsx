@@ -30,7 +30,7 @@ import { useGallerySceneAutoRefresh } from '@/app/hooks/useGallerySceneAutoRefre
 import { useSceneManager } from '@/app/hooks/useSceneManager';
 import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
 import { sparkAPI } from '@/infrastructure/api/service-api/SparkAPI';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { LOCAL_SURFACE_ID } from '@/infrastructure/peer-device/deviceSurface';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
@@ -92,7 +92,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   initialDetailApp, onDetailBack, detailBackLabel,
 }) => {
   const [surfaceScope] = useState(getActiveSurfaceScope);
-  const canImportSparkBundle = isTauriRuntime() && surfaceScope.surfaceId === LOCAL_SURFACE_ID;
+  const canImportSparkBundle = isDesktopRuntime() && surfaceScope.surfaceId === LOCAL_SURFACE_ID;
   const apps = useMiniAppStore((state) => state.apps);
   const catalogSurfaceId = useMiniAppStore((state) => state.catalogSurfaceId);
   const loading = useMiniAppStore((state) => state.loading);

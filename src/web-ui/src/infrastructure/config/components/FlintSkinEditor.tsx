@@ -4,7 +4,7 @@ import { appearanceService, localSkinFiles, type AppearanceMode } from '@/infras
 import { MAX_SKIN_BYTES, parseSkin } from '@/infrastructure/appearance/flint/flintSkin';
 import { SkinValidationError, type ParsedSkin, type SkinFormat } from '@/infrastructure/appearance/flint/skinTypes';
 import { useI18n } from '@/infrastructure/i18n';
-import { isTauriRuntime } from '@/infrastructure/runtime/environment';
+import { isDesktopRuntime } from '@/infrastructure/runtime/environment';
 
 const formats: Record<SkinFormat, string> = { flint: 'Flint', t3: 'T3 Code', vscode: 'VS Code' };
 
@@ -95,7 +95,7 @@ export function FlintSkinEditor({ disabled }: { disabled: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()} disabled={working}>{t('flintSkin.import')}</Button>
         <Button size="sm" variant="outline" disabled={working || disabled} onClick={() => void run(exportCurrent)}>{t('flintSkin.export')}</Button>
-        {isTauriRuntime() && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(() => localSkinFiles.reload(true))}>{t('flintSkin.reload')}</Button>}
+        {isDesktopRuntime() && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(() => localSkinFiles.reload(true))}>{t('flintSkin.reload')}</Button>}
         <input
           ref={fileInput}
           type="file"
@@ -113,7 +113,7 @@ export function FlintSkinEditor({ disabled }: { disabled: boolean }) {
           }}
         />
       </div>
-      {isTauriRuntime() && <p className="text-muted" role="status">{folder.watch === 'unavailable'
+      {isDesktopRuntime() && <p className="text-muted" role="status">{folder.watch === 'unavailable'
         ? t('flintSkin.folderUnavailable') : t('flintSkin.folderHint')}</p>}
       {folder.issues.map(issue => <p key={issue.file} className="text-danger" role="alert">{issue.file}: {diagnostic(issue.error)}</p>)}
       <Textarea

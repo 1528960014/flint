@@ -9,7 +9,7 @@ import {
 import { sparkRuntimeApi } from '@/features/sparks-runtime/sparkRuntimeApi';
 import { sparkAPI, type Spark } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useMiniAppNavigation } from '@/app/scenes/sparks/miniAppNavigationStore';
 
@@ -81,7 +81,7 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
   const hasInlineContent = Boolean(inlineHtml?.trim() || inlineJs?.trim() || inlineJsx?.trim());
 
   useEffect(() => {
-    if (!sparkId || hasInlineContent || !isTauriRuntime()) return;
+    if (!sparkId || hasInlineContent || !isDesktopRuntime()) return;
     let cancelled = false;
     const mode = current?.mode === 'light' ? 'light' : 'dark';
     void sparkAPI.getMiniApp(sparkId, mode)
@@ -144,7 +144,7 @@ export const ChatInlineSparkPreview: React.FC<ChatInlineSparkPreviewProps> = ({
   }, [sparkId]);
 
   const handleBridgeRequest = useCallback(async (request: SparkBridgeRequest): Promise<unknown> => {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       throw new Error('Host runtime is unavailable outside Flint Desktop');
     }
     if (request.namespace === 'storage') {

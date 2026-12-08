@@ -1,11 +1,11 @@
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { peerConnectionManager } from '@/infrastructure/peer-device/PeerConnectionManager';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import type { AgentModelTargetSelection } from '../types';
 
 export function supportsBtwModelDefaults(): boolean {
   const scope = getActiveSurfaceScope();
-  return scope.surfaceId === 'local' ? isTauriRuntime() : peerConnectionManager.list()
+  return scope.surfaceId === 'local' ? isDesktopRuntime() : peerConnectionManager.list()
     .find(peer => peer.surfaceId === scope.surfaceId)?.capabilities.btwModelDefaultsV1 === true;
 }
 

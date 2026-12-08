@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
   BUILTIN_CHARACTER_PACKS,
@@ -155,7 +155,7 @@ class CharacterPackServiceImpl {
   private async refreshInternal(): Promise<void> {
     await this.ensureConfigSubscribed();
     const [packsResult, settingsResult] = await Promise.allSettled([
-      isTauriRuntime()
+      isDesktopRuntime()
         ? api.invoke<CharacterPackDescriptor[]>('list_character_packs')
         : Promise.resolve<CharacterPackDescriptor[]>([]),
       getAIExperienceConfigService().then((service) => service.getSettingsAsync()),
@@ -218,7 +218,7 @@ class CharacterPackServiceImpl {
   }
 
   async importPackFromPath(path: string): Promise<CharacterPackDescriptor> {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       throw new Error('Character pack import is only available in the desktop app.');
     }
     const imported = await api.invoke<CharacterPackDescriptor>('import_character_pack', {
@@ -229,7 +229,7 @@ class CharacterPackServiceImpl {
   }
 
   async pickAndImportPack(): Promise<CharacterPackDescriptor | null> {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       throw new Error('Character pack import is only available in the desktop app.');
     }
     const { openDesktopDialog } = await import('@/infrastructure/desktop-host');
@@ -246,7 +246,7 @@ class CharacterPackServiceImpl {
 
   async deleteUserPack(pack: CharacterPackDescriptor): Promise<void> {
     if (pack.source !== 'user') return;
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       throw new Error('Character pack removal is only available in the desktop app.');
     }
     await api.invoke('delete_character_pack', {

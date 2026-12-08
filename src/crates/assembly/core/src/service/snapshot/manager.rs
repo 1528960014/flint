@@ -14,7 +14,9 @@ use crate::service::workspace_runtime::{
 };
 #[cfg(feature = "agent-runtime")]
 use async_trait::async_trait;
-use log::{debug, info, warn};
+use log::{debug, info};
+#[cfg(feature = "agent-runtime")]
+use log::warn;
 #[cfg(feature = "agent-runtime")]
 use openbitfun_runtime_ports::WorkspacePathKind;
 use openbitfun_runtime_ports::WorkspaceFileSystem;
@@ -134,6 +136,7 @@ impl SnapshotManager {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn prepare_workspace_revert(
         &self,
         session_id: &str,
@@ -146,6 +149,7 @@ impl SnapshotManager {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn apply_workspace_revert(
         &self,
         session_id: &str,
@@ -158,6 +162,7 @@ impl SnapshotManager {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn commit_workspace_revert(
         &self,
         session_id: &str,
@@ -170,6 +175,7 @@ impl SnapshotManager {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn delete_workspace_revert_checkpoint(
         &self,
         state: &crate::service::session::revert::SessionRevertState,

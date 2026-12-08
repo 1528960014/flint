@@ -8,7 +8,7 @@ import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import type { SkillLevel } from '@/infrastructure/config/types';
 import type { WorkspaceInfo } from '@/shared/types';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useInstalledSkills } from '../hooks/useInstalledSkills';
 import './AddSkillDialog.scss';
 
@@ -156,7 +156,7 @@ export function StandaloneAddSkillDialog(props: AddSkillDialogProps) {
   const { t } = useI18n('scenes/skills');
   const peer = usePeerDeviceModeOptional();
   const remoteConnectionActive = peer?.peerMode.active === true;
-  const available = isTauriRuntime() && !remoteConnectionActive;
+  const available = isDesktopRuntime() && !remoteConnectionActive;
   const installed = useInstalledSkills({ searchQuery: '', activeFilter: 'all', enabled: props.open && available,
     workspace: props.workspace, initialLevel: props.initialLevel });
 

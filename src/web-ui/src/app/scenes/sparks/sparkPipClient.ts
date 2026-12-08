@@ -1,5 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useSparkSurfaceStore, type SparkPipCorner } from './sparkSurfaceStore';
 
 export interface OpenSparkPipOptions {
@@ -33,7 +33,7 @@ export async function openSparkPipWindow(options: OpenSparkPipOptions): Promise<
     visible: true,
   });
 
-  if (!isTauriRuntime()) return;
+  if (!isDesktopRuntime()) return;
 
   await api.invoke('flint_spark_pip_open', {
     request: {
@@ -55,7 +55,7 @@ export async function snapSparkPipWindow(corner: SparkPipCorner): Promise<void> 
       corner,
     });
   }
-  if (!isTauriRuntime()) return;
+  if (!isDesktopRuntime()) return;
   await api.invoke('flint_spark_pip_snap', {
     request: { corner },
   });
@@ -63,6 +63,6 @@ export async function snapSparkPipWindow(corner: SparkPipCorner): Promise<void> 
 
 export async function closeSparkPipWindow(): Promise<void> {
   useSparkSurfaceStore.getState().setPipState(null);
-  if (!isTauriRuntime()) return;
+  if (!isDesktopRuntime()) return;
   await api.invoke('flint_spark_pip_close');
 }

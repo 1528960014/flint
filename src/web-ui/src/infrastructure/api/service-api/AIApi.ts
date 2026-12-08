@@ -10,7 +10,7 @@ import type {
   ReasoningOffStrategy,
   SubscriptionProvider,
 } from '@/infrastructure/config/types';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 export type {
   ReasoningCatalogProjection,
   ReasoningPresetAction,
@@ -446,7 +446,7 @@ export class AIApi {
   async probeModelReasoningCapabilities(
     config: ProbeModelReasoningCapabilitiesRequest,
   ): Promise<ProbeModelReasoningCapabilitiesResult> {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       return {
         model_id: config.model_id,
         supported_reasoning_efforts: [],

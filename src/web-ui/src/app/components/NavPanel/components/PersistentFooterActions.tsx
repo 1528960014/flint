@@ -18,7 +18,7 @@ import NotificationButton from '../../TitleBar/NotificationButton';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime as checkDesktopRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import { getVersionInfo } from '@/shared/utils/version';
 import { moduleRegistry, SETTINGS_MODULE_ID } from '@/app/scenes/modules';
@@ -35,7 +35,7 @@ const PersistentFooterActions: React.FC = () => {
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuPopoverRef = useRef<HTMLDivElement>(null);
-  const isDesktopRuntime = isTauriRuntime();
+  const isDesktopRuntime = checkDesktopRuntime();
   const menuLayout = useAnchoredPopoverPosition({
     open: menuOpen,
     anchorRef: menuTriggerRef,

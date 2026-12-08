@@ -49,26 +49,19 @@ const HOST_ADAPTER_BOUNDARY = new Set([
   'infrastructure/desktop-host/events.ts',
   'infrastructure/desktop-host/fs.ts',
   'infrastructure/desktop-host/invoke.ts',
+  'infrastructure/desktop-host/logger.ts',
   'infrastructure/desktop-host/opener.ts',
   'infrastructure/desktop-host/path.ts',
   'infrastructure/desktop-host/window.ts',
 ]);
 
 /**
- * Shrinking allowlist of existing non-test files with direct `@tauri-apps/*`
- * imports. Do NOT add new entries here — route new code through
- * `@/infrastructure/desktop-host` or `getTransportAdapter()` instead.
- *
- * Remaining 6 files are low-level Tauri window-geometry, native fs-watch, and
- * bootstrap logger implementations scheduled for Wave 4 Electron parity.
+ * Legacy allowlist of non-test files with direct `@tauri-apps/*` imports.
+ * All legacy files have been migrated behind `HOST_ADAPTER_BOUNDARY`; keep
+ * this set empty and route any new desktop capability through
+ * `@/infrastructure/desktop-host` or `getTransportAdapter()`.
  */
-const LEGACY_ALLOWLIST = new Set([
-  'flow_chat/components/toolbar-mode/ToolbarModeProvider.tsx',
-  'infrastructure/appearance/flint/localSkinFiles.ts',
-  'infrastructure/runtime/window.ts',
-  'infrastructure/runtime/windowVisibility.ts',
-  'shared/utils/logger.ts',
-]);
+const LEGACY_ALLOWLIST = new Set([]);
 
 const TAURI_IMPORT_RE = /(?:from\s+|import\s*\(\s*)['"](@tauri-apps\/[^'"]+)['"]/g;
 const TEST_FILE_RE = /\.test\.tsx?$/;

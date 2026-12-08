@@ -5,7 +5,7 @@ import { getActiveSurfaceScope, surfaceIdForDevice } from '@/infrastructure/peer
 import { markRuntimeSessionProjectionStale, routeRuntimeSessionEvent } from '@/infrastructure/peer-device/runtimeSessionEventGate';
 import { getDesktopHostBridge, type DesktopHostUnlisten, type FlintDesktopHostBridge } from '@/infrastructure/desktop-host';
 import { ITransportAdapter, type TransportRequestTiming } from './base';
-import { isExpectedTauriRequestError } from './tauri-adapter';
+import { isExpectedTauriRequestError } from './expectedErrors';
 import { sanitizeErrorForLog } from '../logSanitizer';
 
 const log = createLogger('ElectronAdapter');
@@ -19,6 +19,7 @@ interface SharedElectronEventListener {
 
 interface ElectronEventSubscription {
   owner: ElectronTransportAdapter;
+  bridge: FlintDesktopHostBridge;
   event: string;
   callback: (data: unknown) => void;
   listener: SharedElectronEventListener;
@@ -26,10 +27,26 @@ interface ElectronEventSubscription {
 }
 
 // Mirror TauriTransportAdapter: route each host event once before fan-out so
-// positioned Session events never advance cursors once per adapter.
-const sharedElectronEventListeners = new Map<string, SharedElectronEventListener>();
+// positioned Session events never advance cursors once per adapter. Scoped per
+// bridge instance so explicit/test bridges never collide.
+const sharedElectronEventListenersByBridge = new WeakMap<
+  FlintDesktopHostBridge,
+  Map<string, SharedElectronEventListener>
+>();
+
+function getSharedElectronEventListeners(
+  bridge: FlintDesktopHostBridge,
+): Map<string, SharedElectronEventListener> {
+  let listeners = sharedElectronEventListenersByBridge.get(bridge);
+  if (!listeners) {
+    listeners = new Map();
+    sharedElectronEventListenersByBridge.set(bridge, listeners);
+  }
+  return listeners;
+}
 
 function closeSharedElectronEventListener(
+  sharedListeners: Map<string, SharedElectronEventListener>,
   event: string,
   shared: SharedElectronEventListener,
 ): void {
@@ -37,8 +54,8 @@ function closeSharedElectronEventListener(
     return;
   }
   shared.closed = true;
-  if (sharedElectronEventListeners.get(event) === shared) {
-    sharedElectronEventListeners.delete(event);
+  if (sharedListeners.get(event) === shared) {
+    sharedListeners.delete(event);
   }
   if (shared.unlistenFn) {
     try {
@@ -52,6 +69,7 @@ function closeSharedElectronEventListener(
 
 function registerSharedElectronEventListener(
   bridge: FlintDesktopHostBridge,
+  sharedListeners: Map<string, SharedElectronEventListener>,
   event: string,
   shared: SharedElectronEventListener,
 ): Promise<void> {
@@ -103,7 +121,7 @@ function registerSharedElectronEventListener(
   const registration = Promise.resolve()
     .then(() => bridge.transport.listen(event, handleEvent))
     .then(unlisten => {
-      if (shared.closed || sharedElectronEventListeners.get(event) !== shared) {
+      if (shared.closed || sharedListeners.get(event) !== shared) {
         unlisten();
       } else {
         shared.unlistenFn = unlisten;
@@ -111,10 +129,15 @@ function registerSharedElectronEventListener(
     })
     .catch(error => {
       log.error('Failed to listen event', { event, error: sanitizeErrorForLog(error) });
-      if (sharedElectronEventListeners.get(event) === shared) {
-        sharedElectronEventListeners.delete(event);
+      if (sharedListeners.get(event) === shared) {
+        sharedListeners.delete(event);
       }
       shared.closed = true;
+      for (const subscription of [...shared.subscriptions]) {
+        subscription.active = false;
+        shared.subscriptions.delete(subscription);
+        subscription.owner.detachFailedSubscription(subscription);
+      }
     })
     .finally(() => {
       if (shared.registrationPromise === registration) {
@@ -148,9 +171,26 @@ export class ElectronTransportAdapter implements ITransportAdapter {
     return true;
   }
 
+  private daemonStatusUnlisten: (() => void) | null = null;
+
   async connect(): Promise<void> {
     this.resolveBridge();
     this.connected = true;
+    if (!this.daemonStatusUnlisten) {
+      this.daemonStatusUnlisten = this.listen<{ state?: string }>(
+        'flint://daemon-status',
+        payload => {
+          const state = payload?.state;
+          if (state === 'disconnected' || state === 'stopped' || state === 'recovering') {
+            this.connected = false;
+            log.warn('Flint daemon connection state degraded', { state });
+          } else if (state === 'ready') {
+            this.connected = true;
+            log.info('Flint daemon connection recovered');
+          }
+        },
+      );
+    }
   }
 
   async request<T>(action: string, params?: Record<string, unknown>, timing?: TransportRequestTiming): Promise<T> {
@@ -195,7 +235,8 @@ export class ElectronTransportAdapter implements ITransportAdapter {
 
   listen<T>(event: string, callback: (data: T) => void): () => void {
     const bridge = this.resolveBridge();
-    let shared = sharedElectronEventListeners.get(event);
+    const sharedListeners = getSharedElectronEventListeners(bridge);
+    let shared = sharedListeners.get(event);
     let needsRegistration = false;
     if (!shared) {
       shared = {
@@ -204,12 +245,13 @@ export class ElectronTransportAdapter implements ITransportAdapter {
         registrationPromise: null,
         closed: false,
       };
-      sharedElectronEventListeners.set(event, shared);
+      sharedListeners.set(event, shared);
       needsRegistration = true;
     }
 
     const subscription: ElectronEventSubscription = {
       owner: this,
+      bridge,
       event,
       callback: callback as (data: unknown) => void,
       listener: shared,
@@ -219,13 +261,18 @@ export class ElectronTransportAdapter implements ITransportAdapter {
     this.eventSubscriptions.add(subscription);
 
     const registration = needsRegistration
-      ? registerSharedElectronEventListener(bridge, event, shared)
+      ? registerSharedElectronEventListener(bridge, sharedListeners, event, shared)
       : shared.registrationPromise;
     if (registration) {
       this.trackListenerRegistration(registration);
     }
 
     return () => this.removeEventSubscription(subscription);
+  }
+
+  /** @internal */
+  detachFailedSubscription(subscription: ElectronEventSubscription): void {
+    this.eventSubscriptions.delete(subscription);
   }
 
   private trackListenerRegistration(registration: Promise<void>): void {
@@ -243,11 +290,16 @@ export class ElectronTransportAdapter implements ITransportAdapter {
     subscription.listener.subscriptions.delete(subscription);
     this.eventSubscriptions.delete(subscription);
     if (subscription.listener.subscriptions.size === 0) {
-      closeSharedElectronEventListener(subscription.event, subscription.listener);
+      closeSharedElectronEventListener(
+        getSharedElectronEventListeners(subscription.bridge),
+        subscription.event,
+        subscription.listener,
+      );
     }
   }
 
   async disconnect(): Promise<void> {
+    this.daemonStatusUnlisten = null;
     for (const subscription of [...this.eventSubscriptions]) {
       this.removeEventSubscription(subscription);
     }

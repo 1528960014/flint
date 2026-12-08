@@ -1,16 +1,15 @@
 /**
  * Unified logging utility
- * Provides leveled logging with @tauri-apps/plugin-log backend
- * Falls back to console in non-Tauri environments
+ * Provides leveled logging routed through `@/infrastructure/desktop-host/logger`
+ * (Electron preload log sink or Tauri plugin-log) with console fallback in web environments.
  */
 
 import {
-  trace as tauriTrace,
-  debug as tauriDebug,
-  info as tauriInfo,
-  warn as tauriWarn,
-  error as tauriError,
-} from '@tauri-apps/plugin-log';
+  emitDesktopHostLog,
+  hasDesktopHostLogSink,
+  isDesktopLogHostRuntime,
+  type DesktopHostLogLevel,
+} from '@/infrastructure/desktop-host/logger';
 
 export enum LogLevel {
   TRACE = 0,
@@ -29,8 +28,6 @@ export interface LogEntry {
   data?: any;
 }
 
-// Check if running in Tauri environment
-const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
 const isDev = import.meta.env?.DEV ?? process.env.NODE_ENV === 'development';
 
 const CONSOLE_FORWARD_INSTALLED = '__openbitfun_console_forward_installed__';
@@ -100,13 +97,31 @@ const CONSOLE_KIND_LEVEL: Record<string, LogLevel> = {
   error: LogLevel.ERROR,
 };
 
-let consoleForwardMinLevel: LogLevel = isTauri && !isDev ? LogLevel.WARN : LogLevel.TRACE;
+let consoleForwardMinLevel: LogLevel = isDesktopLogHostRuntime() && !isDev ? LogLevel.WARN : LogLevel.TRACE;
+
+function toHostLogLevel(level: LogLevel): DesktopHostLogLevel | null {
+  switch (level) {
+    case LogLevel.TRACE:
+      return 'trace';
+    case LogLevel.DEBUG:
+      return 'debug';
+    case LogLevel.INFO:
+      return 'info';
+    case LogLevel.WARN:
+      return 'warn';
+    case LogLevel.ERROR:
+      return 'error';
+    default:
+      return null;
+  }
+}
 
 /**
- * Patch `console.*` so messages also go through `tauri_plugin_log` (webview target → webview.log).
+ * Patch `console.*` so messages also go through the desktop host log sink
+ * (`window.__FLINT_DESKTOP_HOST__.log` in Electron, or `tauri_plugin_log` in Tauri).
  */
 function installWebviewConsoleForward(): void {
-  if (!isTauri || typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !hasDesktopHostLogSink()) return;
   const w = window as unknown as Record<string, boolean | undefined>;
   if (w[CONSOLE_FORWARD_INSTALLED]) return;
 
@@ -126,24 +141,8 @@ function installWebviewConsoleForward(): void {
   ) => {
     if ((CONSOLE_KIND_LEVEL[kind] ?? LogLevel.INFO) < consoleForwardMinLevel) return;
     const msg = `[console] ${formatConsoleArgs(args)}`;
-    switch (kind) {
-      case 'log':
-      case 'info':
-        void tauriInfo(msg).catch(() => {});
-        break;
-      case 'debug':
-        void tauriDebug(msg).catch(() => {});
-        break;
-      case 'trace':
-        void tauriTrace(msg).catch(() => {});
-        break;
-      case 'warn':
-        void tauriWarn(msg).catch(() => {});
-        break;
-      case 'error':
-        void tauriError(msg).catch(() => {});
-        break;
-    }
+    const hostLevel: DesktopHostLogLevel = kind === 'log' ? 'info' : kind;
+    emitDesktopHostLog(hostLevel, msg);
   };
 
   c.log = (...args: unknown[]) => {
@@ -178,7 +177,7 @@ function installWebviewConsoleForward(): void {
  * Install console forwarding as early as possible so startup logs are persisted too.
  */
 export function bootstrapLogger(): void {
-  if (!isTauri) return;
+  if (!hasDesktopHostLogSink()) return;
   try {
     installWebviewConsoleForward();
   } catch (e) {
@@ -370,62 +369,11 @@ export class Logger {
     const dataStr = formatData(data, level);
     const fullMessage = dataStr ? `${contextStr}${message} ${dataStr}` : `${contextStr}${message}`;
 
-    const electronLog = typeof window !== 'undefined'
-      ? window.__FLINT_DESKTOP_HOST__?.log
-      : undefined;
-
-    if (electronLog) {
-      this.outputElectron(electronLog, level, fullMessage);
-    } else if (isTauri) {
-      this.outputTauri(level, fullMessage);
-    } else {
-      this.outputConsole(level, fullMessage, data);
+    const hostLevel = toHostLogLevel(level);
+    if (hostLevel && emitDesktopHostLog(hostLevel, fullMessage)) {
+      return;
     }
-  }
-
-  private outputElectron(
-    electronLog: NonNullable<NonNullable<Window['__FLINT_DESKTOP_HOST__']>['log']>,
-    level: LogLevel,
-    message: string,
-  ): void {
-    switch (level) {
-      case LogLevel.TRACE:
-        electronLog.trace?.(message);
-        break;
-      case LogLevel.DEBUG:
-        electronLog.debug?.(message);
-        break;
-      case LogLevel.INFO:
-        electronLog.info?.(message);
-        break;
-      case LogLevel.WARN:
-        electronLog.warn?.(message);
-        break;
-      case LogLevel.ERROR:
-        electronLog.error?.(message);
-        break;
-    }
-  }
-
-  private outputTauri(level: LogLevel, message: string): void {
-    // Fire and forget - don't await to avoid blocking
-    switch (level) {
-      case LogLevel.TRACE:
-        tauriTrace(message).catch(() => {});
-        break;
-      case LogLevel.DEBUG:
-        tauriDebug(message).catch(() => {});
-        break;
-      case LogLevel.INFO:
-        tauriInfo(message).catch(() => {});
-        break;
-      case LogLevel.WARN:
-        tauriWarn(message).catch(() => {});
-        break;
-      case LogLevel.ERROR:
-        tauriError(message).catch(() => {});
-        break;
-    }
+    this.outputConsole(level, fullMessage, data);
   }
 
   private outputConsole(level: LogLevel, message: string, data?: any): void {

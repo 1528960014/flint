@@ -57,6 +57,7 @@ vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: aiApiMocks }))
 
 vi.mock('@/infrastructure/runtime/environment', () => ({
   isTauriRuntime: () => true,
+  isDesktopRuntime: () => true,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -289,6 +290,35 @@ describe('ModelSelector ACP mode picker', () => {
     expect(onAvailabilityChange).toHaveBeenLastCalledWith({ status: 'loading', canSend: false });
     await act(async () => finishConnect(options));
     expect(onAvailabilityChange).toHaveBeenLastCalledWith({ status: 'ready', canSend: true });
+  });
+
+  it('keeps signed-out Antigravity history readable and sending disabled until reconnection', async () => {
+    const saved: AcpSessionOptions = {
+      currentModelId: 'provider-high', availableModels: [{ id: 'provider-high', name: 'Gemini' }], configOptions: [],
+    };
+    const session = flowChatStoreMocks.sessions.get('acp-session')!;
+    flowChatStoreMocks.sessions.set('acp-session', { ...session, config: { agentType: 'acp:antigravity' } });
+    vi.mocked(ACPClientAPI.getSessionOptions)
+      .mockResolvedValueOnce({ ...saved, agentDisconnected: true })
+      .mockRejectedValueOnce(new Error('Configuration error: antigravity.not_signed_in: add an account'));
+    const onAvailabilityChange = vi.fn();
+    const events = vi.fn();
+    window.addEventListener('openbitfun:acp-session-creation', events);
+    try {
+      await act(async () => root.render(<ModelSelector currentMode="acp:antigravity" sessionId="acp-session"
+        onAvailabilityChange={onAvailabilityChange} />));
+      expect(onAvailabilityChange).toHaveBeenLastCalledWith({ status: 'sign-in-required', canSend: false });
+      expect(container.querySelector('[data-testid="chat-model-selector-btn"]')?.textContent)
+        .toContain('modelSelector.status.antigravitySignInRequired');
+      expect((events.mock.lastCall?.[0] as CustomEvent).detail).toMatchObject({ phase: 'finish', cancelled: true });
+
+      vi.mocked(ACPClientAPI.getSessionOptions)
+        .mockResolvedValueOnce({ ...saved, agentDisconnected: true }).mockResolvedValueOnce(saved);
+      await act(async () => window.dispatchEvent(new Event('openbitfun:antigravity-account-switched')));
+      expect(onAvailabilityChange).toHaveBeenLastCalledWith({ status: 'ready', canSend: true });
+    } finally {
+      window.removeEventListener('openbitfun:acp-session-creation', events);
+    }
   });
 
   it('reconnects an active Antigravity session when the Antigravity account is switched', async () => {

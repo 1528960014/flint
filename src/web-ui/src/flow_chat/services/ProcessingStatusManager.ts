@@ -35,9 +35,11 @@ export class ProcessingStatusManager {
   private completedStatusesBySurface = new Map<DeviceSurfaceId, ProcessingStatus[]>();
   private listeners: Set<ProcessingStatusListener> = new Set();
   private cleanupIntervalId: ReturnType<typeof setInterval> | null = null;
+  private surfaceActivatedUnsubscribe?: () => void;
+  private pendingRemovalTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   constructor() {
-    onSurfaceActivated(() => this.notifyListeners());
+    this.surfaceActivatedUnsubscribe = onSurfaceActivated(() => this.notifyListeners());
   }
 
   registerStatus(status: Omit<ProcessingStatus, 'id' | 'startTime'>): string {
@@ -96,14 +98,24 @@ export class ProcessingStatusManager {
     
     if (elapsedTime < minDisplayTime) {
       const delay = minDisplayTime - elapsedTime;
-      
-      setTimeout(() => {
+      const existingTimer = this.pendingRemovalTimers.get(id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+      }
+      const timer = setTimeout(() => {
+        this.pendingRemovalTimers.delete(id);
         if (this.statuses.has(id)) {
           this.statuses.delete(id);
           this.notifySurfaceListeners(status.surfaceId);
         }
       }, delay);
+      this.pendingRemovalTimers.set(id, timer);
     } else {
+      const existingTimer = this.pendingRemovalTimers.get(id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        this.pendingRemovalTimers.delete(id);
+      }
       this.statuses.delete(id);
       this.notifySurfaceListeners(status.surfaceId);
     }
@@ -184,6 +196,10 @@ export class ProcessingStatusManager {
   }
 
   clearAll(): void {
+    for (const timer of this.pendingRemovalTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingRemovalTimers.clear();
     this.statuses.clear();
     this.completedStatusesBySurface.clear();
     this.notifyListeners();
@@ -224,6 +240,17 @@ export class ProcessingStatusManager {
       clearInterval(this.cleanupIntervalId);
       this.cleanupIntervalId = null;
     }
+  }
+
+  destroy(): void {
+    this.stopCleanupTimer();
+    this.surfaceActivatedUnsubscribe?.();
+    this.surfaceActivatedUnsubscribe = undefined;
+    for (const timer of this.pendingRemovalTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingRemovalTimers.clear();
+    this.listeners.clear();
   }
 
   private getMinDisplayTime(status: ProcessingStatus): number {
@@ -268,3 +295,9 @@ export class ProcessingStatusManager {
 export const processingStatusManager = new ProcessingStatusManager();
 
 processingStatusManager.startCleanupTimer();
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    processingStatusManager.destroy();
+  });
+}

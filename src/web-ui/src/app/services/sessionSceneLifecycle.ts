@@ -12,7 +12,7 @@ import { resolveSessionTitle } from '@/flow_chat/utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
 import { workspaceManager, type WorkspaceEvent } from '@/infrastructure/services/business/workspaceManager';
 import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { useDeviceOpenIntent } from '@/infrastructure/peer-device/deviceOpenIntent';
 import {
@@ -122,7 +122,7 @@ export function startSessionSceneLifecycle(): () => void {
       } catch (error) {
         if (isCurrent() && !isSurfaceChangedError(error)) {
           log.error('Failed to activate session tab', { sessionId: target.sessionId, error });
-          if (!isTauriRuntime()) {
+          if (!isDesktopRuntime()) {
             if (flowChatStore.getState().sessions.has(target.sessionId)) {
               flowChatStore.switchSession(target.sessionId);
               return true;

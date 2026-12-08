@@ -164,7 +164,7 @@ export async function writeAllToLocalFile(
   onChunkWritten: (bytes: number) => void,
 ): Promise<void> {
   // The local sink must remain reachable for cleanup after peer logout.
-  const adapter = createTransportAdapter("tauri");
+  const adapter = createTransportAdapter("desktop");
   const send = (request: Record<string, unknown>) =>
     adapter.request<{id: number}>("local_file_download", { request });
   const { id } = await send({ action: "begin", destination: destinationPath });
@@ -446,7 +446,7 @@ export function normalizeClipboardLocalPaths(paths: string[]): string[] {
 }
 
 function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI__" in window;
+  return typeof window !== "undefined" && ("__TAURI__" in window || Boolean(window.__FLINT_DESKTOP_HOST__));
 }
 
 export function resolvePasteTargetDirectory<

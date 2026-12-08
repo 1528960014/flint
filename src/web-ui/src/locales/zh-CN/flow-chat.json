@@ -3641,6 +3641,7 @@
     "status": {
       "loading": "正在加载模型…",
       "loadError": "模型配置加载失败",
+      "antigravitySignInRequired": "请登录 Antigravity",
       "unconfigured": "未配置模型",
       "noEnabledChatModel": "没有可用的聊天模型",
       "catalogUnavailable": "模型目录不可用",

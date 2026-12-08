@@ -77,6 +77,7 @@ export class ExplorerModel {
   private loading = false;
   private error?: string;
   private options: FileSystemOptions = cloneOptions(DEFAULT_OPTIONS);
+  private cachedFileTree?: FileSystemNode[];
 
   configure(config: ExplorerControllerConfig): void {
     this.options = cloneOptions(config);
@@ -91,6 +92,7 @@ export class ExplorerModel {
     this.selectedFile = undefined;
     this.loading = false;
     this.error = undefined;
+    this.cachedFileTree = undefined;
 
     if (rootPath) {
       this.bootstrapRoot(rootPath);
@@ -136,29 +138,34 @@ export class ExplorerModel {
     }
   }
 
-  setDirectoryRefreshing(path: string, refreshing: boolean): void {
+  setDirectoryRefreshing(path: string, refreshing: boolean): boolean {
     const nodeKey = this.resolveNodeKey(path);
     if (!nodeKey) {
-      return;
+      return false;
     }
 
     const node = this.nodes.get(nodeKey);
     if (!node || node.kind !== 'directory') {
-      return;
+      return false;
     }
 
     if (refreshing) {
+      if (node.childrenState === 'refreshing' && this.loadingPaths.has(nodeKey) && !node.stale && node.errorMessage === undefined) {
+        return false;
+      }
       this.loadingPaths.add(nodeKey);
       node.childrenState = 'refreshing';
       node.stale = false;
       node.errorMessage = undefined;
-      return;
+      return true;
     }
 
-    this.loadingPaths.delete(nodeKey);
+    const hadLoadingPath = this.loadingPaths.delete(nodeKey);
     if (node.childrenState === 'refreshing') {
       node.childrenState = node.stale ? 'unresolved' : 'resolved';
+      return true;
     }
+    return hadLoadingPath;
   }
 
   markDirectoryStale(path: string): void {
@@ -229,6 +236,7 @@ export class ExplorerModel {
     parent.stale = false;
     parent.errorMessage = undefined;
     this.loadingPaths.delete(parentPath);
+    this.cachedFileTree = undefined;
   }
 
   markDirectoryError(path: string, message: string): void {
@@ -298,6 +306,7 @@ export class ExplorerModel {
       this.selectedFile = undefined;
     }
 
+    this.cachedFileTree = undefined;
     return true;
   }
 
@@ -324,6 +333,7 @@ export class ExplorerModel {
     this.nodes.set(rootPath, rootRecord);
     this.roots.length = 0;
     this.roots.push(rootPath);
+    this.cachedFileTree = undefined;
     this.replaceExpandedFolders(expandedFoldersAddEquivalent(this.expandedFolders, rootPath));
   }
 
@@ -346,9 +356,12 @@ export class ExplorerModel {
   }
 
   private projectTree(): FileSystemNode[] {
-    return this.roots
-      .map((rootId) => this.projectNode(rootId))
-      .filter((node): node is FileSystemNode => node !== undefined);
+    if (!this.cachedFileTree) {
+      this.cachedFileTree = this.roots
+        .map((rootId) => this.projectNode(rootId))
+        .filter((node): node is FileSystemNode => node !== undefined);
+    }
+    return this.cachedFileTree;
   }
 
   private projectNode(nodeId: string): FileSystemNode | undefined {

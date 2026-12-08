@@ -6,7 +6,7 @@ import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/Ap
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import type { FixedPopoverPlacement } from '@/shared/utils/fixedPopoverViewport';
 import { flowChatStore } from '../store/FlowChatStore';
 import { resolveSessionDriverId } from '../session-drivers/resolve';
@@ -71,7 +71,7 @@ export function FlowChatSelectionBar({ rootRef, sessionId, parentSessionId, acti
   const child = sourceSession?.sessionKind === 'btw';
   const canAsk = Boolean(sourceSession?.workspacePath && !isAcpFlowSession(sourceSession)
     && resolveSessionDriverId(sourceSession.sessionId, sourceSession) !== 'dispatch'
-    && (peer?.peerMode.active ? peer.currentPeerCapabilities?.hostKind === 'desktop' : isTauriRuntime())
+    && (peer?.peerMode.active ? peer.currentPeerCapabilities?.hostKind === 'desktop' : isDesktopRuntime())
     && (!parentSessionId || child));
 
   useDismissibleLayer({ enabled: !!selection && active && !editing && autoShowToolbar === true, layerRef: popupRef, onDismiss: clear });

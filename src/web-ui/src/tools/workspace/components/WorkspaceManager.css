@@ -15,8 +15,6 @@
   color: var(--openbitfun-color-status-danger-content);
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-danger-content) 20%, transparent);
-  backdrop-filter: blur(12px) saturate(1.05);
-  -webkit-backdrop-filter: blur(12px) saturate(1.05);
   box-shadow:
     0 8px 32px color-mix(in srgb, var(--openbitfun-color-status-danger-content) 12%, transparent),
     0 4px 16px color-mix(in srgb, var(--openbitfun-color-content-on-light) 8%, transparent),
@@ -47,8 +45,6 @@
     var(--openbitfun-color-action-secondary-background) 0%,
     color-mix(in srgb, var(--openbitfun-color-accent-hover) 4%, transparent) 50%,
     color-mix(in srgb, var(--openbitfun-color-accent-default) 6%, transparent) 100%);
-  backdrop-filter: blur(12px) saturate(1.05);
-  -webkit-backdrop-filter: blur(12px) saturate(1.05);
   box-shadow:
     0 8px 32px color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent),
     0 4px 16px color-mix(in srgb, var(--openbitfun-color-content-on-light) 8%, transparent),
@@ -60,6 +56,16 @@
     border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
     box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   animation: slideInUp 0.4s ease-out;
+}
+
+:root[data-flint-prism-wallpaper='on'] .error-message,
+:root[data-openbitfun-skin-id] .error-message,
+.openbitfun-app-layout[data-openbitfun-background-media='video'] .error-message,
+:root[data-flint-prism-wallpaper='on'] .workspace-card,
+:root[data-openbitfun-skin-id] .workspace-card,
+.openbitfun-app-layout[data-openbitfun-background-media='video'] .workspace-card {
+  backdrop-filter: blur(12px) saturate(1.05);
+  -webkit-backdrop-filter: blur(12px) saturate(1.05);
 }
 
 .workspace-card::before {

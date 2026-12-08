@@ -1,11 +1,12 @@
 import React, {
   useCallback,
+  useRef,
   useSyncExternalStore,
 } from 'react';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 
 import { flowChatStore } from '../store/FlowChatStore';
-import type { FlowToolItem, ToolCardProps } from '../types/flow-chat';
+import type { FlowChatState, FlowToolItem, ToolCardProps } from '../types/flow-chat';
 import {
   sessionLineageLifecycleForSession,
   type SessionLineageLifecycle,
@@ -77,31 +78,74 @@ function statusForLifecycle(
   }
 }
 
-function subscribeToFlowChatStore(listener: () => void): () => void {
-  return flowChatStore.subscribe(() => listener());
+interface LinkedAgentSnapshot {
+  title: string;
+  mode: string;
+  subagentType: string;
+  agentType: string;
+  modelName: string;
+  needsUserAttention: string;
+  status: string;
+  persistedStatus: string;
+  hasUnreadCompletion: string;
+  turnId: string;
+  turnStatus: string;
+  isStreaming: boolean;
 }
 
-function readLinkedAgentSnapshot(sessionId: string): string {
+const EMPTY_LINKED_AGENT_SNAPSHOT: LinkedAgentSnapshot = {
+  title: '',
+  mode: '',
+  subagentType: '',
+  agentType: '',
+  modelName: '',
+  needsUserAttention: '',
+  status: '',
+  persistedStatus: '',
+  hasUnreadCompletion: '',
+  turnId: '',
+  turnStatus: '',
+  isStreaming: false,
+};
+
+function selectLinkedAgentSnapshot(state: FlowChatState, sessionId: string): LinkedAgentSnapshot {
   if (!sessionId) {
-    return '';
+    return EMPTY_LINKED_AGENT_SNAPSHOT;
   }
 
-  const session = flowChatStore.getState().sessions.get(sessionId);
+  const session = state.sessions.get(sessionId);
   const latestTurn = session?.dialogTurns?.[session.dialogTurns.length - 1];
-  return JSON.stringify([
-    session?.title ?? '',
-    session?.mode ?? '',
-    session?.subagentType ?? '',
-    session?.config?.agentType ?? '',
-    session?.config?.modelName ?? '',
-    session?.needsUserAttention ?? false,
-    session?.status ?? '',
-    session?.persistedStatus ?? '',
-    session?.hasUnreadCompletion ?? '',
-    latestTurn?.id ?? '',
-    latestTurn?.status ?? '',
-    latestTurn?.modelRounds?.some(round => round.isStreaming) ?? false,
-  ]);
+  return {
+    title: session?.title ?? '',
+    mode: session?.mode ?? '',
+    subagentType: session?.subagentType ?? '',
+    agentType: session?.config?.agentType ?? '',
+    modelName: session?.config?.modelName ?? '',
+    needsUserAttention: session?.needsUserAttention ?? '',
+    status: session?.status ?? '',
+    persistedStatus: session?.persistedStatus ?? '',
+    hasUnreadCompletion: session?.hasUnreadCompletion ?? '',
+    turnId: latestTurn?.id ?? '',
+    turnStatus: latestTurn?.status ?? '',
+    isStreaming: latestTurn?.modelRounds?.some(round => round.isStreaming) ?? false,
+  };
+}
+
+function areLinkedAgentSnapshotsEqual(a: LinkedAgentSnapshot, b: LinkedAgentSnapshot): boolean {
+  return (
+    a.title === b.title
+    && a.mode === b.mode
+    && a.subagentType === b.subagentType
+    && a.agentType === b.agentType
+    && a.modelName === b.modelName
+    && a.needsUserAttention === b.needsUserAttention
+    && a.status === b.status
+    && a.persistedStatus === b.persistedStatus
+    && a.hasUnreadCompletion === b.hasUnreadCompletion
+    && a.turnId === b.turnId
+    && a.turnStatus === b.turnStatus
+    && a.isStreaming === b.isStreaming
+  );
 }
 
 const AgentSpawnCard: React.FC<ToolCardProps> = ({
@@ -113,21 +157,48 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
   const toolId = toolItem.id ?? toolCall?.id;
   const params = toolItem.partialParams ?? toolCall?.input;
   const inputAgentType = readString(params, 'agent_type', 'agentType');
-  const readLinkedSession = useCallback(() => {
-    const { sessions } = flowChatStore.getState();
+  const selectLinkedSession = useCallback((state: FlowChatState) => {
+    const { sessions } = state;
     return resolveInteractionAgentSessionId(toolItem, sessionId ? sessions.get(sessionId) : undefined,
       { sessions, parentSessionId: sessionId });
   }, [toolItem, sessionId]);
+  const readLinkedSession = useCallback(
+    () => selectLinkedSession(flowChatStore.getState()),
+    [selectLinkedSession],
+  );
+  const subscribeLinkedSession = useCallback((listener: () => void) => (
+    typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(selectLinkedSession, () => listener())
+      : flowChatStore.subscribe(() => listener())
+  ), [selectLinkedSession]);
   const linkedSubagentSessionId = useSyncExternalStore(
-    subscribeToFlowChatStore, readLinkedSession, readLinkedSession,
+    subscribeLinkedSession, readLinkedSession, readLinkedSession,
   );
-  const readSnapshot = useCallback(
-    () => readLinkedAgentSnapshot(linkedSubagentSessionId),
-    [linkedSubagentSessionId],
-  );
+  const cachedSnapshotRef = useRef<LinkedAgentSnapshot>(EMPTY_LINKED_AGENT_SNAPSHOT);
+  const subscribeAgentSnapshot = useCallback((listener: () => void) => {
+    if (!linkedSubagentSessionId) {
+      return () => {};
+    }
+    return typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => selectLinkedAgentSnapshot(state, linkedSubagentSessionId),
+          () => listener(),
+          { isEqual: areLinkedAgentSnapshotsEqual },
+        )
+      : flowChatStore.subscribe(() => listener());
+  }, [linkedSubagentSessionId]);
+  const readSnapshot = useCallback(() => {
+    const next = selectLinkedAgentSnapshot(flowChatStore.getState(), linkedSubagentSessionId);
+    const prev = cachedSnapshotRef.current;
+    if (areLinkedAgentSnapshotsEqual(prev, next)) {
+      return prev;
+    }
+    cachedSnapshotRef.current = next;
+    return next;
+  }, [linkedSubagentSessionId]);
 
   useSyncExternalStore(
-    subscribeToFlowChatStore,
+    subscribeAgentSnapshot,
     readSnapshot,
     readSnapshot,
   );

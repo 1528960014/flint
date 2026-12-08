@@ -24,7 +24,7 @@ let controllerAdapter: ITransportAdapter | null = null;
  * workspace root still resolves on this machine's filesystem.
  */
 function controllerHost(): ITransportAdapter {
-  controllerAdapter ??= createTransportAdapter('tauri');
+  controllerAdapter ??= createTransportAdapter('desktop');
   return controllerAdapter;
 }
 

@@ -27,7 +27,7 @@ import {
 } from '@/app/scenes/my-agent/identityDocument';
 import type { SessionPermissionMode } from '@/infrastructure/api/service-api/AgentAPI';
 import { useI18n } from '@/infrastructure/i18n';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   ACPClientAPI,
   type AcpClientInfo,
@@ -188,7 +188,7 @@ export const CreateAssistantModal: React.FC<CreateAssistantModalProps> = ({
     setError(null);
     setSubmitting(false);
 
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       setAcpClients([]);
       setAcpProbes([]);
       return;
@@ -233,7 +233,7 @@ export const CreateAssistantModal: React.FC<CreateAssistantModalProps> = ({
   }, [open]);
 
   useEffect(() => {
-    if (!open || harnessType === 'builtin' || !isTauriRuntime()) return;
+    if (!open || harnessType === 'builtin' || !isDesktopRuntime()) return;
     let cancelled = false;
     setAcpModels([]);
     setModelDiscoveryFailed(false);
@@ -252,7 +252,7 @@ export const CreateAssistantModal: React.FC<CreateAssistantModalProps> = ({
         status.set(option.id, 'builtin');
         continue;
       }
-      if (!isTauriRuntime()) {
+      if (!isDesktopRuntime()) {
         status.set(option.id, 'unknown');
         continue;
       }

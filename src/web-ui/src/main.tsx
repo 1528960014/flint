@@ -13,6 +13,7 @@ import "./app/styles/index.scss";
 // Apple uses system faces; non-Apple bundles HarmonyOS Sans and Fira Code.
 
 import { bootstrapLogger, createLogger, initLogger } from './shared/utils/logger';
+import { getDesktopHostKind } from './infrastructure/desktop-host/runtime';
 import {
   installDiagnosticsDebugHandle,
   startWebPerformanceObservers,
@@ -23,6 +24,11 @@ import { scheduleAfterStartupSignal } from './shared/utils/startupTaskScheduling
 import { installInteractionModalityTracking } from './shared/utils/motionPreference';
 import { installTextInputGuard } from '../../shared/text-input/textInputGuard';
 import { installGlobalErrorHandlers } from './shared/utils/globalErrorHandlers';
+
+// Expose the active desktop host kind on the root element so host-specific CSS
+// (such as Electron frameless titlebar `-webkit-app-region: drag`) applies cleanly
+// without affecting Tauri or web builds.
+document.documentElement.setAttribute('data-openbitfun-desktop-host', getDesktopHostKind());
 
 // Install console forwarding before app startup so early console output is persisted too.
 bootstrapLogger();

@@ -2347,9 +2347,38 @@ dependencies = [
 name = "flint-daemon-rpc"
 version = "1.0.12"
 dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "cron",
+ "dashmap",
+ "dunce",
+ "flint-harness",
+ "flint-host-paths",
+ "flint-items",
+ "flint-kernel",
+ "flint-memory2",
+ "flint-super-agent",
+ "futures-util",
+ "hex",
+ "log",
+ "notify",
+ "openbitfun-acp",
+ "openbitfun-agent-runtime",
+ "openbitfun-core",
+ "openbitfun-core-types",
+ "openbitfun-events",
+ "portable-pty 0.8.1",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "url",
+ "uuid",
+ "which",
 ]
 
 [[package]]
@@ -11790,7 +11819,3 @@ dependencies = [
  "syn 2.0.119",
  "winnow 1.0.4",
 ]
-
-[[patch.unused]]
-name = "screenshots"
-version = "0.8.10"

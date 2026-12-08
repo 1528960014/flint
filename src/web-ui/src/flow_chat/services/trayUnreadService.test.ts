@@ -9,7 +9,7 @@ const source = vi.hoisted(() => ({
   markAllRead: vi.fn(),
   onMarkAllRead: undefined as (() => void) | undefined,
 }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => source.desktop }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => source.desktop }));
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: {
   setTrayUnreadCount: source.send,
   onTrayMarkAllRead: (callback: () => void) => {

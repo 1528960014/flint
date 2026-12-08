@@ -1,40 +1,70 @@
 //! Local workspace catalog and filesystem browsing JSON-RPC command pack.
 //!
-//! Persists workspace state to `<FLINT_DATA_DIR>/workspaces.json` (or OS app data dir)
-//! and matches the exact camelCase DTO contracts of `GlobalAPI.ts` and `WorkspaceAPI.ts`.
+//! Persists workspace state to `<user_root>/data/workspace_data.json` using Tauri
+//! Flint's exact `WorkspacePersistenceData` schema (with camelCase read aliases for
+//! legacy daemon catalogs) and stores personal-assistant workspaces under
+//! `<product_home_dir>/personal_assistant` (`~/.flint/personal_assistant`).
 
-use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request};
-use crate::DaemonRouter;
+use crate::config::{
+    atomic_write_json, canonical_workspace_root_norm, local_workspace_stable_storage_id,
+    resolve_flint_data_dir, unwrap_request, FlintStorageRoots,
+};
+use crate::{DaemonEventBus, DaemonRouter};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashMap;
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
-static WORKSPACE_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+const WORKSPACE_PERSISTENCE_FORMAT_VERSION: u32 = 1;
+const WORKSPACE_PERSISTENCE_PRODUCT_ID: &str = "flint";
 
-/// Resolves `<FLINT_DATA_DIR>/workspaces.json` (or OS default data directory).
+/// Resolves Flint's canonical workspace catalog file (`<user_root>/data/workspace_data.json`),
+/// matching Tauri Flint's `PathManager::workspace_data_file()`.
 pub fn resolve_workspaces_path() -> PathBuf {
-    resolve_flint_data_dir().join("workspaces.json")
+    FlintStorageRoots::from_env().workspace_data_file()
 }
 
-/// Wire-compatible `WorkspaceInfo` DTO matching `GlobalAPI.ts` and `desktop::api::dto::WorkspaceInfoDto`.
+/// Wire- and persistence-compatible `WorkspaceInfo` DTO matching both
+/// `openbitfun_services_core::workspace_records::WorkspaceInfo` (`workspace_data.json`)
+/// and `GlobalAPI.ts` / `desktop::api::dto::WorkspaceInfoDto`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfoDto {
     pub id: String,
     pub name: String,
     pub root_path: String,
+    #[serde(default = "default_workspace_type")]
     pub workspace_type: String,
+    #[serde(default = "default_workspace_kind")]
     pub workspace_kind: String,
     #[serde(default = "default_available")]
     pub is_available: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(
+        default,
+        alias = "harness_type",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub harness_type: Option<String>,
+    #[serde(
+        default,
+        alias = "harness_profile_dir",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub harness_profile_dir: Option<String>,
+    #[serde(
+        default,
+        alias = "harness_model_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub harness_model_id: Option<String>,
     #[serde(default)]
     pub languages: Vec<String>,
     pub opened_at: String,
@@ -45,14 +75,65 @@ pub struct WorkspaceInfoDto {
     pub tags: Vec<String>,
     #[serde(default)]
     pub statistics: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Value>,
     #[serde(default)]
     pub related_paths: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for WorkspaceInfoDto {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            root_path: String::new(),
+            workspace_type: default_workspace_type(),
+            workspace_kind: default_workspace_kind(),
+            is_available: default_available(),
+            assistant_id: None,
+            status: Some("Active".to_string()),
+            harness_type: None,
+            harness_profile_dir: None,
+            harness_model_id: None,
+            languages: Vec::new(),
+            opened_at: String::new(),
+            last_accessed: String::new(),
+            description: None,
+            tags: Vec::new(),
+            statistics: None,
+            identity: None,
+            worktree: None,
+            related_paths: Vec::new(),
+            metadata: Some(Value::Object(Map::new())),
+            extra: Map::new(),
+        }
+    }
+}
+
+fn default_workspace_type() -> String {
+    "Other".to_string()
+}
+
+fn default_workspace_kind() -> String {
+    "normal".to_string()
 }
 
 fn default_available() -> bool {
     true
+}
+
+fn default_format_version() -> u32 {
+    WORKSPACE_PERSISTENCE_FORMAT_VERSION
+}
+
+fn default_product_id() -> String {
+    WORKSPACE_PERSISTENCE_PRODUCT_ID.to_string()
 }
 
 /// Wire-compatible `ExplorerNodeDto` matching `tauri-commands.ts` and `commands.rs`.
@@ -67,17 +148,50 @@ pub struct ExplorerNodeDto {
     pub last_modified: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Bidirectional persistence catalog matching Tauri Flint's `WorkspacePersistenceData`
+/// (canonical snake_case on write, with camelCase aliases for legacy daemon catalogs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct WorkspaceCatalog {
+    #[serde(default = "default_format_version")]
+    format_version: u32,
+    #[serde(default = "default_product_id")]
+    product_id: String,
     #[serde(default)]
     workspaces: HashMap<String, WorkspaceInfoDto>,
+    #[serde(default, alias = "openedIds")]
+    opened_workspace_ids: Vec<String>,
+    #[serde(default, alias = "activeId")]
+    current_workspace_id: Option<String>,
+    #[serde(default, alias = "recentIds")]
+    recent_workspaces: Vec<String>,
     #[serde(default)]
-    opened_ids: Vec<String>,
+    recent_assistant_workspaces: Vec<String>,
     #[serde(default)]
-    recent_ids: Vec<String>,
+    primary_assistant_key: Option<Value>,
     #[serde(default)]
-    active_id: Option<String>,
+    assistant_name_sequence: u64,
+    #[serde(default)]
+    saved_at: String,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Default for WorkspaceCatalog {
+    fn default() -> Self {
+        Self {
+            format_version: WORKSPACE_PERSISTENCE_FORMAT_VERSION,
+            product_id: WORKSPACE_PERSISTENCE_PRODUCT_ID.to_string(),
+            workspaces: HashMap::new(),
+            opened_workspace_ids: Vec::new(),
+            current_workspace_id: None,
+            recent_workspaces: Vec::new(),
+            recent_assistant_workspaces: Vec::new(),
+            primary_assistant_key: None,
+            assistant_name_sequence: 0,
+            saved_at: current_iso8601_utc(),
+            extra: Map::new(),
+        }
+    }
 }
 
 fn current_iso8601_utc() -> String {
@@ -110,13 +224,51 @@ fn format_unix_secs_iso8601(total_secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-fn generate_workspace_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = WORKSPACE_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("ws-{:x}-{}-{seq}", nanos, std::process::id())
+fn detect_workspace_type(dir: &Path) -> String {
+    if dir.join("Cargo.toml").is_file() {
+        "RustProject".to_string()
+    } else if dir.join("package.json").is_file() {
+        "NodeProject".to_string()
+    } else if dir.join("pyproject.toml").is_file()
+        || dir.join("requirements.txt").is_file()
+        || dir.join("setup.py").is_file()
+    {
+        "PythonProject".to_string()
+    } else if dir.join("pom.xml").is_file()
+        || dir.join("build.gradle").is_file()
+        || dir.join("build.gradle.kts").is_file()
+    {
+        "JavaProject".to_string()
+    } else if dir.join("CMakeLists.txt").is_file() {
+        "CppProject".to_string()
+    } else {
+        "Other".to_string()
+    }
+}
+
+fn is_valid_tauri_workspace_type(value: &str) -> bool {
+    matches!(
+        value,
+        "RustProject"
+            | "NodeProject"
+            | "PythonProject"
+            | "JavaProject"
+            | "CppProject"
+            | "WebProject"
+            | "MobileProject"
+            | "Other"
+    )
+}
+
+fn is_valid_tauri_workspace_status(value: &str) -> bool {
+    matches!(
+        value,
+        "Active" | "Inactive" | "Loading" | "Error" | "Archived"
+    )
+}
+
+fn is_valid_tauri_workspace_kind(value: &str) -> bool {
+    matches!(value, "normal" | "assistant" | "remote")
 }
 
 /// Strips Windows extended-length verbatim path prefix (`\\?\`) so serialized paths
@@ -158,10 +310,167 @@ fn path_comparison_key(path: &str) -> String {
     }
 }
 
+fn matches_primary_assistant_key(key: &Value, ws: &WorkspaceInfoDto) -> bool {
+    if ws.workspace_kind != "assistant" {
+        return false;
+    }
+    match key.get("kind").and_then(Value::as_str) {
+        Some("built_in") => ws.assistant_id.is_none(),
+        Some("named") => {
+            let expected = key
+                .get("assistant_id")
+                .or_else(|| key.get("assistantId"))
+                .and_then(Value::as_str);
+            matches!((expected, ws.assistant_id.as_deref()), (Some(a), Some(b)) if a == b)
+        }
+        _ => false,
+    }
+}
+
+/// Enforces all Tauri `validate_workspace_persistence_data` invariants without
+/// dropping unknown/preserved metadata fields.
+fn normalize_catalog_for_persistence(catalog: &mut WorkspaceCatalog) {
+    let now = current_iso8601_utc();
+
+    if catalog.format_version == 0 {
+        catalog.format_version = WORKSPACE_PERSISTENCE_FORMAT_VERSION;
+    }
+    if catalog.product_id.trim().is_empty() {
+        catalog.product_id = WORKSPACE_PERSISTENCE_PRODUCT_ID.to_string();
+    }
+
+    catalog.workspaces.retain(|k, _| !k.trim().is_empty());
+
+    // Deduplicate opened_workspace_ids and ensure every ID exists in `workspaces`.
+    let mut opened_seen = HashSet::new();
+    let mut opened_clean = Vec::with_capacity(catalog.opened_workspace_ids.len());
+    for id in catalog.opened_workspace_ids.drain(..) {
+        if catalog.workspaces.contains_key(&id) && opened_seen.insert(id.clone()) {
+            opened_clean.push(id);
+        }
+    }
+    catalog.opened_workspace_ids = opened_clean;
+
+    // Ensure `current_workspace_id` references a known workspace and is present in `opened_workspace_ids`.
+    match catalog.current_workspace_id.clone() {
+        Some(ref current_id) if catalog.workspaces.contains_key(current_id) => {
+            if !opened_seen.contains(current_id) {
+                opened_seen.insert(current_id.clone());
+                catalog.opened_workspace_ids.push(current_id.clone());
+            }
+        }
+        Some(_) => {
+            catalog.current_workspace_id = catalog.opened_workspace_ids.first().cloned();
+        }
+        None => {}
+    }
+
+    // Normalize workspace records so Tauri's strict deserialization always succeeds.
+    for (storage_id, ws) in &mut catalog.workspaces {
+        ws.id = storage_id.clone();
+        if !is_valid_tauri_workspace_type(&ws.workspace_type) {
+            ws.workspace_type = "Other".to_string();
+        }
+        if !is_valid_tauri_workspace_kind(&ws.workspace_kind) {
+            ws.workspace_kind = "normal".to_string();
+        }
+        if !ws
+            .status
+            .as_deref()
+            .is_some_and(is_valid_tauri_workspace_status)
+        {
+            ws.status = Some(
+                if opened_seen.contains(storage_id) {
+                    "Active"
+                } else {
+                    "Inactive"
+                }
+                .to_string(),
+            );
+        }
+        if !matches!(ws.metadata, Some(Value::Object(_))) {
+            ws.metadata = Some(Value::Object(Map::new()));
+        }
+        if ws.opened_at.trim().is_empty() {
+            ws.opened_at = now.clone();
+        }
+        if ws.last_accessed.trim().is_empty() {
+            ws.last_accessed = now.clone();
+        }
+    }
+
+    // Strictly partition recent history:
+    // - `recent_workspaces`: non-assistant workspaces only
+    // - `recent_assistant_workspaces`: assistant workspaces only
+    let mut normal_recent = Vec::new();
+    let mut normal_seen = HashSet::new();
+    let mut assistant_recent = Vec::new();
+    let mut assistant_seen = HashSet::new();
+
+    for id in catalog.recent_assistant_workspaces.drain(..) {
+        let Some(ws) = catalog.workspaces.get(&id) else {
+            continue;
+        };
+        if ws.workspace_kind == "assistant" {
+            if assistant_seen.insert(id.clone()) {
+                assistant_recent.push(id);
+            }
+        } else if normal_seen.insert(id.clone()) {
+            normal_recent.push(id);
+        }
+    }
+
+    for id in catalog.recent_workspaces.drain(..) {
+        let Some(ws) = catalog.workspaces.get(&id) else {
+            continue;
+        };
+        if ws.workspace_kind == "assistant" {
+            if assistant_seen.insert(id.clone()) {
+                assistant_recent.push(id);
+            }
+        } else if normal_seen.insert(id.clone()) {
+            normal_recent.push(id);
+        }
+    }
+
+    catalog.recent_workspaces = normal_recent;
+    catalog.recent_assistant_workspaces = assistant_recent;
+
+    if catalog.saved_at.trim().is_empty() {
+        catalog.saved_at = now;
+    }
+}
+
+fn record_recent(catalog: &mut WorkspaceCatalog, workspace_id: &str) {
+    let is_assistant = catalog
+        .workspaces
+        .get(workspace_id)
+        .map(|ws| ws.workspace_kind == "assistant")
+        .unwrap_or(false);
+    if is_assistant {
+        catalog.recent_workspaces.retain(|id| id != workspace_id);
+        catalog
+            .recent_assistant_workspaces
+            .retain(|id| id != workspace_id);
+        catalog
+            .recent_assistant_workspaces
+            .insert(0, workspace_id.to_string());
+    } else {
+        catalog
+            .recent_assistant_workspaces
+            .retain(|id| id != workspace_id);
+        catalog.recent_workspaces.retain(|id| id != workspace_id);
+        catalog.recent_workspaces.insert(0, workspace_id.to_string());
+    }
+}
+
 fn load_catalog(path: &Path) -> WorkspaceCatalog {
     match fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str::<WorkspaceCatalog>(&content) {
-            Ok(catalog) => catalog,
+            Ok(mut catalog) => {
+                normalize_catalog_for_persistence(&mut catalog);
+                catalog
+            }
             Err(err) => {
                 eprintln!(
                     "[flint-daemon] failed to parse workspace catalog '{}': {err}; starting empty",
@@ -181,45 +490,91 @@ fn load_catalog(path: &Path) -> WorkspaceCatalog {
     }
 }
 
-fn save_catalog(path: &Path, catalog: &WorkspaceCatalog) -> Result<(), String> {
-    let value = serde_json::to_value(catalog)
+fn save_catalog(path: &Path, catalog: &mut WorkspaceCatalog) -> Result<(), String> {
+    normalize_catalog_for_persistence(catalog);
+    catalog.saved_at = current_iso8601_utc();
+    let value = serde_json::to_value(&*catalog)
         .map_err(|err| format!("Failed to serialize workspace catalog: {err}"))?;
     atomic_write_json(path, &value)
 }
 
 fn refresh_availability(info: &WorkspaceInfoDto) -> WorkspaceInfoDto {
     let mut cloned = info.clone();
-    cloned.is_available = Path::new(&cloned.root_path).is_dir();
+    cloned.is_available =
+        cloned.workspace_kind == "remote" || Path::new(&cloned.root_path).is_dir();
     cloned
 }
 
 /// Thread-safe, disk-persisted local workspace catalog store.
 pub struct WorkspaceStore {
+    user_root: PathBuf,
     catalog_path: PathBuf,
+    personal_assistant_root: PathBuf,
     catalog: Mutex<WorkspaceCatalog>,
 }
 
 impl WorkspaceStore {
+    /// Creates a hermetic store rooted at an explicit `catalog_path` (deriving
+    /// `personal_assistant_root` as `<catalog_path.parent()>/personal_assistant`).
     pub fn new(catalog_path: PathBuf) -> Self {
+        let parent = catalog_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(resolve_flint_data_dir);
+        let personal_assistant_root = parent.join("personal_assistant");
+        let user_root = if parent.file_name().and_then(|n| n.to_str()) == Some("data") {
+            parent
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| parent.clone())
+        } else {
+            parent
+        };
         let initial = load_catalog(&catalog_path);
         Self {
+            user_root,
             catalog_path,
+            personal_assistant_root,
+            catalog: Mutex::new(initial),
+        }
+    }
+
+    /// Creates a store backed by authoritative Tauri-compatible `FlintStorageRoots`.
+    pub fn with_roots(roots: FlintStorageRoots) -> Self {
+        let catalog_path = roots.workspace_data_file();
+        let personal_assistant_root = roots.personal_assistant_dir();
+        let user_root = roots.user_root;
+        let initial = load_catalog(&catalog_path);
+        Self {
+            user_root,
+            catalog_path,
+            personal_assistant_root,
             catalog: Mutex::new(initial),
         }
     }
 
     pub fn from_env() -> Self {
-        Self::new(resolve_workspaces_path())
+        Self::with_roots(FlintStorageRoots::from_env())
     }
 
     pub fn catalog_path(&self) -> &Path {
         &self.catalog_path
     }
 
+    pub fn personal_assistant_root(&self) -> &Path {
+        &self.personal_assistant_root
+    }
+
+    pub fn storage_roots_user_root(&self) -> PathBuf {
+        self.user_root.clone()
+    }
+
     pub async fn get_opened(&self) -> Vec<WorkspaceInfoDto> {
         let guard = self.catalog.lock().await;
         guard
-            .opened_ids
+            .opened_workspace_ids
             .iter()
             .filter_map(|id| guard.workspaces.get(id))
             .map(refresh_availability)
@@ -229,9 +584,10 @@ impl WorkspaceStore {
     pub async fn get_recent(&self) -> Vec<WorkspaceInfoDto> {
         let guard = self.catalog.lock().await;
         guard
-            .recent_ids
+            .recent_workspaces
             .iter()
             .filter_map(|id| guard.workspaces.get(id))
+            .filter(|ws| ws.workspace_kind != "assistant")
             .map(refresh_availability)
             .collect()
     }
@@ -239,7 +595,7 @@ impl WorkspaceStore {
     pub async fn get_active(&self) -> Option<WorkspaceInfoDto> {
         let guard = self.catalog.lock().await;
         guard
-            .active_id
+            .current_workspace_id
             .as_deref()
             .and_then(|id| guard.workspaces.get(id))
             .map(refresh_availability)
@@ -253,6 +609,101 @@ impl WorkspaceStore {
             .map(|ws| PathBuf::from(&ws.root_path))
     }
 
+    /// Looks up any workspace by ID across opened, recent, and the full persisted
+    /// `catalog.workspaces` map (including closed/non-recent remote and worktree workspaces).
+    pub async fn find_workspace_any(&self, workspace_id: &str) -> Option<WorkspaceInfoDto> {
+        let trimmed = workspace_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.catalog.lock().await;
+        guard.workspaces.get(trimmed).map(refresh_availability)
+    }
+
+    /// Looks up any workspace in the full catalog by normalized root path.
+    pub async fn find_workspace_by_path(&self, raw_path: &str) -> Option<WorkspaceInfoDto> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let key = path_comparison_key(trimmed);
+        let guard = self.catalog.lock().await;
+        guard
+            .workspaces
+            .values()
+            .find(|ws| path_comparison_key(&ws.root_path) == key)
+            .map(refresh_availability)
+    }
+
+    /// Resolves the project workspace record that owns session storage for `workspace_id`.
+    ///
+    /// For non-main local Git worktrees (`worktree.isMain == false`), follows
+    /// `worktree.mainWorkspaceId` (or falls back to `worktree.mainRepoPath`) so sessions
+    /// share the main repository's `<24-hex>` storage directory, matching Tauri's
+    /// `SessionStorePort::resolve_workspace_storage` and `WorkspaceInfo::project_workspace_id`.
+    pub async fn resolve_project_storage_info(
+        &self,
+        workspace_id: &str,
+    ) -> Option<WorkspaceInfoDto> {
+        let trimmed = workspace_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.catalog.lock().await;
+        let ws = guard.workspaces.get(trimmed)?;
+        if !ws.workspace_kind.eq_ignore_ascii_case("remote") {
+            if let Some(worktree) = ws.worktree.as_ref().and_then(Value::as_object) {
+                let is_main = worktree
+                    .get("isMain")
+                    .or_else(|| worktree.get("is_main"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !is_main {
+                    let main_id = worktree
+                        .get("mainWorkspaceId")
+                        .or_else(|| worktree.get("main_workspace_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty());
+                    if let Some(main_id) = main_id {
+                        if let Some(main_ws) = guard.workspaces.get(main_id) {
+                            return Some(refresh_availability(main_ws));
+                        }
+                    }
+
+                    let main_repo_path = worktree
+                        .get("mainRepoPath")
+                        .or_else(|| worktree.get("main_repo_path"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty());
+                    if let Some(main_path) = main_repo_path {
+                        let main_key = path_comparison_key(main_path);
+                        if let Some(main_ws) = guard
+                            .workspaces
+                            .values()
+                            .find(|candidate| path_comparison_key(&candidate.root_path) == main_key)
+                        {
+                            return Some(refresh_availability(main_ws));
+                        }
+
+                        // Synthesize a project storage projection anchored at `mainRepoPath`
+                        // when the main repository is not yet present in `catalog.workspaces`.
+                        let mut projected = ws.clone();
+                        projected.root_path = main_path.to_string();
+                        projected.id = main_id.map(str::to_string).unwrap_or_else(|| {
+                            local_workspace_stable_storage_id(&canonical_workspace_root_norm(
+                                Path::new(main_path),
+                            ))
+                        });
+                        return Some(refresh_availability(&projected));
+                    }
+                }
+            }
+        }
+        Some(refresh_availability(ws))
+    }
+
     pub async fn open_by_id(&self, workspace_id: &str) -> Result<WorkspaceInfoDto, String> {
         let mut guard = self.catalog.lock().await;
         let now = current_iso8601_utc();
@@ -262,7 +713,7 @@ impl WorkspaceStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
             let dir = Path::new(&entry.root_path);
-            if !dir.is_dir() {
+            if entry.workspace_kind != "remote" && !dir.is_dir() {
                 return Err(format!(
                     "Workspace path does not exist or is not a directory: '{}'",
                     entry.root_path
@@ -270,17 +721,21 @@ impl WorkspaceStore {
             }
             entry.last_accessed = now;
             entry.is_available = true;
+            entry.status = Some("Active".to_string());
             entry.clone()
         };
 
-        if !guard.opened_ids.iter().any(|id| id == workspace_id) {
-            guard.opened_ids.push(workspace_id.to_string());
+        if !guard
+            .opened_workspace_ids
+            .iter()
+            .any(|id| id == workspace_id)
+        {
+            guard.opened_workspace_ids.push(workspace_id.to_string());
         }
-        guard.recent_ids.retain(|id| id != workspace_id);
-        guard.recent_ids.insert(0, workspace_id.to_string());
-        guard.active_id = Some(workspace_id.to_string());
+        record_recent(&mut guard, workspace_id);
+        guard.current_workspace_id = Some(workspace_id.to_string());
 
-        save_catalog(&self.catalog_path, &guard)?;
+        save_catalog(&self.catalog_path, &mut guard)?;
         Ok(updated)
     }
 
@@ -300,7 +755,9 @@ impl WorkspaceStore {
 
         let normalized_root = canonicalize_display_path(input_path);
         let key = path_comparison_key(&normalized_root);
-        let name = Path::new(&normalized_root)
+        let stable_id =
+            local_workspace_stable_storage_id(&canonical_workspace_root_norm(input_path));
+        let default_name = Path::new(&normalized_root)
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| !n.is_empty())
@@ -310,29 +767,43 @@ impl WorkspaceStore {
         let mut guard = self.catalog.lock().await;
         let now = current_iso8601_utc();
 
-        let existing_id = guard
-            .workspaces
-            .values()
-            .find(|ws| path_comparison_key(&ws.root_path) == key)
-            .map(|ws| ws.id.clone());
+        let existing_id = if guard.workspaces.contains_key(&stable_id) {
+            Some(stable_id.clone())
+        } else {
+            guard
+                .workspaces
+                .values()
+                .find(|ws| path_comparison_key(&ws.root_path) == key)
+                .map(|ws| ws.id.clone())
+        };
 
         let (id, info) = if let Some(id) = existing_id {
-            let entry = guard.workspaces.get_mut(&id).expect("workspace exists");
+            let entry = guard
+                .workspaces
+                .get_mut(&id)
+                .ok_or_else(|| format!("Workspace not found: '{id}'"))?;
             entry.root_path = normalized_root;
-            entry.name = name;
+            if entry.name.trim().is_empty() {
+                entry.name = default_name;
+            }
             entry.last_accessed = now;
             entry.is_available = true;
+            entry.status = Some("Active".to_string());
             (id, entry.clone())
         } else {
-            let id = generate_workspace_id();
+            let id = stable_id;
             let info = WorkspaceInfoDto {
                 id: id.clone(),
-                name,
+                name: default_name,
                 root_path: normalized_root,
-                workspace_type: "singleProject".to_string(),
+                workspace_type: detect_workspace_type(input_path),
                 workspace_kind: "normal".to_string(),
                 is_available: true,
                 assistant_id: None,
+                status: Some("Active".to_string()),
+                harness_type: None,
+                harness_profile_dir: None,
+                harness_model_id: None,
                 languages: Vec::new(),
                 opened_at: now.clone(),
                 last_accessed: now,
@@ -340,26 +811,32 @@ impl WorkspaceStore {
                 tags: Vec::new(),
                 statistics: None,
                 identity: None,
+                worktree: None,
                 related_paths: Vec::new(),
+                metadata: Some(Value::Object(Map::new())),
+                extra: Map::new(),
             };
             guard.workspaces.insert(id.clone(), info.clone());
             (id, info)
         };
 
-        if !guard.opened_ids.iter().any(|opened| opened == &id) {
-            guard.opened_ids.push(id.clone());
+        if !guard.opened_workspace_ids.iter().any(|opened| opened == &id) {
+            guard.opened_workspace_ids.push(id.clone());
         }
-        guard.recent_ids.retain(|recent| recent != &id);
-        guard.recent_ids.insert(0, id.clone());
-        guard.active_id = Some(id);
+        record_recent(&mut guard, &id);
+        guard.current_workspace_id = Some(id);
 
-        save_catalog(&self.catalog_path, &guard)?;
+        save_catalog(&self.catalog_path, &mut guard)?;
         Ok(info)
     }
 
     pub async fn set_active(&self, workspace_id: &str) -> Result<WorkspaceInfoDto, String> {
         let mut guard = self.catalog.lock().await;
-        if !guard.opened_ids.iter().any(|id| id == workspace_id) {
+        if !guard
+            .opened_workspace_ids
+            .iter()
+            .any(|id| id == workspace_id)
+        {
             return Err(format!("Workspace is not opened: '{workspace_id}'"));
         }
         let now = current_iso8601_utc();
@@ -369,12 +846,12 @@ impl WorkspaceStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
             entry.last_accessed = now;
+            entry.status = Some("Active".to_string());
             refresh_availability(entry)
         };
-        guard.active_id = Some(workspace_id.to_string());
-        guard.recent_ids.retain(|id| id != workspace_id);
-        guard.recent_ids.insert(0, workspace_id.to_string());
-        save_catalog(&self.catalog_path, &guard)?;
+        guard.current_workspace_id = Some(workspace_id.to_string());
+        record_recent(&mut guard, workspace_id);
+        save_catalog(&self.catalog_path, &mut guard)?;
         Ok(updated)
     }
 
@@ -382,17 +859,362 @@ impl WorkspaceStore {
         let mut guard = self.catalog.lock().await;
         let target_id = match workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => id.to_string(),
-            None => match guard.active_id.clone() {
+            None => match guard.current_workspace_id.clone() {
                 Some(active) => active,
                 None => return Ok(()),
             },
         };
 
-        guard.opened_ids.retain(|id| id != &target_id);
-        if guard.active_id.as_deref() == Some(target_id.as_str()) {
-            guard.active_id = guard.opened_ids.first().cloned();
+        guard.opened_workspace_ids.retain(|id| id != &target_id);
+        if let Some(entry) = guard.workspaces.get_mut(&target_id) {
+            if entry.status.as_deref() == Some("Active") {
+                entry.status = Some("Inactive".to_string());
+            }
         }
-        save_catalog(&self.catalog_path, &guard)?;
+        if guard.current_workspace_id.as_deref() == Some(target_id.as_str()) {
+            guard.current_workspace_id = guard.opened_workspace_ids.first().cloned();
+        }
+        save_catalog(&self.catalog_path, &mut guard)?;
+        Ok(())
+    }
+
+    /// Compatibility entry point matching Tauri's `WorkspaceManager::cleanup_invalid_workspaces`.
+    /// Unavailable local paths (offline external drives, mapped network shares,
+    /// temporarily unmounted folders) are preserved so workspace IDs, recent
+    /// history, and session entry points recover automatically once the path
+    /// returns. Deletion only happens on explicit user removal.
+    pub async fn cleanup_invalid(&self) -> Result<usize, String> {
+        let mut guard = self.catalog.lock().await;
+        for (workspace_id, ws) in guard.workspaces.iter_mut() {
+            if ws.workspace_kind != "remote" {
+                let available = Path::new(&ws.root_path).is_dir();
+                if !available {
+                    log::warn!(
+                        "Workspace is unavailable; preserving its record: workspace_id={workspace_id}"
+                    );
+                }
+                ws.is_available = available;
+            }
+        }
+        Ok(0)
+    }
+
+    pub async fn get_assistant_workspaces(&self) -> Vec<WorkspaceInfoDto> {
+        let guard = self.catalog.lock().await;
+        let recent_rank: HashMap<&str, usize> = guard
+            .recent_assistant_workspaces
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (id.as_str(), idx))
+            .collect();
+
+        let mut assistants: Vec<WorkspaceInfoDto> = guard
+            .workspaces
+            .values()
+            .filter(|ws| ws.workspace_kind == "assistant")
+            .map(refresh_availability)
+            .collect();
+        assistants.sort_by(|a, b| {
+            let rank_a = recent_rank.get(a.id.as_str()).copied();
+            let rank_b = recent_rank.get(b.id.as_str()).copied();
+            match (rank_a, rank_b) {
+                (Some(ra), Some(rb)) => ra.cmp(&rb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => b
+                    .last_accessed
+                    .cmp(&a.last_accessed)
+                    .then_with(|| a.opened_at.cmp(&b.opened_at))
+                    .then_with(|| a.id.cmp(&b.id)),
+            }
+        });
+        assistants
+    }
+
+    /// Creates (and registers) a local personal-assistant workspace directory
+    /// under `<personal_assistant_root>/workspace-<short-id>`.
+    pub async fn create_assistant_workspace(
+        &self,
+        name: Option<&str>,
+        description: Option<&str>,
+        system_prompt: Option<&str>,
+    ) -> Result<WorkspaceInfoDto, String> {
+        let assistant_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        let ws_dir = self
+            .personal_assistant_root
+            .join(format!("workspace-{assistant_id}"));
+        fs::create_dir_all(&ws_dir).map_err(|err| {
+            format!(
+                "Failed to create assistant workspace directory '{}': {err}",
+                ws_dir.display()
+            )
+        })?;
+
+        let display_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Assistant")
+            .to_string();
+        if let Some(prompt) = system_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+            let soul_path = ws_dir.join("SOUL.md");
+            if !soul_path.exists() {
+                let _ = fs::write(&soul_path, prompt);
+            }
+        }
+
+        let normalized_root = canonicalize_display_path(&ws_dir);
+        let now = current_iso8601_utc();
+        let ws_id = local_workspace_stable_storage_id(&canonical_workspace_root_norm(&ws_dir));
+        let info = WorkspaceInfoDto {
+            id: ws_id.clone(),
+            name: display_name,
+            root_path: normalized_root,
+            workspace_type: "Other".to_string(),
+            workspace_kind: "assistant".to_string(),
+            is_available: true,
+            assistant_id: Some(assistant_id),
+            status: Some("Active".to_string()),
+            harness_type: None,
+            harness_profile_dir: None,
+            harness_model_id: None,
+            languages: Vec::new(),
+            opened_at: now.clone(),
+            last_accessed: now,
+            description: description
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            tags: vec!["assistant".to_string()],
+            statistics: None,
+            identity: None,
+            worktree: None,
+            related_paths: Vec::new(),
+            metadata: Some(Value::Object(Map::new())),
+            extra: Map::new(),
+        };
+
+        let mut guard = self.catalog.lock().await;
+        guard.workspaces.insert(ws_id.clone(), info.clone());
+        if !guard.opened_workspace_ids.iter().any(|id| id == &ws_id) {
+            guard.opened_workspace_ids.push(ws_id.clone());
+        }
+        record_recent(&mut guard, &ws_id);
+        if guard.current_workspace_id.is_none() {
+            guard.current_workspace_id = Some(ws_id);
+        }
+        save_catalog(&self.catalog_path, &mut guard)?;
+        Ok(info)
+    }
+
+    /// Runs startup cleanup + assistant discovery and returns the exact
+    /// `WorkspaceStartupStateSnapshotDto` shape expected by `WorkspaceManager`.
+    pub async fn initialize_startup_state(&self) -> Result<Value, String> {
+        let cleanup_removed_count = self.cleanup_invalid().await?;
+
+        // Auto-discover any existing assistant workspaces under `self.personal_assistant_root`.
+        let pa_dir = &self.personal_assistant_root;
+        if pa_dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(pa_dir) {
+                let mut guard = self.catalog.lock().await;
+                let mut mutated = false;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let (assistant_id, display_name) = if dir_name == "workspace" {
+                        (None, "Assistant".to_string())
+                    } else if let Some(suffix) = dir_name.strip_prefix("workspace-") {
+                        if suffix.trim().is_empty() {
+                            continue;
+                        }
+                        (
+                            Some(suffix.to_string()),
+                            format!("Assistant {suffix}"),
+                        )
+                    } else {
+                        continue;
+                    };
+
+                    let normalized = canonicalize_display_path(&path);
+                    let key = path_comparison_key(&normalized);
+                    let ws_id =
+                        local_workspace_stable_storage_id(&canonical_workspace_root_norm(&path));
+                    let already_known = guard.workspaces.contains_key(&ws_id)
+                        || guard
+                            .workspaces
+                            .values()
+                            .any(|ws| path_comparison_key(&ws.root_path) == key);
+                    if already_known {
+                        continue;
+                    }
+                    let now = current_iso8601_utc();
+                    guard.workspaces.insert(
+                        ws_id.clone(),
+                        WorkspaceInfoDto {
+                            id: ws_id,
+                            name: display_name,
+                            root_path: normalized,
+                            workspace_type: "Other".to_string(),
+                            workspace_kind: "assistant".to_string(),
+                            is_available: true,
+                            assistant_id,
+                            status: Some("Inactive".to_string()),
+                            harness_type: None,
+                            harness_profile_dir: None,
+                            harness_model_id: None,
+                            languages: Vec::new(),
+                            opened_at: now.clone(),
+                            last_accessed: now,
+                            description: None,
+                            tags: vec!["assistant".to_string()],
+                            statistics: None,
+                            identity: None,
+                            worktree: None,
+                            related_paths: Vec::new(),
+                            metadata: Some(Value::Object(Map::new())),
+                            extra: Map::new(),
+                        },
+                    );
+                    mutated = true;
+                }
+                if mutated {
+                    let _ = save_catalog(&self.catalog_path, &mut guard);
+                }
+            }
+        }
+
+        let current_workspace = self.get_active().await;
+        let recent_workspaces = self.get_recent().await;
+        let opened_workspaces = self.get_opened().await;
+        let assistant_workspaces = self.get_assistant_workspaces().await;
+        let primary_assistant_key = {
+            let guard = self.catalog.lock().await;
+            guard.primary_assistant_key.clone()
+        };
+        let primary_assistant_workspace_id = primary_assistant_key
+            .as_ref()
+            .and_then(|key| {
+                assistant_workspaces
+                    .iter()
+                    .find(|ws| matches_primary_assistant_key(key, ws))
+                    .map(|ws| ws.id.clone())
+            })
+            .or_else(|| assistant_workspaces.first().map(|w| w.id.clone()));
+
+        Ok(serde_json::json!({
+            "cleanupRemovedCount": cleanup_removed_count,
+            "currentWorkspace": current_workspace,
+            "recentWorkspaces": recent_workspaces,
+            "openedWorkspaces": opened_workspaces,
+            "assistantWorkspaces": assistant_workspaces,
+            "primaryAssistantWorkspaceId": primary_assistant_workspace_id,
+            "legacyRemoteWorkspace": Value::Null,
+        }))
+    }
+
+    /// Updates mutable metadata fields (`name`, `description`, `tags`, `relatedPaths`,
+    /// and optional harness fields) on an existing workspace catalog entry and persists atomically.
+    pub async fn update_workspace_info(&self, req: &Value) -> Result<WorkspaceInfoDto, String> {
+        let workspace_id = req
+            .get("workspaceId")
+            .or_else(|| req.get("workspace_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
+        let mut guard = self.catalog.lock().await;
+        let updated = {
+            let entry = guard
+                .workspaces
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
+            if let Some(name) = req
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry.name = name.to_string();
+            }
+            if let Some(desc) = req.get("description") {
+                entry.description = desc.as_str().map(str::to_string);
+            }
+            if let Some(tags) = req.get("tags").and_then(Value::as_array) {
+                entry.tags = tags
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+            }
+            if let Some(related) = req
+                .get("relatedPaths")
+                .or_else(|| req.get("related_paths"))
+                .and_then(Value::as_array)
+            {
+                entry.related_paths = related.clone();
+            }
+            if let Some(harness_type) = req.get("harnessType").or_else(|| req.get("harness_type")) {
+                entry.harness_type = harness_type
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(harness_model_id) = req
+                .get("harnessModelId")
+                .or_else(|| req.get("harness_model_id"))
+            {
+                entry.harness_model_id = harness_model_id
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(harness_profile_dir) = req
+                .get("harnessProfileDir")
+                .or_else(|| req.get("harness_profile_dir"))
+            {
+                entry.harness_profile_dir = harness_profile_dir
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(identity) = req.get("identity") {
+                entry.identity = if identity.is_null() {
+                    None
+                } else {
+                    Some(identity.clone())
+                };
+            }
+            entry.last_accessed = current_iso8601_utc();
+            entry.clone()
+        };
+        save_catalog(&self.catalog_path, &mut guard)?;
+        Ok(updated)
+    }
+
+    pub async fn delete_assistant_workspace(&self, workspace_id: &str) -> Result<(), String> {
+        let mut guard = self.catalog.lock().await;
+        let removed = guard.workspaces.remove(workspace_id);
+        guard.opened_workspace_ids.retain(|id| id != workspace_id);
+        guard.recent_workspaces.retain(|id| id != workspace_id);
+        guard
+            .recent_assistant_workspaces
+            .retain(|id| id != workspace_id);
+        if let (Some(ws), Some(key)) = (&removed, &guard.primary_assistant_key) {
+            if matches_primary_assistant_key(key, ws) {
+                guard.primary_assistant_key = None;
+            }
+        }
+        if guard.current_workspace_id.as_deref() == Some(workspace_id) {
+            guard.current_workspace_id = guard.opened_workspace_ids.first().cloned();
+        }
+        save_catalog(&self.catalog_path, &mut guard)?;
         Ok(())
     }
 }
@@ -503,6 +1325,32 @@ async fn handle_list_directory_children(
         .map_err(|err| format!("Directory listing task failed: {err}"))?
 }
 
+fn emit_workspace_identity_changed(
+    events: &DaemonEventBus,
+    ws: &WorkspaceInfoDto,
+    changed_fields: &[&str],
+) {
+    let default_name_number = ws
+        .metadata
+        .as_ref()
+        .and_then(|m| {
+            m.get("defaultNameNumber")
+                .or_else(|| m.get("default_name_number"))
+        })
+        .and_then(Value::as_u64);
+    let mut payload = serde_json::json!({
+        "workspaceId": ws.id,
+        "workspacePath": ws.root_path,
+        "name": ws.name,
+        "identity": ws.identity,
+        "changedFields": changed_fields,
+    });
+    if let (Some(num), Some(obj)) = (default_name_number, payload.as_object_mut()) {
+        obj.insert("defaultNameNumber".to_string(), Value::from(num));
+    }
+    events.emit("workspace-identity-changed", payload);
+}
+
 /// Registers workspace & filesystem JSON-RPC commands:
 /// - `get_opened_workspaces`, `get_recent_workspaces`, `get_active_workspace`,
 ///   `get_current_workspace`, `open_workspace`, `close_workspace`, `set_active_workspace`
@@ -544,7 +1392,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 
     {
         let store = Arc::clone(&store);
-        router.register("open_workspace", move |params, _events| {
+        router.register("open_workspace", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
@@ -566,6 +1414,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
                         return Err("Missing 'path' or 'workspaceId' parameter".to_string());
                     }
                 };
+                emit_workspace_identity_changed(&events, &info, &["activeWorkspace"]);
                 serde_json::to_value(info)
                     .map_err(|err| format!("Failed to serialize workspace: {err}"))
             }
@@ -574,12 +1423,19 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 
     {
         let store = Arc::clone(&store);
-        router.register("close_workspace", move |params, _events| {
+        router.register("close_workspace", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let workspace_id = req.get("workspaceId").and_then(Value::as_str);
+                let prev_active_id = store.get_active().await.map(|ws| ws.id);
                 store.close(workspace_id).await?;
+                let next_active = store.get_active().await;
+                if let Some(active) = next_active {
+                    if prev_active_id.as_deref() != Some(active.id.as_str()) {
+                        emit_workspace_identity_changed(&events, &active, &["activeWorkspace"]);
+                    }
+                }
                 Ok(Value::Null)
             }
         });
@@ -587,7 +1443,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 
     {
         let store = Arc::clone(&store);
-        router.register("set_active_workspace", move |params, _events| {
+        router.register("set_active_workspace", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
@@ -596,6 +1452,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
                     .and_then(Value::as_str)
                     .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
                 let info = store.set_active(workspace_id).await?;
+                emit_workspace_identity_changed(&events, &info, &["activeWorkspace"]);
                 serde_json::to_value(info)
                     .map_err(|err| format!("Failed to serialize workspace: {err}"))
             }
@@ -651,6 +1508,105 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 
     {
         let store = Arc::clone(&store);
+        router.register("initialize_workspace_startup_state", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move { store.initialize_startup_state().await }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("create_assistant_workspace", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let name = req.get("name").and_then(Value::as_str);
+                let description = req.get("description").and_then(Value::as_str);
+                let system_prompt = req
+                    .get("systemPrompt")
+                    .or_else(|| req.get("system_prompt"))
+                    .and_then(Value::as_str);
+                let info = store
+                    .create_assistant_workspace(name, description, system_prompt)
+                    .await?;
+                emit_workspace_identity_changed(&events, &info, &["name", "identity"]);
+                serde_json::to_value(info)
+                    .map_err(|err| format!("Failed to serialize assistant workspace: {err}"))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_assistant_workspaces", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                serde_json::to_value(store.get_assistant_workspaces().await)
+                    .map_err(|err| format!("Failed to serialize assistant workspaces: {err}"))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("cleanup_invalid_workspaces", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move { Ok(Value::from(store.cleanup_invalid().await?)) }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("update_workspace_info", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let mut changed_fields: Vec<&str> = Vec::new();
+                if req.get("name").and_then(Value::as_str).is_some() {
+                    changed_fields.push("name");
+                }
+                if req.get("identity").is_some() {
+                    changed_fields.push("identity");
+                }
+                if req.get("description").is_some() {
+                    changed_fields.push("description");
+                }
+                if req.get("tags").is_some() {
+                    changed_fields.push("tags");
+                }
+                if req.get("relatedPaths").or_else(|| req.get("related_paths")).is_some() {
+                    changed_fields.push("relatedPaths");
+                }
+                if changed_fields.is_empty() {
+                    changed_fields.push("metadata");
+                }
+                let info = store.update_workspace_info(req).await?;
+                emit_workspace_identity_changed(&events, &info, &changed_fields);
+                serde_json::to_value(info)
+                    .map_err(|err| format!("Failed to serialize updated workspace: {err}"))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("delete_assistant_workspace", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let workspace_id = req
+                    .get("workspaceId")
+                    .or_else(|| req.get("workspace_id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
+                store.delete_assistant_workspace(workspace_id).await?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
         router.register("read_file_content", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
@@ -681,7 +1637,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 mod tests {
     use super::*;
     use crate::DaemonEventBus;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -829,6 +1785,740 @@ mod tests {
             .dispatch("get_recent_workspaces", serde_json::json!({}), events)
             .await;
         assert_eq!(recent_after.result.as_ref().unwrap().as_array().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn assistant_workspaces_startup_cleanup_update_and_paginated_children() {
+        let root = fresh_temp_root("assistant-and-paging");
+        let data_dir = root.join("data");
+        let catalog_path = data_dir.join("workspaces.json");
+
+        // Pre-seed a discovered personal_assistant directory on disk before startup.
+        let discovered_pa = data_dir
+            .join("personal_assistant")
+            .join("workspace-disc0001");
+        fs::create_dir_all(&discovered_pa).unwrap();
+
+        // Create a temporary project directory with multiple entries for pagination + cleanup test.
+        let proj = root.join("proj");
+        fs::create_dir_all(proj.join("dir_a")).unwrap();
+        fs::write(proj.join("file_1.txt"), "1").unwrap();
+        fs::write(proj.join("file_2.txt"), "2").unwrap();
+        fs::write(proj.join("file_3.txt"), "3").unwrap();
+
+        let ephemeral_proj = root.join("ephemeral");
+        fs::create_dir_all(&ephemeral_proj).unwrap();
+
+        let store = Arc::new(WorkspaceStore::new(catalog_path));
+        let mut router = DaemonRouter::new();
+        register_workspace_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(16);
+
+        // Open both normal workspaces, then remove ephemeral_proj from disk.
+        let open_proj = router
+            .dispatch(
+                "open_workspace",
+                serde_json::json!({ "request": { "path": proj.to_string_lossy() } }),
+                events.clone(),
+            )
+            .await;
+        let proj_id = open_proj.result.unwrap()["id"].as_str().unwrap().to_string();
+
+        let open_eph = router
+            .dispatch(
+                "open_workspace",
+                serde_json::json!({ "request": { "path": ephemeral_proj.to_string_lossy() } }),
+                events.clone(),
+            )
+            .await;
+        let eph_id = open_eph.result.unwrap()["id"].as_str().unwrap().to_string();
+
+        // `set_active_workspace` & `get_current_workspace`
+        let set_active = router
+            .dispatch(
+                "set_active_workspace",
+                serde_json::json!({ "request": { "workspaceId": proj_id } }),
+                events.clone(),
+            )
+            .await;
+        assert!(set_active.error.is_none());
+        let current = router
+            .dispatch("get_current_workspace", serde_json::json!({}), events.clone())
+            .await;
+        assert_eq!(current.result.as_ref().unwrap()["id"], proj_id);
+
+        // Remove ephemeral_proj on disk and verify `initialize_workspace_startup_state`
+        // preserves unavailable workspace records (marking `isAvailable: false`)
+        // and auto-discovers `workspace-disc0001`.
+        fs::remove_dir_all(&ephemeral_proj).unwrap();
+        let startup = router
+            .dispatch(
+                "initialize_workspace_startup_state",
+                serde_json::json!({}),
+                events.clone(),
+            )
+            .await;
+        assert!(startup.error.is_none(), "unexpected error: {:?}", startup.error);
+        let startup_val = startup.result.unwrap();
+        assert_eq!(startup_val["cleanupRemovedCount"], 0);
+        assert_eq!(
+            startup_val["assistantWorkspaces"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            startup_val["assistantWorkspaces"][0]["assistantId"],
+            "disc0001"
+        );
+        let preserved_eph = startup_val["openedWorkspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == eph_id)
+            .expect("unavailable workspace must remain registered at startup");
+        assert_eq!(preserved_eph["isAvailable"], false);
+
+        // `create_assistant_workspace` with name, description, and systemPrompt.
+        let created_asst = router
+            .dispatch(
+                "create_assistant_workspace",
+                serde_json::json!({
+                    "request": {
+                        "name": "Researcher",
+                        "description": "Deep research assistant",
+                        "systemPrompt": "Be concise."
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(created_asst.error.is_none());
+        let asst_val = created_asst.result.unwrap();
+        let asst_id = asst_val["id"].as_str().unwrap().to_string();
+        assert_eq!(asst_val["name"], "Researcher");
+        assert_eq!(asst_val["workspaceKind"], "assistant");
+        let soul_path = Path::new(asst_val["rootPath"].as_str().unwrap()).join("SOUL.md");
+        assert_eq!(fs::read_to_string(&soul_path).unwrap(), "Be concise.");
+
+        // `get_assistant_workspaces` now lists both assistants.
+        let assistants_resp = router
+            .dispatch("get_assistant_workspaces", serde_json::json!({}), events.clone())
+            .await;
+        assert_eq!(
+            assistants_resp.result.as_ref().unwrap().as_array().unwrap().len(),
+            2
+        );
+
+        // `update_workspace_info` updates metadata fields.
+        let updated_resp = router
+            .dispatch(
+                "update_workspace_info",
+                serde_json::json!({
+                    "request": {
+                        "workspaceId": proj_id,
+                        "name": "Renamed Project",
+                        "description": "Updated desc",
+                        "tags": ["rust", "daemon"],
+                        "relatedPaths": ["/tmp/extra"]
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(updated_resp.error.is_none());
+        let updated = updated_resp.result.unwrap();
+        assert_eq!(updated["name"], "Renamed Project");
+        assert_eq!(updated["description"], "Updated desc");
+        assert_eq!(updated["tags"], serde_json::json!(["rust", "daemon"]));
+        assert_eq!(updated["relatedPaths"], serde_json::json!(["/tmp/extra"]));
+
+        // `get_directory_children` & `get_directory_children_paginated`.
+        let all_children = router
+            .dispatch(
+                "get_directory_children",
+                serde_json::json!({ "request": { "path": proj.to_string_lossy() } }),
+                events.clone(),
+            )
+            .await;
+        assert_eq!(all_children.result.as_ref().unwrap().as_array().unwrap().len(), 4);
+
+        let page1 = router
+            .dispatch(
+                "get_directory_children_paginated",
+                serde_json::json!({
+                    "request": { "path": proj.to_string_lossy(), "offset": 0, "limit": 2 }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(page1["total"], 4);
+        assert_eq!(page1["hasMore"], true);
+        assert_eq!(page1["children"].as_array().unwrap().len(), 2);
+        assert_eq!(page1["children"][0]["name"], "dir_a");
+
+        let page2 = router
+            .dispatch(
+                "get_directory_children_paginated",
+                serde_json::json!({
+                    "request": { "path": proj.to_string_lossy(), "offset": 2, "limit": 2 }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(page2["hasMore"], false);
+        assert_eq!(page2["children"].as_array().unwrap().len(), 2);
+
+        // `cleanup_invalid_workspaces` preserves unavailable workspace records
+        // (e.g., offline external/mapped drives on Windows) and marks them
+        // unavailable until the directory returns.
+        let dead_dir = root.join("dead-ws");
+        fs::create_dir_all(&dead_dir).unwrap();
+        let opened_dead = router
+            .dispatch(
+                "open_workspace",
+                serde_json::json!({ "request": { "path": dead_dir.to_string_lossy() } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let dead_id = opened_dead["id"].as_str().unwrap().to_string();
+        fs::remove_dir_all(&dead_dir).unwrap();
+        let cleanup_resp = router
+            .dispatch("cleanup_invalid_workspaces", serde_json::json!({}), events.clone())
+            .await;
+        assert_eq!(cleanup_resp.result, Some(Value::from(0)));
+        let opened_after_offline = router
+            .dispatch("get_opened_workspaces", serde_json::json!({}), events.clone())
+            .await
+            .result
+            .unwrap();
+        let preserved = opened_after_offline
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == dead_id)
+            .expect("unavailable workspace must remain registered");
+        assert_eq!(preserved["isAvailable"], false);
+        fs::create_dir_all(&dead_dir).unwrap();
+        let opened_after_recovery = router
+            .dispatch("get_opened_workspaces", serde_json::json!({}), events.clone())
+            .await
+            .result
+            .unwrap();
+        let recovered = opened_after_recovery
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == dead_id)
+            .expect("recovered workspace must preserve original id");
+        assert_eq!(recovered["isAvailable"], true);
+
+        // `delete_assistant_workspace` removes the created assistant.
+        let del_asst = router
+            .dispatch(
+                "delete_assistant_workspace",
+                serde_json::json!({ "request": { "workspaceId": asst_id } }),
+                events.clone(),
+            )
+            .await;
+        assert!(del_asst.error.is_none());
+        let assistants_after = router
+            .dispatch("get_assistant_workspaces", serde_json::json!({}), events)
+            .await;
+        assert_eq!(
+            assistants_after.result.as_ref().unwrap().as_array().unwrap().len(),
+            1
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn loads_and_roundtrips_real_tauri_workspace_data_schema() {
+        let root = fresh_temp_root("tauri-schema-roundtrip");
+        let user_root = root.join("user-root");
+        let user_data_dir = user_root.join("data");
+        let product_home_dir = root.join("flint-home");
+        let normal_repo = root.join("my-rust-repo");
+        let new_node_repo = root.join("my-node-repo");
+        let assistant_dir = product_home_dir
+            .join("personal_assistant")
+            .join("workspace-ashi01");
+
+        fs::create_dir_all(&user_data_dir).unwrap();
+        fs::create_dir_all(&normal_repo).unwrap();
+        fs::write(normal_repo.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        fs::create_dir_all(&new_node_repo).unwrap();
+        fs::write(new_node_repo.join("package.json"), "{}\n").unwrap();
+        fs::create_dir_all(&assistant_dir).unwrap();
+
+        let normal_id =
+            local_workspace_stable_storage_id(&canonical_workspace_root_norm(&normal_repo));
+        let assistant_id =
+            local_workspace_stable_storage_id(&canonical_workspace_root_norm(&assistant_dir));
+        let normal_root_str = canonicalize_display_path(&normal_repo);
+        let assistant_root_str = canonicalize_display_path(&assistant_dir);
+
+        let catalog_file = user_data_dir.join("workspace_data.json");
+        let mut tauri_workspaces = Map::new();
+        tauri_workspaces.insert(
+            normal_id.clone(),
+            serde_json::json!({
+                "id": normal_id,
+                "name": "My Rust Repo",
+                "rootPath": normal_root_str,
+                "workspaceType": "RustProject",
+                "workspaceKind": "normal",
+                "status": "Active",
+                "languages": ["Rust"],
+                "openedAt": "2026-10-01T08:00:00Z",
+                "lastAccessed": "2026-10-01T10:00:00Z",
+                "description": "Primary Rust repository",
+                "tags": ["core", "rust"],
+                "statistics": null,
+                "worktree": {
+                    "mainWorkspaceId": normal_id,
+                    "path": normal_root_str,
+                    "branch": "main",
+                    "mainRepoPath": normal_root_str,
+                    "isMain": true
+                },
+                "relatedPaths": [],
+                "metadata": {
+                    "customTag": "preserved-normal"
+                },
+                "futureTauriWorkspaceField": 42
+            }),
+        );
+        tauri_workspaces.insert(
+            assistant_id.clone(),
+            serde_json::json!({
+                "id": assistant_id,
+                "name": "Ashi",
+                "rootPath": assistant_root_str,
+                "workspaceType": "Other",
+                "workspaceKind": "assistant",
+                "assistantId": "ashi01",
+                "harnessType": "antigravity",
+                "harnessModelId": "gemini-3.1-pro",
+                "harnessProfileDir": "/profiles/ashi",
+                "status": "Inactive",
+                "languages": [],
+                "openedAt": "2026-10-01T09:00:00Z",
+                "lastAccessed": "2026-10-01T09:30:00Z",
+                "description": "Personal assistant",
+                "tags": ["assistant"],
+                "statistics": null,
+                "identity": {
+                    "name": "Ashi",
+                    "creature": "fox",
+                    "vibe": "focused",
+                    "emoji": "🔥"
+                },
+                "relatedPaths": [],
+                "metadata": {
+                    "defaultNameNumber": 3
+                }
+            }),
+        );
+        let tauri_fixture = serde_json::json!({
+            "format_version": 1,
+            "product_id": "flint",
+            "workspaces": Value::Object(tauri_workspaces),
+            "opened_workspace_ids": [normal_id],
+            "current_workspace_id": normal_id,
+            "recent_workspaces": [normal_id],
+            "recent_assistant_workspaces": [assistant_id],
+            "primary_assistant_key": {
+                "kind": "named",
+                "assistant_id": "ashi01"
+            },
+            "assistant_name_sequence": 7,
+            "saved_at": "2026-10-01T12:00:00Z",
+            "futureCatalogExtension": "keep-me"
+        });
+        fs::write(
+            &catalog_file,
+            serde_json::to_string_pretty(&tauri_fixture).unwrap(),
+        )
+        .unwrap();
+
+        let roots = FlintStorageRoots::new(
+            user_root.clone(),
+            user_data_dir.clone(),
+            product_home_dir.clone(),
+        );
+        let store = WorkspaceStore::with_roots(roots);
+        assert_eq!(store.catalog_path(), catalog_file.as_path());
+        assert_eq!(
+            store.personal_assistant_root(),
+            product_home_dir.join("personal_assistant").as_path()
+        );
+        assert_eq!(store.storage_roots_user_root(), user_root);
+
+        // Active, recent, and assistant views load cleanly from Tauri's schema.
+        let active = store.get_active().await.expect("active workspace");
+        assert_eq!(active.id, normal_id);
+        assert_eq!(active.workspace_type, "RustProject");
+        assert_eq!(active.status.as_deref(), Some("Active"));
+        assert_eq!(active.worktree.as_ref().unwrap()["branch"], "main");
+        assert_eq!(
+            active.metadata.as_ref().unwrap()["customTag"],
+            "preserved-normal"
+        );
+        assert_eq!(active.extra.get("futureTauriWorkspaceField"), Some(&Value::from(42)));
+
+        let recent = store.get_recent().await;
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, normal_id);
+
+        let assistants = store.get_assistant_workspaces().await;
+        assert_eq!(assistants.len(), 1);
+        assert_eq!(assistants[0].id, assistant_id);
+        assert_eq!(assistants[0].harness_type.as_deref(), Some("antigravity"));
+        assert_eq!(
+            assistants[0].harness_model_id.as_deref(),
+            Some("gemini-3.1-pro")
+        );
+        assert_eq!(
+            assistants[0].harness_profile_dir.as_deref(),
+            Some("/profiles/ashi")
+        );
+        assert_eq!(assistants[0].identity.as_ref().unwrap()["name"], "Ashi");
+
+        let startup = store.initialize_startup_state().await.unwrap();
+        assert_eq!(startup["primaryAssistantWorkspaceId"], assistant_id);
+        assert_eq!(startup["recentWorkspaces"].as_array().unwrap().len(), 1);
+
+        // Mutate catalog via daemon operations: open a new normal workspace & create a new assistant.
+        let opened_node = store
+            .open_path(&new_node_repo.to_string_lossy())
+            .await
+            .unwrap();
+        let expected_node_id =
+            local_workspace_stable_storage_id(&canonical_workspace_root_norm(&new_node_repo));
+        assert_eq!(opened_node.id, expected_node_id);
+        assert!(opened_node.id.starts_with("local_"));
+        assert_eq!(opened_node.workspace_type, "NodeProject");
+
+        let created_asst = store
+            .create_assistant_workspace(Some("Planner"), Some("Planning helper"), Some("Plan cleanly."))
+            .await
+            .unwrap();
+        let created_asst_path = PathBuf::from(&created_asst.root_path);
+        let expected_pa_root =
+            PathBuf::from(canonicalize_display_path(&product_home_dir.join("personal_assistant")));
+        assert!(created_asst_path.starts_with(&expected_pa_root));
+        let expected_created_asst_id =
+            local_workspace_stable_storage_id(&canonical_workspace_root_norm(&created_asst_path));
+        assert_eq!(created_asst.id, expected_created_asst_id);
+        assert!(created_asst.id.starts_with("local_"));
+
+        // Verify persisted JSON preserves every Tauri field and satisfies all Tauri invariants.
+        let raw_saved: Value =
+            serde_json::from_str(&fs::read_to_string(&catalog_file).unwrap()).unwrap();
+        assert_eq!(raw_saved["format_version"], 1);
+        assert_eq!(raw_saved["product_id"], "flint");
+        assert_eq!(raw_saved["assistant_name_sequence"], 7);
+        assert_eq!(
+            raw_saved["primary_assistant_key"],
+            serde_json::json!({ "kind": "named", "assistant_id": "ashi01" })
+        );
+        assert_eq!(raw_saved["futureCatalogExtension"], "keep-me");
+        assert!(raw_saved["saved_at"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z') && s.len() >= 20));
+
+        let workspaces_map = raw_saved["workspaces"].as_object().unwrap();
+        assert_eq!(workspaces_map.len(), 4);
+        for (storage_id, ws) in workspaces_map {
+            assert_eq!(ws["id"].as_str(), Some(storage_id.as_str()));
+            assert!(is_valid_tauri_workspace_type(
+                ws["workspaceType"].as_str().unwrap()
+            ));
+            assert!(is_valid_tauri_workspace_status(
+                ws["status"].as_str().unwrap()
+            ));
+            assert!(ws["metadata"].is_object());
+        }
+
+        // Preserved Tauri fields survive save untouched.
+        assert_eq!(
+            workspaces_map[&normal_id]["worktree"]["branch"],
+            "main"
+        );
+        assert_eq!(
+            workspaces_map[&normal_id]["metadata"]["customTag"],
+            "preserved-normal"
+        );
+        assert_eq!(
+            workspaces_map[&normal_id]["futureTauriWorkspaceField"],
+            42
+        );
+        assert_eq!(
+            workspaces_map[&assistant_id]["harnessType"],
+            "antigravity"
+        );
+        assert_eq!(
+            workspaces_map[&assistant_id]["harnessModelId"],
+            "gemini-3.1-pro"
+        );
+        assert_eq!(
+            workspaces_map[&assistant_id]["harnessProfileDir"],
+            "/profiles/ashi"
+        );
+        assert_eq!(
+            workspaces_map[&assistant_id]["identity"]["name"],
+            "Ashi"
+        );
+        assert_eq!(
+            workspaces_map[&assistant_id]["metadata"]["defaultNameNumber"],
+            3
+        );
+
+        // `recent_workspaces` contains ONLY normal workspaces (no duplicates, no assistants).
+        let recent_normal: Vec<&str> = raw_saved["recent_workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(recent_normal, vec![expected_node_id.as_str(), normal_id.as_str()]);
+        for id in &recent_normal {
+            assert_ne!(workspaces_map[*id]["workspaceKind"], "assistant");
+        }
+
+        // `recent_assistant_workspaces` contains ONLY assistant workspaces (no duplicates).
+        let recent_assistants: Vec<&str> = raw_saved["recent_assistant_workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            recent_assistants,
+            vec![expected_created_asst_id.as_str(), assistant_id.as_str()]
+        );
+        for id in &recent_assistants {
+            assert_eq!(workspaces_map[*id]["workspaceKind"], "assistant");
+        }
+
+        // `current_workspace_id` is in both `workspaces` and `opened_workspace_ids`.
+        let opened_ids: Vec<&str> = raw_saved["opened_workspace_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let unique_opened: HashSet<&str> = opened_ids.iter().copied().collect();
+        assert_eq!(unique_opened.len(), opened_ids.len());
+        let current_id = raw_saved["current_workspace_id"].as_str().unwrap();
+        assert!(workspaces_map.contains_key(current_id));
+        assert!(unique_opened.contains(current_id));
+
+        // Legacy camelCase daemon catalog migrates cleanly to separated snake_case on load/save.
+        let legacy_path = root.join("legacy-workspaces.json");
+        let mut legacy_workspaces = Map::new();
+        legacy_workspaces.insert(
+            normal_id.clone(),
+            serde_json::json!({
+                "id": normal_id,
+                "name": "Legacy Normal",
+                "rootPath": normal_root_str,
+                "workspaceType": "singleProject",
+                "workspaceKind": "normal",
+                "openedAt": "2026-09-01T00:00:00Z",
+                "lastAccessed": "2026-09-01T00:00:00Z"
+            }),
+        );
+        legacy_workspaces.insert(
+            assistant_id.clone(),
+            serde_json::json!({
+                "id": assistant_id,
+                "name": "Legacy Assistant",
+                "rootPath": assistant_root_str,
+                "workspaceType": "assistant",
+                "workspaceKind": "assistant",
+                "assistantId": "ashi01",
+                "openedAt": "2026-09-01T00:00:00Z",
+                "lastAccessed": "2026-09-01T00:00:00Z"
+            }),
+        );
+        let legacy_json = serde_json::json!({
+            "workspaces": Value::Object(legacy_workspaces),
+            "openedIds": [normal_id],
+            "recentIds": [assistant_id, normal_id],
+            "activeId": normal_id
+        });
+        fs::write(&legacy_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+        let legacy_store = WorkspaceStore::new(legacy_path.clone());
+        assert_eq!(legacy_store.get_recent().await.len(), 1);
+        assert_eq!(legacy_store.get_recent().await[0].id, normal_id);
+        assert_eq!(legacy_store.get_assistant_workspaces().await.len(), 1);
+        assert_eq!(legacy_store.get_assistant_workspaces().await[0].id, assistant_id);
+        assert_eq!(legacy_store.get_active().await.unwrap().id, normal_id);
+
+        // Re-saving legacy catalog writes canonical Tauri snake_case schema.
+        let _ = legacy_store.open_by_id(&normal_id).await.unwrap();
+        let migrated: Value =
+            serde_json::from_str(&fs::read_to_string(&legacy_path).unwrap()).unwrap();
+        assert_eq!(migrated["format_version"], 1);
+        assert_eq!(migrated["product_id"], "flint");
+        assert_eq!(migrated["current_workspace_id"], normal_id);
+        assert_eq!(migrated["recent_workspaces"], serde_json::json!([normal_id]));
+        assert_eq!(
+            migrated["recent_assistant_workspaces"],
+            serde_json::json!([assistant_id])
+        );
+        assert_eq!(
+            migrated["workspaces"][&normal_id]["workspaceType"],
+            "Other"
+        );
+        assert_eq!(
+            migrated["workspaces"][&assistant_id]["workspaceType"],
+            "Other"
+        );
+        assert!(migrated["workspaces"][&normal_id]["metadata"].is_object());
+        assert!(migrated["workspaces"][&assistant_id]["metadata"].is_object());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn find_workspace_any_resolve_project_storage_info_and_identity_events() {
+        let root = fresh_temp_root("any-worktree-events");
+        let catalog_path = root.join("data").join("workspace_data.json");
+        let main_repo = root.join("main-repo");
+        let wt_repo = root.join("worktree-feat");
+        fs::create_dir_all(&main_repo).unwrap();
+        fs::create_dir_all(&wt_repo).unwrap();
+
+        let main_id = local_workspace_stable_storage_id(&canonical_workspace_root_norm(&main_repo));
+        let wt_id = local_workspace_stable_storage_id(&canonical_workspace_root_norm(&wt_repo));
+        let closed_remote_id = "remote_closed_001".to_string();
+        let main_path_str = canonicalize_display_path(&main_repo);
+        let wt_path_str = canonicalize_display_path(&wt_repo);
+
+        let mut workspaces = Map::new();
+        workspaces.insert(
+            main_id.clone(),
+            serde_json::json!({
+                "id": main_id,
+                "name": "Main Repo",
+                "rootPath": main_path_str,
+                "workspaceType": "RustProject",
+                "workspaceKind": "normal",
+                "status": "Active",
+                "openedAt": "2026-10-01T08:00:00Z",
+                "lastAccessed": "2026-10-01T08:00:00Z",
+                "metadata": {}
+            }),
+        );
+        workspaces.insert(
+            wt_id.clone(),
+            serde_json::json!({
+                "id": wt_id,
+                "name": "Feature Worktree",
+                "rootPath": wt_path_str,
+                "workspaceType": "RustProject",
+                "workspaceKind": "normal",
+                "status": "Inactive",
+                "openedAt": "2026-10-01T09:00:00Z",
+                "lastAccessed": "2026-10-01T09:00:00Z",
+                "worktree": {
+                    "mainWorkspaceId": main_id,
+                    "mainRepoPath": main_path_str,
+                    "path": wt_path_str,
+                    "branch": "feat/parity",
+                    "isMain": false
+                },
+                "metadata": {}
+            }),
+        );
+        workspaces.insert(
+            closed_remote_id.clone(),
+            serde_json::json!({
+                "id": closed_remote_id,
+                "name": "Closed Remote",
+                "rootPath": "/home/dev/flint",
+                "workspaceType": "Other",
+                "workspaceKind": "remote",
+                "status": "Inactive",
+                "openedAt": "2026-10-01T07:00:00Z",
+                "lastAccessed": "2026-10-01T07:00:00Z",
+                "metadata": {
+                    "sshHost": "devbox-01",
+                    "connectionId": "ssh-dev@devbox-01#2222"
+                }
+            }),
+        );
+        fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
+        fs::write(
+            &catalog_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "format_version": 1,
+                "product_id": "flint",
+                "workspaces": Value::Object(workspaces),
+                "opened_workspace_ids": [main_id],
+                "current_workspace_id": main_id,
+                "recent_workspaces": [main_id],
+                "recent_assistant_workspaces": [],
+                "saved_at": "2026-10-01T12:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = Arc::new(WorkspaceStore::new(catalog_path));
+
+        // Closed/non-recent remote workspace is still found via `find_workspace_any`.
+        let found_remote = store
+            .find_workspace_any(&closed_remote_id)
+            .await
+            .expect("closed remote workspace should be found");
+        assert_eq!(found_remote.workspace_kind, "remote");
+        assert_eq!(
+            found_remote.metadata.as_ref().unwrap()["connectionId"],
+            "ssh-dev@devbox-01#2222"
+        );
+
+        // Non-main worktree resolves project storage to main workspace.
+        let resolved_project = store
+            .resolve_project_storage_info(&wt_id)
+            .await
+            .expect("worktree should resolve to main repo");
+        assert_eq!(resolved_project.id, main_id);
+        assert_eq!(resolved_project.root_path, main_path_str);
+
+        // Switching/updating workspace emits `workspace-identity-changed`.
+        let mut router = DaemonRouter::new();
+        register_workspace_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(16);
+        let mut rx = events.subscribe();
+
+        let upd = router
+            .dispatch(
+                "update_workspace_info",
+                serde_json::json!({
+                    "request": {
+                        "workspaceId": main_id,
+                        "name": "Main Repo Renamed"
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(upd.error.is_none());
+        let evt = rx.recv().await.expect("expected workspace-identity-changed event");
+        assert_eq!(evt.event, "workspace-identity-changed");
+        assert_eq!(evt.payload["workspaceId"], main_id);
+        assert_eq!(evt.payload["name"], "Main Repo Renamed");
 
         let _ = fs::remove_dir_all(&root);
     }

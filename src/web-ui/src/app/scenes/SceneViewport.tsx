@@ -332,39 +332,76 @@ const SceneViewport: React.FC<SceneViewportProps> = ({
   }
   const primarySnapSessionId = snapActive ? primarySnapSessionRef.current : null;
 
-  const renderedTabIds: RenderedSceneId[] = [
+  const candidateTabIds: RenderedSceneId[] = [
     ...new Set(
       openTabs
         .filter(tab => !(settingsPresentedAsModal && tab.id === 'settings'))
         .map(tab => getSceneViewId(tab.id)),
     ),
   ];
+  const pinnedTabIds = new Set<RenderedSceneId>();
+  if (activeRenderedSceneId) pinnedTabIds.add(activeRenderedSceneId);
+  if (secondarySceneId) pinnedTabIds.add(secondarySceneId);
   if (snapActive && snap) {
     for (const memberId of Object.values(snap.members)) {
       if (memberId === 'canvas') continue;
       if (isSessionSceneId(memberId)) {
         const hostId: SceneTabId = memberId === primarySnapSessionId ? 'session' : memberId;
-        if (!renderedTabIds.includes(hostId)) renderedTabIds.push(hostId);
+        if (!candidateTabIds.includes(hostId)) candidateTabIds.push(hostId);
+        pinnedTabIds.add(hostId);
       } else {
         const viewId = getSceneViewId(memberId);
-        if (!renderedTabIds.includes(viewId)) renderedTabIds.push(viewId);
+        if (!candidateTabIds.includes(viewId)) candidateTabIds.push(viewId);
+        pinnedTabIds.add(viewId);
       }
     }
   }
   for (const resource of Object.values(resources)) {
     const id: SceneTabId = `content:${resource.id}`;
-    if (resource.target.kind === 'file' && !renderedTabIds.includes(id)) renderedTabIds.push(id);
+    if (resource.target.kind === 'file') {
+      if (!candidateTabIds.includes(id)) candidateTabIds.push(id);
+      if (resource.isDirty) pinnedTabIds.add(id);
+    }
   }
-  if (!snapActive && activeRenderedSceneId === EMPTY_SCENE_ID) renderedTabIds.push(EMPTY_SCENE_ID);
+  if (!snapActive && activeRenderedSceneId === EMPTY_SCENE_ID) {
+    candidateTabIds.push(EMPTY_SCENE_ID);
+    pinnedTabIds.add(EMPTY_SCENE_ID);
+  }
   for (const transition of [primaryTransition, secondaryTransition]) {
     if (
       transition.outgoingTabId
       && !(settingsPresentedAsModal && transition.outgoingTabId === 'settings')
-      && !renderedTabIds.includes(transition.outgoingTabId)
     ) {
-      renderedTabIds.push(transition.outgoingTabId);
+      if (!candidateTabIds.includes(transition.outgoingTabId)) {
+        candidateTabIds.push(transition.outgoingTabId);
+      }
+      pinnedTabIds.add(transition.outgoingTabId);
     }
   }
+  // Keep primary session host warm when open.
+  if (candidateTabIds.includes('session')) {
+    pinnedTabIds.add('session');
+  }
+
+  // Bounded LRU eviction for inactive non-dirty scenes (cap at 6 inactive retained scenes).
+  const MAX_RETAINED_INACTIVE_SCENES = 6;
+  const lastUsedByViewId = new Map<RenderedSceneId, number>();
+  for (const tab of openTabs) {
+    const viewId = getSceneViewId(tab.id);
+    const prev = lastUsedByViewId.get(viewId) ?? -1;
+    if ((tab.lastUsed ?? 0) > prev) {
+      lastUsedByViewId.set(viewId, tab.lastUsed ?? 0);
+    }
+  }
+  const retainedInactiveIds = new Set(
+    candidateTabIds
+      .filter(id => !pinnedTabIds.has(id))
+      .sort((a, b) => (lastUsedByViewId.get(b) ?? 0) - (lastUsedByViewId.get(a) ?? 0))
+      .slice(0, MAX_RETAINED_INACTIVE_SCENES),
+  );
+  const renderedTabIds: RenderedSceneId[] = candidateTabIds.filter(
+    id => pinnedTabIds.has(id) || retainedInactiveIds.has(id),
+  );
 
   return (
     <div

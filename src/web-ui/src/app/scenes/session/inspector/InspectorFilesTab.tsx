@@ -2,7 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { Button, OverflowText } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import type { WorkspaceInfo } from '@/shared/types';
 
 const LazyFilesPanel = lazy(() => import('@/app/components/panels/FilesPanel'));
@@ -22,7 +22,7 @@ export const InspectorFilesTab: React.FC<InspectorFilesTabProps> = ({
 }) => {
   const { t } = useI18n('components');
   const displayName = (workspace && workspaceName) || t('canvas.empty.title');
-  const showEmbeddedTree = Boolean(canOpen && workspace && isTauriRuntime());
+  const showEmbeddedTree = Boolean(canOpen && workspace && isDesktopRuntime());
 
   return (
     <div className="flint-conductor-inspector__files-pane" data-testid="inspector-files-pane">

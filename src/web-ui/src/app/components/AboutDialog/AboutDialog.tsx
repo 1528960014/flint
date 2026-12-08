@@ -25,7 +25,7 @@ import {
 } from '@/shared/utils/version';
 import { createLogger } from '@/shared/utils/logger';
 import { systemAPI } from '@/infrastructure/api';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import FlintBrandMark from '../../../shared/brand/FlintBrandMark';
 import './AboutDialog.scss';
 
@@ -47,7 +47,7 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
 
   const aboutInfo = getAboutInfo();
   const { version, license } = aboutInfo;
-  const nativeRuntime = isTauriRuntime();
+  const nativeRuntime = isDesktopRuntime();
   const displayedVersion = formatDisplayedVersion(
     version,
     nativeVersion,

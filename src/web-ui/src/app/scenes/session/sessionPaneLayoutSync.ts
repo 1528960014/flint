@@ -8,7 +8,9 @@ export function startSessionPaneLayoutSync(): () => void {
     getActiveSurfaceId(), flowChatStore.getState().activeSessionId,
   );
   sync();
-  const stopSessions = flowChatStore.subscribe(sync);
+  const stopSessions = typeof flowChatStore.subscribeSelector === 'function'
+    ? flowChatStore.subscribeSelector(state => state.activeSessionId, () => sync())
+    : flowChatStore.subscribe(sync);
   const stopSurfaces = onSurfaceActivated(sync);
   return () => { stopSessions(); stopSurfaces(); };
 }

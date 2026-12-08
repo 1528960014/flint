@@ -265,8 +265,59 @@ impl KernelTool for TodoWriteTool {
 
         Ok(ToolOutput {
             content_for_llm: format!("Updated todo list ({done}/{total} completed)."),
-            structured_result: Some(json!({ "todos": items, "completed": done, "total": total })),
+            structured_result: Some(json!({
+                "success": true,
+                "todos": items,
+                "completed": done,
+                "total": total,
+            })),
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flint_kernel::{HostPorts, KernelConfig};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn todo_write_structured_result_marks_success_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ctx = ToolCtx {
+            session_id: "sess-todo-test".into(),
+            session_dir: dir.path().join("sess"),
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            config: Arc::new(cfg),
+            ports: HostPorts::local_default(dir.path()),
+            cancel: CancellationToken::new(),
+        };
+
+        let state = TodoListState::new();
+        let tool = TodoWriteTool::new(state.clone());
+        let out = tool
+            .execute(
+                json!({
+                    "todos": [
+                        { "id": "1", "content": "Ship fix", "status": "completed" },
+                        { "id": "2", "content": "Add test", "status": "in_progress" }
+                    ]
+                }),
+                &ctx,
+                flint_kernel::noop_update_sink(),
+            )
+            .await
+            .unwrap();
+
+        let structured = out.structured_result.expect("structured_result");
+        assert_eq!(structured["success"], true);
+        assert_eq!(structured["completed"], 1);
+        assert_eq!(structured["total"], 2);
+        assert_eq!(structured["todos"].as_array().unwrap().len(), 2);
+        assert_eq!(state.unfinished_count(), 1);
     }
 }

@@ -9,7 +9,7 @@ import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { ConfigLoadingState, ConfigMessage, ConfigPageRow, ConfigPageSection, ConfigRefreshButton } from '@/infrastructure/config/components/common';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { i18nService } from '@/infrastructure/i18n';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
@@ -126,7 +126,7 @@ function FileSnapshotStorageSection({ isActive }: { isActive: boolean }) {
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
   const inProgress = useRef(false);
-  const supported = isTauriRuntime();
+  const supported = isDesktopRuntime();
 
   useEffect(() => {
     if (!isActive || !supported) return;
@@ -257,7 +257,7 @@ function LocalDataDirectoriesSection() {
   const [logDir, setLogDir] = useState<string>('');
   const [memoryDir, setMemoryDir] = useState<string>('');
   const [opening, setOpening] = useState<'logs' | 'memory' | null>(null);
-  const supported = isTauriRuntime();
+  const supported = isDesktopRuntime();
 
   useEffect(() => {
     if (!supported) return;

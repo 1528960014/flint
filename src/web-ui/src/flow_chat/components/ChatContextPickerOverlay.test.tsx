@@ -19,6 +19,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime/environment', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 

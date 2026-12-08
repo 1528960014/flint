@@ -14,15 +14,30 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
+use tokio::task::JoinSet;
 
+pub mod acp_bridge;
+pub mod ai_tools;
+pub mod chat_ai;
+pub mod checkpoint_bridge;
 pub mod config;
+pub mod extensions;
 pub mod filesystem;
+pub mod flint_native;
 pub mod git;
 pub mod i18n;
+pub mod infra_ext;
+pub mod kernel;
+pub mod mcp_orchestration;
+pub mod relay_bridge;
+pub mod remote_spark_voice;
 pub mod sessions;
+pub mod spark_runtime_bridge;
 pub mod system;
+pub mod terminal;
 pub mod workspace;
+pub mod worktree_runtime;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -102,11 +117,32 @@ impl DaemonEventBus {
 
 pub type BoxCommandFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub type CommandHandler = Arc<dyn Fn(Value, DaemonEventBus) -> BoxCommandFuture + Send + Sync>;
+pub type BoxShutdownFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type ShutdownHook = Arc<dyn Fn(DaemonEventBus) -> BoxShutdownFuture + Send + Sync>;
+pub type StartupHook = Arc<dyn Fn(DaemonEventBus) + Send + Sync>;
+pub type RouterStartupHook = Arc<dyn Fn(&Arc<DaemonRouter>, DaemonEventBus) + Send + Sync>;
 
 /// Thread-safe snake_case command router mirroring desktop `#[tauri::command]` names.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DaemonRouter {
     handlers: HashMap<String, CommandHandler>,
+    startup_hooks: Vec<StartupHook>,
+    router_startup_hooks: Vec<RouterStartupHook>,
+    shutdown_hooks: Vec<ShutdownHook>,
+    shutdown_tx: Arc<watch::Sender<bool>>,
+}
+
+impl Default for DaemonRouter {
+    fn default() -> Self {
+        let (shutdown_tx, _) = watch::channel(false);
+        Self {
+            handlers: HashMap::new(),
+            startup_hooks: Vec::new(),
+            router_startup_hooks: Vec::new(),
+            shutdown_hooks: Vec::new(),
+            shutdown_tx: Arc::new(shutdown_tx),
+        }
+    }
 }
 
 impl DaemonRouter {
@@ -123,6 +159,64 @@ impl DaemonRouter {
             command.into(),
             Arc::new(move |params, events| Box::pin(handler(params, events))),
         );
+    }
+
+    /// Registers a synchronous initialization hook invoked once when
+    /// `run_ndjson_server` begins serving with a live `DaemonEventBus`.
+    pub fn on_startup<F>(&mut self, hook: F)
+    where
+        F: Fn(DaemonEventBus) + Send + Sync + 'static,
+    {
+        self.startup_hooks.push(Arc::new(hook));
+    }
+
+    pub fn on_startup_with_router<F>(&mut self, hook: F)
+    where
+        F: Fn(&Arc<DaemonRouter>, DaemonEventBus) + Send + Sync + 'static,
+    {
+        self.router_startup_hooks.push(Arc::new(hook));
+    }
+
+    pub fn run_startup_hooks(&self, events: DaemonEventBus) {
+        for hook in &self.startup_hooks {
+            hook(events.clone());
+        }
+    }
+
+    pub fn run_startup_hooks_with_router(router: &Arc<Self>, events: DaemonEventBus) {
+        router.run_startup_hooks(events.clone());
+        for hook in &router.router_startup_hooks {
+            hook(router, events.clone());
+        }
+    }
+
+    /// Registers a cleanup hook invoked when `run_ndjson_server` exits (on stdin EOF
+    /// or `daemon_shutdown`).
+    pub fn on_shutdown<F, Fut>(&mut self, hook: F)
+    where
+        F: Fn(DaemonEventBus) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.shutdown_hooks
+            .push(Arc::new(move |events| Box::pin(hook(events))));
+    }
+
+    pub fn request_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    pub fn is_shutdown_requested(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    pub async fn run_shutdown_hooks(&self, events: DaemonEventBus) {
+        for hook in &self.shutdown_hooks {
+            hook(events.clone()).await;
+        }
     }
 
     pub fn registered_commands(&self) -> Vec<String> {
@@ -225,11 +319,212 @@ pub fn register_bootstrap_commands(router: &mut DaemonRouter, app_version: &'sta
         events.emit(event.clone(), payload.clone());
         Ok(serde_json::json!({ "emitted": event }))
     });
+
+    let shutdown_tx = Arc::clone(&router.shutdown_tx);
+    router.register("daemon_shutdown", move |_params, events| {
+        let shutdown_tx = Arc::clone(&shutdown_tx);
+        async move {
+            events.emit(
+                "flint://daemon-shutdown",
+                serde_json::json!({ "reason": "rpc" }),
+            );
+            let _ = shutdown_tx.send(true);
+            Ok(serde_json::json!({ "shuttingDown": true }))
+        }
+    });
 }
 
 /// Registers bootstrap commands plus all default local-disk business command
-/// packs (`config`, `i18n`, `workspace`, `filesystem`, `git`, `sessions`, `system`)
-/// backed by explicit stores.
+/// packs (`config`, `i18n`, `workspace`, `filesystem`, `git`, `sessions`,
+/// `system`, `terminal`, `extensions`, `flint_native`, `ai_tools`) backed by
+/// explicit stores and canonical [`config::FlintStorageRoots`].
+#[allow(clippy::too_many_arguments)]
+pub fn register_all_commands_with_roots(
+    router: &mut DaemonRouter,
+    app_version: &'static str,
+    roots: config::FlintStorageRoots,
+    config_store: Arc<config::ConfigStore>,
+    workspace_store: Arc<workspace::WorkspaceStore>,
+    session_store: Arc<sessions::SessionStore>,
+    identity_store: Arc<system::AccountIdentityStore>,
+) {
+    let acp_bridge = Arc::new(acp_bridge::DaemonAcpBridge::with_roots(roots.clone()));
+    session_store.attach_workspace_store(Arc::clone(&workspace_store));
+    session_store.attach_acp_bridge(Arc::clone(&acp_bridge));
+
+    let base_dir = roots.user_root.clone();
+    let terminal_manager = Arc::new(terminal::TerminalManager::with_workspace_store(Arc::clone(
+        &workspace_store,
+    )));
+    let extensions_store = Arc::new(extensions::ExtensionsStore::new(
+        base_dir.clone(),
+        Arc::clone(&config_store),
+    ));
+    let flint_native_store = Arc::new(flint_native::FlintNativeStore::with_roots(roots.clone()));
+    let ai_tools_store = Arc::new(ai_tools::AiToolsStore::new(
+        base_dir.clone(),
+        Arc::clone(&config_store),
+    ));
+    let kernel_manager = Arc::new(kernel::DaemonKernelManager::new(
+        base_dir.clone(),
+        Arc::clone(&config_store),
+        Arc::clone(&workspace_store),
+        Arc::clone(&session_store),
+    ));
+    let infra_ext_store = Arc::new(infra_ext::InfraExtStore::new(
+        base_dir,
+        Arc::clone(&config_store),
+        Arc::clone(&workspace_store),
+        app_version,
+    ));
+    let remote_spark_voice_store = Arc::new(remote_spark_voice::RemoteSparkVoiceStore::with_roots(
+        roots.clone(),
+        Arc::clone(&config_store),
+    ));
+    let checkpoint_service = Arc::new(
+        checkpoint_bridge::DaemonCheckpointService::from_turn_checkpoint_service(
+            kernel_manager.checkpoint_service(),
+            Arc::clone(&workspace_store),
+            Arc::clone(&session_store),
+            Arc::clone(&kernel_manager),
+        ),
+    );
+    let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
+        roots,
+        Arc::clone(&flint_native_store),
+        Arc::clone(&workspace_store),
+        Arc::clone(&session_store),
+        Arc::clone(&config_store),
+    ));
+
+    openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
+    kernel_manager.attach_extensions_store(Arc::clone(&extensions_store));
+
+    register_bootstrap_commands(router, app_version);
+    config::register_config_commands(router, Arc::clone(&config_store));
+    i18n::register_i18n_commands(router, Arc::clone(&config_store));
+    workspace::register_workspace_commands(router, Arc::clone(&workspace_store));
+    filesystem::register_filesystem_commands_with_infra_ext(
+        router,
+        Some(Arc::clone(&infra_ext_store)),
+    );
+    git::register_git_commands_with_workspace_store(router, Some(Arc::clone(&workspace_store)));
+    sessions::register_session_commands_with_kernel(
+        router,
+        Arc::clone(&session_store),
+        Some(Arc::clone(&kernel_manager)),
+    );
+    system::register_system_commands(router, identity_store);
+    terminal::register_terminal_commands(router, Arc::clone(&terminal_manager));
+    extensions::register_extension_commands(router, Arc::clone(&extensions_store));
+    flint_native::register_flint_native_commands(router, Arc::clone(&flint_native_store));
+    ai_tools::register_ai_tools_commands(router, ai_tools_store);
+    kernel::register_kernel_commands(router, Arc::clone(&kernel_manager));
+    chat_ai::register_chat_ai_commands_with_runtime(
+        router,
+        config_store,
+        Arc::clone(&session_store),
+        Some(Arc::clone(&extensions_store)),
+        Some(Arc::clone(&kernel_manager)),
+    );
+    // Register Wave 2 real subsystems AFTER `chat_ai` so they supersede legacy stubs cleanly.
+    flint_native::register_unified_worker_commands(router, Arc::clone(&flint_native_store));
+    checkpoint_bridge::register_checkpoint_commands(router, Arc::clone(&checkpoint_service));
+    mcp_orchestration::register_mcp_orchestration_commands(router, Arc::clone(&mcp_server));
+    infra_ext::register_infra_ext_commands(router, Arc::clone(&infra_ext_store));
+    remote_spark_voice::register_remote_spark_voice_commands(
+        router,
+        Arc::clone(&remote_spark_voice_store),
+    );
+    // Register the real `openbitfun-acp` + `AntigravityAuth` bridge LAST so it
+    // supersedes any legacy fallback stubs in `chat_ai`, `extensions`, or `infra_ext`.
+    acp_bridge::register_acp_bridge_commands(
+        router,
+        Arc::clone(&acp_bridge),
+        Arc::clone(&workspace_store),
+    );
+
+    {
+        let flint_native_store = Arc::clone(&flint_native_store);
+        let kernel_manager = Arc::clone(&kernel_manager);
+        let workspace_store = Arc::clone(&workspace_store);
+        let session_store = Arc::clone(&session_store);
+        let acp_bridge = Arc::clone(&acp_bridge);
+        let mcp_server = Arc::clone(&mcp_server);
+        let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
+        router.on_startup_with_router(move |live_router, events| {
+            kernel_manager.attach_event_bus(events.clone());
+            acp_bridge.attach_event_bus(events.clone());
+            mcp_server.attach_event_bus(events.clone());
+            mcp_server.attach_router(live_router);
+            mcp_server.start_background();
+            {
+                let mcp_for_kernel = Arc::clone(&mcp_server);
+                let kernel_for_mcp = Arc::clone(&kernel_manager);
+                tokio::spawn(async move {
+                    let raw_defs = mcp_for_kernel.list_tools(None).await;
+                    let defs: Vec<kernel::OrchestrationToolDef> = raw_defs
+                        .into_iter()
+                        .map(|def| kernel::OrchestrationToolDef {
+                            name: def.name,
+                            description: def.description,
+                            input_schema: def.input_schema,
+                            eager: false,
+                            concurrency_safe: true,
+                        })
+                        .collect();
+                    let invoker_server = Arc::clone(&mcp_for_kernel);
+                    let invoker: kernel::OrchestrationToolInvoker =
+                        Arc::new(move |tool_name, args, workspace_root| {
+                            let srv = Arc::clone(&invoker_server);
+                            Box::pin(async move {
+                                srv.call_tool(&tool_name, args, workspace_root.as_deref())
+                                    .await
+                            })
+                        });
+                    kernel_for_mcp.attach_orchestration_invoker(defs, invoker);
+                });
+            }
+            flint_native_store.attach_runtime(
+                Arc::clone(&kernel_manager),
+                Arc::clone(&workspace_store),
+                Arc::clone(&session_store),
+                Arc::clone(&acp_bridge),
+                events.clone(),
+            );
+            flint_native_store.start_super_agent_supervisor(events.clone());
+            flint_native_store.start_background_scheduler(events.clone());
+            remote_spark_voice_store.start_with_events(events);
+        });
+    }
+
+    router.on_shutdown(move |events| {
+        let terminal_manager = Arc::clone(&terminal_manager);
+        let extensions_store = Arc::clone(&extensions_store);
+        let infra_ext_store = Arc::clone(&infra_ext_store);
+        let flint_native_store = Arc::clone(&flint_native_store);
+        let kernel_manager = Arc::clone(&kernel_manager);
+        let acp_bridge = Arc::clone(&acp_bridge);
+        let mcp_server = Arc::clone(&mcp_server);
+        let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
+        async move {
+            mcp_server.shutdown().await;
+            remote_spark_voice_store.shutdown().await;
+            acp_bridge.shutdown().await;
+            terminal_manager.shutdown_all(&events).await;
+            extensions_store.shutdown_all(&events).await;
+            infra_ext_store.shutdown_all().await;
+            flint_native_store.shutdown_background_scheduler();
+            kernel_manager.shutdown_all();
+        }
+    });
+}
+
+/// Registers bootstrap commands plus all default local-disk business command
+/// packs (`config`, `i18n`, `workspace`, `filesystem`, `git`, `sessions`,
+/// `system`, `terminal`, `extensions`, `flint_native`, `ai_tools`) backed by
+/// explicit stores.
+#[allow(clippy::too_many_arguments)]
 pub fn register_all_commands_with_stores(
     router: &mut DaemonRouter,
     app_version: &'static str,
@@ -238,14 +533,17 @@ pub fn register_all_commands_with_stores(
     session_store: Arc<sessions::SessionStore>,
     identity_store: Arc<system::AccountIdentityStore>,
 ) {
-    register_bootstrap_commands(router, app_version);
-    config::register_config_commands(router, Arc::clone(&config_store));
-    i18n::register_i18n_commands(router, config_store);
-    workspace::register_workspace_commands(router, Arc::clone(&workspace_store));
-    filesystem::register_filesystem_commands(router);
-    git::register_git_commands_with_workspace_store(router, Some(workspace_store));
-    sessions::register_session_commands(router, session_store);
-    system::register_system_commands(router, identity_store);
+    let user_root = workspace_store.storage_roots_user_root();
+    let roots = config::FlintStorageRoots::from_user_root(user_root);
+    register_all_commands_with_roots(
+        router,
+        app_version,
+        roots,
+        config_store,
+        workspace_store,
+        session_store,
+        identity_store,
+    );
 }
 
 /// Registers bootstrap commands plus all default local-disk business command
@@ -257,18 +555,19 @@ pub fn register_default_commands_with_stores(
     config_store: Arc<config::ConfigStore>,
     workspace_store: Arc<workspace::WorkspaceStore>,
 ) {
-    let base_dir = workspace_store
-        .catalog_path()
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(config::resolve_flint_data_dir);
-    let session_store = Arc::new(sessions::SessionStore::new(base_dir.join("sessions")));
-    let identity_store = Arc::new(system::AccountIdentityStore::new(
-        base_dir.join("account_identity.json"),
+    let user_root = workspace_store.storage_roots_user_root();
+    let roots = config::FlintStorageRoots::from_user_root(user_root.clone());
+    let session_store = Arc::new(sessions::SessionStore::with_roots(
+        roots.clone(),
+        Some(Arc::clone(&workspace_store)),
     ));
-    register_all_commands_with_stores(
+    let identity_store = Arc::new(system::AccountIdentityStore::new(
+        user_root.join("account_identity.json"),
+    ));
+    register_all_commands_with_roots(
         router,
         app_version,
+        roots,
         config_store,
         workspace_store,
         session_store,
@@ -278,15 +577,24 @@ pub fn register_default_commands_with_stores(
 
 /// Registers bootstrap commands plus all default local-disk business command
 /// packs (`config`, `i18n`, `workspace`, `filesystem`, `git`, `sessions`, `system`)
-/// resolved from environment / OS defaults.
+/// resolved from environment / OS defaults (aligned 1-to-1 with Tauri Flint's
+/// `%APPDATA%/flint`, `%APPDATA%/flint/data`, and `%USERPROFILE%/.flint` roots).
 pub fn register_default_commands(router: &mut DaemonRouter, app_version: &'static str) {
+    flint_host_paths::register_host_paths_resolver(|| {
+        Ok(Arc::new(config::FlintStorageRoots::from_env()))
+    });
+    let roots = config::FlintStorageRoots::from_env();
     let config_store = Arc::new(config::ConfigStore::from_env());
-    let workspace_store = Arc::new(workspace::WorkspaceStore::from_env());
-    let session_store = Arc::new(sessions::SessionStore::from_env());
+    let workspace_store = Arc::new(workspace::WorkspaceStore::with_roots(roots.clone()));
+    let session_store = Arc::new(sessions::SessionStore::with_roots(
+        roots.clone(),
+        Some(Arc::clone(&workspace_store)),
+    ));
     let identity_store = Arc::new(system::AccountIdentityStore::from_env());
-    register_all_commands_with_stores(
+    register_all_commands_with_roots(
         router,
         app_version,
+        roots,
         config_store,
         workspace_store,
         session_store,
@@ -320,25 +628,64 @@ where
 {
     let writer = Arc::new(Mutex::new(writer));
     let mut event_rx = events.subscribe();
+    let (event_stop_tx, mut event_stop_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Forward unsolicited host events to the Electron shell without interleaving
     // with request/response frames.
     let event_writer = Arc::clone(&writer);
     let event_task = tokio::spawn(async move {
         loop {
-            match event_rx.recv().await {
-                Ok(envelope) => {
-                    let frame = RpcNotificationFrame {
-                        jsonrpc: JSONRPC_VERSION,
-                        method: "host/event",
-                        params: envelope,
-                    };
-                    if write_json_line(&event_writer, &frame).await.is_err() {
-                        break;
+            tokio::select! {
+                biased;
+                _ = &mut event_stop_rx => {
+                    loop {
+                        match event_rx.try_recv() {
+                            Ok(envelope) => {
+                                let frame = RpcNotificationFrame {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    method: "host/event",
+                                    params: envelope,
+                                };
+                                if write_json_line(&event_writer, &frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::TryRecvError::Empty)
+                            | Err(broadcast::error::TryRecvError::Closed) => break,
+                        }
                     }
+                    break;
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+                recv = event_rx.recv() => match recv {
+                    Ok(envelope) => {
+                        let frame = RpcNotificationFrame {
+                            jsonrpc: JSONRPC_VERSION,
+                            method: "host/event",
+                            params: envelope,
+                        };
+                        if write_json_line(&event_writer, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        let lag_frame = RpcNotificationFrame {
+                            jsonrpc: JSONRPC_VERSION,
+                            method: "host/event",
+                            params: HostEventEnvelope {
+                                event: "flint://event-stream-lagged".to_string(),
+                                payload: serde_json::json!({
+                                    "droppedCount": skipped,
+                                    "reason": "broadcast_lag",
+                                }),
+                            },
+                        };
+                        if write_json_line(&event_writer, &lag_frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
             }
         }
     });
@@ -357,11 +704,34 @@ where
         },
     };
     write_json_line(&writer, &ready_frame).await?;
+    DaemonRouter::run_startup_hooks_with_router(&router, events.clone());
 
     let mut lines = reader.lines();
-    let mut inflight = Vec::new();
+    let mut inflight: JoinSet<()> = JoinSet::new();
+    let mut shutdown_rx = router.subscribe_shutdown();
 
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        while inflight.try_join_next().is_some() {}
+
+        if *shutdown_rx.borrow_and_update() {
+            break;
+        }
+
+        let next_line = tokio::select! {
+            biased;
+            _ = shutdown_rx.wait_for(|&v| v) => {
+                break;
+            }
+            Some(_) = inflight.join_next(), if !inflight.is_empty() => {
+                continue;
+            }
+            line_res = lines.next_line() => line_res?,
+        };
+
+        let Some(line) = next_line else {
+            break;
+        };
+
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -403,19 +773,19 @@ where
         let router = Arc::clone(&router);
         let events = events.clone();
         let response_writer = Arc::clone(&writer);
-        inflight.push(tokio::spawn(async move {
+        inflight.spawn(async move {
             let response = router
                 .dispatch_with_id(request.id, &request.method, request.params, events)
                 .await;
             let _ = write_json_line(&response_writer, &response).await;
-        }));
+        });
     }
 
-    for handle in inflight {
-        let _ = handle.await;
-    }
-    // Drop our local bus handle so `event_task` drains every remaining queued
-    // event before exiting cleanly on `RecvError::Closed`.
+    while inflight.join_next().await.is_some() {}
+    router.run_shutdown_hooks(events.clone()).await;
+    // Signal `event_task` to flush remaining queued events and exit without
+    // hanging if any store still retains a `DaemonEventBus` handle.
+    let _ = event_stop_tx.send(());
     drop(events);
     let _ = event_task.await;
     Ok(())
@@ -548,9 +918,27 @@ mod tests {
         assert!(registered.iter().any(|c| c == "list_persisted_sessions"));
         assert!(registered.iter().any(|c| c == "get_runtime_capabilities"));
         assert!(registered.iter().any(|c| c == "account_status"));
+        assert!(registered.iter().any(|c| c == "terminal_get_shells"));
+        assert!(registered.iter().any(|c| c == "terminal_execute"));
+        assert!(registered.iter().any(|c| c == "get_skill_configs"));
+        assert!(registered.iter().any(|c| c == "get_mcp_servers"));
+        assert!(registered.iter().any(|c| c == "list_subagents"));
+        assert!(registered.iter().any(|c| c == "memory_workbench_remember"));
+        assert!(registered.iter().any(|c| c == "flint_item_create"));
+        assert!(registered.iter().any(|c| c == "flint_super_agent_overview"));
+        assert!(registered.iter().any(|c| c == "list_cron_jobs"));
+        assert!(registered.iter().any(|c| c == "get_model_pools"));
+        assert!(registered.iter().any(|c| c == "compute_diff"));
+        assert!(registered.iter().any(|c| c == "create_file_snapshot"));
+        assert!(registered.iter().any(|c| c == "worktree_list"));
+        assert!(registered.iter().any(|c| c == "record_token_usage"));
+        assert!(registered.iter().any(|c| c == "flint_kernel_list_presets"));
+        assert!(registered.iter().any(|c| c == "flint_kernel_open_session"));
+        assert!(registered.iter().any(|c| c == "start_dialog_turn"));
+        assert!(registered.iter().any(|c| c == "confirm_tool_execution"));
         assert!(
-            registered.len() >= 120,
-            "expected >=120 registered daemon commands, got {}",
+            registered.len() >= 360,
+            "expected >=360 registered daemon commands, got {}",
             registered.len()
         );
 
@@ -610,5 +998,191 @@ mod tests {
         }));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn ndjson_server_handles_bootstrap_dispatch_malformed_frames_and_1200_request_stress() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "flint-daemon-rpc-stress-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let existing_file = temp_dir.join("probe.txt");
+        std::fs::write(&existing_file, "ok").unwrap();
+        let missing_file = temp_dir.join("missing.txt");
+
+        let mut router = DaemonRouter::new();
+        register_bootstrap_commands(&mut router, "1.0.12-stress");
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(128);
+
+        let (mut client_in, server_in) = tokio::io::duplex(65_536);
+        let (server_out, client_out) = tokio::io::duplex(65_536);
+
+        let server = tokio::spawn(run_ndjson_server(
+            BufReader::new(server_in),
+            server_out,
+            router,
+            events,
+        ));
+
+        let mut reader = BufReader::new(client_out).lines();
+        let ready_raw = reader.next_line().await.unwrap().unwrap();
+        let ready: Value = serde_json::from_str(&ready_raw).unwrap();
+        assert_eq!(ready["params"]["event"], "flint://daemon-ready");
+
+        let existing_path = existing_file.to_string_lossy().into_owned();
+        let missing_path = missing_file.to_string_lossy().into_owned();
+
+        let writer_task = tokio::spawn(async move {
+            // Malformed JSON frame & invalid jsonrpc version frame.
+            client_in.write_all(b"{not-valid-json\n").await.unwrap();
+            let bad_ver = serde_json::json!({
+                "jsonrpc": "1.0",
+                "id": "bad-ver",
+                "method": "daemon_ping"
+            });
+            client_in
+                .write_all(format!("{bad_ver}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // Bootstrap commands: daemon_ping, get_system_info, check_path_exists.
+            let bootstrap_reqs = [
+                serde_json::json!({ "jsonrpc": "2.0", "id": "ping-0", "method": "daemon_ping" }),
+                serde_json::json!({ "jsonrpc": "2.0", "id": "sys-0", "method": "get_system_info" }),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": "exists-1",
+                    "method": "check_path_exists",
+                    "params": { "request": { "path": existing_path } }
+                }),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": "exists-0",
+                    "method": "check_path_exists",
+                    "params": { "path": missing_path }
+                }),
+            ];
+            for req in &bootstrap_reqs {
+                client_in
+                    .write_all(format!("{req}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+
+            // >1,000 sequential/concurrent requests verifying JoinSet inflight drains cleanly.
+            for idx in 0..1_200usize {
+                let req = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("stress-{idx}"),
+                    "method": "daemon_ping"
+                });
+                client_in
+                    .write_all(format!("{req}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            drop(client_in);
+        });
+
+        let mut parse_errors = 0usize;
+        let mut responses = HashMap::new();
+        while let Some(line) = reader.next_line().await.unwrap() {
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("method").and_then(Value::as_str) == Some("host/event") {
+                continue;
+            }
+            if v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64)
+                == Some(ERR_PARSE as i64)
+            {
+                parse_errors += 1;
+                continue;
+            }
+            if let Some(id) = v.get("id").and_then(Value::as_str) {
+                responses.insert(id.to_string(), v);
+            }
+        }
+
+        writer_task.await.unwrap();
+        server.await.unwrap().unwrap();
+
+        assert_eq!(parse_errors, 1);
+        assert_eq!(responses["bad-ver"]["error"]["code"], ERR_INVALID_REQUEST);
+        assert_eq!(responses["ping-0"]["result"]["pong"], true);
+        assert_eq!(responses["ping-0"]["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(responses["sys-0"]["result"]["platform"], std::env::consts::OS);
+        assert_eq!(responses["sys-0"]["result"]["arch"], std::env::consts::ARCH);
+        assert_eq!(responses["exists-1"]["result"], true);
+        assert_eq!(responses["exists-0"]["result"], false);
+
+        for idx in 0..1_200usize {
+            let key = format!("stress-{idx}");
+            assert_eq!(responses[&key]["result"]["pong"], true);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn ndjson_server_runs_shutdown_hooks_on_eof_and_daemon_shutdown_rpc() {
+        let shutdown_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut router = DaemonRouter::new();
+        register_bootstrap_commands(&mut router, "1.0.12-shutdown");
+        {
+            let calls = Arc::clone(&shutdown_calls);
+            router.on_shutdown(move |events| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    events.emit("flint://hook-ran", serde_json::json!({ "ok": true }));
+                }
+            });
+        }
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(32);
+
+        let (mut client_in, server_in) = tokio::io::duplex(4096);
+        let (server_out, client_out) = tokio::io::duplex(4096);
+
+        let server = tokio::spawn(run_ndjson_server(
+            BufReader::new(server_in),
+            server_out,
+            router,
+            events,
+        ));
+
+        let mut reader = BufReader::new(client_out).lines();
+        let _ready = reader.next_line().await.unwrap().unwrap();
+
+        // Keep client_in open while invoking `daemon_shutdown` RPC to prove server exits cleanly
+        // without waiting for stdin EOF.
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "sd-1",
+            "method": "daemon_shutdown"
+        });
+        client_in
+            .write_all(format!("{req}\n").as_bytes())
+            .await
+            .unwrap();
+
+        let mut got_response = false;
+        let mut got_hook_event = false;
+        while let Some(line) = reader.next_line().await.unwrap() {
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("id").and_then(Value::as_str) == Some("sd-1") {
+                assert_eq!(v["result"]["shuttingDown"], true);
+                got_response = true;
+            } else if v["params"]["event"] == "flint://hook-ran" {
+                got_hook_event = true;
+            }
+        }
+
+        server.await.unwrap().unwrap();
+        assert!(got_response);
+        assert!(got_hook_event);
+        assert_eq!(shutdown_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

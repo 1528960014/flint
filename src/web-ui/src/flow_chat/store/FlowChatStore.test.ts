@@ -32,6 +32,7 @@ import { resourceBudget } from '@/shared/utils/resourceBudget';
 import { rollbackSessionToTurn } from '../services/SessionRollbackService';
 import { editAndRerunUserMessage } from '../services/UserMessageEditService';
 import { useSessionMutationStore } from './sessionMutationStore';
+import { useCheckpointStore } from '@/features/turn-checkpoint/useCheckpointStore';
 import { HARNESS_IDS } from '@/shared/agents/identity';
 import {
   askUserQuestionDraftKey,
@@ -10217,6 +10218,105 @@ describe('background device session seeding', () => {
     flowChatStore.seedSurfaceSessions('peer-seed', page([metadata('s-1')]));
     flowChatStore.discardSeededSessions('peer-seed');
     expect(flowChatStore.getSurfaceSessions('peer-seed').size).toBe(0);
+  });
+});
+
+describe('FlowChatStore session removal cleanup & streaming revision stability', () => {
+  afterEach(() => {
+    useCheckpointStore.getState().resetAll();
+    resetStore();
+  });
+
+  it('clears checkpoint store state and persistedHistoryTurnIds when a session is removed', () => {
+    const sessionId = 'remove-cleanup-session';
+    const session = createSession({
+      sessionId,
+      dialogTurns: [
+        {
+          id: 'turn-persisted',
+          sessionId,
+          userMessage: { id: 'u1', content: 'hi', timestamp: 1 },
+          modelRounds: [],
+          status: 'completed',
+          startTime: 1,
+        },
+      ],
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([[sessionId, session]]),
+      activeSessionId: sessionId,
+    }));
+
+    useCheckpointStore.setState({
+      bySession: {
+        [sessionId]: {
+          status: 'ready',
+          checkpointsByTurn: {},
+          capabilities: {},
+        },
+      },
+    });
+    flowChatStore.markDialogTurnPersisted(sessionId, 'turn-persisted');
+    expect((flowChatStore as any).persistedHistoryTurnIds.has((flowChatStore as any).surfaceKey(sessionId))).toBe(true);
+
+    flowChatStore.removeSession(sessionId);
+
+    expect(useCheckpointStore.getState().bySession[sessionId]).toBeUndefined();
+    expect((flowChatStore as any).persistedHistoryTurnIds.has((flowChatStore as any).surfaceKey(sessionId))).toBe(false);
+  });
+
+  it('keeps unreadRevision and navStatusRevision stable across streaming text-only item updates', () => {
+    const sessionId = 'stream-rev-session';
+    const session = createSession({
+      sessionId,
+      dialogTurns: [
+        {
+          id: 'turn-1',
+          sessionId,
+          userMessage: { id: 'u1', content: 'hi', timestamp: 1 },
+          modelRounds: [
+            {
+              id: 'round-1',
+              index: 0,
+              items: [
+                {
+                  id: 'text-1',
+                  type: 'text',
+                  content: 'Hello',
+                  isStreaming: true,
+                  timestamp: 1,
+                },
+              ],
+              isStreaming: true,
+              isComplete: false,
+              status: 'streaming',
+              startTime: 1,
+            },
+          ],
+          status: 'processing',
+          startTime: 1,
+        },
+      ],
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([[sessionId, session]]),
+      activeSessionId: sessionId,
+    }));
+
+    const unreadBefore = flowChatStore.getUnreadRevision();
+    const navBefore = flowChatStore.getNavStatusRevision();
+
+    flowChatStore.updateModelRoundItem(sessionId, 'turn-1', 'text-1', {
+      content: 'Hello world!',
+      isStreaming: true,
+    });
+
+    expect(flowChatStore.getUnreadRevision()).toBe(unreadBefore);
+    expect(flowChatStore.getNavStatusRevision()).toBe(navBefore);
+
+    flowChatStore.markSessionUnreadCompletion(sessionId, 'completed', 'turn-1');
+    expect(flowChatStore.getUnreadRevision()).toBeGreaterThan(unreadBefore);
+    expect(flowChatStore.getNavStatusRevision()).toBeGreaterThan(navBefore);
   });
 });
 

@@ -8,7 +8,7 @@ import {
   LOCAL_SURFACE_ID,
   onSurfaceActivated,
 } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { sparkAgentSurfaceAPI } from '@/infrastructure/api/service-api/SparkAgentSurfaceAPI';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import type { SceneTabId } from '@/app/components/SceneBar/types';
@@ -24,7 +24,7 @@ import { releaseMiniAppAgentSurfaces } from './miniAppAgentSurfaceRegistry';
 const log = createLogger('SparkAgentSurface');
 
 function hasLocalSparkSurface(): boolean {
-  return isTauriRuntime() && getActiveSurfaceScope().surfaceId === LOCAL_SURFACE_ID;
+  return isDesktopRuntime() && getActiveSurfaceScope().surfaceId === LOCAL_SURFACE_ID;
 }
 
 async function presentApp(

@@ -368,6 +368,7 @@ export interface ParamsPartialToolEvent extends BaseToolEvent<'ParamsPartial'> {
 export interface GenUIStreamToolEvent extends BaseToolEvent<'GenUIStream'> {
   message_id: string;
   seq: number;
+  seq_end?: number;
   format: 'openui-lang';
   text: string;
   reset: boolean;
@@ -486,6 +487,55 @@ export interface ToolEventData {
   attemptId?: string;
   attemptIndex?: number;
   toolEvent: FlowToolEvent;
+  batchedGenUIEvents?: GenUIStreamToolEvent[];
+}
+
+export function mergeGenUIStreamEventData(
+  existing: ToolEventData,
+  incoming: ToolEventData,
+): ToolEventData {
+  const prevList = existing.batchedGenUIEvents ?? [existing.toolEvent as GenUIStreamToolEvent];
+  const inc = incoming.toolEvent as GenUIStreamToolEvent;
+  if (inc.reset) {
+    return {
+      ...existing,
+      ...incoming,
+      toolEvent: inc,
+      batchedGenUIEvents: [inc],
+    };
+  }
+  const tail = prevList[prevList.length - 1];
+  const tailEndSeq = tail.seq_end ?? tail.seq;
+  const incEndSeq = inc.seq_end ?? inc.seq;
+  if (tail.message_id === inc.message_id && inc.seq === tailEndSeq + 1) {
+    const merged: GenUIStreamToolEvent = {
+      ...tail,
+      ...inc,
+      seq: tail.seq,
+      seq_end: incEndSeq,
+      reset: tail.reset,
+      text: tail.text + inc.text,
+      app_id: inc.app_id ?? tail.app_id,
+      title: inc.title ?? tail.title,
+      template: inc.template ?? tail.template,
+      library_id: inc.library_id ?? tail.library_id,
+      library_revision: inc.library_revision ?? tail.library_revision,
+    };
+    const nextList = [...prevList.slice(0, -1), merged];
+    return {
+      ...existing,
+      ...incoming,
+      toolEvent: merged,
+      batchedGenUIEvents: nextList,
+    };
+  }
+  const nextList = [...prevList, inc];
+  return {
+    ...existing,
+    ...incoming,
+    toolEvent: inc,
+    batchedGenUIEvents: nextList,
+  };
 }
 
 function resolveAttemptMergeToken(data: { attemptId?: string; attemptIndex?: number }): string {
@@ -524,7 +574,7 @@ export function generateToolEventKey(data: ToolEventData): { key: string; strate
   const eventType = toolEvent.event_type;
   const attemptToken = resolveAttemptMergeToken(data);
 
-  const isolatedEvents: ToolEventType[] = ['EarlyDetected', 'GenUIStream', 'Started', 'Completed', 'Failed', 'Cancelled', 'Rejected', 'ConfirmationNeeded'];
+  const isolatedEvents: ToolEventType[] = ['EarlyDetected', 'Started', 'Completed', 'Failed', 'Cancelled', 'Rejected', 'ConfirmationNeeded'];
   if (isolatedEvents.includes(eventType)) {
     return null;
   }
@@ -532,6 +582,12 @@ export function generateToolEventKey(data: ToolEventData): { key: string; strate
   if (eventType === 'ParamsPartial') {
     return {
       key: `tool:params:${sessionId}:${toolUseId}:${attemptToken}`,
+      strategy: 'accumulate'
+    };
+  }
+  if (eventType === 'GenUIStream') {
+    return {
+      key: `tool:genui:${sessionId}:${toolUseId}:${attemptToken}`,
       strategy: 'accumulate'
     };
   }
@@ -549,7 +605,7 @@ export function generateToolEventKey(data: ToolEventData): { key: string; strate
  * Parse event key to extract event type information.
  */
 export function parseEventKey(key: string): {
-  eventType: 'text' | 'tool:params' | 'tool:progress';
+  eventType: 'text' | 'tool:params' | 'tool:progress' | 'tool:genui';
   ids: Record<string, string>;
 } | null {
   if (key.startsWith('text:')) {
@@ -570,6 +626,17 @@ export function parseEventKey(key: string): {
     if (parts.length >= 4) {
       return {
         eventType: 'tool:params',
+        ids: {
+          sessionId: parts[2],
+          toolUseId: parts[3]
+        }
+      };
+    }
+  } else if (key.startsWith('tool:genui:')) {
+    const parts = key.split(':');
+    if (parts.length >= 4) {
+      return {
+        eventType: 'tool:genui',
         ids: {
           sessionId: parts[2],
           toolUseId: parts[3]

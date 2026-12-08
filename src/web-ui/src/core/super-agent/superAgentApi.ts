@@ -6,7 +6,7 @@
 
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { getActiveSurfaceId, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
   BUILTIN_SUBAGENT_TEMPLATES,
@@ -185,7 +185,7 @@ function writeLocalOverview(snapshot: SuperAgentOverview): SuperAgentOverview {
 }
 
 async function withFallback<T>(command: string, args: unknown, fallback: () => T | Promise<T>): Promise<T> {
-  if (!isTauriRuntime() && isLocalSurface(getActiveSurfaceId())) {
+  if (!isDesktopRuntime() && isLocalSurface(getActiveSurfaceId())) {
     return fallback();
   }
   return api.invoke<T>(command, args);
@@ -695,7 +695,7 @@ export const superAgentApi = {
   },
 
   listenUpdated(callback: () => void): () => void {
-    if (!isTauriRuntime()) return () => {};
+    if (!isDesktopRuntime()) return () => {};
     try {
       return api.listen(SUPER_AGENT_EVENTS.updated, (() => callback()) as never);
     } catch (error) {
@@ -705,7 +705,7 @@ export const superAgentApi = {
   },
 
   listenChiefAlert(callback: () => void): () => void {
-    if (!isTauriRuntime()) return () => {};
+    if (!isDesktopRuntime()) return () => {};
     try {
       return api.listen(SUPER_AGENT_EVENTS.chiefAlert, (() => callback()) as never);
     } catch (error) {

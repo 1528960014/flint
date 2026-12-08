@@ -210,7 +210,7 @@ export const localSessionDriver: SessionDriver = {
     if (!config.modelName && !config.modelPoolId && !isAcp) {
       // Served from the config manager cache when warm; read only when no
       // project model applies.
-      const { mode: selection } = await readModelSelections();
+      const { mode: selection } = await readModelSelections({ allowUnconfigured: true });
       surfaceScope.assertCurrent('resolve default model target');
       if (selection.kind === 'pool') {
         if (!supportsModelPools()) throw new Error('This host does not support model_pool_selection_v1');

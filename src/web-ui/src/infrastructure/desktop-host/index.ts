@@ -7,4 +7,5 @@ export * from './fs';
 export * from './events';
 export * from './clipboard';
 export * from './invoke';
+export * from './logger';
 export * from './window';

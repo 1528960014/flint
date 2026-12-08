@@ -9,32 +9,60 @@ import {
   isDaemonResponseFrame,
   type HostEventEnvelope,
 } from './protocol.ts';
-import { FlintDaemonClient } from './daemonClient.ts';
+import {
+  createNdjsonLineSplitter,
+  DaemonRpcError,
+  FlintDaemonClient,
+  MAX_DAEMON_LINE_BYTES,
+} from './daemonClient.ts';
 
 const MOCK_DAEMON_SCRIPT = `
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+process.stdout.write('not-valid-json-banner\\n');
 process.stdout.write(JSON.stringify({
   jsonrpc: '2.0',
   method: 'host/event',
-  params: { event: 'flint://daemon-ready', payload: { pid: process.pid } },
+  params: { event: 'flint://daemon-ready', payload: { pid: process.pid, parentPid: process.env.FLINT_PARENT_PID } },
 }) + '\\n');
 rl.on('line', (line) => {
   const req = JSON.parse(line);
   if (req.method === 'echo') {
-    process.stdout.write(JSON.stringify({
+    // Emit split JSON across two chunks to test chunked NDJSON reassembly.
+    const raw = JSON.stringify({
       jsonrpc: '2.0',
       id: req.id,
       result: { echoed: req.params },
-    }) + '\\n');
+    }) + '\\n';
+    const mid = Math.floor(raw.length / 2);
+    process.stdout.write(raw.slice(0, mid));
+    setTimeout(() => process.stdout.write(raw.slice(mid)), 5);
   } else if (req.method === 'fail') {
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
       id: req.id,
       error: { code: -32000, message: 'Command failed', data: 'bad-arg' },
     }) + '\\n');
+  } else if (req.method === 'fail_structured') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.id,
+      error: {
+        code: -32001,
+        message: 'External source failed',
+        data: { code: 'host_unavailable', detail: 'Remote bridge missing', retryable: false },
+      },
+    }) + '\\n');
+  } else if (req.method === 'crash_mid_request') {
+    process.exit(42);
+  } else if (req.method === 'daemon_shutdown') {
+    process.exit(0);
   } else if (req.method === 'hang') {
     // Intentionally never respond so shutdown / timeout behavior can be verified.
+  } else if (req.method === 'oversize') {
+    process.stdout.write(
+      JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { blob: 'x'.repeat(2048) } }) + '\\n',
+    );
   }
 });
 `;
@@ -60,14 +88,44 @@ test('protocol frame guards classify response and notification envelopes', () =>
   );
 });
 
-test('FlintDaemonClient handles JSON-RPC invoke, error propagation, host events, and clean shutdown', async () => {
+test('createNdjsonLineSplitter handles split UTF-8 chunks, CRLF, flush, and max line limit', () => {
+  const lines: string[] = [];
+  const overflows: number[] = [];
+  const splitter = createNdjsonLineSplitter(
+    line => lines.push(line),
+    limit => overflows.push(limit),
+    16,
+  );
+
+  // Split multi-byte UTF-8 emoji '🚀' (4 bytes) across two chunks + CRLF
+  const line1 = Buffer.from('{"a":"🚀"}\r\n', 'utf8');
+  splitter.push(line1.subarray(0, 7));
+  splitter.push(line1.subarray(7));
+  assert.deepEqual(lines, ['{"a":"🚀"}']);
+
+  // Oversized line (> 16 bytes) should trigger overflow and recover on next newline
+  splitter.push(Buffer.from('0123456789abcdef0123456789\n{"ok":1}\n', 'utf8'));
+  assert.deepEqual(overflows, [16]);
+  assert.deepEqual(lines, ['{"a":"🚀"}', '{"ok":1}']);
+
+  // Flush final unterminated line
+  splitter.push(Buffer.from('{"tail":2}', 'utf8'));
+  splitter.flush();
+  assert.deepEqual(lines, ['{"a":"🚀"}', '{"ok":1}', '{"tail":2}']);
+});
+
+test('FlintDaemonClient handles JSON-RPC invoke, structured DaemonRpcError, split/malformed NDJSON, FLINT_PARENT_PID, and restart', async () => {
   const events: HostEventEnvelope[] = [];
+  const logs: Array<{ level: string; message: string }> = [];
   const client = new FlintDaemonClient({
     binaryPath: process.execPath,
     args: ['-e', MOCK_DAEMON_SCRIPT],
     requestTimeoutMs: 5_000,
     onHostEvent: envelope => {
       events.push(envelope);
+    },
+    onLog: (level, message) => {
+      logs.push({ level, message });
     },
   });
 
@@ -80,16 +138,146 @@ test('FlintDaemonClient handles JSON-RPC invoke, error propagation, host events,
 
     await assert.rejects(
       () => client.invoke('fail'),
-      /Command failed: bad-arg/,
+      err => err instanceof DaemonRpcError && err.code === -32000 && err.data === 'bad-arg' && /Command failed: bad-arg/.test(err.message),
+    );
+
+    await assert.rejects(
+      () => client.invoke('fail_structured'),
+      err =>
+        err instanceof DaemonRpcError &&
+        err.code === -32001 &&
+        (err.data as { code?: string })?.code === 'host_unavailable',
     );
 
     assert.equal(events.length >= 1, true);
     assert.equal(events[0].event, 'flint://daemon-ready');
+    assert.equal(
+      (events[0].payload as { parentPid?: string })?.parentPid,
+      String(process.pid),
+    );
+    assert.equal(
+      logs.some(l => l.level === 'warn' && l.message.includes('Ignored non-JSON stdout line')),
+      true,
+    );
 
     const hanging = client.invoke('hang');
     client.stop();
     await assert.rejects(() => hanging, /shutting down/);
     assert.equal(client.isRunning(), false);
+
+    // Restart after stop must succeed cleanly
+    client.start();
+    assert.equal(client.isRunning(), true);
+    const resAfterRestart = await client.invoke<{ echoed: { restarted: boolean } }>('echo', {
+      restarted: true,
+    });
+    assert.deepEqual(resAfterRestart, { echoed: { restarted: true } });
+  } finally {
+    client.stop();
+  }
+});
+
+test('FlintDaemonClient clears isRunning() on ENOENT spawn error', async () => {
+  const logs: string[] = [];
+  const client = new FlintDaemonClient({
+    binaryPath: path.join(os.tmpdir(), `nonexistent-flint-daemon-${Date.now()}`),
+    requestTimeoutMs: 1_000,
+    onHostEvent: () => {},
+    onLog: (_level, msg) => logs.push(msg),
+  });
+
+  client.start();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(client.isRunning(), false);
+  assert.equal(logs.some(m => m.includes('process error')), true);
+  await assert.rejects(() => client.invoke('daemon_ping'), /not running/);
+});
+
+test('FlintDaemonClient cleans up pending request on timeout', async () => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 60,
+    onHostEvent: () => {},
+  });
+
+  client.start();
+  try {
+    await assert.rejects(() => client.invoke('hang'), /timed out after 60ms/);
+    const ok = await client.invoke<{ echoed: { ok: boolean } }>('echo', { ok: true });
+    assert.deepEqual(ok, { echoed: { ok: true } });
+  } finally {
+    client.stop();
+  }
+});
+
+test('FlintDaemonClient rejects pending requests when daemon exits mid-request', async () => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 5_000,
+    onHostEvent: () => {},
+  });
+
+  client.start();
+  try {
+    const req = client.invoke('crash_mid_request');
+    await assert.rejects(() => req, /exited unexpectedly/);
+    assert.equal(client.isRunning(), false);
+  } finally {
+    client.stop();
+  }
+});
+
+test('FlintDaemonClient handles stdin write errors cleanly without crashing', async () => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 5_000,
+    onHostEvent: () => {},
+  });
+
+  client.start();
+  try {
+    // Wait briefly for child to start, then forcefully destroy stdin stream to trigger write error.
+    await client.invoke('echo', { warmup: true });
+    const proc = (client as unknown as { process: { stdin: NodeJS.WritableStream & { destroy: (err?: Error) => void } } }).process;
+    proc.stdin.destroy(new Error('Simulated EPIPE'));
+    await assert.rejects(
+      () => client.invoke('echo', { afterDestroy: true }),
+      /stdin is closed|Failed to write command|not running/,
+    );
+  } finally {
+    client.stop();
+  }
+});
+
+test('FlintDaemonClient uses 64 MiB line limit and fails fast on oversized response frames', async () => {
+  assert.equal(MAX_DAEMON_LINE_BYTES, 64 * 1024 * 1024);
+
+  const logs: string[] = [];
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 5_000,
+    maxLineBytes: 512,
+    onHostEvent: () => {},
+    onLog: (_level, msg) => logs.push(msg),
+  });
+
+  client.start();
+  try {
+    await assert.rejects(
+      () => client.invoke('oversize'),
+      /exceeded maximum line size \(512 bytes\)/,
+    );
+    assert.equal(logs.some(m => m.includes('exceeded 512 bytes')), true);
+
+    // Subsequent normal requests still succeed after overflow recovery
+    const ok = await client.invoke<{ echoed: { afterOverflow: boolean } }>('echo', {
+      afterOverflow: true,
+    });
+    assert.deepEqual(ok, { echoed: { afterOverflow: true } });
   } finally {
     client.stop();
   }
@@ -106,11 +294,36 @@ test(
     fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# Flint Demo\n', 'utf8');
     fs.writeFileSync(path.join(workspaceDir, 'src', 'index.ts'), 'export const ok = true;\n', 'utf8');
 
+    const profile = path.join(tempRoot, 'profile');
+    const env: Record<string, string> = {
+      FLINT_DATA_DIR: dataDir,
+      FLINT_CONFIG_PATH: path.join(dataDir, 'config', 'app.json'),
+      FLINT_HOME_DIR: path.join(tempRoot, 'flint-home'),
+      OPENBITFUN_USER_ROOT: dataDir,
+      OPENBITFUN_HOME: path.join(tempRoot, 'flint-home'),
+      OPENBITFUN_E2E_STORAGE_GUARD: '1',
+      HOME: profile,
+      USERPROFILE: profile,
+      APPDATA: path.join(profile, 'roaming'),
+      LOCALAPPDATA: path.join(profile, 'local'),
+      XDG_CONFIG_HOME: path.join(profile, 'config'),
+      XDG_DATA_HOME: path.join(profile, 'data'),
+      XDG_CACHE_HOME: path.join(profile, 'cache'),
+    };
+    if (process.platform === 'win32') {
+      const { root } = path.parse(profile);
+      env.HOMEDRIVE = root.slice(0, -1);
+      env.HOMEPATH = path.sep + path.relative(root, profile);
+    }
+    for (const dir of [profile, env.APPDATA, env.LOCALAPPDATA]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
     const events: HostEventEnvelope[] = [];
     const client = new FlintDaemonClient({
       binaryPath: process.env.FLINT_DAEMON_BIN,
       args: ['--stdio'],
-      env: { FLINT_DATA_DIR: dataDir },
+      env,
       requestTimeoutMs: 5_000,
       onHostEvent: envelope => {
         events.push(envelope);
@@ -412,6 +625,105 @@ test(
       assert.equal(authStart.transactionId.length > 0, true);
       assert.equal(new URL(authStart.authorizationUrl).protocol.startsWith('http'), true);
 
+      // Wave 3B-3 Pack 1: Terminal shells & one-shot command execution.
+      const shells = await client.invoke<Array<{ shell_type?: string; shellType?: string }>>(
+        'terminal_get_shells',
+      );
+      assert.equal(Array.isArray(shells) && shells.length >= 1, true);
+      const execOut = await client.invoke<{ exitCode?: number; exit_code?: number; output?: string }>(
+        'terminal_execute',
+        { request: { command: 'echo FLINT_TERMINAL_OK', cwd: workspaceDir, timeoutMs: 5000 } },
+      );
+      assert.equal(execOut.exitCode ?? execOut.exit_code, 0);
+      assert.match(execOut.output ?? '', /FLINT_TERMINAL_OK/);
+
+      // Wave 3B-3 Pack 2: Extensions (MCP + Subagents + Skills).
+      await client.invoke('add_mcp_server', {
+        request: {
+          serverId: 'e2e-mcp',
+          name: 'E2E MCP Server',
+          command: 'node',
+          args: ['-v'],
+        },
+      });
+      const mcpServers = await client.invoke<Array<{ id: string }>>('get_mcp_servers');
+      assert.equal(mcpServers.some(s => s.id === 'e2e-mcp'), true);
+      const subagents = await client.invoke<Array<{ id?: string; name?: string }>>('list_subagents', {
+        request: { workspacePath: workspaceDir },
+      });
+      assert.equal(Array.isArray(subagents) && subagents.length >= 1, true);
+
+      // Wave 3B-3 Pack 3: Flint Native Stores (Memory 2.0 + Durable Items + Super-Agent + Cron).
+      const createdItem = await client.invoke<{ id: string; title: string }>('flint_item_create', {
+        request: {
+          title: 'Electron Daemon Wave 3B-3 E2E Item',
+          description: 'End-to-end verification item',
+          workspacePath: workspaceDir,
+        },
+      });
+      assert.equal(createdItem.title, 'Electron Daemon Wave 3B-3 E2E Item');
+      const itemsList = await client.invoke<Array<{ id: string }>>('flint_item_list');
+      assert.equal(itemsList.some(item => item.id === createdItem.id), true);
+
+      const superOverview = await client.invoke<{ chiefConfig?: unknown; chief_config?: unknown }>(
+        'flint_super_agent_overview',
+      );
+      assert.equal(superOverview !== null && typeof superOverview === 'object', true);
+
+      // Wave 3B-3 Pack 4: AI Tools (Diff + Token Usage + Worktree).
+      const diffRes = await client.invoke<{ hunks?: unknown[]; unifiedDiff?: string; unified_diff?: string }>(
+        'compute_diff',
+        {
+          request: {
+            oldContent: 'alpha\nbeta\n',
+            newContent: 'alpha\ngamma\n',
+          },
+        },
+      );
+      assert.equal(
+        (diffRes.unifiedDiff ?? diffRes.unified_diff ?? '').includes('+gamma') ||
+          (Array.isArray(diffRes.hunks) && diffRes.hunks.length >= 1),
+        true,
+      );
+
+      await client.invoke('record_token_usage', {
+        request: {
+          modelConfigId: 'e2e-model',
+          effectiveModelName: 'gemini-e2e',
+          sessionId: 'e2e-session',
+          inputTokens: 120,
+          outputTokens: 45,
+        },
+      });
+      const tokenStats = await client.invoke<{ totalTokens?: number; total_tokens?: number }>(
+        'get_token_usage_statistics',
+      );
+      assert.equal((tokenStats.totalTokens ?? tokenStats.total_tokens ?? 0) >= 165, true);
+
+      // Wave 4 AI Kernel: presets discovery, live kernel session open, tree & permission mode.
+      const kernelPresets = await client.invoke<Array<{ id: string }>>('flint_kernel_list_presets', {
+        request: { workspacePath: workspaceDir },
+      });
+      assert.equal(kernelPresets.some(p => p.id === 'standard'), true);
+
+      const kernelSession = await client.invoke<{ sessionId: string; presetId: string }>(
+        'flint_kernel_open_session',
+        {
+          request: {
+            sessionId: 'e2e-kernel-session',
+            workspacePath: workspaceDir,
+            presetId: 'standard',
+          },
+        },
+      );
+      assert.equal(kernelSession.sessionId, 'e2e-kernel-session');
+      assert.equal(kernelSession.presetId, 'standard');
+
+      const kernelSessions = await client.invoke<Array<{ sessionId: string }>>(
+        'flint_kernel_list_sessions',
+      );
+      assert.equal(kernelSessions.some(s => s.sessionId === 'e2e-kernel-session'), true);
+
       await client.invoke('close_workspace', {
         request: { workspaceId: openedWs.id },
       });
@@ -420,6 +732,42 @@ test(
       const recentAfterClose = await client.invoke<Array<{ id: string }>>('get_recent_workspaces');
       assert.equal(recentAfterClose.length, 1);
       assert.equal(recentAfterClose[0].id, openedWs.id);
+
+      // Wave 5 packs: chat_ai, infra_ext, remote_spark_voice end-to-end spot checks
+      const modelCatalog = (await client.invoke('get_ai_model_catalog')) as {
+        version: number;
+        models: unknown[];
+      };
+      assert.equal(modelCatalog.version, 1);
+      assert.ok(Array.isArray(modelCatalog.models));
+
+      const routingStatus = (await client.invoke('get_model_routing_status')) as {
+        available: boolean;
+      };
+      assert.equal(routingStatus.available, true);
+
+      const extScm = (await client.invoke('get_external_source_control_snapshot')) as {
+        control?: { schemaVersion?: number };
+      };
+      assert.equal(extScm.control?.schemaVersion, 1);
+
+      const updateStatus = (await client.invoke('app_update_get_status')) as {
+        currentVersion?: string;
+      };
+      assert.ok(typeof updateStatus.currentVersion === 'string');
+
+      const sshSaved = (await client.invoke('ssh_list_saved_connections')) as unknown[];
+      assert.ok(Array.isArray(sshSaved));
+
+      const voiceCatalog = (await client.invoke('flint_voice_get_catalog')) as {
+        models?: unknown[];
+      };
+      assert.ok(Array.isArray(voiceCatalog.models));
+
+      const remoteStatus = (await client.invoke('remote_connect_status')) as {
+        relay_connected?: boolean;
+      };
+      assert.equal(typeof remoteStatus.relay_connected, 'boolean');
 
       await client.invoke('daemon_emit_test_event', {
         event: 'flint://e2e-rust-to-electron',
@@ -463,7 +811,59 @@ test(
       );
     } finally {
       client.stop();
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      await new Promise(resolve => setTimeout(resolve, 80));
+      try {
+        fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows directory lock after child process teardown.
+      }
     }
   },
 );
+
+test('FlintDaemonClient stopAndWait resolves immediately when stopped, awaits graceful exit, and force-kills hung daemons after graceMs', async () => {
+  // 1. Not running -> resolves immediately
+  const idleClient = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    onHostEvent: () => {},
+  });
+  await idleClient.stopAndWait(100);
+  assert.equal(idleClient.getConnectionState(), 'stopped');
+
+  // 2. Graceful daemon_shutdown exit + concurrent stopAndWait sharing
+  const gracefulClient = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    onHostEvent: () => {},
+  });
+  gracefulClient.start();
+  await gracefulClient.invoke('echo', { ok: true });
+  const t0 = Date.now();
+  await Promise.all([gracefulClient.stopAndWait(3_000), gracefulClient.stopAndWait(3_000)]);
+  assert.equal(gracefulClient.isRunning(), false);
+  assert.equal(Date.now() - t0 < 2_500, true);
+
+  // 3. Hung daemon ignoring daemon_shutdown is force-killed after graceMs
+  const IGNORES_SHUTDOWN_SCRIPT = `
+    setInterval(() => {}, 10000);
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'host/event',
+      params: { event: 'flint://daemon-ready', payload: {} },
+    }) + '\\n');
+  `;
+  const hungClient = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', IGNORES_SHUTDOWN_SCRIPT],
+    onHostEvent: () => {},
+  });
+  hungClient.start();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const t1 = Date.now();
+  await hungClient.stopAndWait(120);
+  const elapsed = Date.now() - t1;
+  assert.equal(hungClient.isRunning(), false);
+  assert.equal(elapsed >= 100, true);
+  assert.equal(elapsed < 2_000, true);
+});

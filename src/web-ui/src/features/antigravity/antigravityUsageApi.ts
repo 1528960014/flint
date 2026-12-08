@@ -1,5 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import type {
   AntigravityAccountRecord,
   AntigravityUsageBucket,
@@ -180,7 +180,7 @@ export async function fetchAntigravityUsage(
     }
   }
 
-  if (!isTauriRuntime()) {
+  if (!isDesktopRuntime()) {
     return {
       status: 'unavailable',
       groups: [],

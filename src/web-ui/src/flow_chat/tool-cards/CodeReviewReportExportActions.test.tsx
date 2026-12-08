@@ -63,7 +63,10 @@ vi.mock('@/shared/utils/tabUtils', () => ({
 }));
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
-vi.mock('@tauri-apps/plugin-fs', () => ({ writeFile: vi.fn() }));
+vi.mock('@tauri-apps/plugin-fs', () => ({
+  BaseDirectory: { AppData: 'AppData' },
+  writeFile: vi.fn(),
+}));
 
 vi.mock('../utils/codeReviewReport', () => ({
   formatCodeReviewReportMarkdown: (...args: unknown[]) => formatCodeReviewReportMarkdownMock(...args),
@@ -80,11 +83,11 @@ describe('CodeReviewReportExportActions', () => {
     if (root) act(() => root!.unmount());
     root = undefined;
     document.body.replaceChildren();
-    delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
   it('keeps pending export controls visible and enables them when a report arrives', async () => {
-    (window as Window & { __TAURI__?: unknown }).__TAURI__ = {};
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: vi.fn() };
     vi.mocked(save).mockResolvedValue('/review.md');
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -143,7 +146,7 @@ describe('CodeReviewReportExportActions', () => {
   });
 
   it('keeps saving disabled while the file picker is open and does not write when cancelled', async () => {
-    Object.defineProperty(window, '__TAURI__', { value: {}, configurable: true });
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: { invoke: vi.fn() }, configurable: true });
     let cancelPicker!: () => void;
     vi.mocked(save).mockImplementationOnce(
       () => new Promise(resolve => { cancelPicker = () => resolve(null); }),

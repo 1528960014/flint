@@ -81,6 +81,111 @@ export type DesktopFileDropPayload =
   | { type: 'drop'; paths: string[]; position: { x: number; y: number } }
   | { type: 'leave' };
 
+export type DesktopCoordinateUnit = 'physical' | 'logical';
+
+export interface DesktopWindowSizeInput {
+  width: number;
+  height: number;
+  unit?: DesktopCoordinateUnit;
+}
+
+export interface DesktopWindowPositionInput {
+  x: number;
+  y: number;
+  unit?: DesktopCoordinateUnit;
+}
+
+export interface DesktopWindowBoundsInput {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  unit?: DesktopCoordinateUnit;
+}
+
+export interface DesktopWindowGeometry {
+  /** Outer window position in physical pixels. */
+  x: number;
+  y: number;
+  /** Inner (client/content) size in physical pixels. */
+  innerWidth: number;
+  innerHeight: number;
+  /** Outer (frame-included) size in physical pixels. */
+  outerWidth: number;
+  outerHeight: number;
+  scaleFactor: number;
+  isMaximized: boolean;
+  isDecorated?: boolean;
+}
+
+export interface DesktopPhysicalArea {
+  position: {
+    x: number;
+    y: number;
+  };
+  size: {
+    width: number;
+    height: number;
+  };
+}
+
+export interface DesktopMonitorWorkArea {
+  position: {
+    x: number;
+    y: number;
+  };
+  size: {
+    width: number;
+    height: number;
+  };
+  workArea?: DesktopPhysicalArea;
+  scaleFactor: number;
+}
+
+export type DesktopWindowTitleBarStyle = 'visible' | 'transparent' | 'overlay';
+
+export type DesktopAuxiliaryWindowKind = 'desktop-card' | 'spark-pip' | 'auxiliary';
+
+export type DesktopWindowCorner =
+  | 'tl'
+  | 'tr'
+  | 'bl'
+  | 'br'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export interface DesktopOpenWindowOptions {
+  label: string;
+  kind?: DesktopAuxiliaryWindowKind;
+  title?: string;
+  url?: string;
+  query?: string;
+  width?: number;
+  height?: number;
+  minWidth?: number;
+  minHeight?: number;
+  x?: number;
+  y?: number;
+  corner?: DesktopWindowCorner;
+  alwaysOnTop?: boolean;
+  skipTaskbar?: boolean;
+  resizable?: boolean;
+  frame?: boolean;
+  transparent?: boolean;
+  focus?: boolean;
+}
+
+export interface DesktopWindowSummary {
+  label: string;
+  kind: 'main' | DesktopAuxiliaryWindowKind;
+  title: string;
+  visible: boolean;
+  focused: boolean;
+  alwaysOnTop: boolean;
+}
+
 export interface DesktopHostWindow {
   readonly label?: string;
   readonly supportsNativeControls?: boolean;
@@ -99,6 +204,24 @@ export interface DesktopHostWindow {
   startDragging?(): Promise<void>;
   startResizeDragging?(direction: DesktopWindowResizeDirection): Promise<void>;
   setZoom?(factor: number): Promise<void>;
+  getGeometry?(): Promise<DesktopWindowGeometry>;
+  getCurrentMonitorWorkArea?(): Promise<DesktopMonitorWorkArea | null>;
+  setBounds?(bounds: DesktopWindowBoundsInput): Promise<void>;
+  setSize?(size: DesktopWindowSizeInput): Promise<void>;
+  setPosition?(position: DesktopWindowPositionInput): Promise<void>;
+  setMinSize?(size: DesktopWindowSizeInput | null): Promise<void>;
+  setResizable?(resizable: boolean): Promise<void>;
+  setDecorations?(decorations: boolean): Promise<void>;
+  setSkipTaskbar?(skip: boolean): Promise<void>;
+  setAlwaysOnTop?(alwaysOnTop: boolean): Promise<void>;
+  setTitleBarStyle?(style: DesktopWindowTitleBarStyle): Promise<void>;
+  center?(): Promise<void>;
+  openAuxiliaryWindow?(options: DesktopOpenWindowOptions): Promise<DesktopWindowSummary>;
+  closeWindowByLabel?(label: string): Promise<boolean>;
+  focusWindowByLabel?(label: string): Promise<boolean>;
+  listOpenWindows?(): Promise<DesktopWindowSummary[]>;
+  snapWindowToCorner?(label: string, corner: DesktopWindowCorner): Promise<boolean>;
+  getPathForFile?(file: File): string;
   onResized?(listener: () => void): DesktopHostUnlisten | Promise<DesktopHostUnlisten>;
   onFocusChanged?(listener: (focused: boolean) => void): DesktopHostUnlisten | Promise<DesktopHostUnlisten>;
   onDragDropEvent?(

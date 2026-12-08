@@ -20,7 +20,9 @@ pub use readonly_guard::ReadOnlyGuardExtension;
 pub use shell_hooks::ShellHooksExtension;
 pub use skills::{default_skill_roots, discover_skills, DiscoveredSkill, SkillsExtension};
 pub use spark::SparkExtension;
-pub use subagent::SubagentExtension;
+pub use subagent::{
+    ChildEventSinkFactory, SubagentExtension, SubagentLinkCallback, SubagentLinkInfo,
+};
 pub use super_agent::SuperAgentExtension;
 pub use transcript_projection::TranscriptProjectionExtension;
 pub use verify_loop::{VerifyLoopExtension, CONFIGURE_VERIFY_CHECKS_TOOL};

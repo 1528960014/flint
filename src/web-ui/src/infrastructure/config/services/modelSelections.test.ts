@@ -24,6 +24,16 @@ describe('typed model preferences', () => {
     mocks.get.mockResolvedValue(value);
     await expect(readModelSelections()).rejects.toThrow();
   });
+  it('uses symbolic model roles for a new profile only when allowed', async () => {
+    mocks.get.mockResolvedValue(undefined);
+    await expect(readModelSelections({ allowUnconfigured: true })).resolves.toMatchObject({
+      mode: { kind: 'model', model_ref: 'primary' },
+    });
+    expect(mocks.set).not.toHaveBeenCalled();
+    await expect(readModelSelections()).rejects.toThrow('unavailable');
+    mocks.get.mockResolvedValue({ mode: 'legacy' });
+    await expect(readModelSelections({ allowUnconfigured: true })).rejects.toThrow('Invalid');
+  });
   it('uses new settings on a local host even without pool UI support', async () => {
     mocks.supports.mockReturnValue(false);
     const selections = effectiveModelSelections(legacy, 'ai.agent_model_defaults');

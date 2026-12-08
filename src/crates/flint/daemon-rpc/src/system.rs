@@ -1421,6 +1421,24 @@ pub fn register_system_commands(
     register_command_probe_handlers(router);
     register_runtime_and_shell_handlers(router, shell_state);
     register_account_identity_handlers(router, identity_store);
+
+    router.register("get_runtime_logging_info", |_params, _events| async move {
+        let log_dir = crate::config::resolve_flint_data_dir().join("logs");
+        let session_log_dir = std::env::var_os("FLINT_SESSION_LOG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| log_dir.clone());
+        let webview_log_path = session_log_dir.join("webview.log");
+        Ok(serde_json::json!({
+            "effectiveLevel": "info",
+            "level": "info",
+            "logDir": log_dir.to_string_lossy(),
+            "sessionLogDir": session_log_dir.to_string_lossy(),
+            "webviewLogPath": webview_log_path.to_string_lossy(),
+            "enabled": true,
+            "runtime": "flint-daemon",
+        }))
+    });
 }
 
 #[cfg(test)]
@@ -1977,6 +1995,30 @@ mod tests {
             poll_expired.result,
             Some(serde_json::json!({ "status": "expired" }))
         );
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[tokio::test]
+    async fn runtime_logging_info_returns_daemon_log_metadata() {
+        let temp = fresh_temp_dir("logging-info");
+        let store = Arc::new(AccountIdentityStore::new(temp.join("account_identity.json")));
+        let mut router = DaemonRouter::new();
+        register_system_commands(&mut router, store);
+        let events = DaemonEventBus::new(8);
+
+        let resp = router
+            .dispatch("get_runtime_logging_info", serde_json::json!({}), events)
+            .await;
+        assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+        let info = resp.result.unwrap();
+        assert_eq!(info["effectiveLevel"], "info");
+        assert_eq!(info["level"], "info");
+        assert_eq!(info["enabled"], true);
+        assert_eq!(info["runtime"], "flint-daemon");
+        assert!(info["logDir"]
+            .as_str()
+            .is_some_and(|dir| dir.ends_with("logs")));
 
         let _ = fs::remove_dir_all(&temp);
     }

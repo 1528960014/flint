@@ -1,6 +1,7 @@
-import { createElement, useCallback, useMemo, useSyncExternalStore } from 'react';
+import { createElement, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ToolCardParticipant } from '@openbitfun/ui/flow-chat';
 import { flowChatStore } from '../store/FlowChatStore';
+import type { FlowChatState } from '../types/flow-chat';
 import { SubagentCharacterTile } from '@/app/scenes/agents/components/SubagentCharacterTile';
 import {
   resolveSubagentCharacterFromMeta,
@@ -23,6 +24,62 @@ export function useCurrentToolSessionParticipant(sessionId: string | undefined, 
   return useMemo(() => ({ ...participant, label }), [participant, label]);
 }
 
+interface ToolSessionParticipantSnapshot {
+  title: string;
+  subagent: boolean;
+  available: boolean;
+  parentAvailable: boolean;
+  detached: boolean;
+  epoch: number;
+  resolvedParentId: string;
+  subagentType: string;
+  agentType: string;
+}
+
+function readToolSessionParticipantSnapshot(
+  state: FlowChatState,
+  sessionId: string | undefined,
+  parentSessionId: string | undefined,
+): ToolSessionParticipantSnapshot {
+  const { sessions } = state;
+  const session = sessionId ? sessions.get(sessionId) : undefined;
+  const resolvedParentId = session?.parentSessionId || parentSessionId || '';
+  const parent = resolvedParentId ? sessions.get(resolvedParentId) : undefined;
+  return {
+    title: session?.title?.trim() ?? '',
+    subagent: session?.sessionKind === 'subagent',
+    available: Boolean(session),
+    parentAvailable: Boolean(parent),
+    detached: Boolean(
+      session?.config?.dispatchTarget
+      || session?.config?.dispatchJobId
+      || parent?.config?.dispatchTarget
+      || parent?.config?.dispatchJobId,
+    ),
+    epoch: getActiveSurfaceScope().epoch,
+    resolvedParentId,
+    subagentType: session?.subagentType?.trim() ?? '',
+    agentType: session?.mode?.trim() || session?.config?.agentType?.trim() || '',
+  };
+}
+
+function areParticipantSnapshotsEqual(
+  a: ToolSessionParticipantSnapshot,
+  b: ToolSessionParticipantSnapshot,
+): boolean {
+  return (
+    a.title === b.title
+    && a.subagent === b.subagent
+    && a.available === b.available
+    && a.parentAvailable === b.parentAvailable
+    && a.detached === b.detached
+    && a.epoch === b.epoch
+    && a.resolvedParentId === b.resolvedParentId
+    && a.subagentType === b.subagentType
+    && a.agentType === b.agentType
+  );
+}
+
 /** Uses the active host's hydrated state only; never fetches from a local fallback. */
 export function useToolSessionParticipant(
   sessionId: string | undefined,
@@ -35,19 +92,47 @@ export function useToolSessionParticipant(
   const parentSessionId = navigation?.parentSessionId;
   const parentToolCallId = navigation?.parentToolCallId;
   const navigationEnabled = navigation?.enabled;
-  const readSnapshot = useCallback(() => {
-    const { sessions } = flowChatStore.getState();
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-    const resolvedParentId = session?.parentSessionId || parentSessionId;
-    const parent = resolvedParentId ? sessions.get(resolvedParentId) : undefined;
-    return JSON.stringify([session?.title?.trim() ?? '', session?.sessionKind === 'subagent', Boolean(session),
-      Boolean(parent), Boolean(session?.config?.dispatchTarget || session?.config?.dispatchJobId
-        || parent?.config?.dispatchTarget || parent?.config?.dispatchJobId), getActiveSurfaceScope().epoch, resolvedParentId || '',
-      session?.subagentType?.trim() ?? '', session?.mode?.trim() || session?.config?.agentType?.trim() || '']);
+  const cachedSnapshotRef = useRef<ToolSessionParticipantSnapshot | null>(null);
+  const subscribe = useCallback((listener: () => void) => {
+    const unsubscribeStore = typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => readToolSessionParticipantSnapshot(state, sessionId, parentSessionId),
+          () => listener(),
+          { isEqual: areParticipantSnapshotsEqual },
+        )
+      : flowChatStore.subscribe(() => listener());
+    const unsubscribeSurface = onSurfaceActivated(listener);
+    return () => {
+      unsubscribeStore();
+      unsubscribeSurface();
+    };
   }, [sessionId, parentSessionId]);
-  const snapshot = useSyncExternalStore(subscribeToToolSessions, readSnapshot, readSnapshot);
+  const readSnapshot = useCallback(() => {
+    const next = readToolSessionParticipantSnapshot(
+      flowChatStore.getState(),
+      sessionId,
+      parentSessionId,
+    );
+    const prev = cachedSnapshotRef.current;
+    if (prev && areParticipantSnapshotsEqual(prev, next)) {
+      return prev;
+    }
+    cachedSnapshotRef.current = next;
+    return next;
+  }, [sessionId, parentSessionId]);
+  const snapshot = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
   return useMemo<ToolCardParticipant>(() => {
-    const [title, subagent, available, parentAvailable, detached, epoch, resolvedParentId, subagentType, agentType] = JSON.parse(snapshot) as [string, boolean, boolean, boolean, boolean, number, string, string, string];
+    const {
+      title,
+      subagent,
+      available,
+      parentAvailable,
+      detached,
+      epoch,
+      resolvedParentId,
+      subagentType,
+      agentType,
+    } = snapshot;
     const agent = subagent || kind === 'agent';
     const character = agent && sessionId
       ? resolveSubagentCharacterFromMeta({ subagentType, agentType, sessionId })

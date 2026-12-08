@@ -1,7 +1,7 @@
 import { DEFAULT_RPC_TIMEOUT_MS } from '../../../../../shared/relay-transport/RpcPolicy';
 import { translateAgentIdentityCommand, translateAgentIdentityFields, translateAgentIdentityResponse } from '../../../../../shared/agent-harness/wire';
 import { ITransportAdapter, type TransportRequestTiming } from './base';
-import { TauriTransportAdapter } from './tauri-adapter';
+import { createTransportAdapter } from './index';
 import { getDeviceOpenIntent, useDeviceOpenIntent } from '@/infrastructure/peer-device/deviceOpenIntent';
 import { classifyPeerHostRefusal } from '@/infrastructure/peer-device/peerHostRefusal';
 import { isPeerReplyLost } from '@/infrastructure/peer-device/peerReplyLost';
@@ -567,7 +567,7 @@ export class PeerDeviceTransportAdapter implements ITransportAdapter {
   /** Which device surface this adapter's product traffic belongs to. */
   readonly surfaceId: DeviceSurfaceId;
 
-  private readonly local = new TauriTransportAdapter();
+  private readonly local = createTransportAdapter('desktop');
   private connected = false;
   private disposed = false;
   /**

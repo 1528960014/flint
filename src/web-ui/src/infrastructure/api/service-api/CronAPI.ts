@@ -3,7 +3,7 @@ import { invokePrepared } from './invokePrepared';
 import { upgradeLegacyCronJobs, workspaceIdRequest } from './legacyWorkspaceCompatibility';
 import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 
 export type BackgroundReportPolicy = 'inherit' | 'always' | 'conditional';
 
@@ -136,7 +136,7 @@ export class CronAPI {
   }
 
   async notifyHostReady(): Promise<void> {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       return;
     }
 

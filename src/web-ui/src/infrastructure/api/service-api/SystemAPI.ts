@@ -2,7 +2,7 @@ import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 import { copyTextToClipboard } from '@/shared/utils/textSelection';
 import { isElectronDesktopHost, openDesktopExternalUrl } from '@/infrastructure/desktop-host';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { productControlAPI } from './ProductControlAPI';
 
@@ -50,7 +50,7 @@ export class SystemAPI {
 
   async openExternal(url: string): Promise<void> {
     try {
-      if (isElectronDesktopHost() || isTauriRuntime()) {
+      if (isElectronDesktopHost() || isDesktopRuntime()) {
         await openDesktopExternalUrl(url);
       } else {
         const protocol = new URL(url).protocol;
@@ -129,7 +129,7 @@ export class SystemAPI {
 
   /** Desktop only: whether the app is registered to launch at OS login. */
   async getLaunchAtLoginEnabled(): Promise<boolean> {
-    if (typeof window === 'undefined' || !('__TAURI__' in window)) {
+    if (!isDesktopRuntime()) {
       return false;
     }
     try {
@@ -147,7 +147,7 @@ export class SystemAPI {
 
   /** Desktop only: send an OS-level desktop notification. */
   async sendSystemNotification(title: string, body?: string): Promise<void> {
-    if (typeof window === 'undefined' || !('__TAURI__' in window)) {
+    if (!isDesktopRuntime()) {
       return;
     }
     try {
@@ -161,7 +161,7 @@ export class SystemAPI {
 
   /** Desktop only: register or unregister launch at OS login. */
   async setLaunchAtLoginEnabled(enabled: boolean): Promise<void> {
-    if (typeof window === 'undefined' || !('__TAURI__' in window)) {
+    if (!isDesktopRuntime()) {
       return;
     }
     try {

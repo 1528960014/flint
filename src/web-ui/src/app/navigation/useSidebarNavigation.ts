@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useSkillsSceneStore } from '@/app/scenes/skills/skillsSceneStore';
 import { getActiveSurfaceScope, isLocalSurface, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { isVisibleSidebarPin, sidebarPreferences } from './sidebarPreferences';
 import { sidebarRegistry } from './sidebarContributions';
 import { selectedSidebarEntry, type SidebarContext, type SidebarContribution } from './sidebarRegistry';
@@ -27,7 +27,7 @@ export function useSidebarNavigation() {
   const activeSceneId = useSceneStore(state => state.activeTabId);
   const skillsTab = useSkillsSceneStore(state => state.activeTab);
   const context: SidebarContext = {
-    activeSceneId, skillsTab, isDesktop: isTauriRuntime(),
+    activeSceneId, skillsTab, isDesktop: isDesktopRuntime(),
     isPeer: !isLocalSurface(scope.surfaceId), surfaceId: scope.surfaceId,
   };
   // Retain old preferences on disk while retiring the former standalone page pin.

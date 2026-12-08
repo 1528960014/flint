@@ -184,6 +184,30 @@
   }
 }
 
+// Electron frameless windows (`titleBarStyle: 'hidden' | 'hiddenInset'`) drag
+// natively via `-webkit-app-region: drag`. Interactive tabs/buttons opt out.
+html[data-openbitfun-desktop-host='electron'] .openbitfun-scene-top-bar {
+  -webkit-app-region: drag;
+
+  button,
+  input,
+  textarea,
+  select,
+  a,
+  [role='button'],
+  [role='tab'],
+  [role='menu'],
+  [draggable='true'],
+  .window-controls,
+  .openbitfun-scene-bar__item,
+  .openbitfun-scene-bar__end-actions,
+  .openbitfun-scene-top-bar__actions,
+  .openbitfun-scene-top-bar__panel-region,
+  .openbitfun-scene-top-bar__window-controls {
+    -webkit-app-region: no-drag;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-scene-top-bar
     :is(.openbitfun-scene-bar__end-actions, .openbitfun-scene-top-bar__actions, .openbitfun-scene-top-bar__panel-region)

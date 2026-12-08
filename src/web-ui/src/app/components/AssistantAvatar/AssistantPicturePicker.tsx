@@ -1,7 +1,7 @@
 import { Button, Icon } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   characterPackService,
   useCharacterPacks,
@@ -184,7 +184,7 @@ export const AssistantPicturePicker: React.FC<AssistantPicturePickerProps> = ({
             </button>
           );
         })}
-        {isTauriRuntime() ? (
+        {isDesktopRuntime() ? (
           <button
             type="button"
             className="assistant-picture-picker__pack-import"

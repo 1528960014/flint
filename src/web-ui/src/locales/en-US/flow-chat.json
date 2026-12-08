@@ -3641,6 +3641,7 @@
     "status": {
       "loading": "Loading models…",
       "loadError": "Model configuration failed to load",
+      "antigravitySignInRequired": "Sign in to Antigravity",
       "unconfigured": "No model configured",
       "noEnabledChatModel": "No enabled chat model",
       "catalogUnavailable": "Model catalog unavailable",

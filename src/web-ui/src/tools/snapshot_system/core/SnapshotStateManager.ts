@@ -51,6 +51,9 @@ export class SnapshotStateManager {
   private eventBus: SnapshotEventBus;
   private snapshotService: SnapshotSystemService;
   private readonly surfaces = new Map<DeviceSurfaceId, SurfaceSnapshotState>();
+  private globalRollbackUnsubscribe?: () => void;
+  private globalListenerGeneration = 0;
+  private destroyed = false;
 
   private get currentSurface(): SurfaceSnapshotState {
     const surfaceId = getActiveSurfaceId();
@@ -110,13 +113,27 @@ export class SnapshotStateManager {
   }
 
   private async setupGlobalEventListeners(): Promise<void> {
+    if (this.destroyed || this.globalRollbackUnsubscribe) {
+      return;
+    }
+    const generation = ++this.globalListenerGeneration;
     const { globalEventBus } = await import('@/infrastructure/event-bus');
-    
-    globalEventBus.on('snapshot:rollback-completed', async (data: { sessionId: string; turnIndex: number; restoredFiles: string[] }) => {
+    if (this.destroyed || generation !== this.globalListenerGeneration || this.globalRollbackUnsubscribe) {
+      return;
+    }
+
+    this.globalRollbackUnsubscribe = globalEventBus.on('snapshot:rollback-completed', async (data: { sessionId: string; turnIndex: number; restoredFiles: string[] }) => {
       if (data.sessionId) {
         await this.refreshSessionState(data.sessionId);
       }
     });
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    this.globalListenerGeneration += 1;
+    this.globalRollbackUnsubscribe?.();
+    this.globalRollbackUnsubscribe = undefined;
   }
 
   getSessionState(sessionId: string): SessionState | null {

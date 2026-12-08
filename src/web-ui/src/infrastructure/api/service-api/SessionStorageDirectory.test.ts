@@ -7,6 +7,7 @@ const runtime = vi.hoisted(() => ({ desktop: true }));
 
 vi.mock('./ApiClient', () => ({ api: { invoke: invokeMock } }));
 vi.mock('@/infrastructure/runtime/environment', () => ({
+  isDesktopRuntime: () => runtime.desktop,
   isTauriRuntime: () => runtime.desktop,
 }));
 

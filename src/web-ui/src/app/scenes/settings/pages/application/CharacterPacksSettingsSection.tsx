@@ -6,7 +6,7 @@ import {
   characterPackService,
   useCharacterPacks,
 } from '@/infrastructure/config/services/CharacterPackService';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { SceneGraphCharacter, type CharacterPackDescriptor } from '@/shared/character-engine';
 import { notificationService } from '@/shared/notification-system';
 import './CharacterPacksSettingsSection.scss';
@@ -60,7 +60,7 @@ export const CharacterPacksSettingsSection: React.FC = () => {
     <ConfigPageSection
       title="角色体系"
       description="助手头像与子智能体卡片各自独立选择角色体系，体系内任意角色可自由选用并允许重复。"
-      extra={isTauriRuntime() ? (
+      extra={isDesktopRuntime() ? (
         <Button
           type="button"
           variant="outline"

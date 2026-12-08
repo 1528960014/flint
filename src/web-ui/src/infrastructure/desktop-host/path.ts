@@ -17,6 +17,14 @@ export function getDownloadDir(): Promise<string> {
   return tauriPath.downloadDir();
 }
 
+export function getAppDataDir(): Promise<string> {
+  const bridge = getDesktopHostBridge();
+  if (bridge?.path?.appDataDir) {
+    return bridge.path.appDataDir();
+  }
+  return tauriPath.appDataDir();
+}
+
 export function joinDesktopPath(...paths: string[]): Promise<string> {
   const bridge = getDesktopHostBridge();
   if (bridge?.path) {

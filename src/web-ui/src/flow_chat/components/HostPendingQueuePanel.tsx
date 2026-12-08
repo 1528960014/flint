@@ -7,7 +7,7 @@ import { Paperclip, RotateCw, X, Zap } from 'lucide-react';
 import './HostPendingQueuePanel.scss';
 import { hostQueueErrorKey } from '../utils/hostQueueErrors';
 import { createLogger } from '@/shared/utils/logger';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getActiveSurfaceScope, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { isSystemWakeupOrigin } from '@/core/orchestration/types';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
@@ -114,7 +114,7 @@ export function HostPendingQueuePanel({ queue, onRestore }: { queue: HostDialogQ
     .filter(item => !isSystemWakeupOrigin(item.origin))
     .filter(item => item.status === 'blocked' || !projected.has(item.turnId));
   const errorKey = error ? error.key : hostQueueErrorKey(view.error);
-  const suppressPreviewPollError = !isTauriRuntime() && !error && !items.length && !view.pending.length;
+  const suppressPreviewPollError = !isDesktopRuntime() && !error && !items.length && !view.pending.length;
   const visibleError = errorKey && !suppressPreviewPollError ? t(errorKey) : null;
   if (!items.length && !view.pending.length && !visibleError) return null;
   const locked = busy || !!view.error;

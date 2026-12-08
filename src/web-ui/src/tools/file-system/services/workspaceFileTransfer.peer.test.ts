@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => {
     getClipboardFiles: vi.fn(),
     pasteFiles: vi.fn(),
     uploadFromLocalPath: vi.fn(),
+    createTransportAdapter: vi.fn(),
+    localSinkRequest: vi.fn(),
   };
 });
 
@@ -23,7 +25,10 @@ vi.mock("@/infrastructure/api/adapters/peer-device-adapter", () => ({
 }));
 vi.mock("@/infrastructure/api/adapters", () => ({
   getTransportAdapter: () => mocks.peerAdapter,
-  createTransportAdapter: () => ({ request: vi.fn() }),
+  createTransportAdapter: (...args: unknown[]) => {
+    mocks.createTransportAdapter(...args);
+    return { request: mocks.localSinkRequest };
+  },
 }));
 vi.mock("@/infrastructure/files/controllerFiles", () => ({
   getControllerFileMetadata: mocks.getControllerFileMetadata,
@@ -54,6 +59,7 @@ import {
   MAX_PEER_UPLOAD_FILE_BYTES,
   pasteClipboardFilesToWorkspaceDirectory,
   uploadLocalPathsToWorkspaceDirectory,
+  writeAllToLocalFile,
 } from "./workspaceFileTransfer";
 
 const workspace = (kind: WorkspaceKind, rootPath: string): WorkspaceInfo => ({
@@ -159,5 +165,18 @@ describe("Peer Device workspace uploads from the controller", () => {
     expect(mocks.getControllerClipboardFiles).toHaveBeenCalledTimes(1);
     expect(mocks.getClipboardFiles).not.toHaveBeenCalled();
     expect(mocks.uploadBytesToHost.mock.calls[0][0].path).toBe("/srv/repo/b.txt");
+  });
+
+  it("writes downloaded peer chunks through the desktop local transport adapter", async () => {
+    mocks.localSinkRequest.mockResolvedValue({ id: 7 });
+    async function* singleChunk() {
+      yield new Uint8Array([10, 20]);
+    }
+    const onChunk = vi.fn();
+
+    await writeAllToLocalFile("/tmp/out.bin", singleChunk(), onChunk);
+
+    expect(mocks.createTransportAdapter).toHaveBeenCalledWith("desktop");
+    expect(onChunk).toHaveBeenCalledWith(2);
   });
 });

@@ -15,7 +15,7 @@ import {
   characterPackService,
   useCharacterPacks,
 } from '@/infrastructure/config/services/CharacterPackService';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   formatSubagentCharacterLabel,
   resolveSubagentCharacter,
@@ -821,7 +821,7 @@ const AgentsHomeView: React.FC = () => {
                     </button>
                   );
                 })}
-                {isTauriRuntime() ? (
+                {isDesktopRuntime() ? (
                   <button
                     type="button"
                     className="openbitfun-agents-scene__pack-import"

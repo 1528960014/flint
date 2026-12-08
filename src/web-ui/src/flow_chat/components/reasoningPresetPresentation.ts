@@ -118,15 +118,20 @@ export function presetDisplayLabel(preset: ReasoningPresetDescriptor, t: Transla
   return meaning ? t(`reasoningSelector.levels.${meaning}`, { defaultValue: fallback }) : fallback;
 }
 
+function presetActions(preset: ReasoningPresetDescriptor) {
+  return Array.isArray(preset.actions) ? preset.actions : [];
+}
+
 export function presetSemanticKey(preset: ReasoningPresetDescriptor): ReasoningPresetSemanticKey | undefined {
   if (preset.effective_effort) return semanticKey(preset.effective_effort);
+  const actions = presetActions(preset);
   // Actions own meaning. Authored names never turn a budget or patch into an effort level.
-  if (preset.actions.some(action => action.type === 'request_patch')) return undefined;
-  const toggle = preset.actions.find(action => action.type === 'toggle');
+  if (actions.some(action => action.type === 'request_patch')) return undefined;
+  const toggle = actions.find(action => action.type === 'toggle');
   if (toggle?.type === 'toggle' && !toggle.enabled) return 'off';
-  const effort = preset.actions.find(action => action.type === 'effort');
+  const effort = actions.find(action => action.type === 'effort');
   if (effort?.type === 'effort') return semanticKey(effort.value);
-  if (preset.actions.some(action => action.type === 'budget_tokens')) return undefined;
+  if (actions.some(action => action.type === 'budget_tokens')) return undefined;
   if (toggle?.type === 'toggle') return 'on';
   return preset.source === 'model_config' ? undefined : semanticKey(preset.id);
 }
@@ -134,9 +139,10 @@ export function presetSemanticKey(preset: ReasoningPresetDescriptor): ReasoningP
 export function reasoningPresetKind(preset: ReasoningPresetDescriptor): 'level' | 'budget' | 'special' | 'custom' {
   const meaning = presetSemanticKey(preset);
   if (meaning === 'off' || meaning === 'on' || meaning === 'auto' || meaning === 'adaptive') return 'special';
-  if (preset.actions.some(action => action.type === 'request_patch')) return 'custom';
-  if (preset.actions.some(action => action.type === 'effort')) return 'level';
-  if (preset.actions.some(action => action.type === 'budget_tokens')) return 'budget';
+  const actions = presetActions(preset);
+  if (actions.some(action => action.type === 'request_patch')) return 'custom';
+  if (actions.some(action => action.type === 'effort')) return 'level';
+  if (actions.some(action => action.type === 'budget_tokens')) return 'budget';
   return meaning ? 'level' : 'custom';
 }
 
@@ -170,10 +176,10 @@ export function reasoningAutomaticValue(
 
 export function reasoningPresetChoices(presets: ReasoningPresetDescriptor[]): ReasoningPresetDescriptor[] {
   const choices = new Map<string, ReasoningPresetDescriptor>();
-  for (const preset of [...presets].sort((left, right) => left.order - right.order)) {
+  for (const preset of [...presets].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))) {
     const key = equivalenceKey(preset);
     const existing = choices.get(key);
-    const canonical = preset.actions.some(action => action.type === 'effort' && action.value === preset.effective_effort);
+    const canonical = presetActions(preset).some(action => action.type === 'effort' && action.value === preset.effective_effort);
     if (!existing || canonical) choices.set(key, preset);
   }
   return [...choices.values()];

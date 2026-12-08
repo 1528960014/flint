@@ -39,7 +39,7 @@ import {
 import { resolveQuickActionText } from '@/infrastructure/config/services/quickActionLocalization';
 import { deriveDeepReviewSessionConcurrencyGuard } from '../../utils/deepReviewCapacityGuard';
 import { scheduleAfterStartupSignal } from '@/shared/utils/startupTaskScheduling';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { sessionWorkspaceId } from '../../session-drivers/sessionFileNavigation';
@@ -157,7 +157,7 @@ export const SessionFilesBadge: React.FC<SessionFilesBadgeProps> = ({
 }) => {
   const { t } = useTranslation('flow-chat');
   const { t: tQuickActions } = useI18n('settings/quick-actions');
-  const canLaunchReview = isTauriRuntime();
+  const canLaunchReview = isDesktopRuntime();
   const { files } = useSnapshotState(sessionId);
   const { currentWorkspace } = useWorkspaceContext();
   const [isExpanded, setIsExpanded] = useState(false);

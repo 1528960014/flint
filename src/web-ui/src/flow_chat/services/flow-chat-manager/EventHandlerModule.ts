@@ -20,10 +20,12 @@ import { agenticEventListener, type AgenticEventCallbacks } from '../AgenticEven
 import { 
   generateTextChunkKey,
   generateToolEventKey,
+  mergeGenUIStreamEventData,
   normalizeParamsPartialFragment,
   parseEventKey,
   TEXT_CHUNK_MAX_LATENCY_MS,
   type FlowToolEvent,
+  type GenUIStreamToolEvent,
   type SubagentParentInfo,
   type TextChunkEventData,
   type ToolEventData,
@@ -94,8 +96,10 @@ import {
 } from './TextChunkModule';
 import { 
   processToolEvent,
+  processToolGenUIStreamInternal,
   processToolParamsPartialInternal,
   processToolProgressInternal,
+  prunePendingTerminalSessionIdsForSession,
   handleToolExecutionProgress,
   handleToolTerminalReady,
 } from './ToolEventModule';
@@ -1665,7 +1669,9 @@ function handleSessionDeleted(context: FlowChatContext, event: any): void {
   });
 
   log.info('Remote session deleted', { sessionId });
+  const storeSnapshot = store.getState();
   removedSessionIds.forEach(id => {
+    prunePendingTerminalSessionIdsForSession(storeSnapshot.sessions.get(id));
     clearPendingTurnCompletion(context, id);
     pendingImageAnalysisTurns.delete(id);
     context.pendingHistoryFenceSessions.delete(id);
@@ -2399,6 +2405,10 @@ export function processBatchedEvents(
         const { sessionId, turnId, toolEvent } = payload;
         processToolParamsPartialInternal(sessionId, turnId, toolEvent);
         reconcileBackgroundSubagentFromParentTool(sessionId, turnId, toolEvent.tool_id);
+      } else if (eventType === 'tool:genui') {
+        const { sessionId, turnId, roundId, attemptId, attemptIndex, toolEvent, batchedGenUIEvents } = payload as ToolEventData;
+        const eventsToApply = batchedGenUIEvents ?? [toolEvent as GenUIStreamToolEvent];
+        processToolGenUIStreamInternal(context, sessionId, turnId, roundId, eventsToApply, attemptId, attemptIndex);
       } else if (eventType === 'tool:progress') {
         const { sessionId, turnId, toolEvent } = payload;
         processToolProgressInternal(sessionId, turnId, toolEvent);
@@ -2462,11 +2472,14 @@ function handleToolEvent(
     const { key, strategy } = keyInfo;
     
     if (strategy === 'accumulate') {
+      const accumulator = eventData.toolEvent.event_type === 'GenUIStream'
+        ? mergeGenUIStreamEventData
+        : mergeParamsPartialEventData;
       context.eventBatcher.add(
         key,
         eventData,
         'accumulate',
-        mergeParamsPartialEventData,
+        accumulator,
       );
     } else {
       context.eventBatcher.add(key, eventData, 'replace');
@@ -3148,6 +3161,7 @@ export function handleDialogTurnComplete(
   }
 
   if (ownsSessionSettlement) {
+    prunePendingTerminalSessionIdsForSession(session, turnId);
     beginTurnCompletion(context, sessionId, turnId, partialRecoveryReason);
     maybeRefineSessionTitleOnTurnComplete(sessionId);
   }
@@ -3195,6 +3209,7 @@ function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
   const ownsSessionSettlement = eventOwnsLatestSessionTurn(session, sessionId, turnId);
   
   if (ownsSessionSettlement) {
+    prunePendingTerminalSessionIdsForSession(session, turnId);
     cleanupSessionBuffers(context, sessionId);
     context.flowChatStore.markSessionFinished(sessionId);
   }
@@ -3286,6 +3301,7 @@ function handleDialogTurnCancelled(
   const ownsSessionSettlement = eventOwnsLatestSessionTurn(session, sessionId, turnId);
   
   if (ownsSessionSettlement) {
+    prunePendingTerminalSessionIdsForSession(session, turnId);
     cleanupSessionBuffers(context, sessionId);
     context.flowChatStore.markSessionFinished(sessionId);
   }
@@ -3387,6 +3403,7 @@ function handleDialogTurnInterrupted(context: FlowChatContext, event: any): void
   clearPendingTurnCompletion(context, sessionId, turnId);
   clearRuntimeStatus(context, sessionId, turnId);
   if (ownsSessionSettlement) {
+    prunePendingTerminalSessionIdsForSession(session, turnId);
     cleanupSessionBuffers(context, sessionId);
     context.flowChatStore.markSessionFinished(sessionId);
   }

@@ -205,6 +205,24 @@
   }
 }
 
+// Electron frameless windows (`titleBarStyle: 'hidden' | 'hiddenInset'`) drag
+// natively via `-webkit-app-region: drag`. Interactive controls opt out.
+html[data-openbitfun-desktop-host='electron'] .openbitfun-nav-bar {
+  -webkit-app-region: drag;
+
+  button,
+  input,
+  textarea,
+  select,
+  a,
+  [role='button'],
+  [role='menu'],
+  .window-controls,
+  .openbitfun-nav-bar__controls {
+    -webkit-app-region: no-drag;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-nav-bar--macos {
     transition: none;

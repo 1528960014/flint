@@ -14,7 +14,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { beginDeviceOpen, endDeviceOpen, useDeviceOpenIntent } from '@/infrastructure/peer-device/deviceOpenIntent';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime/environment';
+import { isDesktopRuntime } from '@/infrastructure/runtime/environment';
 import { isNonLocalDispatchTarget } from '@/features/dispatch/types';
 import type { Session } from '@/flow_chat/types/flow-chat';
 import { isSessionEmptyForCopy } from '@/flow_chat/utils/sessionCopy';
@@ -86,7 +86,7 @@ export const CatalogSessionMenu: React.FC<{
   const copyEmpty = isSessionEmptyForCopy(session);
   const worktreeRootPath = isWorktreeIsolatedSession(session) ? sessionWorktreeRootPath(session) ?? '' : '';
   // Storage directories open only for data stored on this desktop instance.
-  const storageUnavailable = !slot.isLocal || !isTauriRuntime() || isDispatched;
+  const storageUnavailable = !slot.isLocal || !isDesktopRuntime() || isDispatched;
   const busy = actions.pendingKey !== null;
 
   // Archived rows reuse the live archived menu; it renders the device itself.

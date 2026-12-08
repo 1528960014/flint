@@ -11,7 +11,7 @@
 
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import type { ImageContextData } from '@/infrastructure/api/service-api/ImageContextTypes';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getActiveSurfaceId, getActiveSurfaceScope, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { createLogger } from '@/shared/utils/logger';
 import type {
@@ -103,7 +103,7 @@ function localSnapshot(): LocalOrchestrationSnapshot {
 }
 
 async function withFallback<T>(command: string, args: unknown, fallback: () => T | Promise<T>): Promise<T> {
-  if (!isTauriRuntime() && isLocalSurface(getActiveSurfaceId())) return fallback();
+  if (!isDesktopRuntime() && isLocalSurface(getActiveSurfaceId())) return fallback();
   return api.invoke<T>(command, args);
 }
 function nowIso(): string {
@@ -614,7 +614,7 @@ export const orchestrationApi = {
   },
 
   listen(event: string, callback: (data: never) => void): () => void {
-    if (!isTauriRuntime()) return () => {};
+    if (!isDesktopRuntime()) return () => {};
     try {
       return api.listen(event, callback as never);
     } catch (error) {

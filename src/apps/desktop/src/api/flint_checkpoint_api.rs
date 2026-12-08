@@ -12,7 +12,7 @@ use openbitfun_core::flint_checkpoint::{
 };
 use openbitfun_core::service::workspace::WorkspaceKind;
 use serde::Deserialize;
-use tauri::{Emitter, State};
+use tauri::State;
 
 use crate::api::AppState;
 use crate::kernel_host::DesktopKernelManager;
@@ -44,9 +44,10 @@ impl SessionRewindHost for DesktopKernelRewindHost {
         _boundary_turn: usize,
         _retired_turn_ids: &[String],
     ) -> Result<(), CheckpointError> {
-        let _ = self.app_handle.emit(
+        let _ = crate::host_events::emit_host_event_or_tauri(
+            &self.app_handle,
             "agentic://session-history-changed",
-            serde_json::json!({
+            &serde_json::json!({
                 "sessionId": session_id,
                 "settledTurnId": serde_json::Value::Null,
             }),

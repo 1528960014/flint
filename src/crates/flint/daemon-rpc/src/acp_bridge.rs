@@ -1,0 +1,3352 @@
+//! Real `openbitfun-acp` + Antigravity Runtime Bridge for `flint-daemon`.
+//!
+//! Runs the authentic, zero-Tauri `openbitfun_acp::AcpClientService` and
+//! `AntigravityAuth` inside `flint-daemon`, giving the Electron desktop shell
+//! byte-for-byte parity with Tauri desktop across Antigravity, Freehand, OMP,
+//! Claude Code, Codex, OpenCode, Cursor, and custom ACP clients.
+
+use crate::config::{
+    canonical_workspace_root_norm, local_workspace_stable_storage_id, unwrap_request,
+    FlintStorageRoots,
+};
+use crate::workspace::{WorkspaceInfoDto, WorkspaceStore};
+use crate::{DaemonEventBus, DaemonRouter};
+use base64::Engine as _;
+use openbitfun_acp::client::{
+    antigravity_auth::{SignInRequest, Snapshot},
+    AcpAvailableCommand, AcpClientPermissionResponse, AcpClientRequirementProbe,
+    AcpClientStreamEvent, AcpEventCursor, AcpEventProjectionSnapshot, AcpExtraHttpMcpServer,
+    AcpFlowSessionBinding, AcpProjectionJournal, AcpSessionConfigValue,
+    AcpSessionLaunchOverrides, AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse,
+    ImageContent, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
+    SubmitAcpPermissionResponseRequest,
+};
+use openbitfun_acp::AcpClientService;
+use openbitfun_agent_runtime::session_event_journal::{SessionEventBackfill, SessionEventJournal};
+use openbitfun_core::infrastructure::app_paths::PathManager;
+use openbitfun_core::infrastructure::events::{get_global_event_system, EventEmitter};
+use openbitfun_core::service::config::{
+    get_global_config_service, initialize_global_config, GlobalConfigManager,
+};
+use openbitfun_core::service::host_bridges::{get_image_context, ImageContextData};
+use openbitfun_core::util::errors::OpenBitFunError;
+use openbitfun_events::AgenticEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock as StdRwLock};
+use tokio::sync::OnceCell;
+
+/// Bridges `openbitfun_core::infrastructure::events::emit_global_event`
+/// (including `backend-event-acppermissionrequest` and Antigravity elicitation
+/// events) onto the active `DaemonEventBus`.
+struct DaemonBackendEventEmitter {
+    event_bus: Arc<StdRwLock<Option<DaemonEventBus>>>,
+}
+
+#[async_trait::async_trait]
+impl EventEmitter for DaemonBackendEventEmitter {
+    async fn emit(&self, event_name: &str, payload: Value) -> anyhow::Result<()> {
+        let bus = self.event_bus.read().ok().and_then(|guard| guard.clone());
+        if let Some(bus) = bus {
+            bus.emit(event_name.to_string(), payload);
+        }
+        Ok(())
+    }
+}
+
+/// Ordered event emitter for an admitted ACP dialog turn, mirroring
+/// `desktop::api::acp_client_api::AcpEventEmitter` by recording each event into
+/// `AcpClientService`'s execution journal before publishing to `DaemonEventBus`.
+#[derive(Clone)]
+struct AcpDaemonEventEmitter {
+    service: Arc<AcpClientService>,
+    events: DaemonEventBus,
+}
+
+impl AcpDaemonEventEmitter {
+    fn new(events: DaemonEventBus, service: Arc<AcpClientService>) -> Self {
+        Self { service, events }
+    }
+
+    fn emit(&self, name: &str, mut payload: Value) -> Result<(), OpenBitFunError> {
+        self.service
+            .record_dialog_event(name, &mut payload)
+            .map_err(OpenBitFunError::service)?;
+        self.publish(name, payload);
+        Ok(())
+    }
+
+    fn publish(&self, name: &str, payload: Value) {
+        self.events.emit(name.to_string(), payload);
+    }
+}
+
+/// Request payload for executing a delegated Super-Agent / worker turn on an
+/// ACP-backed assistant via [`DaemonAcpBridge::run_delegated_acp_turn`].
+#[derive(Debug, Clone)]
+pub struct DelegatedAcpTurnRequest {
+    pub client_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub prompt: String,
+    pub original_prompt: Option<String>,
+    pub workspace_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub model_id: Option<String>,
+    pub profile_dir: Option<String>,
+    pub reasoning_preset: Option<String>,
+    pub session_name: Option<String>,
+    pub timeout_seconds: Option<u64>,
+    pub is_worker_session: bool,
+}
+
+/// Adapts [`SessionEventJournal`] to `openbitfun_acp`'s [`AcpProjectionJournal`]
+/// port, matching Tauri's `session_host_effects::AcpJournalAdapter` 1:1.
+struct DaemonAcpJournalAdapter(Arc<SessionEventJournal>);
+
+impl AcpProjectionJournal for DaemonAcpJournalAdapter {
+    fn record(&self, event: &AgenticEvent) -> Option<AcpEventCursor> {
+        self.0
+            .record_until_checkpoint(event)
+            .map(|cursor| AcpEventCursor {
+                stream_id: cursor.stream_id,
+                cursor: cursor.cursor,
+            })
+    }
+
+    fn pending_checkpoint(&self, session: &str) -> Vec<AgenticEvent> {
+        self.0
+            .pending_checkpoint(session)
+            .map(|log| log.events)
+            .unwrap_or_default()
+    }
+
+    fn checkpoint_saved(&self, session: &str) {
+        self.0.checkpoint_saved(session);
+    }
+
+    fn snapshot(&self, session: &str) -> AcpEventProjectionSnapshot {
+        let snapshot = self.0.snapshot(session);
+        AcpEventProjectionSnapshot {
+            session_id: snapshot.session_id,
+            stream_id: snapshot.stream_id,
+            cursor: snapshot.cursor,
+            active_turn_id: snapshot.active_turn_id,
+            events: snapshot.events,
+        }
+    }
+}
+
+/// Lazy bridge holding the real `openbitfun_acp::AcpClientService`.
+///
+/// Initialization is deferred until the first ACP or Antigravity RPC call so
+/// unrelated `flint-daemon` unit tests and startup paths pay zero cost.
+pub struct DaemonAcpBridge {
+    service: OnceCell<Arc<AcpClientService>>,
+    event_journal: Arc<SessionEventJournal>,
+    event_bus: Arc<StdRwLock<Option<DaemonEventBus>>>,
+    emitter_installed: OnceCell<()>,
+    roots: FlintStorageRoots,
+}
+
+impl Default for DaemonAcpBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DaemonAcpBridge {
+    pub fn new() -> Self {
+        Self::with_roots(FlintStorageRoots::from_env())
+    }
+
+    pub fn with_roots(roots: FlintStorageRoots) -> Self {
+        Self {
+            service: OnceCell::new(),
+            event_journal: Arc::new(SessionEventJournal::new()),
+            event_bus: Arc::new(StdRwLock::new(None)),
+            emitter_installed: OnceCell::new(),
+            roots,
+        }
+    }
+
+    /// Attaches the live `DaemonEventBus` so global backend events (e.g.
+    /// `backend-event-acppermissionrequest`) reach the Electron shell.
+    pub fn attach_event_bus(&self, events: DaemonEventBus) {
+        if let Ok(mut guard) = self.event_bus.write() {
+            *guard = Some(events);
+        }
+    }
+
+    /// Returns the lazily-initialized `AcpClientService`, installing the global
+    /// backend event emitter and workspace HTTP MCP resolver on first use.
+    pub async fn service(&self) -> Result<Arc<AcpClientService>, String> {
+        let emitter_bus = Arc::clone(&self.event_bus);
+        let _ = self
+            .emitter_installed
+            .get_or_init(|| async move {
+                get_global_event_system()
+                    .set_emitter(Arc::new(DaemonBackendEventEmitter {
+                        event_bus: emitter_bus,
+                    }))
+                    .await;
+            })
+            .await;
+
+        self.service
+            .get_or_try_init(|| async {
+                if !GlobalConfigManager::is_initialized() {
+                    initialize_global_config()
+                        .await
+                        .map_err(|e| format!("Failed to initialize global config service: {e}"))?;
+                }
+                let config_service = get_global_config_service()
+                    .await
+                    .map_err(|e| format!("Failed to get global config service: {e}"))?;
+                let path_manager = Arc::new(
+                    PathManager::new()
+                        .map_err(|e| format!("Failed to initialize PathManager: {e}"))?,
+                );
+                let service = AcpClientService::new(config_service, path_manager)
+                    .map_err(|e| format!("Failed to initialize ACP client service: {e}"))?;
+                service
+                    .configure_execution_journal(Arc::new(DaemonAcpJournalAdapter(Arc::clone(
+                        &self.event_journal,
+                    ))))
+                    .map_err(|e| format!("Failed to configure ACP execution journal: {e}"))?;
+                service
+                    .set_workspace_http_mcp_resolver(Arc::new(|cwd: &Path| {
+                        let Some(endpoint) =
+                            openbitfun_core::flint_mcp_orchestration::loopback_server_for_workspace(
+                                cwd.to_string_lossy().as_ref(),
+                            )
+                        else {
+                            return Vec::new();
+                        };
+                        vec![AcpExtraHttpMcpServer {
+                            name: "flint-orchestration".to_string(),
+                            url: endpoint.url,
+                            headers: vec![(
+                                "Authorization".to_string(),
+                                format!("Bearer {}", endpoint.token),
+                            )],
+                        }]
+                    }))
+                    .await;
+                Ok(service)
+            })
+            .await
+            .map(Arc::clone)
+    }
+
+    /// Gracefully stops any running ACP client connections if the service was
+    /// initialized during this daemon lifetime.
+    pub async fn shutdown(&self) {
+        let Some(service) = self.service.get() else {
+            return;
+        };
+        if let Ok(clients) = service.list_clients().await {
+            for client in clients {
+                let _ = service.stop_client(&client.id).await;
+            }
+        }
+    }
+
+    /// Returns the external ACP client ID for an assistant workspace if its
+    /// `harness_type` selects a non-builtin ACP harness (`antigravity`,
+    /// `freehand`, `omp`, `claude-code`, `codex`, etc.).
+    pub fn external_acp_harness_id(workspace: &WorkspaceInfoDto) -> Option<&str> {
+        if workspace.workspace_kind != "assistant" {
+            return None;
+        }
+        workspace
+            .harness_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && !value.eq_ignore_ascii_case("builtin")
+                    && !value.eq_ignore_ascii_case("flint")
+            })
+    }
+
+    /// Cancels an active ACP turn for `session_id` if the ACP service is live.
+    pub async fn cancel_session(&self, session_id: &str) -> Result<bool, String> {
+        let Some(service) = self.service.get() else {
+            return Ok(false);
+        };
+        service
+            .cancel_openbitfun_session(session_id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Returns the live ACP execution snapshot if `AcpClientService` has been
+    /// initialized and currently tracks an active execution for `session_id`.
+    /// Returns `None` for idle historical sessions (matching Tauri's
+    /// `ProductionDesktopSessionHostEffects::acp_execution_snapshot`).
+    pub fn acp_execution_snapshot(
+        &self,
+        session_id: &str,
+    ) -> Option<openbitfun_acp::client::AcpExecutionSnapshot> {
+        self.service.get()?.execution_snapshot(session_id)
+    }
+
+    /// Returns true if `AcpClientService` currently has an active running turn
+    /// for `session_id`.
+    pub fn is_session_running(&self, session_id: &str) -> bool {
+        self.acp_execution_snapshot(session_id)
+            .is_some_and(|snap| snap.running)
+    }
+
+    /// Attempts to inject steering input into an active ACP turn.
+    pub async fn steer_session(
+        &self,
+        workspace_store: &WorkspaceStore,
+        client_id: &str,
+        session_id: &str,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        text: &str,
+    ) -> Result<bool, String> {
+        let service = self.service().await?;
+        let scope = resolve_optional_acp_session_scope(
+            &self.roots,
+            workspace_store,
+            &service,
+            session_id,
+            workspace_id,
+            workspace_path,
+            None,
+            None,
+        )
+        .await?;
+        let workspace_dir = scope
+            .map(|s| PathBuf::from(s.workspace_path))
+            .or_else(|| workspace_path.map(PathBuf::from))
+            .or_else(|| std::env::current_dir().ok())
+            .ok_or_else(|| "Workspace path is required to steer ACP session".to_string())?;
+        service
+            .steer_agent_session(client_id, session_id, &workspace_dir, text)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Starts a queued ACP turn in the background on `events`, preserving image
+    /// attachments and first-turn / history-seed context.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_queued_acp_turn(
+        &self,
+        workspace_store: &WorkspaceStore,
+        client_id: &str,
+        session_id: &str,
+        turn_id: &str,
+        content: &str,
+        raw_image_contexts: Vec<Value>,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        events: &DaemonEventBus,
+    ) -> Result<(), String> {
+        self.attach_event_bus(events.clone());
+        let parsed_images: Vec<ImageContextData> = raw_image_contexts
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ImageContextData>(v).ok())
+            .collect();
+        let mut image_contexts = resolve_missing_image_payloads(parsed_images)?;
+        let service = self.service().await?;
+        let scope = resolve_optional_acp_session_scope(
+            &self.roots,
+            workspace_store,
+            &service,
+            session_id,
+            workspace_id,
+            workspace_path,
+            None,
+            None,
+        )
+        .await?;
+        inline_acp_images(
+            &mut image_contexts,
+            scope.as_ref().map(|s| s.owning_workspace_path.as_path()),
+        )
+        .await?;
+
+        if let Some(scope) = scope.as_ref() {
+            if let Some(overrides) = scope.launch_overrides() {
+                service.register_session_launch_overrides_default(session_id, overrides);
+            }
+        }
+        let _ = service
+            .prepare_antigravity_account_switch_if_needed(
+                client_id,
+                session_id,
+                scope.as_ref().and_then(|s| s.remote_connection_id.as_deref()),
+                scope.as_ref().map(|s| s.session_storage_path.as_path()),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let is_first_turn = match scope.as_ref() {
+            Some(scope) => !service
+                .session_has_prior_turns(&scope.session_storage_path, session_id)
+                .await,
+            None => false,
+        };
+        let pending_history_seed = match scope.as_ref() {
+            Some(scope) => service
+                .build_pending_history_seed_context(&scope.session_storage_path, session_id)
+                .await
+                .unwrap_or(None),
+            None => None,
+        };
+        let had_pending_history_seed = pending_history_seed.is_some();
+        let mut prompt = build_acp_dialog_prompt(content, Vec::new(), &image_contexts)?;
+        let (ws_id, ws_path, remote_conn, storage_path) = match scope.as_ref() {
+            Some(scope) => (
+                Some(scope.workspace_id.clone()),
+                Some(scope.workspace_path.clone()),
+                scope.remote_connection_id.clone(),
+                Some(scope.session_storage_path.clone()),
+            ),
+            None => (None, None, None, None),
+        };
+        let Some(start_payload) = service
+            .admit_dialog_turn(
+                session_id,
+                turn_id,
+                client_id,
+                content,
+                content,
+                None,
+                storage_path.as_deref(),
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        if pending_history_seed.is_some() {
+            if let Some(sp) = storage_path.as_deref() {
+                let _ = service.clear_seed_history_context_pending(sp, session_id).await;
+            }
+        }
+        let emitter = AcpDaemonEventEmitter::new(events.clone(), Arc::clone(&service));
+        emitter.publish("agentic://dialog-turn-started", start_payload);
+
+        let sid = session_id.to_string();
+        let tid = turn_id.to_string();
+        let cid = client_id.to_string();
+        let user_text = content.to_string();
+        tokio::spawn(async move {
+            if is_first_turn || pending_history_seed.is_some() {
+                let mut prefix_blocks = Vec::new();
+                if let Some(scope) = scope.as_ref() {
+                    if let Some(ctx) = build_acp_first_turn_context(scope, &sid, &user_text, false).await {
+                        prefix_blocks.push(ctx);
+                    }
+                }
+                if let Some(seed) = pending_history_seed.as_ref() {
+                    prefix_blocks.push(seed.clone());
+                }
+                if !prefix_blocks.is_empty() {
+                    prompt.insert(0, ContentBlock::from(prefix_blocks.join("\n\n")));
+                }
+            }
+            let _ = execute_acp_stream_turn(
+                service,
+                emitter,
+                AcpStreamTurnParams {
+                    session_id: sid,
+                    turn_id: tid,
+                    client_id: cid,
+                    prompt,
+                    workspace_id: ws_id,
+                    workspace_path: ws_path,
+                    remote_connection_id: remote_conn,
+                    session_storage_path: storage_path,
+                    timeout_seconds: None,
+                    had_pending_history_seed,
+                },
+            )
+            .await;
+        });
+        Ok(())
+    }
+
+    /// Returns true if `AcpClientService` currently owns an execution record
+    /// for `session_id`.
+    pub fn has_acp_execution(&self, session_id: &str) -> bool {
+        self.acp_execution_snapshot(session_id).is_some()
+    }
+
+    /// Returns the shared [`SessionEventJournal`] used by ACP execution
+    /// projections and incremental event backfill.
+    pub fn event_journal(&self) -> &Arc<SessionEventJournal> {
+        &self.event_journal
+    }
+
+    /// Releases any live ACP runtime session handle, clears cached recovery
+    /// metadata, and clears the in-memory replay projection for `session_id`
+    /// (matching Tauri's `delete_session_with_host_effects`).
+    pub async fn release_session(&self, session_id: &str) {
+        if let Some(service) = self.service.get() {
+            service.release_openbitfun_session(session_id).await;
+            service.forget_session_recovery(session_id);
+        }
+        self.event_journal.record(&AgenticEvent::SessionDeleted {
+            session_id: session_id.to_string(),
+        });
+    }
+
+    /// Serves incremental catch-up events after `cursor` for `session_id` on
+    /// `stream_id`, matching Tauri's `DesktopSessionApplication::session_events_since`.
+    pub fn session_events_since(
+        &self,
+        session_id: &str,
+        stream_id: &str,
+        cursor: u64,
+    ) -> SessionEventBackfill {
+        let mut backfill = self.event_journal.events_since(session_id, stream_id, cursor);
+        if let SessionEventBackfill::Delta {
+            cursor: end,
+            events,
+            ..
+        } = &mut backfill
+        {
+            if matches!(
+                events.last(),
+                Some(
+                    AgenticEvent::DialogTurnCompleted { .. }
+                        | AgenticEvent::DialogTurnCancelled { .. }
+                        | AgenticEvent::DialogTurnFailed { .. }
+                )
+            ) {
+                if let Some(acp) = self.acp_execution_snapshot(session_id) {
+                    if acp.running
+                        && acp.projection.stream_id == stream_id
+                        && acp.projection.cursor < *end
+                    {
+                        events.pop();
+                        *end = end.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        backfill
+    }
+
+    /// Creates a real persisted ACP flow session and starts its client if
+    /// EITHER `requested_agent_type` begins with `"acp:"` OR the target
+    /// workspace is an assistant workspace backed by an external ACP harness
+    /// (excluding subagent sessions, matching Tauri's
+    /// `resolve_assistant_acp_harness_route`).
+    ///
+    /// Preserves `requested_session_id` (draft session identity) as well as
+    /// explicit `requested_model_id` and `requested_reasoning_preset` overrides.
+    ///
+    /// Returns `Ok(None)` without initializing `AcpClientService` when the
+    /// session should use Flint's built-in runtime.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_if_acp(
+        &self,
+        workspace_store: &WorkspaceStore,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        requested_session_id: Option<&str>,
+        requested_agent_type: Option<&str>,
+        requested_model_id: Option<&str>,
+        requested_reasoning_preset: Option<&str>,
+        requested_execution_target: Option<&Value>,
+        is_subagent: bool,
+        session_name: Option<&str>,
+        events: &DaemonEventBus,
+    ) -> Result<Option<Value>, String> {
+        let explicit_client_id = requested_agent_type
+            .map(str::trim)
+            .and_then(|value| value.strip_prefix("acp:"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+
+        let workspace = find_workspace_record(workspace_store, workspace_id, workspace_path).await;
+        let harness_client_id = if is_subagent {
+            None
+        } else {
+            workspace
+                .as_ref()
+                .and_then(Self::external_acp_harness_id)
+                .map(ToOwned::to_owned)
+        };
+
+        let Some(client_id) = explicit_client_id.or(harness_client_id) else {
+            return Ok(None);
+        };
+
+        let reserved_session_id = requested_session_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(sid) = reserved_session_id {
+            crate::sessions::validate_session_id(sid)?;
+        }
+
+        let parsed_execution_target: Option<openbitfun_core_types::SessionExecutionTarget> =
+            match requested_execution_target.filter(|v| !v.is_null()) {
+                Some(raw) => {
+                    let target: openbitfun_core_types::SessionExecutionTarget =
+                        serde_json::from_value(raw.clone()).map_err(|e| {
+                            format!("Invalid executionTarget for ACP session: {e}")
+                        })?;
+                    let root = target.root_path.trim();
+                    if root.is_empty() || !Path::new(root).is_dir() {
+                        return Err(format!(
+                            "Execution target directory does not exist: '{}'",
+                            target.root_path
+                        ));
+                    }
+                    Some(target)
+                }
+                None => None,
+            };
+
+        self.attach_event_bus(events.clone());
+        let service = self.service().await?;
+        let mut scope = resolve_acp_workspace_scope(
+            &self.roots,
+            workspace_store,
+            workspace_id,
+            workspace_path,
+            None,
+            None,
+        )
+        .await?;
+        let project_workspace_id = Some(scope.project_workspace_id.clone());
+        let project_workspace_path = Some(scope.project_workspace_path.clone());
+        if let Some(ref target) = parsed_execution_target {
+            scope.workspace_path = target.root_path.clone();
+        }
+        let requested_model = requested_model_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let requested_reasoning = requested_reasoning_preset
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let base_overrides = scope.launch_overrides().unwrap_or_default();
+        let merged_overrides = AcpSessionLaunchOverrides {
+            profile_dir: base_overrides.profile_dir,
+            model_id: requested_model.or(base_overrides.model_id),
+            reasoning_preset: requested_reasoning.or(base_overrides.reasoning_preset),
+        }
+        .normalized();
+        let launch_overrides = (!merged_overrides.is_empty()).then_some(merged_overrides);
+        let model_id = launch_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.model_id.clone());
+        let normalized_name = session_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned);
+
+        let binding = AcpFlowSessionBinding {
+            project_workspace_id: project_workspace_id.clone(),
+            project_workspace_path: project_workspace_path.clone(),
+            execution_target: parsed_execution_target.clone(),
+        };
+        let response = service
+            .create_bound_flow_session_record(
+                &scope.session_storage_path,
+                &scope.workspace_id,
+                &scope.workspace_path,
+                &client_id,
+                reserved_session_id,
+                normalized_name,
+                launch_overrides.clone(),
+                binding,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Err(error) = service
+            .start_client_for_session_with_overrides(
+                &client_id,
+                &response.session_id,
+                Some(&scope.workspace_path),
+                scope.remote_connection_id.as_deref(),
+                launch_overrides,
+            )
+            .await
+        {
+            if let Err(cleanup_error) = service
+                .delete_flow_session_record(&scope.session_storage_path, &response.session_id)
+                .await
+            {
+                log::warn!(
+                    "Failed to delete ACP session record after assistant harness start failure: session_id={}, error={}",
+                    response.session_id,
+                    cleanup_error
+                );
+            }
+            return Err(error.to_string());
+        }
+
+        let exec_target_json = parsed_execution_target
+            .as_ref()
+            .and_then(|t| serde_json::to_value(t).ok())
+            .unwrap_or(Value::Null);
+
+        events.emit(
+            "agentic://session-created",
+            json!({
+                "sessionId": response.session_id,
+                "sessionName": response.session_name,
+                "agentType": response.agent_type,
+                "workspaceId": scope.workspace_id,
+                "workspacePath": scope.workspace_path,
+                "projectWorkspaceId": project_workspace_id,
+                "projectWorkspacePath": project_workspace_path,
+                "executionTarget": exec_target_json,
+                "remoteConnectionId": scope.remote_connection_id,
+                "remoteSshHost": scope.remote_ssh_host,
+            }),
+        );
+
+        let mut payload = Map::new();
+        payload.insert("sessionId".to_string(), Value::String(response.session_id));
+        payload.insert(
+            "sessionName".to_string(),
+            Value::String(response.session_name),
+        );
+        payload.insert("agentType".to_string(), Value::String(response.agent_type));
+        if let Some(model_id) = model_id {
+            payload.insert("modelId".to_string(), Value::String(model_id));
+        }
+        payload.insert(
+            "workspacePath".to_string(),
+            Value::String(scope.workspace_path.clone()),
+        );
+        payload.insert(
+            "workspaceId".to_string(),
+            Value::String(scope.workspace_id),
+        );
+        payload.insert(
+            "projectWorkspaceId".to_string(),
+            Value::String(scope.project_workspace_id),
+        );
+        payload.insert(
+            "projectWorkspacePath".to_string(),
+            Value::String(scope.project_workspace_path),
+        );
+        if !exec_target_json.is_null() {
+            payload.insert("executionTarget".to_string(), exec_target_json);
+        }
+
+        Ok(Some(Value::Object(payload)))
+    }
+
+    /// Runs a full delegated ACP turn synchronously (awaiting completion) for
+    /// Super-Agent delegations targeting an Antigravity / ACP assistant,
+    /// streaming every `agentic://*` event onto `events` and returning the
+    /// final assistant output text.
+    pub async fn run_delegated_acp_turn(
+        &self,
+        request: DelegatedAcpTurnRequest,
+        workspace_store: &WorkspaceStore,
+        events: &DaemonEventBus,
+    ) -> Result<String, String> {
+        self.attach_event_bus(events.clone());
+        let service = self.service().await?;
+
+        let scope = resolve_optional_acp_session_scope(
+            &self.roots,
+            workspace_store,
+            &service,
+            &request.session_id,
+            request.workspace_id.as_deref(),
+            request.workspace_path.as_deref(),
+            None,
+            None,
+        )
+        .await?;
+
+        let merged_overrides = {
+            let base = scope
+                .as_ref()
+                .and_then(AcpWorkspaceScope::launch_overrides)
+                .unwrap_or_default();
+            let combined = AcpSessionLaunchOverrides {
+                profile_dir: request.profile_dir.clone().or(base.profile_dir),
+                model_id: request.model_id.clone().or(base.model_id),
+                reasoning_preset: request.reasoning_preset.clone().or(base.reasoning_preset),
+            }
+            .normalized();
+            (!combined.is_empty()).then_some(combined)
+        };
+
+        if let Some(scope) = scope.as_ref() {
+            if !service
+                .session_has_prior_turns(&scope.session_storage_path, &request.session_id)
+                .await
+            {
+                let _ = service
+                    .create_flow_session_record_with_overrides(
+                        &scope.session_storage_path,
+                        &scope.workspace_id,
+                        &scope.workspace_path,
+                        &request.client_id,
+                        Some(&request.session_id),
+                        request.session_name.clone(),
+                        merged_overrides.clone(),
+                    )
+                    .await;
+            }
+        }
+
+        if let Some(overrides) = merged_overrides {
+            service.register_session_launch_overrides(&request.session_id, overrides);
+        }
+
+        let _ = service
+            .prepare_antigravity_account_switch_if_needed(
+                &request.client_id,
+                &request.session_id,
+                scope
+                    .as_ref()
+                    .and_then(|s| s.remote_connection_id.as_deref()),
+                scope.as_ref().map(|s| s.session_storage_path.as_path()),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let is_first_turn = match scope.as_ref() {
+            Some(scope) => {
+                !service
+                    .session_has_prior_turns(&scope.session_storage_path, &request.session_id)
+                    .await
+            }
+            None => false,
+        };
+        let pending_history_seed = match scope.as_ref() {
+            Some(scope) => service
+                .build_pending_history_seed_context(
+                    &scope.session_storage_path,
+                    &request.session_id,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    log::warn!(
+                        "Failed to build pending ACP history seed context for delegation: session_id={} error={}",
+                        request.session_id,
+                        error
+                    );
+                    None
+                }),
+            None => None,
+        };
+        let had_pending_history_seed = pending_history_seed.is_some();
+
+        let original_user_input = request
+            .original_prompt
+            .clone()
+            .unwrap_or_else(|| request.prompt.clone());
+        let (workspace_id, workspace_path, remote_connection_id, session_storage_path) =
+            match scope.as_ref() {
+                Some(scope) => (
+                    Some(scope.workspace_id.clone()),
+                    Some(scope.workspace_path.clone()),
+                    scope.remote_connection_id.clone(),
+                    Some(scope.session_storage_path.clone()),
+                ),
+                None => (None, None, None, None),
+            };
+
+        let Some(start_payload) = service
+            .admit_dialog_turn(
+                &request.session_id,
+                &request.turn_id,
+                &request.client_id,
+                &request.prompt,
+                &original_user_input,
+                None,
+                session_storage_path.as_deref(),
+            )
+            .await?
+        else {
+            return Ok(String::new());
+        };
+
+        if pending_history_seed.is_some() {
+            if let Some(storage_path) = session_storage_path.as_deref() {
+                let _ = service
+                    .clear_seed_history_context_pending(storage_path, &request.session_id)
+                    .await;
+            }
+        }
+
+        let emitter = AcpDaemonEventEmitter::new(events.clone(), Arc::clone(&service));
+        emitter.publish("agentic://dialog-turn-started", start_payload);
+
+        let mut prompt_blocks = vec![ContentBlock::from(request.prompt.clone())];
+        if is_first_turn || pending_history_seed.is_some() {
+            let mut prefix_blocks = Vec::new();
+            if let Some(scope) = scope.as_ref() {
+                if let Some(context_block) = build_acp_first_turn_context(
+                    scope,
+                    &request.session_id,
+                    &request.prompt,
+                    request.is_worker_session,
+                )
+                .await
+                {
+                    prefix_blocks.push(context_block);
+                }
+            }
+            if let Some(history_seed) = pending_history_seed.as_ref() {
+                prefix_blocks.push(history_seed.clone());
+            }
+            if !prefix_blocks.is_empty() {
+                prompt_blocks.insert(0, ContentBlock::from(prefix_blocks.join("\n\n")));
+            }
+        }
+
+        let outcome = execute_acp_stream_turn(
+            Arc::clone(&service),
+            emitter,
+            AcpStreamTurnParams {
+                session_id: request.session_id,
+                turn_id: request.turn_id,
+                client_id: request.client_id,
+                prompt: prompt_blocks,
+                workspace_id,
+                workspace_path,
+                remote_connection_id,
+                session_storage_path,
+                timeout_seconds: request.timeout_seconds,
+                had_pending_history_seed,
+            },
+        )
+        .await;
+
+        match outcome {
+            AcpTurnOutcome::Completed(text) => Ok(text),
+            AcpTurnOutcome::Cancelled => Err("cancelled".to_string()),
+            AcpTurnOutcome::Failed(error) => Err(error),
+        }
+    }
+}
+
+/// Workspace facts an ACP session command executes against, derived from the
+/// authoritative `WorkspaceStore` catalog.
+struct AcpWorkspaceScope {
+    workspace_id: String,
+    workspace_path: String,
+    project_workspace_id: String,
+    project_workspace_path: String,
+    owning_workspace_path: PathBuf,
+    is_assistant: bool,
+    is_remote: bool,
+    assistant_id: Option<String>,
+    tags: Vec<String>,
+    remote_connection_id: Option<String>,
+    remote_ssh_host: Option<String>,
+    session_storage_path: PathBuf,
+    harness_profile_dir: Option<String>,
+    harness_model_id: Option<String>,
+}
+
+impl AcpWorkspaceScope {
+    fn from_workspace(
+        roots: &FlintStorageRoots,
+        workspace: WorkspaceInfoDto,
+        project_storage: Option<(String, String)>,
+        fallback_remote_connection_id: Option<&str>,
+        fallback_remote_ssh_host: Option<&str>,
+    ) -> Self {
+        let is_remote = workspace.workspace_kind == "remote";
+        let is_assistant = workspace.workspace_kind == "assistant";
+        let metadata_str = |keys: &[&str]| -> Option<String> {
+            let obj = workspace.metadata.as_ref()?.as_object()?;
+            for key in keys {
+                if let Some(val) = obj
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(val.to_string());
+                }
+            }
+            None
+        };
+
+        let remote_connection_id = metadata_str(&[
+            "remoteConnectionId",
+            "remote_connection_id",
+            "connectionId",
+            "connection_id",
+        ])
+        .or_else(|| {
+            fallback_remote_connection_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
+        let remote_ssh_host = metadata_str(&["sshHost", "ssh_host", "remoteSshHost"]).or_else(
+            || {
+                fallback_remote_ssh_host
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            },
+        );
+
+        let (project_workspace_id, project_workspace_path) = match project_storage {
+            Some((pid, ppath)) if !pid.trim().is_empty() && !ppath.trim().is_empty() => {
+                (pid, ppath)
+            }
+            _ => (workspace.id.clone(), workspace.root_path.clone()),
+        };
+
+        let owning_workspace_path = PathBuf::from(&project_workspace_path);
+        let session_storage_path = if is_remote {
+            if let Some(host) = remote_ssh_host.as_deref() {
+                roots.remote_workspace_sessions_dir(host, &workspace.root_path)
+            } else {
+                PathBuf::from(&workspace.root_path)
+            }
+        } else {
+            // Non-main worktrees share the owning main repository's 24-hex
+            // sessions bucket (matching `SessionStore` and Tauri's `CoreSessionStorePort`).
+            owning_workspace_path.clone()
+        };
+
+        Self {
+            workspace_id: workspace.id,
+            workspace_path: workspace.root_path,
+            project_workspace_id,
+            project_workspace_path,
+            owning_workspace_path,
+            is_assistant,
+            is_remote,
+            assistant_id: workspace.assistant_id,
+            tags: workspace.tags,
+            remote_connection_id: if is_remote { remote_connection_id } else { None },
+            remote_ssh_host: if is_remote { remote_ssh_host } else { None },
+            session_storage_path,
+            harness_profile_dir: workspace.harness_profile_dir,
+            harness_model_id: workspace.harness_model_id,
+        }
+    }
+
+    fn launch_overrides(&self) -> Option<AcpSessionLaunchOverrides> {
+        let overrides = AcpSessionLaunchOverrides {
+            profile_dir: self.harness_profile_dir.clone(),
+            model_id: self.harness_model_id.clone(),
+            reasoning_preset: None,
+        }
+        .normalized();
+        (!overrides.is_empty()).then_some(overrides)
+    }
+}
+
+fn path_match_key(raw: &str) -> String {
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| trimmed.strip_prefix("//?/UNC/"))
+    {
+        let normalized = format!(r"\\{}", rest.trim_end_matches(['/', '\\']));
+        #[cfg(target_os = "windows")]
+        return normalized.replace('/', "\\").to_ascii_lowercase();
+        #[cfg(not(target_os = "windows"))]
+        return normalized;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+    {
+        trimmed = rest;
+    }
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
+    #[cfg(target_os = "windows")]
+    {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if trimmed.is_empty() && raw.trim().starts_with('/') {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+async fn find_workspace_record(
+    workspace_store: &WorkspaceStore,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+) -> Option<WorkspaceInfoDto> {
+    let target_id = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let target_path_key = workspace_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(path_match_key);
+
+    if target_id.is_none() && target_path_key.is_none() {
+        return None;
+    }
+
+    // Match Tauri's `acp_client_api.rs`: when an explicit `workspace_id` is
+    // provided, it is authoritative — never let an unrelated active workspace
+    // steal the lookup by matching a stale path.
+    let matches_ws = |ws: &WorkspaceInfoDto| -> bool {
+        if let Some(id) = target_id {
+            return ws.id == id;
+        }
+        if let Some(key) = target_path_key.as_deref() {
+            return path_match_key(&ws.root_path) == key;
+        }
+        false
+    };
+
+    if let Some(active) = workspace_store.get_active().await {
+        if matches_ws(&active) {
+            return Some(active);
+        }
+    }
+    for ws in workspace_store.get_opened().await {
+        if matches_ws(&ws) {
+            return Some(ws);
+        }
+    }
+    for ws in workspace_store.get_assistant_workspaces().await {
+        if matches_ws(&ws) {
+            return Some(ws);
+        }
+    }
+    for ws in workspace_store.get_recent().await {
+        if matches_ws(&ws) {
+            return Some(ws);
+        }
+    }
+
+    // Fallback: inspect persisted `workspace_data.json` for inactive/unopened entries.
+    let catalog_path = workspace_store.catalog_path().to_path_buf();
+    let target_id_owned = target_id.map(ToOwned::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let content = std::fs::read_to_string(&catalog_path).ok()?;
+        let root: Value = serde_json::from_str(&content).ok()?;
+        let map = root.get("workspaces")?.as_object()?;
+        if let Some(id) = target_id_owned.as_deref() {
+            if let Some(entry) = map.get(id) {
+                if let Ok(ws) = serde_json::from_value::<WorkspaceInfoDto>(entry.clone()) {
+                    return Some(ws);
+                }
+            }
+            return None;
+        }
+        if let Some(key) = target_path_key.as_deref() {
+            for entry in map.values() {
+                if let Ok(ws) = serde_json::from_value::<WorkspaceInfoDto>(entry.clone()) {
+                    if path_match_key(&ws.root_path) == key {
+                        return Some(ws);
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn resolve_acp_workspace_scope(
+    roots: &FlintStorageRoots,
+    workspace_store: &WorkspaceStore,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+) -> Result<AcpWorkspaceScope, String> {
+    let trimmed_id = workspace_id.map(str::trim).filter(|id| !id.is_empty());
+    let trimmed_path = workspace_path.map(str::trim).filter(|p| !p.is_empty());
+
+    if let Some(workspace) =
+        find_workspace_record(workspace_store, trimmed_id, trimmed_path).await
+    {
+        let project_storage = if workspace.workspace_kind != "remote" {
+            workspace_store
+                .resolve_project_storage_info(&workspace.id)
+                .await
+                .map(|p| (p.id, p.root_path))
+        } else {
+            None
+        };
+        return Ok(AcpWorkspaceScope::from_workspace(
+            roots,
+            workspace,
+            project_storage,
+            remote_connection_id,
+            remote_ssh_host,
+        ));
+    }
+
+    if let Some(id) = trimmed_id {
+        if trimmed_path.is_none() {
+            return Err(format!("Workspace not found: '{id}'"));
+        }
+    }
+
+    if let Some(path) = trimmed_path {
+        let remote_conn = remote_connection_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let ssh_host = remote_ssh_host
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let is_remote = remote_conn.is_some();
+        let owning_path = PathBuf::from(path);
+        let stable_id = trimmed_id.map(ToOwned::to_owned).unwrap_or_else(|| {
+            if is_remote {
+                format!("remote_{}", uuid::Uuid::new_v4().simple())
+            } else {
+                local_workspace_stable_storage_id(&canonical_workspace_root_norm(&owning_path))
+            }
+        });
+        let session_storage_path = if is_remote {
+            if let Some(host) = ssh_host.as_deref() {
+                roots.remote_workspace_sessions_dir(host, path)
+            } else {
+                owning_path.clone()
+            }
+        } else {
+            owning_path.clone()
+        };
+        let is_assistant = !is_remote
+            && owning_path.is_absolute()
+            && owning_path.starts_with(roots.personal_assistant_dir());
+
+        return Ok(AcpWorkspaceScope {
+            workspace_id: stable_id.clone(),
+            workspace_path: path.to_string(),
+            project_workspace_id: stable_id,
+            project_workspace_path: path.to_string(),
+            owning_workspace_path: owning_path,
+            is_assistant,
+            is_remote,
+            assistant_id: None,
+            tags: Vec::new(),
+            remote_connection_id: remote_conn,
+            remote_ssh_host: ssh_host,
+            session_storage_path,
+            harness_profile_dir: None,
+            harness_model_id: None,
+        });
+    }
+
+    Err("workspace_id is required for ACP session commands".to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_optional_acp_session_scope(
+    roots: &FlintStorageRoots,
+    workspace_store: &WorkspaceStore,
+    service: &AcpClientService,
+    session_id: &str,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+) -> Result<Option<AcpWorkspaceScope>, String> {
+    let has_id = workspace_id.map(str::trim).is_some_and(|id| !id.is_empty());
+    let has_path = workspace_path
+        .map(str::trim)
+        .is_some_and(|path| !path.is_empty());
+    if !has_id && !has_path {
+        return Ok(None);
+    }
+    let mut scope = resolve_acp_workspace_scope(
+        roots,
+        workspace_store,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    )
+    .await?;
+    if let Some(target) = service
+        .load_flow_session_execution_target(&scope.session_storage_path, session_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        scope.workspace_path = target.root_path;
+    }
+    Ok(Some(scope))
+}
+
+// ---------------------------------------------------------------------------
+// Request DTOs (accepting both camelCase and snake_case, wrapped or flat)
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyStatusRequest {
+    #[serde(default, rename = "refresh")]
+    _refresh: Option<bool>,
+    #[serde(default, alias = "gemini_dir")]
+    gemini_dir: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AgyListRequest {
+    #[serde(default, rename = "refresh")]
+    _refresh: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyAccountRequest {
+    #[serde(alias = "account_id")]
+    account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyApiKeyRequest {
+    #[serde(alias = "api_key")]
+    api_key: String,
+    #[serde(default, alias = "gemini_dir")]
+    gemini_dir: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyUsageRequest {
+    #[serde(default)]
+    force: bool,
+    #[serde(default, alias = "account_id")]
+    account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpClientIdRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeAcpClientRequirementsRequest {
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "force_refresh", alias = "force")]
+    force_refresh: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshRemoteRequirementsRequest {
+    #[serde(alias = "remote_connection_id")]
+    remote_connection_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartAcpClientRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(default, alias = "session_id")]
+    session_id: Option<String>,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAcpClientSubagentConfigRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    enabled: bool,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, alias = "best_for")]
+    best_for: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateAcpFlowSessionRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(default, alias = "session_id")]
+    session_id: Option<String>,
+    #[serde(default, alias = "session_name")]
+    session_name: Option<String>,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: String,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteAcpFlowSessionRequest {
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartAcpDialogTurnRequest {
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(alias = "user_input")]
+    user_input: String,
+    #[serde(default, alias = "original_user_input")]
+    original_user_input: Option<String>,
+    #[serde(default, alias = "image_contexts")]
+    image_contexts: Option<Vec<ImageContextData>>,
+    #[serde(default)]
+    attachments: Vec<ContentBlock>,
+    #[serde(default, alias = "user_message_metadata")]
+    user_message_metadata: Option<Value>,
+    #[serde(alias = "turn_id")]
+    turn_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+    #[serde(default, alias = "timeout_seconds")]
+    timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelAcpDialogTurnRequest {
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(default, alias = "turn_id")]
+    turn_id: Option<String>,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SteerAcpDialogTurnRequest {
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(alias = "user_input", alias = "message")]
+    text: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetAcpSessionOptionsRequest {
+    #[serde(default, alias = "observe_only")]
+    observe_only: bool,
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonSetAcpSessionModelRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+    #[serde(alias = "model_id")]
+    model_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonSetAcpSessionConfigOptionRequest {
+    #[serde(alias = "client_id")]
+    client_id: String,
+    #[serde(alias = "session_id")]
+    session_id: String,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+    #[serde(default, alias = "remote_connection_id")]
+    remote_connection_id: Option<String>,
+    #[serde(default, alias = "remote_ssh_host")]
+    remote_ssh_host: Option<String>,
+    #[serde(alias = "config_id")]
+    config_id: String,
+    value: AcpSessionConfigValue,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonSubmitAcpPermissionResponseRequest {
+    #[serde(alias = "permission_id")]
+    permission_id: String,
+    approve: bool,
+    #[serde(default, alias = "option_id")]
+    option_id: Option<String>,
+}
+
+fn parse_req<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T, String> {
+    let raw = unwrap_request(params);
+    serde_json::from_value(raw.clone()).map_err(|e| format!("Invalid request parameters: {e}"))
+}
+
+fn parse_optional_req<T: for<'de> Deserialize<'de> + Default>(params: &Value) -> Result<T, String> {
+    let raw = unwrap_request(params);
+    if raw.is_null() || raw.as_object().is_some_and(Map::is_empty) {
+        return Ok(T::default());
+    }
+    serde_json::from_value(raw.clone()).map_err(|e| format!("Invalid request parameters: {e}"))
+}
+
+fn parse_sign_in_request(params: &Value) -> Result<SignInRequest, String> {
+    let mut raw = unwrap_request(params).clone();
+    if let Some(obj) = raw.as_object_mut() {
+        if let Some(val) = obj.remove("flow_id") {
+            obj.entry("flowId".to_string()).or_insert(val);
+        }
+        if let Some(val) = obj.remove("gemini_dir") {
+            obj.entry("geminiDir".to_string()).or_insert(val);
+        }
+    }
+    serde_json::from_value(raw).map_err(|e| format!("Invalid sign-in request: {e}"))
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| format!("Failed to serialize ACP response: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Image & Metadata Helpers (1:1 parity with desktop `acp_client_api.rs`)
+// ---------------------------------------------------------------------------
+
+fn is_blank_text(value: Option<&String>) -> bool {
+    value.is_none_or(|s| s.trim().is_empty())
+}
+
+fn desktop_user_message_metadata(metadata: Option<Value>) -> Map<String, Value> {
+    match metadata {
+        Some(Value::Object(map)) => map,
+        Some(other) => Map::from_iter([("raw_metadata".to_string(), other)]),
+        None => Map::new(),
+    }
+}
+
+fn resolve_missing_image_payloads(
+    image_contexts: Vec<ImageContextData>,
+) -> Result<Vec<ImageContextData>, String> {
+    let mut resolved = Vec::with_capacity(image_contexts.len());
+
+    for mut image in image_contexts {
+        let missing_payload =
+            is_blank_text(image.image_path.as_ref()) && is_blank_text(image.data_url.as_ref());
+        if !missing_payload {
+            resolved.push(image);
+            continue;
+        }
+
+        let stored = get_image_context(&image.id).ok_or_else(|| {
+            format!(
+                "Image context not found for image_id={}. It may have expired. Please re-attach the image and retry.",
+                image.id
+            )
+        })?;
+
+        if is_blank_text(image.image_path.as_ref()) {
+            image.image_path = stored
+                .image_path
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+        }
+        if is_blank_text(image.data_url.as_ref()) {
+            image.data_url = stored
+                .data_url
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+        }
+        if image.mime_type.trim().is_empty() {
+            image.mime_type = stored.mime_type.clone();
+        }
+        if image.metadata.is_none() {
+            image.metadata = Some(json!({
+                "name": stored.image_name,
+                "fileSize": stored.file_size,
+                "width": stored.width,
+                "height": stored.height,
+                "source": stored.source,
+            }));
+        }
+
+        resolved.push(image);
+    }
+
+    Ok(resolved)
+}
+
+async fn inline_acp_images(
+    images: &mut [ImageContextData],
+    workspace_root: Option<&Path>,
+) -> Result<(), String> {
+    for image in images {
+        if image
+            .data_url
+            .as_deref()
+            .is_none_or(|data| data.trim().is_empty())
+        {
+            let raw_path = image
+                .image_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| "ACP image has no path or inline data".to_string())?;
+            let path = PathBuf::from(raw_path);
+            let resolved_path = if path.is_absolute() {
+                path
+            } else if let Some(root) = workspace_root {
+                root.join(path)
+            } else {
+                return Err(
+                    "Path-only ACP images require a workspace; reattach the image as inline data"
+                        .to_string(),
+                );
+            };
+            let bytes = tokio::fs::read(&resolved_path).await.map_err(|error| {
+                format!(
+                    "Failed to read ACP image '{}': {error}",
+                    resolved_path.display()
+                )
+            })?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            image.data_url = Some(format!("data:{};base64,{encoded}", image.mime_type));
+        }
+        acp_inline_image_data(image)?;
+    }
+    Ok(())
+}
+
+fn acp_inline_image_data(image: &ImageContextData) -> Result<(&str, &str), String> {
+    let data_url = image.data_url.as_deref().ok_or_else(|| {
+        "ACP image attachments require inline image data; re-attach the image and try again"
+            .to_string()
+    })?;
+    let (header, data) = data_url
+        .split_once(";base64,")
+        .filter(|(header, data)| header.starts_with("data:image/") && !data.is_empty())
+        .ok_or_else(|| "ACP image attachment is not a base64 image data URL".to_string())?;
+    Ok((header.trim_start_matches("data:"), data))
+}
+
+fn build_acp_dialog_prompt(
+    text: &str,
+    attachments: Vec<ContentBlock>,
+    images: &[ImageContextData],
+) -> Result<Vec<ContentBlock>, String> {
+    let has_text = !text.trim().is_empty();
+    let mut prompt = Vec::with_capacity(usize::from(has_text) + attachments.len() + images.len());
+    if has_text {
+        prompt.push(text.to_owned().into());
+    }
+    prompt.extend(
+        attachments.into_iter().filter(
+            |block| !matches!(block, ContentBlock::Text(text) if text.text.trim().is_empty()),
+        ),
+    );
+    for image in images {
+        let (mime, data) = acp_inline_image_data(image)?;
+        prompt.push(ContentBlock::Image(ImageContent::new(data, mime)));
+    }
+    if prompt.is_empty() {
+        return Err("An ACP dialog turn requires text or an attachment".into());
+    }
+    Ok(prompt)
+}
+
+async fn build_acp_first_turn_context(
+    scope: &AcpWorkspaceScope,
+    session_id: &str,
+    user_input: &str,
+    is_worker_session: bool,
+) -> Option<String> {
+    if scope.remote_connection_id.is_some() || scope.is_remote {
+        return None;
+    }
+
+    let is_assistant = scope.is_assistant;
+    let is_chief = scope
+        .tags
+        .iter()
+        .any(|tag| tag == openbitfun_core::flint_super_agent::DEFAULT_CHIEF_ID);
+    let mut sections = Vec::new();
+
+    if is_assistant {
+        match openbitfun_core::service::build_workspace_persona_prompt(&scope.owning_workspace_path)
+            .await
+        {
+            Ok(Some(persona)) => {
+                sections.push(format!(
+                    "{persona}\n\n\
+                     IMPORTANT: You are operating as this Flint assistant inside `{}`.\n\
+                     Adopt the name, persona, tone, boundaries, and user preferences defined in \
+                     `IDENTITY.md`, `SOUL.md`, and `USER.md` above (instead of your generic \
+                     underlying engine identity) when interacting with the user.",
+                    scope.owning_workspace_path.display()
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!(
+                    "Failed to build ACP assistant persona prompt: path={} error={}",
+                    scope.owning_workspace_path.display(),
+                    error
+                );
+            }
+        }
+
+        if is_chief && !is_worker_session {
+            if let Some(chief_prompt) =
+                openbitfun_core::flint_super_agent::build_live_chief_context_prompt()
+            {
+                sections.push(chief_prompt);
+            }
+        } else if !is_chief && !is_worker_session {
+            let lead_assistant_id = scope
+                .assistant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(scope.workspace_id.as_str());
+            sections.push(
+                openbitfun_core::flint_super_agent::build_l1_subagent_delegation_prompt(Some(
+                    lead_assistant_id,
+                )),
+            );
+        }
+    }
+
+    if !session_id.trim().is_empty() {
+        sections.push(format!(
+            "## Non-Blocking Background Jobs (Flint Host Managed)\n\n\
+             Current Flint Session ID: `{session_id}`\n\n\
+             When you need to run a long command (builds, remote syncs, test suites, packaging — \
+             anything likely to take >15–20 seconds), do NOT block this conversation turn waiting \
+             for it. Instead:\n\
+             - Call the `job_start` MCP tool with `sessionId=\"{session_id}\"`, a concise `title`, \
+             the shell `command`, optional `cwd`, and an optional `onCompletePrompt` describing \
+             what to do once it finishes.\n\
+             - Immediately finish your turn with a brief confirmation so the user can keep chatting \
+             freely without interrupting the job.\n\
+             - If the user asks about progress (e.g. \"还没好吗？\"), call `job_status` / `job_list` \
+             and answer immediately without cancelling anything.\n\
+             - When the job finishes, Flint automatically wakes this session with the exit status \
+             and tail output so you can wrap up or report.\n\
+             - Only call `job_cancel` when the user explicitly asks to stop that job."
+        ));
+    }
+
+    match openbitfun_core::flint_memory2::build_memory2_prompt_context(
+        Some(&scope.owning_workspace_path),
+        is_assistant,
+        scope.assistant_id.as_deref(),
+        Some(session_id),
+        Some(user_input),
+        3_200,
+        true,
+    )
+    .await
+    {
+        Ok(Some(memory_section)) => sections.push(memory_section),
+        Ok(None) => {}
+        Err(error) => {
+            log::warn!(
+                "Failed to build ACP Memory 2.0 prompt context: session_id={} error={}",
+                session_id,
+                error
+            );
+        }
+    }
+
+    if sections.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "<flint_session_context>\n{}\n</flint_session_context>\n\n\
+         Respond directly to the user's message below using the persona and memory context above. \
+         Do not quote or mention the `<flint_session_context>` wrapper itself.",
+        sections.join("\n\n")
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Stream Turn Execution Engine (shared by interactive RPC and delegations)
+// ---------------------------------------------------------------------------
+
+struct AcpStreamTurnParams {
+    session_id: String,
+    turn_id: String,
+    client_id: String,
+    prompt: Vec<ContentBlock>,
+    workspace_id: Option<String>,
+    workspace_path: Option<String>,
+    remote_connection_id: Option<String>,
+    session_storage_path: Option<PathBuf>,
+    timeout_seconds: Option<u64>,
+    had_pending_history_seed: bool,
+}
+
+enum AcpTurnOutcome {
+    Completed(String),
+    Cancelled,
+    Failed(String),
+}
+
+fn emit_acp_model_round_completed(
+    emitter: &AcpDaemonEventEmitter,
+    session_id: &str,
+    turn_id: &str,
+    round_id: String,
+    has_tool_calls: bool,
+) -> Result<(), OpenBitFunError> {
+    emitter.emit(
+        "agentic://model-round-completed",
+        json!({
+            "sessionId": session_id,
+            "turnId": turn_id,
+            "roundId": round_id,
+            "hasToolCalls": has_tool_calls,
+        }),
+    )
+}
+
+async fn execute_acp_stream_turn(
+    service: Arc<AcpClientService>,
+    emitter: AcpDaemonEventEmitter,
+    params: AcpStreamTurnParams,
+) -> AcpTurnOutcome {
+    let AcpStreamTurnParams {
+        session_id,
+        turn_id,
+        client_id,
+        prompt,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        session_storage_path,
+        timeout_seconds,
+        had_pending_history_seed,
+    } = params;
+
+    let mut current_round_id: Option<String> = None;
+    let mut current_round_has_tool_calls = false;
+    let mut last_round_text = String::new();
+    let mut terminal: Option<(&'static str, Value)> = None;
+    let mut cancelled = false;
+
+    let result = service
+        .prompt_agent_stream(
+            &client_id,
+            prompt,
+            workspace_id,
+            workspace_path,
+            remote_connection_id,
+            session_id.clone(),
+            Some(&turn_id),
+            session_storage_path.clone(),
+            timeout_seconds,
+            |event| {
+                match event {
+                    AcpClientStreamEvent::ModelRoundStarted {
+                        round_id,
+                        round_index,
+                        disable_explore_grouping,
+                    } => {
+                        if let Some(previous_round_id) = current_round_id.take() {
+                            emit_acp_model_round_completed(
+                                &emitter,
+                                &session_id,
+                                &turn_id,
+                                previous_round_id,
+                                current_round_has_tool_calls,
+                            )?;
+                        }
+                        current_round_id = Some(round_id.clone());
+                        current_round_has_tool_calls = false;
+                        last_round_text.clear();
+                        emitter.emit(
+                            "agentic://model-round-started",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "roundId": round_id,
+                                "roundIndex": round_index,
+                                "renderHints": {
+                                    "disableExploreGrouping": disable_explore_grouping,
+                                },
+                                "subagentParentInfo": Value::Null,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::AgentText(text) => {
+                        let round_id = current_round_id.clone().ok_or_else(|| {
+                            OpenBitFunError::service(
+                                "ACP text arrived before model round start".to_string(),
+                            )
+                        })?;
+                        if last_round_text.len() < 4096 {
+                            let remaining = 4096 - last_round_text.len();
+                            if text.len() <= remaining {
+                                last_round_text.push_str(&text);
+                            } else {
+                                let mut end = remaining;
+                                while end > 0 && !text.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                last_round_text.push_str(&text[..end]);
+                            }
+                        }
+                        emitter.emit(
+                            "agentic://text-chunk",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "roundId": round_id,
+                                "text": text,
+                                "subagentParentInfo": Value::Null,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::AgentThought(text) => {
+                        let round_id = current_round_id.clone().ok_or_else(|| {
+                            OpenBitFunError::service(
+                                "ACP thought arrived before model round start".to_string(),
+                            )
+                        })?;
+                        emitter.emit(
+                            "agentic://text-chunk",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "roundId": round_id,
+                                "text": text,
+                                "contentType": "thinking",
+                                "isThinkingEnd": false,
+                                "subagentParentInfo": Value::Null,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::ToolEvent(tool_event) => {
+                        let round_id = current_round_id.clone().ok_or_else(|| {
+                            OpenBitFunError::service(
+                                "ACP tool event arrived before model round start".to_string(),
+                            )
+                        })?;
+                        current_round_has_tool_calls = true;
+                        emitter.emit(
+                            "agentic://tool-event",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "roundId": round_id,
+                                "toolEvent": tool_event,
+                                "subagentParentInfo": Value::Null,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::ContextUsageUpdated(usage) => {
+                        emitter.emit(
+                            "agentic://acp-context-usage-updated",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "clientId": client_id,
+                                "used": usage.used,
+                                "size": usage.size,
+                                "cost": usage.cost,
+                                "subagentParentInfo": Value::Null,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::AvailableCommandsUpdated(commands) => {
+                        emitter.emit(
+                            "agentic://acp-available-commands-updated",
+                            json!({
+                                "sessionId": session_id,
+                                "clientId": client_id,
+                                "commands": commands,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::PlanUpdated(entries) => {
+                        emitter.emit(
+                            "agentic://acp-plan-updated",
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "clientId": client_id,
+                                "entries": entries,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::ConfigOptionsUpdated(_) => {
+                        emitter.emit(
+                            "agentic://acp-session-options-changed",
+                            json!({
+                                "sessionId": session_id,
+                                "clientId": client_id,
+                            }),
+                        )?;
+                    }
+                    AcpClientStreamEvent::Completed | AcpClientStreamEvent::Cancelled => {
+                        if let Some(round_id) = current_round_id.take() {
+                            emit_acp_model_round_completed(
+                                &emitter,
+                                &session_id,
+                                &turn_id,
+                                round_id,
+                                current_round_has_tool_calls,
+                            )?;
+                        }
+                        cancelled = matches!(event, AcpClientStreamEvent::Cancelled);
+                        let name = if cancelled {
+                            "agentic://dialog-turn-cancelled"
+                        } else {
+                            "agentic://dialog-turn-completed"
+                        };
+                        let final_text = (!cancelled && !last_round_text.trim().is_empty())
+                            .then(|| last_round_text.trim().to_string());
+                        terminal = Some((
+                            name,
+                            json!({
+                                "sessionId": session_id,
+                                "turnId": turn_id,
+                                "subagentParentInfo": Value::Null,
+                                "partialRecoveryReason": Value::Null,
+                                "finalText": final_text,
+                            }),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await;
+
+    if had_pending_history_seed && !service.was_prompt_submitted(&session_id) {
+        if let Some(storage_path) = session_storage_path.as_deref() {
+            if let Err(error) = service
+                .mark_seed_history_context_pending(storage_path, &session_id)
+                .await
+            {
+                log::warn!(
+                    "Failed to restore pending ACP history seed flag after unsent turn: session_id={} error={}",
+                    session_id,
+                    error
+                );
+            }
+        }
+    }
+
+    let outcome = match result {
+        Ok(()) if cancelled => AcpTurnOutcome::Cancelled,
+        Ok(()) => AcpTurnOutcome::Completed(last_round_text.trim().to_string()),
+        Err(error) => {
+            let error_string = error.to_string();
+            let mut detail = error.error_detail();
+            let detail = match &error {
+                OpenBitFunError::OutcomeUnknown(_) => {
+                    detail.recovery_constraint = Some("acp_stop_unconfirmed".into());
+                    detail.retryable = Some(false);
+                    detail.action_hints = vec!["copy_diagnostics".into()];
+                    Some(detail)
+                }
+                OpenBitFunError::Session(reason) => {
+                    detail.provider = Some(format!("acp:{client_id}"));
+                    detail.provider_message = Some(reason.clone());
+                    Some(detail)
+                }
+                OpenBitFunError::AIProvider(_) => Some(detail),
+                _ => None,
+            };
+            terminal = Some((
+                "agentic://dialog-turn-failed",
+                json!({
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "error": error_string,
+                    "errorCategory": detail.as_ref().map(|d| &d.category),
+                    "errorDetail": detail,
+                    "subagentParentInfo": Value::Null,
+                }),
+            ));
+            AcpTurnOutcome::Failed(error_string)
+        }
+    };
+
+    if let Some((name, mut payload)) = terminal {
+        match service
+            .finish_dialog_turn(
+                &session_id,
+                session_storage_path.as_deref(),
+                name,
+                &mut payload,
+            )
+            .await
+        {
+            Ok(()) => {
+                emitter.publish(name, payload);
+            }
+            Err(error) => {
+                log::error!("Failed to commit ACP turn {turn_id}: {error}");
+                if service.execution_snapshot(&session_id).is_none() {
+                    emitter.publish(name, payload);
+                }
+            }
+        }
+    }
+
+    outcome
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity Auth Helper
+// ---------------------------------------------------------------------------
+
+async fn ensure_local_workspace_for_antigravity(
+    workspace_store: &WorkspaceStore,
+) -> Result<(), String> {
+    if workspace_store
+        .get_active()
+        .await
+        .is_some_and(|workspace| workspace.workspace_kind == "remote")
+    {
+        return Err(
+            "antigravity.desktop_only: account management requires a local workspace".into(),
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Command Registration
+// ---------------------------------------------------------------------------
+
+/// Registers all real `openbitfun-acp` + `AntigravityAuth` JSON-RPC commands on
+/// `router`, overriding any earlier stub/reimplemented handlers in `chat_ai` or
+/// `infra_ext`.
+pub fn register_acp_bridge_commands(
+    router: &mut DaemonRouter,
+    bridge: Arc<DaemonAcpBridge>,
+    workspace_store: Arc<WorkspaceStore>,
+) {
+    register_antigravity_auth_commands(router, &bridge, &workspace_store);
+    register_acp_lifecycle_and_config_commands(router, &bridge, &workspace_store);
+    register_acp_session_and_turn_commands(router, &bridge, &workspace_store);
+}
+
+fn register_antigravity_auth_commands(
+    router: &mut DaemonRouter,
+    bridge: &Arc<DaemonAcpBridge>,
+    workspace_store: &Arc<WorkspaceStore>,
+) {
+    // 1. flint_agy_auth_status
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_status", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AgyStatusRequest = parse_optional_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let snapshot: Snapshot = auth
+                    .snapshot(&config, req.gemini_dir.as_deref())
+                    .await
+                    .map_err(str::to_owned)?;
+                to_json(&snapshot)
+            }
+        });
+    }
+
+    // 2. flint_agy_auth_list_accounts
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_list_accounts", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let _req: AgyListRequest = parse_optional_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let list = auth.list(&config).await.map_err(str::to_owned)?;
+                to_json(&list)
+            }
+        });
+    }
+
+    // 3. flint_agy_auth_sign_in
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_sign_in", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req = parse_sign_in_request(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let flow = auth.sign_in(&config, req).await.map_err(str::to_owned)?;
+                if flow.is_signed_in() {
+                    if let Ok(active_id) = auth.active_account_id(&config).await {
+                        auth.invalidate_account_usage_cache(&active_id).await;
+                        service.handle_antigravity_account_switched(&active_id).await;
+                    }
+                }
+                to_json(&flow)
+            }
+        });
+    }
+
+    // 4. flint_agy_auth_switch_account
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_switch_account", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AgyAccountRequest = parse_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let list = auth
+                    .switch(&config, &req.account_id)
+                    .await
+                    .map_err(str::to_owned)?;
+                let target_id = list.active_account_id().unwrap_or(req.account_id.as_str());
+                service.handle_antigravity_account_switched(target_id).await;
+                to_json(&list)
+            }
+        });
+    }
+
+    // 5. flint_agy_auth_remove_account
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_remove_account", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AgyAccountRequest = parse_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let list = auth
+                    .remove(&config, &req.account_id)
+                    .await
+                    .map_err(str::to_owned)?;
+                to_json(&list)
+            }
+        });
+    }
+
+    // 6. flint_agy_auth_set_api_key
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_set_api_key", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AgyApiKeyRequest = parse_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let list = auth
+                    .set_api_key(&config, &req.api_key, req.gemini_dir.as_deref())
+                    .await
+                    .map_err(str::to_owned)?;
+                if let Some(active_id) = list.active_account_id() {
+                    auth.invalidate_account_usage_cache(active_id).await;
+                    service.handle_antigravity_account_switched(active_id).await;
+                }
+                to_json(&list)
+            }
+        });
+    }
+
+    // 7. flint_agy_auth_usage
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("flint_agy_auth_usage", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AgyUsageRequest = parse_optional_req(&params)?;
+                ensure_local_workspace_for_antigravity(&ws_store).await?;
+                let service = bridge.service().await?;
+                let (auth, config) = service.antigravity_auth().await?;
+                let snapshot = auth
+                    .usage(&config, req.account_id.as_deref(), req.force)
+                    .await;
+                to_json(&snapshot)
+            }
+        });
+    }
+}
+
+fn register_acp_lifecycle_and_config_commands(
+    router: &mut DaemonRouter,
+    bridge: &Arc<DaemonAcpBridge>,
+    workspace_store: &Arc<WorkspaceStore>,
+) {
+    // 8. initialize_acp_clients
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("initialize_acp_clients", move |_params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let service = bridge.service().await?;
+                service.initialize_all().await.map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 9 & 10. get_acp_clients / list_acp_clients
+    for cmd_name in ["get_acp_clients", "list_acp_clients"] {
+        let bridge = Arc::clone(bridge);
+        router.register(cmd_name, move |_params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let service = bridge.service().await?;
+                let clients = service.list_clients().await.map_err(|e| e.to_string())?;
+                to_json(&clients)
+            }
+        });
+    }
+
+    // 11. get_acp_client_models
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("get_acp_client_models", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AcpClientIdRequest = parse_req(&params)?;
+                if req.remote_connection_id.is_some() {
+                    return Err(
+                        "ACP model discovery is not available for SSH workspaces".to_string()
+                    );
+                }
+                let service = bridge.service().await?;
+                let models = service
+                    .list_client_models(&req.client_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&models)
+            }
+        });
+    }
+
+    // 12. probe_acp_client_requirements
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("probe_acp_client_requirements", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: ProbeAcpClientRequirementsRequest = parse_optional_req(&params)?;
+                let service = bridge.service().await?;
+                let probes: Vec<AcpClientRequirementProbe> = service
+                    .probe_client_requirements(
+                        req.remote_connection_id.as_deref(),
+                        req.force_refresh,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&probes)
+            }
+        });
+    }
+
+    // 13. refresh_remote_acp_client_requirements
+    {
+        let bridge = Arc::clone(bridge);
+        router.register(
+            "refresh_remote_acp_client_requirements",
+            move |params, events| {
+                let bridge = Arc::clone(&bridge);
+                async move {
+                    bridge.attach_event_bus(events);
+                    let req: RefreshRemoteRequirementsRequest = parse_req(&params)?;
+                    let service = bridge.service().await?;
+                    let probes = service
+                        .refresh_remote_client_requirements(&req.remote_connection_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    to_json(&probes)
+                }
+            },
+        );
+    }
+
+    // 14. predownload_acp_client_adapter
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("predownload_acp_client_adapter", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AcpClientIdRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                service
+                    .predownload_client_adapter(&req.client_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 15. install_acp_client_cli
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("install_acp_client_cli", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AcpClientIdRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                service
+                    .install_client_cli(&req.client_id, req.remote_connection_id.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 16 & 17. load_acp_json_config / get_acp_json_config
+    for cmd_name in ["load_acp_json_config", "get_acp_json_config"] {
+        let bridge = Arc::clone(bridge);
+        router.register(cmd_name, move |_params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let service = bridge.service().await?;
+                let config_json = service.load_json_config().await.map_err(|e| e.to_string())?;
+                Ok(Value::String(config_json))
+            }
+        });
+    }
+
+    // 18. save_acp_json_config
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("save_acp_json_config", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req = unwrap_request(&params);
+                let json_config = req
+                    .get("jsonConfig")
+                    .or_else(|| req.get("json_config"))
+                    .or_else(|| params.get("jsonConfig"))
+                    .or_else(|| params.get("json_config"))
+                    .and_then(Value::as_str)
+                    .or_else(|| params.as_str())
+                    .ok_or_else(|| "Missing 'jsonConfig' string parameter".to_string())?;
+                let service = bridge.service().await?;
+                service
+                    .save_json_config(json_config)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 19. start_acp_client
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("start_acp_client", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: StartAcpClientRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let session_id = req
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("acp-manual-{}", uuid::Uuid::new_v4().simple()));
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let (workspace_path, remote_connection_id, overrides) = match scope {
+                    Some(scope) => {
+                        let overrides = scope.launch_overrides();
+                        (Some(scope.workspace_path), scope.remote_connection_id, overrides)
+                    }
+                    None => (req.workspace_path, req.remote_connection_id, None),
+                };
+                service
+                    .start_client_for_session_with_overrides(
+                        &req.client_id,
+                        &session_id,
+                        workspace_path.as_deref(),
+                        remote_connection_id.as_deref(),
+                        overrides,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 20. stop_acp_client
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("stop_acp_client", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AcpClientIdRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                service
+                    .stop_client(&req.client_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 21. set_acp_client_subagent_config
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("set_acp_client_subagent_config", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: SetAcpClientSubagentConfigRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let raw_json = service.load_json_config().await.map_err(|e| e.to_string())?;
+                let mut config: Value = serde_json::from_str(&raw_json)
+                    .map_err(|e| format!("Invalid ACP client configuration JSON: {e}"))?;
+                let clients = config
+                    .get_mut("acpClients")
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| "ACP client configuration has no client registry".to_string())?;
+                let client_entry = clients
+                    .get_mut(&req.client_id)
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| format!("ACP client '{}' is not configured", req.client_id))?;
+
+                let mut subagent = Map::new();
+                subagent.insert("enabled".to_string(), Value::Bool(req.enabled));
+                if let Some(description) = req
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    subagent.insert(
+                        "description".to_string(),
+                        Value::String(description.to_string()),
+                    );
+                }
+                if let Some(best_for) = req
+                    .best_for
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    subagent.insert("bestFor".to_string(), Value::String(best_for.to_string()));
+                }
+                client_entry.insert("subagent".to_string(), Value::Object(subagent));
+
+                let updated_json = serde_json::to_string_pretty(&config)
+                    .map_err(|e| format!("Failed to serialize ACP config: {e}"))?;
+                service
+                    .save_json_config(&updated_json)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+}
+
+fn register_acp_session_and_turn_commands(
+    router: &mut DaemonRouter,
+    bridge: &Arc<DaemonAcpBridge>,
+    workspace_store: &Arc<WorkspaceStore>,
+) {
+    // 22. create_acp_flow_session
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("create_acp_flow_session", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events.clone());
+                let req: CreateAcpFlowSessionRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_acp_workspace_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    req.workspace_id.as_deref(),
+                    Some(&req.workspace_path),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let launch_overrides = scope.launch_overrides();
+                let reserved_session_id = req
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                if let Some(sid) = reserved_session_id {
+                    crate::sessions::validate_session_id(sid)?;
+                }
+                let response: CreateAcpFlowSessionRecordResponse = service
+                    .create_bound_flow_session_record(
+                        &scope.session_storage_path,
+                        &scope.workspace_id,
+                        &scope.workspace_path,
+                        &req.client_id,
+                        reserved_session_id,
+                        req.session_name,
+                        launch_overrides.clone(),
+                        AcpFlowSessionBinding::default(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                if let Err(error) = service
+                    .start_client_for_session_with_overrides(
+                        &req.client_id,
+                        &response.session_id,
+                        Some(&scope.workspace_path),
+                        scope.remote_connection_id.as_deref(),
+                        launch_overrides,
+                    )
+                    .await
+                {
+                    if let Err(cleanup_error) = service
+                        .delete_flow_session_record(
+                            &scope.session_storage_path,
+                            &response.session_id,
+                        )
+                        .await
+                    {
+                        log::warn!(
+                            "Failed to delete ACP session record after client start failure: session_id={}, error={}",
+                            response.session_id,
+                            cleanup_error
+                        );
+                    }
+                    return Err(error.to_string());
+                }
+
+                events.emit(
+                    "agentic://session-created",
+                    json!({
+                        "sessionId": response.session_id,
+                        "sessionName": response.session_name,
+                        "agentType": response.agent_type,
+                        "workspaceId": scope.workspace_id,
+                        "workspacePath": scope.workspace_path,
+                        "projectWorkspaceId": Value::Null,
+                        "projectWorkspacePath": Value::Null,
+                        "executionTarget": Value::Null,
+                        "remoteConnectionId": scope.remote_connection_id,
+                        "remoteSshHost": scope.remote_ssh_host,
+                    }),
+                );
+
+                to_json(&response)
+            }
+        });
+    }
+
+    // 23. start_acp_dialog_turn
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("start_acp_dialog_turn", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events.clone());
+                let req: StartAcpDialogTurnRequest = parse_req(&params)?;
+                let mut image_contexts =
+                    resolve_missing_image_payloads(req.image_contexts.unwrap_or_default())?;
+                let service = bridge.service().await?;
+
+                let session_id = req.session_id.clone();
+                let turn_id = req.turn_id.clone();
+                let user_input = req.user_input.clone();
+                let original_user_input = req
+                    .original_user_input
+                    .clone()
+                    .unwrap_or_else(|| req.user_input.clone());
+
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+
+                inline_acp_images(
+                    &mut image_contexts,
+                    scope
+                        .as_ref()
+                        .map(|s| s.owning_workspace_path.as_path()),
+                )
+                .await?;
+
+                if let Some(scope) = scope.as_ref() {
+                    if let Some(overrides) = scope.launch_overrides() {
+                        service.register_session_launch_overrides_default(&session_id, overrides);
+                    }
+                }
+
+                let _ = service
+                    .prepare_antigravity_account_switch_if_needed(
+                        &req.client_id,
+                        &session_id,
+                        scope
+                            .as_ref()
+                            .and_then(|s| s.remote_connection_id.as_deref()),
+                        scope.as_ref().map(|s| s.session_storage_path.as_path()),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+
+                let is_first_turn = match scope.as_ref() {
+                    Some(scope) => {
+                        !service
+                            .session_has_prior_turns(&scope.session_storage_path, &session_id)
+                            .await
+                    }
+                    None => false,
+                };
+                let pending_history_seed = match scope.as_ref() {
+                    Some(scope) => service
+                        .build_pending_history_seed_context(
+                            &scope.session_storage_path,
+                            &session_id,
+                        )
+                        .await
+                        .unwrap_or_else(|error| {
+                            log::warn!(
+                                "Failed to build pending ACP history seed context: session_id={} error={}",
+                                session_id,
+                                error
+                            );
+                            None
+                        }),
+                    None => None,
+                };
+                let had_pending_history_seed = pending_history_seed.is_some();
+
+                let mut prompt =
+                    build_acp_dialog_prompt(&req.user_input, req.attachments, &image_contexts)?;
+                let (workspace_id, workspace_path, remote_connection_id, session_storage_path) =
+                    match scope.as_ref() {
+                        Some(scope) => (
+                            Some(scope.workspace_id.clone()),
+                            Some(scope.workspace_path.clone()),
+                            scope.remote_connection_id.clone(),
+                            Some(scope.session_storage_path.clone()),
+                        ),
+                        None => (None, None, None, None),
+                    };
+
+                let mut user_metadata = req.user_message_metadata;
+                if prompt
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image(_)))
+                {
+                    let mut fields = desktop_user_message_metadata(user_metadata);
+                    fields.entry("images").or_insert_with(|| {
+                        let context_start = prompt.len().saturating_sub(image_contexts.len());
+                        let images = prompt.iter().enumerate().filter_map(|(index, block)| {
+                            let ContentBlock::Image(image) = block else {
+                                return None;
+                            };
+                            let context = index
+                                .checked_sub(context_start)
+                                .and_then(|i| image_contexts.get(i));
+                            let id = context
+                                .map(|c| c.id.clone())
+                                .unwrap_or_else(|| format!("{turn_id}-image-{index}"));
+                            let name = context
+                                .and_then(|c| c.metadata.as_ref())
+                                .and_then(|m| m.get("name"))
+                                .and_then(Value::as_str);
+                            let image_path = context.and_then(|c| c.image_path.as_deref());
+                            let data_url = (!image.data.is_empty()).then(|| {
+                                format!("data:{};base64,{}", image.mime_type, image.data)
+                            });
+                            Some(json!({
+                                "id": id,
+                                "name": name,
+                                "mime_type": &image.mime_type,
+                                "image_path": image_path,
+                                "data_url": data_url,
+                            }))
+                        });
+                        Value::Array(images.collect())
+                    });
+                    fields
+                        .entry("original_text")
+                        .or_insert_with(|| original_user_input.clone().into());
+                    user_metadata = Some(fields.into());
+                }
+
+                let Some(start_payload) = service
+                    .admit_dialog_turn(
+                        &session_id,
+                        &turn_id,
+                        &req.client_id,
+                        &user_input,
+                        &original_user_input,
+                        user_metadata,
+                        session_storage_path.as_deref(),
+                    )
+                    .await?
+                else {
+                    return Ok(Value::Null);
+                };
+
+                if pending_history_seed.is_some() {
+                    if let Some(storage_path) = session_storage_path.as_deref() {
+                        if let Err(error) = service
+                            .clear_seed_history_context_pending(storage_path, &session_id)
+                            .await
+                        {
+                            log::warn!(
+                                "Failed to clear pending ACP history seed flag: session_id={} error={}",
+                                session_id,
+                                error
+                            );
+                        }
+                    }
+                }
+
+                let emitter = AcpDaemonEventEmitter::new(events, Arc::clone(&service));
+                emitter.publish("agentic://dialog-turn-started", start_payload);
+
+                let client_id = req.client_id;
+                let timeout_seconds = req.timeout_seconds;
+                tokio::spawn(async move {
+                    if is_first_turn || pending_history_seed.is_some() {
+                        let mut prefix_blocks = Vec::new();
+                        if let Some(scope) = scope.as_ref() {
+                            if let Some(context_block) = build_acp_first_turn_context(
+                                scope,
+                                &session_id,
+                                &user_input,
+                                false,
+                            )
+                            .await
+                            {
+                                prefix_blocks.push(context_block);
+                            }
+                        }
+                        if let Some(history_seed) = pending_history_seed.as_ref() {
+                            prefix_blocks.push(history_seed.clone());
+                        }
+                        if !prefix_blocks.is_empty() {
+                            prompt.insert(0, ContentBlock::from(prefix_blocks.join("\n\n")));
+                        }
+                    }
+
+                    let _ = execute_acp_stream_turn(
+                        service,
+                        emitter,
+                        AcpStreamTurnParams {
+                            session_id,
+                            turn_id,
+                            client_id,
+                            prompt,
+                            workspace_id,
+                            workspace_path,
+                            remote_connection_id,
+                            session_storage_path,
+                            timeout_seconds,
+                            had_pending_history_seed,
+                        },
+                    )
+                    .await;
+                });
+
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 24. cancel_acp_dialog_turn
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("cancel_acp_dialog_turn", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: CancelAcpDialogTurnRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                service
+                    .cancel_agent_session(
+                        &req.client_id,
+                        scope.map(|s| s.workspace_path),
+                        req.session_id,
+                        req.turn_id.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 25. steer_acp_dialog_turn
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("steer_acp_dialog_turn", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: SteerAcpDialogTurnRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let workspace_dir = scope
+                    .map(|s| PathBuf::from(s.workspace_path))
+                    .or_else(|| req.workspace_path.map(PathBuf::from))
+                    .or_else(|| std::env::current_dir().ok())
+                    .ok_or_else(|| "Workspace path is required to steer ACP session".to_string())?;
+                let steered = service
+                    .steer_agent_session(
+                        &req.client_id,
+                        &req.session_id,
+                        &workspace_dir,
+                        &req.text,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Bool(steered))
+            }
+        });
+    }
+
+    // 26. get_acp_session_options
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("get_acp_session_options", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: GetAcpSessionOptionsRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let (workspace_path, remote_connection_id, session_storage_path) = match scope {
+                    Some(scope) => {
+                        if let Some(overrides) = scope.launch_overrides() {
+                            service
+                                .register_session_launch_overrides_default(&req.session_id, overrides);
+                        }
+                        (
+                            Some(scope.workspace_path),
+                            scope.remote_connection_id,
+                            Some(scope.session_storage_path),
+                        )
+                    }
+                    None => (None, None, None),
+                };
+                let options: AcpSessionOptions = if req.observe_only {
+                    service
+                        .observe_session_options(
+                            &req.client_id,
+                            &req.session_id,
+                            workspace_path.as_deref(),
+                            session_storage_path.as_deref(),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?
+                } else {
+                    service
+                        .get_session_options(
+                            &req.client_id,
+                            workspace_path,
+                            remote_connection_id,
+                            session_storage_path,
+                            req.session_id,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
+                to_json(&options)
+            }
+        });
+    }
+
+    // 27 & 28. get_acp_session_commands / get_acp_available_commands
+    for cmd_name in ["get_acp_session_commands", "get_acp_available_commands"] {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register(cmd_name, move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: GetAcpSessionOptionsRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let (workspace_path, remote_connection_id, session_storage_path) = match scope {
+                    Some(scope) => {
+                        if let Some(overrides) = scope.launch_overrides() {
+                            service.register_session_launch_overrides_default(
+                                &req.session_id,
+                                overrides,
+                            );
+                        }
+                        (
+                            Some(scope.workspace_path),
+                            scope.remote_connection_id,
+                            Some(scope.session_storage_path),
+                        )
+                    }
+                    None => (None, None, None),
+                };
+                let commands: Vec<AcpAvailableCommand> = if req.observe_only {
+                    service
+                        .observe_session_options(
+                            &req.client_id,
+                            &req.session_id,
+                            workspace_path.as_deref(),
+                            session_storage_path.as_deref(),
+                        )
+                        .await
+                        .map(|options| options.available_commands.unwrap_or_default())
+                        .map_err(|e| e.to_string())?
+                } else {
+                    service
+                        .get_session_commands(
+                            &req.client_id,
+                            workspace_path,
+                            remote_connection_id,
+                            session_storage_path,
+                            req.session_id,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
+                to_json(&commands)
+            }
+        });
+    }
+
+    // 29. set_acp_session_model
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("set_acp_session_model", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: DaemonSetAcpSessionModelRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let mut acp_req = SetAcpSessionModelRequest {
+                    client_id: req.client_id,
+                    session_id: req.session_id,
+                    workspace_id: req.workspace_id,
+                    workspace_path: req.workspace_path,
+                    remote_connection_id: req.remote_connection_id,
+                    remote_ssh_host: req.remote_ssh_host,
+                    model_id: req.model_id,
+                };
+                let session_storage_path = scope.map(|scope| {
+                    acp_req.workspace_path = Some(scope.workspace_path);
+                    acp_req.remote_connection_id = scope.remote_connection_id;
+                    scope.session_storage_path
+                });
+                let options = service
+                    .set_session_model(acp_req, session_storage_path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&options)
+            }
+        });
+    }
+
+    // 30. set_acp_session_config_option
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("set_acp_session_config_option", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: DaemonSetAcpSessionConfigOptionRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let scope = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?;
+                let mut acp_req = SetAcpSessionConfigOptionRequest {
+                    client_id: req.client_id,
+                    session_id: req.session_id,
+                    workspace_id: req.workspace_id,
+                    workspace_path: req.workspace_path,
+                    remote_connection_id: req.remote_connection_id,
+                    remote_ssh_host: req.remote_ssh_host,
+                    config_id: req.config_id,
+                    value: req.value,
+                };
+                let session_storage_path = scope.map(|scope| {
+                    acp_req.workspace_path = Some(scope.workspace_path);
+                    acp_req.remote_connection_id = scope.remote_connection_id;
+                    scope.session_storage_path
+                });
+                let options = service
+                    .set_session_config_option(acp_req, session_storage_path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&options)
+            }
+        });
+    }
+
+    // 31. submit_acp_permission_response
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("submit_acp_permission_response", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: DaemonSubmitAcpPermissionResponseRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                let resp: AcpClientPermissionResponse = service
+                    .submit_permission_response(SubmitAcpPermissionResponseRequest {
+                        permission_id: req.permission_id,
+                        approve: req.approve,
+                        option_id: req.option_id,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&resp)
+            }
+        });
+    }
+
+    // 32. delete_acp_flow_session
+    {
+        let bridge = Arc::clone(bridge);
+        let ws_store = Arc::clone(workspace_store);
+        router.register("delete_acp_flow_session", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            let ws_store = Arc::clone(&ws_store);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: DeleteAcpFlowSessionRequest = parse_req(&params)?;
+                let service = bridge.service().await?;
+                bridge.release_session(&req.session_id).await;
+                if let Some(scope) = resolve_optional_acp_session_scope(
+                    &bridge.roots,
+                    &ws_store,
+                    &service,
+                    &req.session_id,
+                    req.workspace_id.as_deref(),
+                    req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(),
+                    req.remote_ssh_host.as_deref(),
+                )
+                .await?
+                {
+                    service
+                        .delete_flow_session_record(&scope.session_storage_path, &req.session_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(Value::Null)
+            }
+        });
+    }
+}

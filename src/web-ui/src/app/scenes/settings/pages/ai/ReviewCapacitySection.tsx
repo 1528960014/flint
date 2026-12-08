@@ -1,6 +1,6 @@
 import { ConfigLoadingState, ConfigPageRow, ConfigPageSection } from '@/infrastructure/config/components/common';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import {
   loadDefaultReviewTeam,
@@ -17,7 +17,7 @@ const ReviewCapacitySection: React.FC = () => {
   const { t } = useTranslation('settings/review-capacity');
   const { workspace } = useCurrentWorkspace();
   const { error: notifyError, success: notifySuccess } = useNotification();
-  const desktopRuntime = isTauriRuntime();
+  const desktopRuntime = isDesktopRuntime();
   const [loading, setLoading] = useState(desktopRuntime);
   const [team, setTeam] = useState<ReviewTeam | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);

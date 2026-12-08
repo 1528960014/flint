@@ -37,7 +37,7 @@ import {
 } from '../../utils/deepReviewExperience';
 import { flowChatStore } from '../../store/FlowChatStore';
 import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import type { SettingsPageId } from '@/app/scenes/settings/settingsTypes';
@@ -516,7 +516,7 @@ export const ReviewActionBar: React.FC<ReviewActionBarProps> = ({ childSessionId
   }, [reviewData, childSessionId, childSession, selectedRemediationIds, remediationItems, completedRemediationIds, customInstructions, reviewMode, isDeepReview, decisionSelections, store, t, localizeActionError]);
 
   const handleReviewFixes = useCallback(async () => {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       notificationService.warning(t('chatInput.reviewUnavailableSurface'));
       return;
     }
@@ -1150,7 +1150,7 @@ export const ReviewActionBar: React.FC<ReviewActionBarProps> = ({ childSessionId
         partialResultsAvailable={Boolean(partialResults?.hasPartialResults)}
         activeAction={activeAction}
         followUpReviewState={followUpReviewState}
-        canLaunchFollowUpReview={isTauriRuntime()}
+        canLaunchFollowUpReview={isDesktopRuntime()}
         isFixDisabled={isFixDisabled}
         isResumeRunning={isResumeRunning}
         remainingFixIds={remainingFixIds}

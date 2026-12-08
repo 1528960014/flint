@@ -11,7 +11,7 @@ vi.mock('@/infrastructure/api/service-api/AgentAPI', () => ({ agentAPI: { ensure
 vi.mock('@/infrastructure/peer-device/PeerConnectionManager', () => ({ peerConnectionManager: {
   get: () => ({ getState: () => ({ capabilities: { controlConversationV1: fixture.capablePeer, controlConversationResetV1: fixture.resetCapablePeer } }) }),
 } }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => fixture.desktop }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => fixture.desktop, isTauriRuntime: () => fixture.desktop }));
 vi.mock('../store/FlowChatStore', () => ({ flowChatStore: {
   getState: () => ({ sessions: fixture.sessions }), loadSessionHistory: fixture.history,
   addExternalSession: fixture.addSession,

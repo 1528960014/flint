@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { getActiveSurfaceId, onSurfaceActivated, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   AntigravityAuthIpcError,
   extractErrorCode,
@@ -77,7 +77,7 @@ export interface AntigravityAuthStoreState {
 }
 
 function createInitialSnapshot(): AntigravityAuthSnapshot {
-  const desktop = isTauriRuntime();
+  const desktop = isDesktopRuntime();
   return {
     status: desktop ? 'checking' : 'unavailable',
     accounts: [],
@@ -132,7 +132,7 @@ function stopSignInPolling(): void {
 }
 
 function ensureSignInPolling(): void {
-  if (signInPollTimer !== null || !isTauriRuntime()) return;
+  if (signInPollTimer !== null || !isDesktopRuntime()) return;
   signInPollTimer = setInterval(() => {
     void pollSignIn();
   }, SIGN_IN_POLL_MS);
@@ -310,7 +310,7 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   initialize: () => {
     if (get().initialized) return;
     set({ initialized: true });
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       set({
         snapshot: unavailableSnapshot('antigravity.desktop_only'),
         errorCode: 'antigravity.desktop_only',
@@ -324,7 +324,7 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   refresh: (options = {}) => {
     if (!isActive()) return Promise.resolve();
     if (refreshPromise) return refreshPromise;
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       set({
         snapshot: unavailableSnapshot('antigravity.desktop_only', get().snapshot),
         errorCode: 'antigravity.desktop_only',

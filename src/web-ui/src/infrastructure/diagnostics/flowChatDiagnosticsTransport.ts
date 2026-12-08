@@ -1,4 +1,4 @@
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 
 export interface FlowChatDiagnosticTransportEntry {
@@ -14,7 +14,7 @@ export interface FlowChatDiagnosticTransportEntry {
 export async function appendFlowChatDiagnosticEntries(
   entries: FlowChatDiagnosticTransportEntry[],
 ): Promise<void> {
-  if (entries.length === 0 || !isTauriRuntime()) {
+  if (entries.length === 0 || !isDesktopRuntime()) {
     return;
   }
 

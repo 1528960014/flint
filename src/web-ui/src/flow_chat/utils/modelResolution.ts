@@ -34,6 +34,7 @@ export type ModelSelectionSource =
 export type ModelAvailabilityStatus =
   | 'loading'
   | 'load-error'
+  | 'sign-in-required'
   | 'unconfigured'
   | 'no-enabled-chat-model'
   | 'ready'

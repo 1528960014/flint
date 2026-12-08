@@ -1,4 +1,5 @@
 import type { FileMetadata } from '@/infrastructure/api/service-api/WorkspaceAPI';
+import { getDesktopPathForFile } from '@/infrastructure/desktop-host';
 import type { ContextItem, DirectoryContext, FileContext, ImageContext } from '@/shared/types/context';
 import { repositoryPathKey } from '@/shared/utils/pathUtils';
 import { getMimeTypeFromFilename, isImageFile } from './imageUtils';
@@ -110,7 +111,7 @@ export function partitionExternalDropFiles(
   files: File[],
   acceptLocalPaths: boolean,
 ): ExternalFileDropPayload {
-  const filePath = (file: File) => (file as File & { path?: string }).path?.trim() ?? '';
+  const filePath = (file: File) => getDesktopPathForFile(file)?.trim() ?? '';
   const paths = files.map(filePath).filter(Boolean);
   const pathSet = new Set(paths);
   return {

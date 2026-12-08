@@ -4,6 +4,7 @@ pub mod errors;
 #[cfg(feature = "workspace-runtime")]
 pub mod front_matter_markdown;
 pub mod json_extract;
+#[cfg(any(test, feature = "agent-runtime", all(feature = "git", feature = "workspace-runtime")))]
 pub(crate) mod keyed_lock;
 pub mod plain_output;
 #[cfg(feature = "process-runtime")]

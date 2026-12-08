@@ -5,7 +5,7 @@ import { Bot, FolderOpen, Settings2 } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { getActiveSurfaceScope, onSurfaceActivated, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getSkillSourceLabel } from '@/infrastructure/config/skillSourcePresentation';
 import { fileTabManager } from '@/shared/services/FileTabManager';
 import { isRemoteWorkspace, type WorkspaceInfo } from '@/shared/types';
@@ -97,7 +97,7 @@ function ProjectResourcesContent({ workspace, scope, isActive }: { workspace: Wo
   const jobs = data.jobs.status === 'ready' ? [...data.jobs.data].sort((a, b) =>
     Number(b.state.lastRunStatus === 'error') - Number(a.state.lastRunStatus === 'error')
     || (a.state.nextRunAtMs ?? Infinity) - (b.state.nextRunAtMs ?? Infinity)) : [];
-  const skillInstallSupported = !remote && scope.surfaceId === 'local' && isTauriRuntime();
+  const skillInstallSupported = !remote && scope.surfaceId === 'local' && isDesktopRuntime();
   const agentsEmpty = data.agents.status === 'ready' && projectAgents.length === 0;
   const skillsEmpty = data.skills.status === 'ready' && projectSkills.length === 0;
   const jobsEmpty = data.jobs.status === 'ready' && jobs.length === 0;

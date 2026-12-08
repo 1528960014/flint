@@ -1,6 +1,6 @@
 import { invokePrepared } from './invokePrepared';
 import { sessionWorkspaceIdRequest } from './legacyWorkspaceCompatibility';
-import { isTauriRuntime } from '@/infrastructure/runtime/environment';
+import { isDesktopRuntime } from '@/infrastructure/runtime/environment';
 import { getActiveSurfaceId, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 import { api } from './ApiClient';
@@ -343,7 +343,7 @@ export interface SessionUsageReport {
 
 export class SessionAPI {
   canRevealStorageDirectory(): boolean {
-    return isTauriRuntime() && isLocalSurface(getActiveSurfaceId());
+    return isDesktopRuntime() && isLocalSurface(getActiveSurfaceId());
   }
 
   async revealStorageDirectory(workspaceId: string, sessionId?: string): Promise<void> {

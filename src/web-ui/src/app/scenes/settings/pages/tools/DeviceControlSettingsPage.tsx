@@ -12,6 +12,7 @@ import {
 import { useComputerUseEnabled } from '@/infrastructure/config/hooks/useComputerUseEnabled';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
@@ -31,8 +32,6 @@ import ExternalControlSection from './ExternalControlSection';
 import FingerprintBrowserSection from './FingerprintBrowserSection';
 
 const log = createLogger('DeviceControlSettingsPage');
-
-const IS_TAURI_DESKTOP = typeof window !== 'undefined' && '__TAURI__' in window;
 
 function isPeerUnsupportedControlError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
@@ -66,6 +65,7 @@ type ComputerUseStatusPayload = {
 
 const DeviceControlSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings/runtime');
+  const isDesktop = isDesktopRuntime();
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -84,7 +84,7 @@ const DeviceControlSettingsPage: React.FC = () => {
   const [platform, setPlatform] = useState<string>('');
 
   const refreshComputerUseStatus = useCallback(async (): Promise<boolean> => {
-    if (!IS_TAURI_DESKTOP) return false;
+    if (!isDesktop) return false;
     setComputerUseStatusLoading(true);
     setComputerUseStatusError(false);
     try {
@@ -105,7 +105,7 @@ const DeviceControlSettingsPage: React.FC = () => {
     } finally {
       setComputerUseStatusLoading(false);
     }
-  }, [setComputerUseEnabled]);
+  }, [isDesktop, setComputerUseEnabled]);
 
   const renderedPeerDeviceId = peerDevice?.peerMode.active
     ? peerDevice.peerMode.deviceId
@@ -116,7 +116,7 @@ const DeviceControlSettingsPage: React.FC = () => {
     setComputerUseEnabled(checked);
     try {
       await configManager.setConfig('ai.computer_use_enabled', checked);
-      if (IS_TAURI_DESKTOP) {
+      if (isDesktop) {
         try {
           const nextSlipwing = await api.invoke<SlipwingStatusPayload>('slipwing_sync_runtime', {
             request: { restart: false },
@@ -259,7 +259,7 @@ const DeviceControlSettingsPage: React.FC = () => {
     if (isInitialLoad) { setIsLoading(true); setLoadError(false); }
     try {
       const computerUseCfg = await configManager.getConfig<boolean>('ai.computer_use_enabled');
-      if (!IS_TAURI_DESKTOP) {
+      if (!isDesktop) {
         setComputerUseEnabled(computerUseCfg ?? false);
       }
       hasLoadedPageDataRef.current = true;
@@ -269,25 +269,25 @@ const DeviceControlSettingsPage: React.FC = () => {
     } finally {
       if (isInitialLoad) setIsLoading(false);
     }
-  }, [setComputerUseEnabled]);
+  }, [isDesktop, setComputerUseEnabled]);
 
   useEffect(() => {
     void loadPageData();
   }, [loadPageData]);
 
   useEffect(() => {
-    if (!IS_TAURI_DESKTOP) return;
+    if (!isDesktop) return;
     setPeerControlUnsupported(false);
     void refreshComputerUseStatus();
     void systemAPI.getSystemInfo()
       .then(info => setPlatform(info.platform || ''))
       .catch(error => log.warn('getSystemInfo failed', error));
-  }, [peerModeActive, renderedPeerDeviceId, refreshComputerUseStatus]);
+  }, [isDesktop, peerModeActive, renderedPeerDeviceId, refreshComputerUseStatus]);
 
   return (
     <SettingsPage pageId="tools.desktop-control" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="browser-desktop-control">
       <BrowserLinkSettingsSection />
-      {IS_TAURI_DESKTOP && !peerModeActive && (
+      {isDesktop && !peerModeActive && (
         <FingerprintBrowserSection onStatusChanged={() => void refreshComputerUseStatus()} />
       )}
       {loadError ? (
@@ -297,7 +297,7 @@ const DeviceControlSettingsPage: React.FC = () => {
       ) : (
         <ConfigPageSection
           title={t('computerUse.sectionTitle')}
-          extra={IS_TAURI_DESKTOP && !peerControlUnsupported ? (
+          extra={isDesktop && !peerControlUnsupported ? (
             <ConfigRefreshButton
               tooltip={t('computerUse.refreshStatus')}
               loading={computerUseStatusLoading}
@@ -306,7 +306,7 @@ const DeviceControlSettingsPage: React.FC = () => {
             />
           ) : undefined}
         >
-          {IS_TAURI_DESKTOP && !peerControlUnsupported ? (
+          {isDesktop && !peerControlUnsupported ? (
             <>
               <ConfigMessage
                 message={computerUseStatusError
@@ -423,7 +423,7 @@ const DeviceControlSettingsPage: React.FC = () => {
           )}
         </ConfigPageSection>
       )}
-      {IS_TAURI_DESKTOP && !peerModeActive && (
+      {isDesktop && !peerModeActive && (
         <Disclosure summary="高级：本地对外控制 HTTP API 与令牌签发">
           <ExternalControlSection />
         </Disclosure>

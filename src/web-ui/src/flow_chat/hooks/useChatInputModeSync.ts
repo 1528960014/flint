@@ -7,7 +7,6 @@ import { acpAgentTypeFromSession } from '../utils/acpSession';
 import { resolveAvailableChatInputMode } from '../utils/chatInputMode';
 
 const log = createLogger('ChatInput');
-const subscribe = (notify: () => void) => flowChatStore.subscribe(notify);
 
 /** Read the selected Session directly; the composer's broader snapshot may lag a switch. */
 export function useChatInputModeSync({
@@ -25,6 +24,17 @@ export function useChatInputModeSync({
   availableModeIds: ReadonlySet<string>;
   dispatchMode: Dispatch<ModeAction>;
 }): void {
+  const subscribe = useCallback((notify: () => void) => (
+    typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => {
+            const session = sessionId ? state.sessions.get(sessionId) : undefined;
+            return acpAgentTypeFromSession(session) || session?.mode || session?.config.agentType;
+          },
+          () => notify(),
+        )
+      : flowChatStore.subscribe(notify)
+  ), [sessionId]);
   const getSnapshot = useCallback(() => {
     const session = sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined;
     return acpAgentTypeFromSession(session) || session?.mode || session?.config.agentType;

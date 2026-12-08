@@ -27,8 +27,9 @@ import {
   type ReasoningCatalogProjection,
 } from '@/infrastructure/api/service-api/AIApi';
 import { ACPClientAPI, type AcpSessionOptions } from '@/infrastructure/api/service-api/ACPClientAPI';
+import { isAntigravitySignInRequired } from '@/infrastructure/api/adapters/expectedErrors';
 import { getProviderDisplayName, getProviderGroupKey, getProviderInstanceId } from '@/infrastructure/config/services/modelConfigs';
-import type { AIModelConfig, AgentModelDefaultsConfig, DefaultModelsConfig } from '@/infrastructure/config/types';
+import type { AIModelConfig, AgentModelDefaultsConfig, AgentModelSelections, DefaultModelsConfig } from '@/infrastructure/config/types';
 import { Tooltip, Icon } from '@openbitfun/ui';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { notificationService } from '@/shared/notification-system';
@@ -58,7 +59,7 @@ import {
   type ContextUsageSource,
   type ModelSelectorTooltipDetails,
 } from '../utils/tokenUsageDisplay';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
   getModelSelectorDropdownLayout,
@@ -325,11 +326,13 @@ const getAvailabilityLabel = (
 ): string => {
   switch (status) {
     case 'loading':
-      return isTauriRuntime() ? t('modelSelector.status.loading') : 'Antigravity';
+      return isDesktopRuntime() ? t('modelSelector.status.loading') : 'Antigravity';
     case 'load-error':
-      return isTauriRuntime() ? t('modelSelector.status.loadError') : 'Antigravity';
+      return isDesktopRuntime() ? t('modelSelector.status.loadError') : 'Antigravity';
+    case 'sign-in-required':
+      return t('modelSelector.status.antigravitySignInRequired');
     case 'unconfigured':
-      return isTauriRuntime() ? t('modelSelector.status.unconfigured') : 'Antigravity';
+      return isDesktopRuntime() ? t('modelSelector.status.unconfigured') : 'Antigravity';
     case 'no-enabled-chat-model':
       return t('modelSelector.status.noEnabledChatModel');
     case 'catalog-unavailable':
@@ -500,7 +503,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [configState, setConfigLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const configLoadState = configEpoch === deviceSurfaceScope.epoch ? configState : 'loading';
   const [acpOptions, setAcpOptions] = useState<AcpSessionOptions | null>(null);
-  const [acpOptionsLoadState, setAcpOptionsLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [acpOptionsLoadState, setAcpOptionsLoadState] = useState<'loading' | 'ready' | 'error' | 'sign-in-required'>('loading');
   const acpStartupDismissRef = useRef<(() => void) | null>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [keyboardNavigationOpen, setKeyboardNavigationOpen] = useState(false);
@@ -745,22 +748,23 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const requestId = ++configLoadRequestRef.current;
     const scope = getActiveSurfaceScope();
     try {
+      const selectionsPath = modelSelectionsConfigPath();
       const configData = await configManager.getConfigs([
         'ai.models',
         'ai.default_models',
-        modelSelectionsConfigPath(),
+        selectionsPath,
       ]);
       const models = Array.isArray(configData['ai.models'])
         ? configData['ai.models'] as AIModelConfig[]
         : [];
       const defaultModelsData = (configData['ai.default_models'] as DefaultModelsConfig | undefined) || {};
-      const agentModelDefaults = configData[modelSelectionsConfigPath()] as AgentModelDefaultsConfig | undefined;
+      const agentModelDefaults = configData[selectionsPath] as AgentModelDefaultsConfig | AgentModelSelections | undefined;
+      const modeSelection = effectiveModelSelections(agentModelDefaults, selectionsPath, { allowUnconfigured: true }).mode;
 
       if (requestId !== configLoadRequestRef.current || !scope.isCurrent()) return false;
       setConfigEpoch(scope.epoch);
       setAllModels(models);
       setDefaultModels(defaultModelsData);
-      const modeSelection = effectiveModelSelections(agentModelDefaults).mode;
       setModeModel(modeSelection.kind === 'model' ? modeSelection.model_ref : 'primary');
       setDefaultPoolId(modeSelection.kind === 'pool' ? modeSelection.pool_id : undefined);
       setConfigLoadState('ready');
@@ -863,6 +867,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
 
     let succeeded = false;
+    let signInRequired = false;
     let failure: string | undefined;
     try {
       const options = await ACPClientAPI.getSessionOptions({
@@ -895,12 +900,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
       if (requestId !== acpOptionsLoadRequestRef.current || !scope.isCurrent()) return;
+      if (reason === 'connect' && isAntigravity && isAntigravitySignInRequired(error)) {
+        // Saved history is readable without an account; only sending requires it.
+        signInRequired = true;
+        acpRestoreToastShownRef.current = null;
+        setAcpOptionsLoadState('sign-in-required');
+        return;
+      }
       log.warn('Failed to load ACP session model options', { sessionId, acpClientId, error });
       setAcpOptionsLoadState('error');
     } finally {
       if (acpConnectingRef.current === requestId) acpConnectingRef.current = null;
       if (shouldShowRestoreToast) {
-        emitAcpSessionStartup({ ...startup, phase: 'finish',
+        if (signInRequired) dismissStartup();
+        else emitAcpSessionStartup({ ...startup, phase: 'finish',
           succeeded: succeeded || requestId !== acpOptionsLoadRequestRef.current, error: failure });
         if (acpStartupDismissRef.current === dismissStartup) acpStartupDismissRef.current = null;
       }
@@ -914,6 +927,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     acpClientId,
     isAcpDraft,
     isAcpSession,
+    isAntigravity,
     isLocalFreehand,
     isManagedAcp,
     sessionId,
@@ -1419,6 +1433,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const acpAvailability = useMemo((): ModelSelectorAvailability => {
     if (isAcpDraft) return { status: 'ready', canSend: true };
+    if (acpOptionsLoadState === 'sign-in-required') return { status: 'sign-in-required', canSend: false };
     if (!isAcpSession || !acpOptions) {
       return { status: acpOptionsLoadState === 'error' ? 'load-error' : 'loading', canSend: false };
     }
@@ -2972,7 +2987,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             || externalSelection?.disabled
           }
          data-openbitfun-component="model-selector" data-openbitfun-part="trigger" data-openbitfun-state={dropdownOpen ? 'open' : undefined}>
-          {showModelLoadingState && isTauriRuntime() && <Spinner size="xs" />}
+          {showModelLoadingState && isDesktopRuntime() && <Spinner size="xs" />}
           {currentModelMode && (
             <Icon
               name={currentModelMode === 'smart' ? 'galaxy' : 'battery-full'}

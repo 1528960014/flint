@@ -8,6 +8,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { openDesktopDialog, saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
 import { useI18n } from '@/infrastructure/i18n';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import type { RemoteFileEntry } from './types';
 import { sshApi } from './sshApi';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
@@ -71,10 +72,6 @@ function getRemoteParentPath(path: string): string | null {
   if (parts.length === 1) return '/';
   parts.pop();
   return `/${parts.join('/')}`;
-}
-
-function isTauriDesktop(): boolean {
-  return typeof window !== 'undefined' && '__TAURI__' in window;
 }
 
 export const RemoteFileBrowser: React.FC<RemoteFileBrowserProps> = ({
@@ -302,7 +299,7 @@ export const RemoteFileBrowser: React.FC<RemoteFileBrowserProps> = ({
 
   const handleDownloadEntry = async (entry: RemoteFileEntry) => {
     if (entry.isDir) return;
-    if (!isTauriDesktop()) {
+    if (!isDesktopRuntime()) {
       setError(t('ssh.remote.transferNeedsDesktop'));
       return;
     }
@@ -397,7 +394,7 @@ export const RemoteFileBrowser: React.FC<RemoteFileBrowserProps> = ({
   };
 
   const handleUploadToCurrentDir = async () => {
-    if (!isTauriDesktop()) {
+    if (!isDesktopRuntime()) {
       setError(t('ssh.remote.transferNeedsDesktop'));
       return;
     }

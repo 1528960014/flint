@@ -127,6 +127,17 @@ impl KernelSession {
         config: KernelConfig,
         ports: HostPorts,
     ) -> Result<Self, KernelError> {
+        Self::open_with_session_id(session_dir, None, preset_id, base_system_prompt, config, ports)
+    }
+
+    pub fn open_with_session_id(
+        session_dir: impl Into<PathBuf>,
+        explicit_session_id: Option<&str>,
+        preset_id: impl Into<String>,
+        base_system_prompt: impl Into<String>,
+        config: KernelConfig,
+        ports: HostPorts,
+    ) -> Result<Self, KernelError> {
         let session_dir = session_dir.into();
         let preset_id = preset_id.into();
         std::fs::create_dir_all(&session_dir)?;
@@ -136,14 +147,28 @@ impl KernelSession {
         let tree = SessionTree::open_or_create(&tree_path, workspace_hint, &preset_id)?;
 
         let meta_path = session_dir.join(".state").join("meta.json");
-        let meta: SessionMeta = if meta_path.exists() {
+        let mut meta: SessionMeta = if meta_path.exists() {
             std::fs::read_to_string(&meta_path)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default()
         } else {
-            SessionMeta::default()
+            let mut m = SessionMeta::default();
+            let existing_turns = tree
+                .active_branch()
+                .into_iter()
+                .filter_map(|e| e.turn_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .collect::<HashSet<_>>()
+                .len() as u64;
+            m.turn = existing_turns;
+            m
         };
+        if let Some(sid) = explicit_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta.session_id = sid.to_string();
+        }
         let session_id = meta.session_id.clone();
         let trace_dir = trace_dir_for_session(&session_dir);
         let calltrace = CallTrace::open(trace_dir).ok();
@@ -363,16 +388,52 @@ impl KernelSession {
         user_text: impl Into<String>,
         images: Vec<Value>,
     ) -> KernelTurnOutcome {
-        let mut next_input = Some((user_text.into(), images));
+        self.submit_turn_with_id(None, user_text, images).await
+    }
+
+    /// Execute one interactive user turn using an optional caller-assigned `turn_id`
+    /// so host queues and UI optimistic previews stay correlated with streamed events.
+    pub async fn submit_turn_with_id(
+        &mut self,
+        turn_id: Option<String>,
+        user_text: impl Into<String>,
+        images: Vec<Value>,
+    ) -> KernelTurnOutcome {
+        self.submit_turn_inner(turn_id, user_text.into(), images, None)
+            .await
+    }
+
+    /// Execute one interactive user turn while checking that no cancellation occurred since
+    /// `expected_cancel_epoch` (captured before async startup/MCP sync).
+    pub async fn submit_turn_with_id_and_cancel_epoch(
+        &mut self,
+        turn_id: Option<String>,
+        user_text: impl Into<String>,
+        images: Vec<Value>,
+        expected_cancel_epoch: u64,
+    ) -> KernelTurnOutcome {
+        self.submit_turn_inner(turn_id, user_text.into(), images, Some(expected_cancel_epoch))
+            .await
+    }
+
+    async fn submit_turn_inner(
+        &mut self,
+        turn_id: Option<String>,
+        user_text: String,
+        images: Vec<Value>,
+        mut expected_cancel_epoch: Option<u64>,
+    ) -> KernelTurnOutcome {
+        let mut next_input = Some((turn_id, user_text, images));
         let mut last_outcome = KernelTurnOutcome::Completed(String::new());
 
-        while let Some((text, imgs)) = next_input.take() {
-            let outcome = self.run_single_turn(text, imgs).await;
+        while let Some((tid, text, imgs)) = next_input.take() {
+            let epoch = expected_cancel_epoch.take();
+            let outcome = self.run_single_turn(tid, text, imgs, epoch).await;
             let settled_cleanly = matches!(outcome, KernelTurnOutcome::Completed(_));
             last_outcome = outcome;
             if settled_cleanly {
                 if let Some(fu) = self.queue.pop_follow_up() {
-                    next_input = Some((fu.text, fu.images));
+                    next_input = Some((None, fu.text, fu.images));
                 }
             }
         }
@@ -381,13 +442,46 @@ impl KernelSession {
 
     async fn run_single_turn(
         &mut self,
+        requested_turn_id: Option<String>,
         user_text: String,
         images: Vec<Value>,
+        expected_cancel_epoch: Option<u64>,
     ) -> KernelTurnOutcome {
-        let cancel = self.queue.reset_cancel();
+        let cancel = match expected_cancel_epoch {
+            Some(epoch) => self.queue.reset_cancel_since(epoch),
+            None => self.queue.reset_cancel(),
+        };
+        if cancel.is_cancelled() {
+            let turn_id = requested_turn_id
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| {
+                    format!(
+                        "turn_{}_{}",
+                        self.meta.turn.saturating_add(1),
+                        &uuid::Uuid::new_v4().simple().to_string()[..8]
+                    )
+                });
+            let _ = self.queue.drain_steering();
+            self.ports.events.emit(KernelEvent::TurnCompleted {
+                session_id: self.session_id.clone(),
+                turn_id,
+                status: "cancelled".to_string(),
+                summary: "cancelled by user".to_string(),
+            });
+            return KernelTurnOutcome::Cancelled;
+        }
         self.meta.turn += 1;
         let turn_index = self.meta.turn;
-        let turn_id = format!("turn_{turn_index}_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let turn_id = requested_turn_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "turn_{turn_index}_{}",
+                    &uuid::Uuid::new_v4().simple().to_string()[..8]
+                )
+            });
 
         let mut before_input = BeforeTurnInput {
             session_id: self.session_id.clone(),
@@ -399,6 +493,18 @@ impl KernelSession {
         };
         self.extensions.run_before_turn(&mut before_input).await;
         if let Some(reason) = before_input.abort_reason {
+            let _ = self.queue.drain_steering();
+            self.ports.events.emit(KernelEvent::TurnStarted {
+                session_id: self.session_id.clone(),
+                turn_id: turn_id.clone(),
+                turn_index,
+            });
+            self.ports.events.emit(KernelEvent::TurnCompleted {
+                session_id: self.session_id.clone(),
+                turn_id,
+                status: "aborted".to_string(),
+                summary: reason.clone(),
+            });
             return KernelTurnOutcome::Aborted(reason);
         }
 
@@ -626,6 +732,10 @@ impl KernelSession {
                 },
             );
         }
+
+        // Drain any orphaned steering items before turn exit so `DualInputQueue`
+        // never leaves the session permanently marked busy.
+        let _ = self.queue.drain_steering();
 
         self.ports.events.emit(KernelEvent::TurnCompleted {
             session_id: self.session_id.clone(),
@@ -1487,5 +1597,60 @@ mod tests {
             .unwrap();
         assert_eq!(turn_id, "manual-compact-1");
         assert!(!compacted);
+    }
+
+    #[tokio::test]
+    async fn open_initializes_meta_turn_from_existing_tree_and_startup_cancel_drains_steering() {
+        let dir = tempfile::tempdir().unwrap();
+        let sess_dir = dir.path().join("sess-legacy");
+        let tree_path = sess_dir.join("session.jsonl");
+        let mut tree = SessionTree::open_or_create(&tree_path, "/repo", "standard").unwrap();
+        let provider = Provider::new(ProviderKind::OpenAiChat);
+        tree.append_wire_item(
+            Some("legacy-turn-0".into()),
+            ProviderKind::OpenAiChat,
+            provider.user_message(&[json!({ "type": "input_text", "text": "hi" })]),
+            None,
+        )
+        .unwrap();
+        tree.append_wire_item(
+            Some("legacy-turn-1".into()),
+            ProviderKind::OpenAiChat,
+            provider.user_message(&[json!({ "type": "input_text", "text": "hello again" })]),
+            None,
+        )
+        .unwrap();
+
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ports = HostPorts::local_default(dir.path());
+        let mut session = KernelSession::open_with_session_id(
+            &sess_dir,
+            Some("sess-legacy"),
+            "standard",
+            "",
+            cfg,
+            ports,
+        )
+        .unwrap();
+        assert_eq!(session.meta().turn, 2);
+
+        // Simulate cancel raised between submit and async turn start.
+        let q = session.queue();
+        let epoch = q.cancel_epoch();
+        q.push_steering("late redirect", vec![]);
+        q.cancel();
+        let outcome = session
+            .submit_turn_with_id_and_cancel_epoch(
+                Some("turn-cancelled-startup".into()),
+                "should not run",
+                vec![],
+                epoch,
+            )
+            .await;
+        assert_eq!(outcome, KernelTurnOutcome::Cancelled);
+        assert_eq!(q.pending_steering_count(), 0);
+        // Cancelled before start must not advance meta.turn.
+        assert_eq!(session.meta().turn, 2);
     }
 }

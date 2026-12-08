@@ -1,6 +1,6 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { getActiveSurfaceId, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
   invalidateAntigravityUsageCache,
@@ -336,7 +336,7 @@ async function invoke<
     | AntigravitySetApiKeyRequest,
 >(command: string, request: R, timeout: number): Promise<T> {
   const surfaceId = getActiveSurfaceId();
-  if (!isTauriRuntime()) {
+  if (!isDesktopRuntime()) {
     throw new AntigravityAuthIpcError('Antigravity auth is only available in the desktop app.', {
       code: 'antigravity.desktop_only',
       backendUnavailable: true,
@@ -371,7 +371,7 @@ async function invoke<
 export async function fetchAntigravityAuthStatus(
   request: AntigravityStatusRequest = {},
 ): Promise<AntigravityAuthSnapshot> {
-  if (!isTauriRuntime() || unavailableBackends.has(getActiveSurfaceId())) {
+  if (!isDesktopRuntime() || unavailableBackends.has(getActiveSurfaceId())) {
     return emptyUnavailableSnapshot();
   }
   try {
@@ -392,7 +392,7 @@ export async function fetchAntigravityAuthStatus(
 export async function fetchAntigravityAccounts(
   request: AntigravityListAccountsRequest = {},
 ): Promise<AntigravityAccountList> {
-  if (!isTauriRuntime() || unavailableBackends.has(getActiveSurfaceId())) {
+  if (!isDesktopRuntime() || unavailableBackends.has(getActiveSurfaceId())) {
     return emptyUnavailableSnapshot();
   }
   try {

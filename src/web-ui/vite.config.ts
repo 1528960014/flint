@@ -147,9 +147,38 @@ function warnIfNativeWatchUnreliable(): void {
   }
 }
 
+export function createRelativeDesktopHtmlAssetPlugin(
+  base: string,
+  command: 'serve' | 'build',
+): Plugin {
+  return {
+    name: 'openbitfun-relative-desktop-html-assets',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        if (command !== 'build' || base !== './') {
+          return html;
+        }
+        // Rewrite inline <style> root-relative public asset URLs (e.g. startup
+        // preload logo) so Electron's BrowserWindow.loadFile() (`file://`) can
+        // resolve them relative to dist/index.html without modifying source
+        // index.html contracts.
+        return html
+          .replace(/url\((['"])\/(brand|assets|fonts)\//g, 'url($1./$2/')
+          .replace(/(href|src)=(['"])\/(brand|assets|fonts)\//g, '$1=$2./$3/');
+      },
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }) => {
   const isProduction = mode === 'production' || (command === 'build' && mode !== 'development');
+  // Electron loads the production bundle via BrowserWindow.loadFile() (`file://`),
+  // where root-relative `/assets/...` paths fail with 404. Use relative `'./'`
+  // for desktop/default builds while preserving `'/'` for Vite dev server and
+  // web-only deployments.
+  const base = command === 'build' && mode !== 'web' ? './' : '/';
   const fontProfile = resolveWebFontProfile({
     requested: process.env[WEB_FONT_PROFILE_ENV],
     command,
@@ -163,6 +192,7 @@ export default defineConfig(({ mode, command }) => {
   }
 
   return {
+    base,
     define: {
       'import.meta.env.OPENBITFUN_VISUALIZE_DEV_KIT': command === 'serve' && !!visualizeDevGuide(path.resolve(__dirname, '../..')),
     },
@@ -174,7 +204,8 @@ export default defineConfig(({ mode, command }) => {
       react(),
       tailwindcss(),
       watchSourcePlugin(designSystemUiSourceDirectory),
-      versionInjectionPlugin()
+      versionInjectionPlugin(),
+      createRelativeDesktopHtmlAssetPlugin(base, command),
     ],
 
     // Path resolution

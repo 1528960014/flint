@@ -191,6 +191,11 @@ export const TOOL_CARD_COMPONENTS = {
   ...PRODUCT_OWNED_TOOL_CARD_COMPONENTS,
 };
 
+const TOOL_CARD_NAME_ALIASES: Record<string, keyof typeof TOOL_CARD_COMPONENTS> = {
+  'Ls': 'LS',
+  'bash': 'ExecCommand',
+};
+
 const warnedUnknownTools = new Set<string>();
 
 /**
@@ -207,8 +212,9 @@ export function getToolCardComponent(toolName: string) {
   if (isMcpToolName(toolName)) {
     return MCPToolDisplay;
   }
-  
-  const component = TOOL_CARD_COMPONENTS[toolName as keyof typeof TOOL_CARD_COMPONENTS];
+
+  const resolvedToolName = TOOL_CARD_NAME_ALIASES[toolName] ?? toolName;
+  const component = TOOL_CARD_COMPONENTS[resolvedToolName as keyof typeof TOOL_CARD_COMPONENTS];
   
   // Warn at most once per unknown tool name so repeated renders do not flood logs.
   if (!component && !warnedUnknownTools.has(toolName)) {

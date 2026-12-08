@@ -18,6 +18,7 @@ pub struct CoreSessionStorePort {
 }
 
 impl CoreSessionStorePort {
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) fn with_path_manager(path_manager: Arc<PathManager>) -> Self {
         Self {
             path_manager: Some(path_manager),
@@ -39,6 +40,7 @@ impl CoreSessionStorePort {
     /// pre-ID `(path, connection, ssh)` selector. The ID is authoritative
     /// whenever present; the legacy selector is only consulted for producers
     /// that predate workspace IDs.
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn resolve_storage_for_reference(
         &self,
         workspace_id: Option<&str>,

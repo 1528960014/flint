@@ -13,6 +13,7 @@ import {
   type PreviewTargetInfo,
 } from '@/infrastructure/api/service-api/FingerprintBrowserAPI';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import {
   CdpScreencastClient,
@@ -28,8 +29,6 @@ export interface BrowserPreviewPanelProps {
 }
 
 type PreviewRenderMode = 'live' | 'iframe';
-
-const IS_TAURI_DESKTOP = typeof window !== 'undefined' && '__TAURI__' in window;
 
 function normalizePreviewUrl(raw?: string): string {
   const trimmed = String(raw ?? '').trim();
@@ -66,7 +65,8 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [launchingFp, setLaunchingFp] = useState(false);
 
-  const [kernelReady, setKernelReady] = useState<boolean | null>(IS_TAURI_DESKTOP ? null : false);
+  const isDesktop = isDesktopRuntime();
+  const [kernelReady, setKernelReady] = useState<boolean | null>(isDesktop ? null : false);
   const [renderMode, setRenderMode] = useState<PreviewRenderMode>('iframe');
   const [liveState, setLiveState] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -92,7 +92,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
 
   // Detect if managed fingerprint-chromium kernel is installed & enabled; if so, prefer live mode.
   useEffect(() => {
-    if (!IS_TAURI_DESKTOP) {
+    if (!isDesktop) {
       setKernelReady(false);
       setRenderMode('iframe');
       return;
@@ -117,7 +117,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isDesktop]);
 
   const drawFrame = useCallback((frame: ScreencastFrame) => {
     const canvas = canvasRef.current;
@@ -493,7 +493,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
           />
         </form>
 
-        {IS_TAURI_DESKTOP && (
+        {isDesktop && (
           <button
             type="button"
             className={`openbitfun-browser-preview__action-btn ${
@@ -511,7 +511,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
           </button>
         )}
 
-        {IS_TAURI_DESKTOP && (
+        {isDesktop && (
           <button
             type="button"
             className="openbitfun-browser-preview__action-btn"

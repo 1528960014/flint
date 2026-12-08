@@ -8,6 +8,7 @@
 import { sessionAPI } from '@/infrastructure/api/service-api/SessionAPI';
 import { saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
 import { writeDesktopFile } from '@/infrastructure/desktop-host/fs';
+import { isDesktopHostRuntime } from '@/infrastructure/desktop-host';
 import { i18nService } from '@/infrastructure/i18n';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
@@ -37,10 +38,6 @@ export type SessionMarkdownExportResult =
   | { status: 'cancelled' }
   | { status: 'empty' }
   | { status: 'failed' };
-
-function isTauriDesktop(): boolean {
-  return typeof window !== 'undefined' && '__TAURI__' in window;
-}
 
 const FILE_NAME_RESERVED_CHARS = '\\/:*?"<>|';
 
@@ -118,7 +115,7 @@ export async function exportSessionToMarkdown(
 
     const fileName = buildSessionExportFileName(target.title, target.sessionId, exportedAt);
 
-    if (isTauriDesktop()) {
+    if (isDesktopHostRuntime()) {
       const filePath = await saveDesktopDialog({
         title: i18nService.t('flow-chat:transcriptExport.saveDialogTitle'),
         defaultPath: fileName,

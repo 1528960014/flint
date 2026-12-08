@@ -26,6 +26,7 @@ import {
 import { FontPreferencePanel } from '@/infrastructure/font-preference';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, isSurfaceChangedError, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { notificationService } from '@/shared/notification-system';
 import SessionPanelSettingsSection from './SessionPanelSettingsSection';
@@ -181,7 +182,7 @@ function AppearanceSettingsPage() {
               )} />
               <CharacterPacksSettingsSection />
               <SessionPanelSettingsSection />
-              {typeof window !== 'undefined' && '__TAURI__' in window && <DesktopCardsSettingsSection />}
+              {isDesktopRuntime() && <DesktopCardsSettingsSection />}
             </ConfigPageSectionStack>
           </ConfigDisclosureGroup>
         </ConfigPageSectionStack>

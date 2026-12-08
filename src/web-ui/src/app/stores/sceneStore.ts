@@ -1279,13 +1279,15 @@ export function selectCanGoForward(state: SceneState): boolean {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('scene:open', (e: Event) => {
+  const onSceneOpen = (e: Event) => {
     const detail = (e as CustomEvent<{ sceneId: SceneTabId }>).detail;
     const sceneId = detail?.sceneId;
     if (sceneId) {
       useSceneStore.getState().openScene(sceneId);
     }
-  });
+  };
+  window.addEventListener('scene:open', onSceneOpen);
+  if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener('scene:open', onSceneOpen));
 }
 
 // ── Persist user-pinned tabs immediately on every tab state change ────────
@@ -1303,7 +1305,7 @@ if (typeof window !== 'undefined') {
 // ── Sync right-side scene → left-side nav ─────────────────────────────────
 {
   let prev = useSceneStore.getState().activeTabId;
-  useSceneStore.subscribe((state) => {
+  const stopNavSync = useSceneStore.subscribe((state) => {
     if (state.activeTabId !== prev) {
       prev = state.activeTabId;
       const navSceneId = resolveNavSceneId(state.activeTabId);
@@ -1320,6 +1322,7 @@ if (typeof window !== 'undefined') {
       }
     }
   });
+  if (import.meta.hot) import.meta.hot.dispose(stopNavSync);
 }
 
 // Resource events update tabs even when their content view has not mounted.

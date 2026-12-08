@@ -102,6 +102,7 @@ vi.mock('../../services/ReviewService', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 

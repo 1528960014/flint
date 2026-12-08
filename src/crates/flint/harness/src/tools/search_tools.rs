@@ -1,5 +1,6 @@
 //! Workspace-transparent search `KernelTool`s (`Glob`, `Grep`) over `WorkspacePort`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -157,6 +158,12 @@ impl KernelTool for GrepTool {
             .await
             .map_err(|e| ToolError::Execution(format!("Grep `{pattern}`: {e}")))?;
 
+        let file_count = matches
+            .iter()
+            .map(|m| m.path.as_str())
+            .collect::<HashSet<_>>()
+            .len();
+        let total_matches = matches.len();
         let summary = if matches.is_empty() {
             format!("No matches for `{pattern}`.")
         } else {
@@ -171,9 +178,60 @@ impl KernelTool for GrepTool {
         };
 
         Ok(ToolOutput {
-            content_for_llm: summary,
-            structured_result: Some(json!({ "pattern": pattern, "matches": matches })),
+            content_for_llm: summary.clone(),
+            structured_result: Some(json!({
+                "pattern": pattern,
+                "matches": matches,
+                "file_count": file_count,
+                "total_matches": total_matches,
+                "result": summary,
+            })),
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use flint_kernel::{HostPorts, KernelConfig};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn grep_tool_structured_result_includes_counts_and_formatted_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\nneedle one\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "needle two\nneedle three\n").unwrap();
+
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ctx = ToolCtx {
+            session_id: "sess-grep-test".into(),
+            session_dir: dir.path().join("sess"),
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            config: Arc::new(cfg),
+            ports: HostPorts::local_default(dir.path()),
+            cancel: CancellationToken::new(),
+        };
+
+        let out = GrepTool
+            .execute(
+                json!({ "pattern": "needle" }),
+                &ctx,
+                flint_kernel::noop_update_sink(),
+            )
+            .await
+            .unwrap();
+
+        let structured = out.structured_result.expect("structured_result");
+        assert_eq!(structured["pattern"], "needle");
+        assert_eq!(structured["file_count"], 2);
+        assert_eq!(structured["total_matches"], 3);
+        assert!(structured["result"]
+            .as_str()
+            .is_some_and(|s| s.contains("needle one") && s.contains("needle three")));
+        assert_eq!(structured["matches"].as_array().unwrap().len(), 3);
     }
 }

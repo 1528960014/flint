@@ -129,8 +129,15 @@ $_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
     width: 0;
     overflow: hidden;
     pointer-events: none;
+    visibility: hidden;
     opacity: 0;
     transform: translate3d(-8px, 0, 0);
+
+    *,
+    *::before,
+    *::after {
+      animation-play-state: paused !important;
+    }
   }
 }
 

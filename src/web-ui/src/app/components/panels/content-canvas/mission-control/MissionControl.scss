@@ -11,8 +11,14 @@
   flex-direction: column;
   // Use same background variable as left panel
   background: var(--openbitfun-color-surface-workbench);
-  backdrop-filter: blur(20px);
   animation: missionControlFadeIn 0.15s ease-out;
+
+  :root[data-flint-prism-wallpaper='on'] &,
+  :root[data-openbitfun-skin-id] &,
+  .openbitfun-app-layout[data-openbitfun-background-media='video'] & {
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
 
   @keyframes missionControlFadeIn {
     from { opacity: 0; }

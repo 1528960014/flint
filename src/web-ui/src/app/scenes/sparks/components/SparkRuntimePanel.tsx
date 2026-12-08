@@ -9,7 +9,7 @@ import { Camera, Download, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 import { getActiveSurfaceScope, LOCAL_SURFACE_ID } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNotification } from '@/shared/notification-system';
 import { formatBytes } from '@/shared/utils/format';
@@ -42,7 +42,7 @@ export function SparkRuntimePanel({ app, className }: SparkRuntimePanelProps) {
   const [capturing, setCapturing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [pendingRollback, setPendingRollback] = useState<PendingRollback | null>(null);
-  const canExport = isTauriRuntime() && getActiveSurfaceScope().surfaceId === LOCAL_SURFACE_ID;
+  const canExport = isDesktopRuntime() && getActiveSurfaceScope().surfaceId === LOCAL_SURFACE_ID;
 
   const loadSnapshots = useCallback(async () => {
     const sequence = ++requestSequence.current;

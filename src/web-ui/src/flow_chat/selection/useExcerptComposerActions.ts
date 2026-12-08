@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useContextStoreApi } from '@/shared/stores/contextStore';
 import { appendConversationExcerpt, isConversationExcerpt, isValidConversationExcerpt, numberConversationExcerpt } from '@/shared/utils/conversationExcerpt';
 import { excerptSessionFamily, queuedConversationExcerpts, sessionConversationExcerpts } from './conversationExcerptInventory';
@@ -45,7 +45,7 @@ export function useExcerptComposerActions({ mainSessionId, targetSessionId, acti
       let destination = mainSessionId;
       if (request.action === 'ask') {
         if (!parent.workspacePath || isAcpFlowSession(parent) || resolveSessionDriverId(mainSessionId, parent) === 'dispatch'
-          || (peer?.peerMode.active ? peer.currentPeerCapabilities?.hostKind !== 'desktop' : !isTauriRuntime())) return;
+          || (peer?.peerMode.active ? peer.currentPeerCapabilities?.hostKind !== 'desktop' : !isDesktopRuntime())) return;
         if (source.sessionId !== mainSessionId) {
           if (source.sessionKind !== 'btw') return;
           destination = source.sessionId;

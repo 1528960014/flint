@@ -5,7 +5,7 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Spark, SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useMiniAppBridge } from '../hooks/useMiniAppBridge';
 import type { MiniAppRunScope } from '../customization/miniAppCustomizationTypes';
 import {
@@ -108,7 +108,7 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
   }, []);
   const [documentUrl, setDocumentUrl] = useState<string>();
   const useIsolatedSparkOrigin =
-    isTauriRuntime()
+    isDesktopRuntime()
     && runKind === 'active'
     && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(app.id);
 

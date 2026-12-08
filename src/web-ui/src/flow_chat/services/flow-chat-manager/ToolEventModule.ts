@@ -9,7 +9,12 @@ import { createLogger } from '@/shared/utils/logger';
 import type { FlowChatContext, FlowToolItem, ToolEventOptions, DialogTurn, ModelRound } from './types';
 import { immediateSaveDialogTurn } from './PersistenceModule';
 import { applyPendingAcpPermissionForTool } from './AcpPermissionToolCardModule';
-import { normalizeParamsPartialFragment } from '../EventBatcher';
+import {
+  generateToolEventKey,
+  mergeGenUIStreamEventData,
+  normalizeParamsPartialFragment,
+  type ToolEventData,
+} from '../EventBatcher';
 import { effectiveToolInvocation } from '../../utils/toolInvocationIdentity';
 import { requestRuntimeProjectionRepair } from './PeerSessionRefreshModule';
 import { recordSkillUsage } from '@/features/skill-presentation';
@@ -30,7 +35,70 @@ import type {
 } from '../EventBatcher';
 
 const log = createLogger('ToolEventModule');
-const pendingTerminalSessionIds = new Map<string, string>();
+const MAX_PENDING_TERMINAL_SESSION_IDS = 256;
+const PENDING_TERMINAL_SESSION_TTL_MS = 5 * 60 * 1000;
+const pendingTerminalSessionIds = new Map<string, { terminalSessionId: string; createdAt: number }>();
+
+function pruneExpiredPendingTerminalSessionIds(now = Date.now()): void {
+  for (const [toolId, entry] of pendingTerminalSessionIds) {
+    if (now - entry.createdAt > PENDING_TERMINAL_SESSION_TTL_MS) {
+      pendingTerminalSessionIds.delete(toolId);
+    }
+  }
+}
+
+function setPendingTerminalSessionId(toolId: string, terminalSessionId: string): void {
+  const now = Date.now();
+  pruneExpiredPendingTerminalSessionIds(now);
+  if (pendingTerminalSessionIds.size >= MAX_PENDING_TERMINAL_SESSION_IDS && !pendingTerminalSessionIds.has(toolId)) {
+    const oldestKey = pendingTerminalSessionIds.keys().next().value;
+    if (oldestKey !== undefined) {
+      pendingTerminalSessionIds.delete(oldestKey);
+    }
+  }
+  pendingTerminalSessionIds.set(toolId, { terminalSessionId, createdAt: now });
+}
+
+function takePendingTerminalSessionId(toolId: string): string | undefined {
+  const entry = pendingTerminalSessionIds.get(toolId);
+  if (!entry) return undefined;
+  pendingTerminalSessionIds.delete(toolId);
+  if (Date.now() - entry.createdAt > PENDING_TERMINAL_SESSION_TTL_MS) {
+    return undefined;
+  }
+  return entry.terminalSessionId;
+}
+
+export function clearPendingTerminalSessionIds(toolIds: Iterable<string>): void {
+  for (const toolId of toolIds) {
+    pendingTerminalSessionIds.delete(toolId);
+  }
+}
+
+export function prunePendingTerminalSessionIdsForSession(
+  session: { dialogTurns?: ReadonlyArray<DialogTurn> } | undefined,
+  turnId?: string,
+): void {
+  pruneExpiredPendingTerminalSessionIds();
+  if (!session?.dialogTurns?.length) return;
+  for (const turn of session.dialogTurns) {
+    if (turnId && turn.id !== turnId) continue;
+    for (const round of turn.modelRounds) {
+      for (const item of round.items) {
+        if (item.type === 'tool') {
+          pendingTerminalSessionIds.delete(item.id);
+          if (item.toolCall?.id) {
+            pendingTerminalSessionIds.delete(item.toolCall.id);
+          }
+        }
+      }
+    }
+  }
+}
+
+export function getPendingTerminalSessionIdCountForTest(): number {
+  return pendingTerminalSessionIds.size;
+}
 const TERMINAL_TOOL_STATUSES = new Set<FlowToolItem['status']>([
   'completed',
   'error',
@@ -150,6 +218,22 @@ export function processToolEvent(
     }
 
     case 'GenUIStream': {
+      const batcher = context.eventBatcher as { add?: Function } | undefined;
+      if (typeof batcher?.add === 'function') {
+        const eventData: ToolEventData = {
+          sessionId,
+          turnId,
+          roundId,
+          attemptId,
+          attemptIndex,
+          toolEvent,
+        };
+        const keyInfo = generateToolEventKey(eventData);
+        if (keyInfo) {
+          batcher.add(keyInfo.key, eventData, 'accumulate', mergeGenUIStreamEventData);
+          break;
+        }
+      }
       handleGenUIStream(
         context,
         store,
@@ -161,6 +245,7 @@ export function processToolEvent(
         attemptId,
         attemptIndex,
         options,
+        false,
       );
       break;
     }
@@ -317,7 +402,7 @@ function applyPendingTerminalSessionId(
   toolId: string,
   silent = false
 ): void {
-  const terminalSessionId = pendingTerminalSessionIds.get(toolId);
+  const terminalSessionId = takePendingTerminalSessionId(toolId);
   if (!terminalSessionId) {
     return;
   }
@@ -325,7 +410,6 @@ function applyPendingTerminalSessionId(
   updateToolItem(store, sessionId, turnId, toolId, {
     terminalSessionId,
   }, silent);
-  pendingTerminalSessionIds.delete(toolId);
 }
 
 function isTodoWriteSuccessResult(result: unknown): result is Record<string, unknown> {
@@ -517,6 +601,7 @@ function handleGenUIStream(
   attemptId?: string,
   attemptIndex?: number,
   options?: ToolEventOptions,
+  silent = false,
 ): void {
   let existing = store.findToolItem(sessionId, turnId, toolEvent.tool_id);
   if (!existing) {
@@ -543,6 +628,7 @@ function handleGenUIStream(
   if (current.status === 'completed' || current.status === 'error' || current.status === 'cancelled' || current.status === 'rejected') {
     return;
   }
+  const effectiveEndSeq = toolEvent.seq_end ?? toolEvent.seq;
   const stream = current._genUIStream;
   if (!toolEvent.reset && !stream && toolEvent.seq > 0) {
     updateToolItem(store, sessionId, turnId, toolEvent.tool_id, {
@@ -567,7 +653,7 @@ function handleGenUIStream(
       },
       status: 'streaming',
       isParamsStreaming: true,
-    });
+    }, silent);
     return;
   }
   if (!toolEvent.reset && stream && stream.messageId !== toolEvent.message_id) {
@@ -576,7 +662,7 @@ function handleGenUIStream(
     // preview belonging to the current message id.
     return;
   }
-  if (!toolEvent.reset && stream && stream.messageId === toolEvent.message_id && toolEvent.seq < stream.nextSeq) {
+  if (!toolEvent.reset && stream && stream.messageId === toolEvent.message_id && effectiveEndSeq < stream.nextSeq) {
     return;
   }
   if (!toolEvent.reset && stream && stream.messageId === toolEvent.message_id && toolEvent.seq > stream.nextSeq) {
@@ -594,13 +680,13 @@ function handleGenUIStream(
       _genUIStream: { ...stream, pending },
       status: 'streaming',
       isParamsStreaming: true,
-    });
+    }, silent);
     return;
   }
 
   const base = toolEvent.reset || !stream || stream.messageId !== toolEvent.message_id
-    ? { content: toolEvent.text, nextSeq: toolEvent.seq + 1, pending: {} as Record<string, { text: string; appId?: string; title?: string; template?: string; libraryId?: string; libraryRevision?: number }> }
-    : { content: stream.content + toolEvent.text, nextSeq: toolEvent.seq + 1, pending: { ...(stream.pending ?? {}) } };
+    ? { content: toolEvent.text, nextSeq: effectiveEndSeq + 1, pending: {} as Record<string, { text: string; appId?: string; title?: string; template?: string; libraryId?: string; libraryRevision?: number }> }
+    : { content: stream.content + toolEvent.text, nextSeq: effectiveEndSeq + 1, pending: { ...(stream.pending ?? {}) } };
   while (Object.prototype.hasOwnProperty.call(base.pending, String(base.nextSeq))) {
     const next = base.pending[String(base.nextSeq)];
     delete base.pending[String(base.nextSeq)];
@@ -625,7 +711,45 @@ function handleGenUIStream(
     },
     status: 'streaming',
     isParamsStreaming: true,
-  });
+  }, silent);
+}
+
+export function processToolGenUIStreamInternal(
+  context: FlowChatContext,
+  sessionId: string,
+  turnId: string,
+  roundId: string,
+  toolEvents: GenUIStreamToolEvent | GenUIStreamToolEvent[],
+  attemptId?: string,
+  attemptIndex?: number,
+): void {
+  const store = FlowChatStore.getInstance();
+  const session = store.getState().sessions.get(sessionId);
+  if (!session) {
+    requestRuntimeProjectionRepair(sessionId);
+    return;
+  }
+  const dialogTurn = session.dialogTurns.find((turn: DialogTurn) => turn.id === turnId);
+  if (!dialogTurn) {
+    requestRuntimeProjectionRepair(sessionId);
+    return;
+  }
+  const list = Array.isArray(toolEvents) ? toolEvents : [toolEvents];
+  for (const toolEvent of list) {
+    handleGenUIStream(
+      context,
+      store,
+      sessionId,
+      turnId,
+      roundId,
+      dialogTurn,
+      toolEvent,
+      attemptId,
+      attemptIndex,
+      undefined,
+      true,
+    );
+  }
 }
 
 export function processToolParamsPartialInternal(
@@ -801,7 +925,7 @@ function handleStarted(
       id: toolEvent.tool_id,
       type: 'tool',
       toolName: toolEvent.tool_name,
-      terminalSessionId: pendingTerminalSessionIds.get(toolEvent.tool_id),
+      terminalSessionId: takePendingTerminalSessionId(toolEvent.tool_id),
       toolCall: toolCallData,
       timestamp: options?.parentTimestamp ? options.parentTimestamp + 2 : Date.now(),
       status: 'running',
@@ -814,7 +938,6 @@ function handleStarted(
     const targetRoundId = ensureToolRoundId(store, sessionId, turnId, dialogTurn, roundId);
     if (targetRoundId) {
       store.addModelRoundItem(sessionId, turnId, toolItem, targetRoundId);
-      pendingTerminalSessionIds.delete(toolEvent.tool_id);
       applyPendingAcpPermissionForTool(store, toolEvent.tool_id);
     } else {
       requestRuntimeProjectionRepair(sessionId);
@@ -912,6 +1035,7 @@ function handleCompleted(
     }),
   );
 
+  pendingTerminalSessionIds.delete(toolEvent.tool_id);
   store.clearSessionNeedsAttention(sessionId);
 
   immediateSaveDialogTurn(context, sessionId, turnId);
@@ -973,6 +1097,7 @@ function handleFailed(
     }),
   );
 
+  pendingTerminalSessionIds.delete(toolEvent.tool_id);
   store.clearSessionNeedsAttention(sessionId);
 
   immediateSaveDialogTurn(context, sessionId, turnId);
@@ -1040,6 +1165,7 @@ function handleCancelled(
     }),
   );
 
+  pendingTerminalSessionIds.delete(toolEvent.tool_id);
   store.clearSessionNeedsAttention(sessionId);
 
   immediateSaveDialogTurn(context, sessionId, turnId);
@@ -1094,6 +1220,7 @@ function handleRejected(
     }),
   );
 
+  pendingTerminalSessionIds.delete(toolEvent.tool_id);
   store.clearSessionNeedsAttention(sessionId);
 
   immediateSaveDialogTurn(context, sessionId, turnId);
@@ -1119,6 +1246,9 @@ function handleConfirmationNeeded(
       input: toolEvent.params,
       id: toolEvent.tool_id,
     },
+    isParamsStreaming: false,
+    partialParams: undefined,
+    _paramsBuffer: undefined,
     requiresConfirmation: true,
     status: 'pending_confirmation',
   } as any);
@@ -1224,7 +1354,7 @@ export function handleToolTerminalReady(
     }
   }
 
-  pendingTerminalSessionIds.set(tool_use_id, terminal_session_id);
+  setPendingTerminalSessionId(tool_use_id, terminal_session_id);
   log.debug('Cached terminal session for pending tool item', {
     toolUseId: tool_use_id,
     terminalSessionId: terminal_session_id,

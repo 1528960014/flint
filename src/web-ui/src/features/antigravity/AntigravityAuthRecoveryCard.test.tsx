@@ -13,6 +13,7 @@ import {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 

@@ -2300,7 +2300,7 @@ fn select_reusable_assistant_session_matches_cjk_and_english_and_skips_archived_
         },
         AssistantSessionSummary {
             session_id: "sess-seo".into(),
-            title: "kejike website SEO audit".into(),
+            title: "acme-shop website SEO audit".into(),
             status: "active".into(),
             turn_count: 12,
             last_active_at: 700,
@@ -2317,7 +2317,7 @@ fn select_reusable_assistant_session_matches_cjk_and_english_and_skips_archived_
     assert_eq!(matched_cjk.session_id, "sess-relay");
 
     let matched_en =
-        select_reusable_assistant_session(&sessions, "Check kejike rankings", "review sitemap")
+        select_reusable_assistant_session(&sessions, "Check acme-shop rankings", "review sitemap")
             .expect("should match English keyword session");
     assert_eq!(matched_en.session_id, "sess-seo");
 

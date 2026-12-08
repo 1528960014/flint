@@ -266,6 +266,7 @@ impl OpenBitFunError {
         ai_error_detail_from_message(&message, category)
     }
 
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) fn with_account_bound_replay(self) -> Self {
         if matches!(self, Self::AccountReplayBound { .. }) {
             self
@@ -275,6 +276,7 @@ impl OpenBitFunError {
             }
         }
     }
+    #[cfg(feature = "agent-runtime")]
     pub(crate) fn with_channel_bound_replay(self) -> Self {
         if matches!(self, Self::ChannelReplayBound { .. }) {
             self

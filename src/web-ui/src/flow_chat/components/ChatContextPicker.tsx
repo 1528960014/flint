@@ -21,7 +21,7 @@ import { File, Loader2, MessageCircle, Plug, RotateCcw } from 'lucide-react';
 import { sessionAPI, workspaceAPI } from '@/infrastructure/api';
 import { getActiveSurfaceScope, isLocalSurface, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime/environment';
+import { isDesktopRuntime } from '@/infrastructure/runtime/environment';
 import {
   externalSourcesAPI,
   type WorkspaceReferenceEntry,
@@ -176,7 +176,7 @@ export const ChatContextPicker: React.FC<ChatContextPickerProps> = ({
   const surfaceScope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope);
   const peer = usePeerDeviceModeOptional();
   const canBrowseSessions = isLocalSurface(surfaceScope.surfaceId)
-    ? isTauriRuntime()
+    ? isDesktopRuntime()
     : peer?.peerMode.active === true
       && peer.peerMode.deviceId === surfaceScope.surfaceId
       && peer.currentPeerCapabilities?.sessionReferenceBrowseV1 === true;

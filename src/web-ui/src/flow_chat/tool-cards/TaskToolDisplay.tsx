@@ -11,7 +11,7 @@ import { Icon } from '@openbitfun/ui';
 import { getToolCardStatusDescription } from './toolCardStatus';
 
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
-import type { FlowToolItem, ToolCardProps } from '../types/flow-chat';
+import type { FlowChatState, FlowToolItem, ToolCardProps } from '../types/flow-chat';
 import {
   AmbientToolCard,
   AmbientToolCardHeader,
@@ -129,29 +129,69 @@ function readTaskWasCancelled(
   return Boolean(error && /\bcancell?ed\b/.test(error));
 }
 
-function subscribeToFlowChatStore(listener: () => void): () => void {
-  return flowChatStore.subscribe(() => listener());
+interface LinkedSubagentSnapshot {
+  mode: string;
+  agentType: string;
+  modelName: string;
+  focusedDisplayLabel: string;
+  manifestDisplayLabel: string;
+  turnId: string;
+  turnStatus: string;
+  startTime: number | null;
+  endTime: number | null;
+  error: string;
+  isStreaming: boolean;
 }
 
-function readLinkedSubagentSnapshot(sessionId: string): string {
+const EMPTY_LINKED_SUBAGENT_SNAPSHOT: LinkedSubagentSnapshot = {
+  mode: '',
+  agentType: '',
+  modelName: '',
+  focusedDisplayLabel: '',
+  manifestDisplayLabel: '',
+  turnId: '',
+  turnStatus: '',
+  startTime: null,
+  endTime: null,
+  error: '',
+  isStreaming: false,
+};
+
+function selectLinkedSubagentSnapshot(state: FlowChatState, sessionId: string): LinkedSubagentSnapshot {
   if (!sessionId) {
-    return '';
+    return EMPTY_LINKED_SUBAGENT_SNAPSHOT;
   }
-  const session = flowChatStore.getState().sessions.get(sessionId);
+  const session = state.sessions.get(sessionId);
   const turn = session?.dialogTurns?.[session.dialogTurns.length - 1];
-  return JSON.stringify([
-    session?.mode ?? '',
-    session?.config?.agentType ?? '',
-    session?.config?.modelName ?? '',
-    session?.focusedReviewDisplayLabel ?? '',
-    session?.deepReviewRunManifest?.focusedAssignment?.displayLabel ?? '',
-    turn?.id ?? '',
-    turn?.status ?? '',
-    turn?.startTime ?? null,
-    turn?.endTime ?? null,
-    turn?.error ?? '',
-    turn?.modelRounds?.some((round) => round.isStreaming) ?? false,
-  ]);
+  return {
+    mode: session?.mode ?? '',
+    agentType: session?.config?.agentType ?? '',
+    modelName: session?.config?.modelName ?? '',
+    focusedDisplayLabel: session?.focusedReviewDisplayLabel ?? '',
+    manifestDisplayLabel: session?.deepReviewRunManifest?.focusedAssignment?.displayLabel ?? '',
+    turnId: turn?.id ?? '',
+    turnStatus: turn?.status ?? '',
+    startTime: turn?.startTime ?? null,
+    endTime: turn?.endTime ?? null,
+    error: turn?.error ?? '',
+    isStreaming: turn?.modelRounds?.some((round) => round.isStreaming) ?? false,
+  };
+}
+
+function areLinkedSubagentSnapshotsEqual(a: LinkedSubagentSnapshot, b: LinkedSubagentSnapshot): boolean {
+  return (
+    a.mode === b.mode
+    && a.agentType === b.agentType
+    && a.modelName === b.modelName
+    && a.focusedDisplayLabel === b.focusedDisplayLabel
+    && a.manifestDisplayLabel === b.manifestDisplayLabel
+    && a.turnId === b.turnId
+    && a.turnStatus === b.turnStatus
+    && a.startTime === b.startTime
+    && a.endTime === b.endTime
+    && a.error === b.error
+    && a.isStreaming === b.isStreaming
+  );
 }
 
 function readFocusedReviewDisplayLabel(sessionId: string): string {
@@ -228,23 +268,58 @@ const TaskLaunchDisplay: React.FC<ToolCardProps> = ({
   const isRunning = status === 'preparing' || status === 'streaming' || status === 'running';
 
   const taskSessionId = readTaskSessionId(toolCall?.input, toolResult);
-  const readSubagentSessionId = useCallback(() => (
-    toolItem.subagentSessionId || taskSessionId || findProjectedSession(flowChatStore.getState(), {
+  const directSubagentSessionId = toolItem.subagentSessionId || taskSessionId;
+  const parentToolIds = React.useMemo(
+    () => new Set([toolItem.id, toolCall?.id].filter((id): id is string => Boolean(id))),
+    [toolItem.id, toolCall?.id],
+  );
+  const readSubagentSessionIdFromState = useCallback((state: FlowChatState) => (
+    directSubagentSessionId || findProjectedSession(state, {
       parentSessionId: sessionId,
-      parentToolIds: new Set([toolItem.id, toolCall?.id].filter((id): id is string => Boolean(id))),
+      parentToolIds,
     })?.sessionId || ''
-  ), [sessionId, taskSessionId, toolCall?.id, toolItem.id, toolItem.subagentSessionId]);
+  ), [directSubagentSessionId, parentToolIds, sessionId]);
+  const readSubagentSessionId = useCallback(
+    () => readSubagentSessionIdFromState(flowChatStore.getState()),
+    [readSubagentSessionIdFromState],
+  );
+  const subscribeSubagentId = useCallback((listener: () => void) => {
+    if (directSubagentSessionId) {
+      return () => {};
+    }
+    return typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(readSubagentSessionIdFromState, () => listener())
+      : flowChatStore.subscribe(() => listener());
+  }, [directSubagentSessionId, readSubagentSessionIdFromState]);
   // Persisted Task results may carry only the agent alias. The child session's
   // relationship still identifies the originating call, and may hydrate later.
   const linkedSubagentSessionId = useSyncExternalStore(
-    subscribeToFlowChatStore, readSubagentSessionId, readSubagentSessionId,
+    subscribeSubagentId, readSubagentSessionId, readSubagentSessionId,
   );
-  const readSubagentSnapshot = useCallback(
-    () => readLinkedSubagentSnapshot(linkedSubagentSessionId),
-    [linkedSubagentSessionId],
-  );
+  const cachedSubagentSnapshotRef = React.useRef<LinkedSubagentSnapshot>(EMPTY_LINKED_SUBAGENT_SNAPSHOT);
+  const subscribeSubagentSnapshot = useCallback((listener: () => void) => {
+    if (!linkedSubagentSessionId) {
+      return () => {};
+    }
+    return typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => selectLinkedSubagentSnapshot(state, linkedSubagentSessionId),
+          () => listener(),
+          { isEqual: areLinkedSubagentSnapshotsEqual },
+        )
+      : flowChatStore.subscribe(() => listener());
+  }, [linkedSubagentSessionId]);
+  const readSubagentSnapshot = useCallback(() => {
+    const next = selectLinkedSubagentSnapshot(flowChatStore.getState(), linkedSubagentSessionId);
+    const prev = cachedSubagentSnapshotRef.current;
+    if (areLinkedSubagentSnapshotsEqual(prev, next)) {
+      return prev;
+    }
+    cachedSubagentSnapshotRef.current = next;
+    return next;
+  }, [linkedSubagentSessionId]);
   useSyncExternalStore(
-    subscribeToFlowChatStore,
+    subscribeSubagentSnapshot,
     readSubagentSnapshot,
     readSubagentSnapshot,
   );

@@ -7,7 +7,7 @@ import { USER_SKILL_GROUPS_CONFIG_PATH } from './skillGroups';
 import { createSkillGroupsStore } from './skillGroupsStore';
 
 const store = createSkillGroupsStore({
-  read: () => configAPI.getConfig(USER_SKILL_GROUPS_CONFIG_PATH),
+  read: () => configAPI.getConfig(USER_SKILL_GROUPS_CONFIG_PATH, { skipRetryOnNotFound: true }),
   write: config => configAPI.setConfig(USER_SKILL_GROUPS_CONFIG_PATH, config),
 });
 const EMPTY_GROUPS: UserSkillGroup[] = [];

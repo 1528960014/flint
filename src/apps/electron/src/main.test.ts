@@ -1,0 +1,390 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import test, { mock } from 'node:test';
+import { DaemonRpcError } from './daemonClient.ts';
+
+mock.module('electron', {
+  namedExports: {
+    app: {
+      setName: () => {},
+      setAppUserModelId: () => {},
+      getPath: () => '',
+      quit: () => {},
+      relaunch: () => {},
+      exit: () => {},
+      setLoginItemSettings: () => {},
+    },
+    BrowserWindow: class {},
+    clipboard: {},
+    dialog: {},
+    ipcMain: { handle: () => {}, on: () => {} },
+    Menu: { buildFromTemplate: () => ({}), setApplicationMenu: () => {} },
+    nativeImage: {},
+    nativeTheme: { shouldUseDarkColors: false },
+    Notification: { isSupported: () => false },
+    powerSaveBlocker: { isStarted: () => false, start: () => 1, stop: () => {} },
+    screen: {
+      getDisplayMatching: () => ({ scaleFactor: 1 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+      getAllDisplays: () => [],
+    },
+    shell: {},
+    net: {},
+    protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
+    Tray: class {},
+  },
+});
+
+const {
+  buildSaveDialogOptions,
+  computeMoveBounds,
+  computeResizeBounds,
+  extractDaemonErrorInfo,
+  isExpectedQuietInvokeError,
+  mapInBatches,
+  parseDesktopCardChangedPayload,
+  resolveDaemonBinaryPath,
+  resolveSandboxUserDataDir,
+  validatePathJoinParts,
+} = await import('./main.ts');
+
+test('isolated Electron user data requires all Flint storage overrides', () => {
+  const root = path.resolve('qa-sandbox');
+  const env = {
+    FLINT_ELECTRON_USER_DATA_DIR: path.join(root, 'electron'),
+    FLINT_DATA_DIR: path.join(root, 'data'),
+    FLINT_CONFIG_PATH: path.join(root, 'config', 'app.json'),
+    FLINT_HOME_DIR: path.join(root, 'home'),
+  };
+  assert.equal(resolveSandboxUserDataDir({}), null);
+  assert.equal(resolveSandboxUserDataDir(env), env.FLINT_ELECTRON_USER_DATA_DIR);
+  for (const key of Object.keys(env)) {
+    assert.throws(() => resolveSandboxUserDataDir({ ...env, [key]: 'relative' }), new RegExp(key));
+  }
+});
+
+test('mapInBatches bounds concurrency strictly and preserves output order', async () => {
+  const items = Array.from({ length: 150 }, (_, i) => i);
+  let active = 0;
+  let peak = 0;
+
+  const out = await mapInBatches(items, 64, async item => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, item % 3));
+    active -= 1;
+    return item * 2;
+  });
+
+  assert.equal(peak <= 64, true);
+  assert.equal(peak > 1, true);
+  assert.equal(out.length, 150);
+  assert.equal(out[0], 0);
+  assert.equal(out[149], 298);
+});
+
+test('validatePathJoinParts enforces array of strings', () => {
+  assert.deepEqual(validatePathJoinParts(['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.throws(() => validatePathJoinParts('not-an-array'), TypeError);
+  assert.throws(() => validatePathJoinParts(['a', 42]), TypeError);
+  assert.throws(() => validatePathJoinParts(null), TypeError);
+});
+
+test('buildSaveDialogOptions preserves canCreateDirectories', () => {
+  const withCreate = buildSaveDialogOptions({
+    title: 'Save',
+    defaultPath: '/tmp/out.txt',
+    canCreateDirectories: true,
+    filters: [{ name: 'Text', extensions: ['txt'] }],
+  });
+  assert.deepEqual(withCreate.properties, ['createDirectory']);
+  assert.equal(withCreate.title, 'Save');
+
+  const withoutCreate = buildSaveDialogOptions({ title: 'Save' });
+  assert.equal(withoutCreate.properties, undefined);
+});
+
+test('extractDaemonErrorInfo and isExpectedQuietInvokeError preserve structured RPC errors', () => {
+  const rpcErr = new DaemonRpcError({
+    code: -32001,
+    message: 'External source error',
+    data: { code: 'host_unavailable', detail: 'Remote unreachable', retryable: true },
+  });
+  const info = extractDaemonErrorInfo(rpcErr);
+  assert.equal(info.code, -32001);
+  assert.deepEqual(info.data, {
+    code: 'host_unavailable',
+    detail: 'Remote unreachable',
+    retryable: true,
+  });
+
+  assert.equal(
+    isExpectedQuietInvokeError('get_external_source_status', {}, info.error, info.code, info.data),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_config',
+      { request: { path: 'x', skipRetryOnNotFound: true } },
+      "Config path not found: 'x'",
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError('open_workspace', {}, 'Disk full'),
+    false,
+  );
+});
+
+test('computeResizeBounds anchors opposite edges and enforces minimum dimensions', () => {
+  const start = { x: 200, y: 150, width: 400, height: 300 };
+
+  assert.deepEqual(computeResizeBounds('SouthEast', start, 50, 40, 200, 150), {
+    x: 200,
+    y: 150,
+    width: 450,
+    height: 340,
+  });
+
+  // Shrinking from NorthWest anchors bottom-right (600, 450) and clamps at min (200, 150)
+  assert.deepEqual(computeResizeBounds('NorthWest', start, 350, 250, 200, 150), {
+    x: 400, // 600 - 200
+    y: 300, // 450 - 150
+    width: 200,
+    height: 150,
+  });
+});
+
+test('parseDesktopCardChangedPayload validates cardId and parses payload', () => {
+  assert.equal(parseDesktopCardChangedPayload(null), null);
+  assert.equal(parseDesktopCardChangedPayload({ cardId: '../evil' }), null);
+
+  const parsed = parseDesktopCardChangedPayload({
+    cardId: 'card-abc_1',
+    deleted: false,
+    card: { id: 'card-abc_1', title: 'Clock', visible: true, alwaysOnTop: true },
+  });
+  assert.deepEqual(parsed, {
+    cardId: 'card-abc_1',
+    deleted: false,
+    card: { id: 'card-abc_1', title: 'Clock', visible: true, alwaysOnTop: true },
+  });
+});
+
+test('startup bootstrap loads appearance & locale, detects Win11 acrylic, encodes/decodes arg, and syncs legacy themes without overwrite', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const {
+    decodeBootstrapArg,
+    encodeBootstrapArg,
+    isNativeSidebarMaterialAvailable,
+    loadStartupBootstrapConfig,
+    syncLegacyThemesDirectory,
+  } = await import('./startupBootstrap.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-bootstrap-'));
+  try {
+    const configFile = path.join(tmpDir, 'app.json');
+    fs.writeFileSync(
+      configFile,
+      JSON.stringify({
+        app: { language: 'en-US' },
+        appearance: { selection: 'flint-obsidian' },
+      }),
+      'utf8',
+    );
+
+    const cfg = loadStartupBootstrapConfig({
+      configPath: configFile,
+      shouldUseDarkColors: false,
+      platform: 'win32',
+      release: '10.0.22631',
+      env: {},
+    });
+    assert.equal(cfg.locale, 'en-US');
+    assert.equal(cfg.appearance.id, 'flint-obsidian');
+    assert.equal(cfg.appearance.bgPrimary, '#171614');
+    assert.equal(cfg.showStartupWindowControls, true);
+    assert.equal(cfg.nativeSidebarMaterial, true);
+
+    const arg = encodeBootstrapArg(cfg);
+    assert.deepEqual(decodeBootstrapArg(['--other', arg]), cfg);
+
+    assert.equal(
+      isNativeSidebarMaterialAvailable({ platform: 'win32', release: '10.0.19045', env: {} }),
+      false,
+    );
+    assert.equal(
+      isNativeSidebarMaterialAvailable({
+        platform: 'win32',
+        release: '10.0.22621',
+        env: { OPENBITFUN_NATIVE_WINDOW_MATERIAL: '0' },
+      }),
+      false,
+    );
+
+    const legacyThemes = path.join(tmpDir, 'dev.yunmeng.flint', 'themes');
+    const flintThemes = path.join(tmpDir, 'flint', 'themes');
+    fs.mkdirSync(legacyThemes, { recursive: true });
+    fs.mkdirSync(flintThemes, { recursive: true });
+    fs.writeFileSync(path.join(legacyThemes, 'legacy.css'), '/* legacy */', 'utf8');
+    fs.writeFileSync(path.join(legacyThemes, 'shared.css'), '/* old */', 'utf8');
+    fs.writeFileSync(path.join(flintThemes, 'shared.css'), '/* keep-new */', 'utf8');
+
+    const copied = syncLegacyThemesDirectory(tmpDir);
+    assert.equal(copied, 1);
+    assert.equal(fs.readFileSync(path.join(flintThemes, 'legacy.css'), 'utf8'), '/* legacy */');
+    assert.equal(fs.readFileSync(path.join(flintThemes, 'shared.css'), 'utf8'), '/* keep-new */');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('computeMoveBounds preserves exact width and height across fractional DPI moves', () => {
+  const start = { x: 100, y: 80, width: 1280, height: 800 };
+  assert.deepEqual(computeMoveBounds(start, 37.4, -19.6), {
+    x: 137,
+    y: 60,
+    width: 1280,
+    height: 800,
+  });
+});
+
+test('resolveDaemonBinaryPath honors FLINT_DAEMON_BIN and otherwise prefers newest binary across dist/bin and Cargo targets', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-daemon-resolve-'));
+  try {
+    const exeName = 'flint-daemon';
+    const baseDir = path.join(tmpDir, 'dist');
+    const cargoTarget = path.join(tmpDir, 'cargo-target');
+    const distBin = path.join(baseDir, 'bin', exeName);
+    const releaseBin = path.join(cargoTarget, 'release', exeName);
+    const debugBin = path.join(cargoTarget, 'debug', exeName);
+
+    fs.mkdirSync(path.dirname(distBin), { recursive: true });
+    fs.mkdirSync(path.dirname(releaseBin), { recursive: true });
+    fs.mkdirSync(path.dirname(debugBin), { recursive: true });
+    fs.writeFileSync(distBin, 'dist-bin');
+    fs.writeFileSync(releaseBin, 'release-bin');
+    fs.writeFileSync(debugBin, 'debug-bin');
+
+    const tOld = new Date(Date.now() - 60_000);
+    const tMid = new Date(Date.now() - 30_000);
+    const tNew = new Date(Date.now());
+    fs.utimesSync(releaseBin, tOld, tOld);
+    fs.utimesSync(debugBin, tMid, tMid);
+    fs.utimesSync(distBin, tNew, tNew);
+
+    // Explicit FLINT_DAEMON_BIN always wins
+    assert.equal(
+      resolveDaemonBinaryPath({
+        env: { FLINT_DAEMON_BIN: '/explicit/flint-daemon', CARGO_TARGET_DIR: cargoTarget },
+        platform: 'linux',
+        resourcesPath: path.join(tmpDir, 'missing-resources'),
+        baseDir,
+      }),
+      '/explicit/flint-daemon',
+    );
+
+    // Newer dist/bin wins over older Cargo release/debug
+    assert.equal(
+      resolveDaemonBinaryPath({
+        env: { CARGO_TARGET_DIR: cargoTarget },
+        platform: 'linux',
+        resourcesPath: path.join(tmpDir, 'missing-resources'),
+        baseDir,
+      }),
+      distBin,
+    );
+
+    // When Cargo release is rebuilt newer than dist/bin, Cargo release wins
+    const tNewest = new Date(Date.now() + 10_000);
+    fs.utimesSync(releaseBin, tNewest, tNewest);
+    assert.equal(
+      resolveDaemonBinaryPath({
+        env: { CARGO_TARGET_DIR: cargoTarget },
+        platform: 'linux',
+        resourcesPath: path.join(tmpDir, 'missing-resources'),
+        baseDir,
+      }),
+      releaseBin,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('stage-daemon skips overwriting a newer dist/bin binary unless --force or FLINT_DAEMON_BIN is provided', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const { pathToFileURL } = await import('node:url');
+  const stageModuleUrl = pathToFileURL(path.resolve(import.meta.dirname, '..', 'stage-daemon.mjs')).href;
+  const { runStageDaemon } = (await import(stageModuleUrl)) as {
+    runStageDaemon: (options?: {
+      argv?: string[];
+      env?: NodeJS.ProcessEnv;
+      platform?: NodeJS.Platform;
+      outDir?: string;
+      repoRootDir?: string;
+    }) => { status: 'missing' | 'skipped' | 'staged'; outPath?: string; sourcePath?: string };
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-stage-daemon-'));
+  try {
+    const cargoTarget = path.join(tmpDir, 'cargo-target');
+    const outDir = path.join(tmpDir, 'dist', 'bin');
+    const exeName = 'flint-daemon';
+    const sourceBin = path.join(cargoTarget, 'release', exeName);
+    const outBin = path.join(outDir, exeName);
+
+    fs.mkdirSync(path.dirname(sourceBin), { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(sourceBin, 'older-local-build');
+    fs.writeFileSync(outBin, 'newer-remote-build');
+
+    const tOld = new Date(Date.now() - 60_000);
+    const tNew = new Date(Date.now());
+    fs.utimesSync(sourceBin, tOld, tOld);
+    fs.utimesSync(outBin, tNew, tNew);
+
+    // Default run protects newer dist/bin binary
+    const skipped = runStageDaemon({
+      argv: [],
+      env: { CARGO_TARGET_DIR: cargoTarget },
+      platform: 'linux',
+      outDir,
+      repoRootDir: tmpDir,
+    });
+    assert.equal(skipped.status, 'skipped');
+    assert.equal(fs.readFileSync(outBin, 'utf8'), 'newer-remote-build');
+
+    // --force overrides protection
+    const forced = runStageDaemon({
+      argv: ['--force'],
+      env: { CARGO_TARGET_DIR: cargoTarget },
+      platform: 'linux',
+      outDir,
+      repoRootDir: tmpDir,
+    });
+    assert.equal(forced.status, 'staged');
+    assert.equal(fs.readFileSync(outBin, 'utf8'), 'older-local-build');
+
+    // Explicit FLINT_DAEMON_BIN overrides protection even when older
+    fs.writeFileSync(outBin, 'newer-remote-build-2');
+    const tFuture = new Date(Date.now() + 60_000);
+    fs.utimesSync(outBin, tFuture, tFuture);
+    const explicit = runStageDaemon({
+      argv: [],
+      env: { FLINT_DAEMON_BIN: sourceBin },
+      platform: 'linux',
+      outDir,
+      repoRootDir: tmpDir,
+    });
+    assert.equal(explicit.status, 'staged');
+    assert.equal(fs.readFileSync(outBin, 'utf8'), 'older-local-build');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

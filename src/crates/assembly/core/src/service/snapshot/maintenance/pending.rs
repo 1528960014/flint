@@ -80,6 +80,7 @@ impl PendingDeletion {
         Ok(Some(intent))
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn finish(self, paths: &PathManager) -> SnapshotResult<()> {
         let scope = registered_scope(paths, &self.workspace_id).await?;
         let projects = paths.projects_root();
@@ -115,6 +116,7 @@ fn missing(path: &Path) -> SnapshotResult<bool> {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
 pub(crate) async fn prepare_session_deletion(
     paths: &PathManager,
     workspace_id: Option<&str>,

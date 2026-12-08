@@ -1,6 +1,6 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { getActiveSurfaceId, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 
 import {
@@ -195,7 +195,7 @@ async function invoke<T>(
   timeout: number,
   secrets: string[],
 ): Promise<T> {
-  if (!isTauriRuntime()) {
+  if (!isDesktopRuntime()) {
     throw new ChannelSyncIpcError('Channel sync runs inside the desktop host.', {
       unavailable: true,
       reason: 'desktop_only',
@@ -238,7 +238,7 @@ function unavailableResult<T>(error: ChannelSyncIpcError): ChannelSyncResult<T> 
 export async function listChannelSyncTargets(
   channel: ChannelDraft,
 ): Promise<ChannelSyncResult<SyncTargetStatus[]>> {
-  if (!isTauriRuntime()) {
+  if (!isDesktopRuntime()) {
     return {
       status: 'desktop_only',
       message: 'Channel sync runs inside the desktop host.',

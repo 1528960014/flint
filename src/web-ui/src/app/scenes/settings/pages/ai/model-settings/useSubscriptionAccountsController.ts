@@ -20,7 +20,7 @@ import type { AIModelConfig as AIModelConfigType, SubscriptionProvider } from '@
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { peerHostRefusalMessage } from '@/infrastructure/peer-device/peerHostRefusal';
 import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
   isZcodeProvider,
@@ -277,7 +277,7 @@ export function useSubscriptionAccountsController({
     provider: SubscriptionProvider,
     accountId?: string,
   ) => {
-    if ((!isTauriRuntime() || isPeerDeviceModeActive()) && subscriptionLoginRequiresLocalDevice(provider)) {
+    if ((!isDesktopRuntime() || isPeerDeviceModeActive()) && subscriptionLoginRequiresLocalDevice(provider)) {
       notification.error(t('subscriptionAuth.peerLoginRequiresLocalDevice'));
       return;
     }
@@ -289,7 +289,7 @@ export function useSubscriptionAccountsController({
     if (!operation) return;
     const requestedMethod = preferredSubscriptionLoginMethod(
       provider,
-      isTauriRuntime() && !isPeerDeviceModeActive(),
+      isDesktopRuntime() && !isPeerDeviceModeActive(),
     );
     setLoggingInProvider(provider);
     setSubscriptionLoginAccountId(accountId || provider);

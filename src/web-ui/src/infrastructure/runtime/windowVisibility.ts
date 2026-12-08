@@ -1,4 +1,4 @@
-import { getDesktopHostBridge } from '@/infrastructure/desktop-host';
+import { getDesktopWindowController } from '@/infrastructure/desktop-host';
 import { supportsNativeWindowControls } from './environment';
 
 type Subscriber = { changed: (visible: boolean) => void; error: (error: unknown) => void };
@@ -30,19 +30,7 @@ function startObservation(state: Observation): () => void {
   if (supportsNativeWindowControls()) {
     void (async () => {
       // Window state belongs to this controller even when product commands use a peer.
-      const electronWindow = getDesktopHostBridge()?.window;
-      const nativeWindow = electronWindow
-        ? {
-            isVisible: () => electronWindow.isVisible ? electronWindow.isVisible() : Promise.resolve(true),
-            isMinimized: () => electronWindow.isMinimized ? electronWindow.isMinimized() : Promise.resolve(false),
-            onResized: (cb: () => void) => electronWindow.onResized
-              ? Promise.resolve(electronWindow.onResized(cb))
-              : Promise.resolve(() => {}),
-            onFocusChanged: (cb: () => void) => electronWindow.onFocusChanged
-              ? Promise.resolve(electronWindow.onFocusChanged(() => cb()))
-              : Promise.resolve(() => {}),
-          }
-        : (await import('@tauri-apps/api/window')).getCurrentWindow();
+      const nativeWindow = getDesktopWindowController();
       if (disposed) return;
       refreshNative = () => {
         revision++;

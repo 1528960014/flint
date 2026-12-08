@@ -5,6 +5,7 @@ let tauri = true;
 let surfaceId = 'desktop-surface';
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => tauri,
   isTauriRuntime: () => tauri,
 }));
 

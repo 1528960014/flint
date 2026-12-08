@@ -93,6 +93,7 @@ impl DesktopKernelManager {
                 mcp_invoker: Some(Arc::new(DesktopMcpInvoker::new())),
                 inject_chief_context: false,
                 max_subagent_concurrency: 4,
+                ..Default::default()
             },
         ));
         Self {

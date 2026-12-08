@@ -998,4 +998,34 @@ describe('AskUserQuestionCard', () => {
     expect(toolAPI.submitUserAnswers).toHaveBeenCalledTimes(1);
   });
 
+  it('supports snake_case multi_select payloads for multi-choice questions', async () => {
+    const tool = questionTool('pending_confirmation');
+    tool.toolCall.input = {
+      questions: [{
+        header: 'Features',
+        question: 'Select features to enable',
+        multi_select: true,
+        options: [
+          { label: 'Lint', description: 'Run linter' },
+          { label: 'Tests', description: 'Run tests' },
+        ],
+      }],
+    };
+
+    act(() => root.render(<AskUserQuestionCard toolItem={tool} config={config} sessionId="session-a" />));
+
+    const checkboxes = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+
+    await act(async () => container.querySelector<HTMLInputElement>('input[value="Lint"]')?.click());
+    await act(async () => container.querySelector<HTMLInputElement>('input[value="Tests"]')?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-openbitfun-part="submit"] button')?.click());
+
+    expect(toolAPI.submitUserAnswers).toHaveBeenCalledWith(
+      'question-tool-1',
+      { 0: ['Lint', 'Tests'] },
+      'session-a',
+    );
+  });
+
 });

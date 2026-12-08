@@ -1,12 +1,12 @@
 import * as tauriClipboard from '@tauri-apps/plugin-clipboard-manager';
-import { getDesktopHostBridge } from './runtime';
+import { getDesktopHostBridge, isTauriDesktopHost } from './runtime';
 
 export function hasDesktopNativeClipboard(): boolean {
   const bridge = getDesktopHostBridge();
   if (bridge) {
     return typeof bridge.clipboard?.readText === 'function' || typeof bridge.clipboard?.writeText === 'function';
   }
-  return typeof window !== 'undefined' && '__TAURI__' in window;
+  return isTauriDesktopHost();
 }
 
 export function readDesktopClipboardText(): Promise<string> {

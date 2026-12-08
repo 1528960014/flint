@@ -3,7 +3,13 @@ import { createLogger } from '@/shared/utils/logger';
 import { notificationService } from '@/shared/notification-system';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
-import { isLinuxDesktopRuntime, isTauriRuntime, isWindowsDesktopRuntime } from '@/infrastructure/runtime';
+import {
+  isDesktopRuntime,
+  isElectronRuntime,
+  isLinuxDesktopRuntime,
+  isTauriRuntime,
+  isWindowsDesktopRuntime,
+} from '@/infrastructure/runtime';
 import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { useLocalFileDrop } from '@/infrastructure/files/useLocalFileDrop';
 import { useWindowsFileDropPreview } from '@/infrastructure/files/useWindowsFileDropPreview';
@@ -20,6 +26,7 @@ import { isLocalWorkspaceSession } from '../../utils/sessionWorkspace';
 import {
   buildControllerFileContexts,
   buildExternalFileContexts,
+  normalizeExternalFilePath,
   partitionExternalDropFiles,
   resolveExternalFileIntakeAvailability,
   shouldAttemptNativeClipboardImageRead,
@@ -37,6 +44,61 @@ import {
 } from '../../utils/controllerFileTransfer';
 
 const log = createLogger('ChatInputAttachmentIntake');
+const RECENT_DROP_INTAKE_DEDUPE_MS = 500;
+
+export interface ComposerFileDropStrategy {
+  useWindowsPreview: boolean;
+  useLocalDrop: boolean;
+}
+
+export function resolveComposerFileDropStrategy(options: {
+  isTauri: boolean;
+  isElectron: boolean;
+  isWindowsDesktop: boolean;
+  hasPreviewCallbacks: boolean;
+  isActive: boolean;
+}): ComposerFileDropStrategy {
+  if (!options.isActive) {
+    return { useWindowsPreview: false, useLocalDrop: false };
+  }
+  const useWindowsPreview =
+    options.isTauri && options.isWindowsDesktop && options.hasPreviewCallbacks;
+  const useLocalDrop = !options.isWindowsDesktop || options.isElectron;
+  return { useWindowsPreview, useLocalDrop };
+}
+
+export interface RecentDropPathDeduper {
+  shouldSkip(paths: string[], targetKey: string, now?: number): boolean;
+  reset(): void;
+}
+
+export function createRecentDropPathDeduper(
+  windowMs: number = RECENT_DROP_INTAKE_DEDUPE_MS,
+): RecentDropPathDeduper {
+  let last: { signature: string; targetKey: string; at: number } | null = null;
+  return {
+    shouldSkip(paths: string[], targetKey: string, now: number = Date.now()): boolean {
+      const signature = paths
+        .map(normalizeExternalFilePath)
+        .filter(Boolean)
+        .join('\0');
+      if (!signature) return false;
+      if (
+        last
+        && last.signature === signature
+        && last.targetKey === targetKey
+        && Math.abs(now - last.at) < windowMs
+      ) {
+        return true;
+      }
+      last = { signature, targetKey, at: now };
+      return false;
+    },
+    reset(): void {
+      last = null;
+    },
+  };
+}
 
 export interface ExternalFileIntakeRequest {
   availability: ReturnType<typeof resolveExternalFileIntakeAvailability>;
@@ -114,9 +176,13 @@ export function useChatInputAttachmentIntake({
   const [contextFileDragOver, setContextFileDragOver] = useState(false);
   const externalFileIntakeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const externalFileIntakeTargetKeyRef = useRef('');
+  const recentDropDeduperRef = useRef<RecentDropPathDeduper | null>(null);
+  if (!recentDropDeduperRef.current) {
+    recentDropDeduperRef.current = createRecentDropPathDeduper();
+  }
 
   const externalFileAvailability = resolveExternalFileIntakeAvailability({
-    desktopRuntime: isTauriRuntime(),
+    desktopRuntime: isDesktopRuntime(),
     remoteWorkspace: !isLocalWorkspaceSession(effectiveTargetSession, contextWorkspace),
     peerDevice: isPeerDeviceModeActive(),
     detachedDispatch: Boolean(effectiveTargetSession?.config.dispatchJobId)
@@ -438,6 +504,13 @@ export function useChatInputAttachmentIntake({
     paths: string[],
   ) => {
     const request = captureExternalFileIntakeRequest();
+    if (
+      source === 'drop'
+      && paths.length > 0
+      && recentDropDeduperRef.current?.shouldSkip(paths, request.targetKey)
+    ) {
+      return Promise.resolve();
+    }
     return enqueueExternalFileIntake(
       request,
       () => addExternalPaths(request, source, paths),
@@ -502,25 +575,58 @@ export function useChatInputAttachmentIntake({
 
   const handleHtmlExternalFilesDrop = useCallback((files: File[]) => {
     const request = captureExternalFileIntakeRequest();
+    const dropReceivedAt = Date.now();
+    // Synchronously partition and deduplicate already-resolved paths so that on
+    // Electron (where both preload `useLocalFileDrop` and DOM `drop` fire for
+    // the same gesture) neither handler double-intakes the same paths.
+    const initialDropPayload = partitionExternalDropFiles(
+      files,
+      request.availability.supported || request.availability.reason !== 'web',
+    );
+    const hasInitialPaths = initialDropPayload.paths.length > 0;
+    const initialPathsDeduplicated = hasInitialPaths
+      && Boolean(
+        recentDropDeduperRef.current?.shouldSkip(
+          initialDropPayload.paths,
+          request.targetKey,
+          dropReceivedAt,
+        ),
+      );
+    if (
+      initialPathsDeduplicated
+      && initialDropPayload.fallbackImages.length === 0
+      && !initialDropPayload.hasUnavailableFiles
+    ) {
+      return Promise.resolve();
+    }
+
     return enqueueExternalFileIntake(request, async () => {
       if (!request.availability.supported && request.availability.reason !== 'web') {
         // Files with a controller path go through the controller intake, which
         // de-duplicates against the native drop of the same paths. Pathless
         // images already carry their pixels.
-        let dropPayload = partitionExternalDropFiles(files, true);
+        let dropPayload = initialDropPayload;
+        let skipResolvedPaths = initialPathsDeduplicated;
         if (dropPayload.paths.length !== files.length && files.length > 0) {
           try {
             // Controller-local command: resolves paths on this device.
             const resolvedPaths = await resolveBrowserDroppedFilePaths(files);
             if (resolvedPaths.length === files.length && resolvedPaths.every(Boolean)) {
               dropPayload = { paths: resolvedPaths, fallbackImages: [], hasUnavailableFiles: false };
+              skipResolvedPaths = Boolean(
+                recentDropDeduperRef.current?.shouldSkip(
+                  resolvedPaths,
+                  request.targetKey,
+                  dropReceivedAt,
+                ),
+              );
             }
           } catch (error) {
             log.warn('Failed to resolve browser-dropped file paths', error);
           }
         }
         await addClipboardImageFiles(request, dropPayload.fallbackImages);
-        if (dropPayload.paths.length > 0) {
+        if (dropPayload.paths.length > 0 && !skipResolvedPaths) {
           await addControllerFiles(request, 'drop', dropPayload.paths);
         }
         if (dropPayload.hasUnavailableFiles && isExternalFileIntakeRequestCurrent(request)) {
@@ -538,6 +644,7 @@ export function useChatInputAttachmentIntake({
       let paths = dropPayload.paths;
       let fallbackImages = dropPayload.fallbackImages;
       let hasUnavailableFiles = dropPayload.hasUnavailableFiles;
+      let skipResolvedPaths = initialPathsDeduplicated;
 
       if (request.availability.supported && paths.length !== files.length && files.length > 0) {
         try {
@@ -546,6 +653,13 @@ export function useChatInputAttachmentIntake({
             paths = resolvedPaths;
             fallbackImages = [];
             hasUnavailableFiles = false;
+            skipResolvedPaths = Boolean(
+              recentDropDeduperRef.current?.shouldSkip(
+                resolvedPaths,
+                request.targetKey,
+                dropReceivedAt,
+              ),
+            );
           } else {
             log.warn('Browser drop path resolution returned an incomplete result', {
               expectedCount: files.length,
@@ -557,7 +671,7 @@ export function useChatInputAttachmentIntake({
         }
       }
 
-      if (request.availability.supported && paths.length > 0) {
+      if (request.availability.supported && paths.length > 0 && !skipResolvedPaths) {
         await addExternalPaths(request, 'drop', paths);
       }
 
@@ -640,10 +754,19 @@ export function useChatInputAttachmentIntake({
     richTextInputRef,
   ]);
 
+  const fileDropStrategy = resolveComposerFileDropStrategy({
+    isTauri: isTauriRuntime(),
+    isElectron: isElectronRuntime(),
+    isWindowsDesktop: isWindowsDesktopRuntime(),
+    hasPreviewCallbacks: Boolean(
+      fileDropTargetRef && onFileDragPreviewChange && onFileDragPositionChange,
+    ),
+    isActive: isSceneActive && !transferInFlight && !isInterruptedTurnRecoveryInFlight,
+  });
+
   useWindowsFileDropPreview({
     targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
-    enabled: Boolean(fileDropTargetRef && onFileDragPreviewChange && onFileDragPositionChange)
-      && isSceneActive && !transferInFlight && !isInterruptedTurnRecoveryInFlight,
+    enabled: fileDropStrategy.useWindowsPreview,
     onDragOver: setNativeFileDragOver,
     onPreview: preview => onFileDragPreviewChange?.(preview),
     onPosition: position => onFileDragPositionChange?.(position),
@@ -652,9 +775,7 @@ export function useChatInputAttachmentIntake({
 
   useLocalFileDrop({
     targetRef: fileDropTargetRef ?? externalFileDropTargetRef,
-    enabled: isSceneActive && !isWindowsDesktopRuntime()
-      && !transferInFlight
-      && !isInterruptedTurnRecoveryInFlight,
+    enabled: fileDropStrategy.useLocalDrop,
     onDropPaths: paths => intakeExternalPaths('drop', paths),
     onDragOver: setNativeFileDragOver,
   });

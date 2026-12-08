@@ -578,6 +578,7 @@ impl AntigravityAuth {
         Ok(path)
     }
 
+    #[cfg(test)]
     pub(super) async fn launch_account(
         &self,
         config: &AcpClientConfig,

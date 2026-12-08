@@ -28,6 +28,13 @@ describe('design-system Vite integration', () => {
     expect(createDesignSystemSourceAliases('build')).toEqual([]);
   });
 
+  it('uses relative base path for desktop builds and root base path for dev and web builds', () => {
+    expect(viteConfig({ command: 'build', mode: 'desktop' }).base).toBe('./');
+    expect(viteConfig({ command: 'build', mode: 'production' }).base).toBe('./');
+    expect(viteConfig({ command: 'serve', mode: 'development' }).base).toBe('/');
+    expect(viteConfig({ command: 'build', mode: 'web' }).base).toBe('/');
+  });
+
   it('prevents persistent module caching in desktop development webviews', () => {
     expect(createDevServerResponseHeaders()).toEqual({
       'Cache-Control': 'no-store',

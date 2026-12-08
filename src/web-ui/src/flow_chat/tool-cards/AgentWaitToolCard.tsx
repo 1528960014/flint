@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
+import React, { useCallback, useRef, useSyncExternalStore } from 'react';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 
@@ -12,7 +12,7 @@ import {
 } from '@/app/scenes/agents/components/subagentCharacterIdentity';
 import { openBtwSessionInAuxPane } from '../services/btwSessionPane';
 import { getToolCardStatus, getToolCardStatusDescription } from './toolCardStatus';
-import type { ToolCardProps } from '../types/flow-chat';
+import type { FlowChatState, ToolCardProps } from '../types/flow-chat';
 import { shouldShowAgentWaitSteeringHint } from './agentWaitSteeringHint';
 import { resolveAgentWaitAvatarTargets, type AgentWaitAvatarTarget } from './agentWaitAvatarTargets';
 import {
@@ -29,8 +29,17 @@ interface AgentWaitResult {
   pending_bg_task_ids?: string[];
 }
 
-function subscribeToFlowChatStore(listener: () => void): () => void {
-  return flowChatStore.subscribe(() => listener());
+function areAvatarTargetsEqual(
+  a: readonly AgentWaitAvatarTarget[],
+  b: readonly AgentWaitAvatarTarget[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].sessionId !== b[i].sessionId) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export const AgentWaitToolCard: React.FC<ToolCardProps> = ({
@@ -47,21 +56,39 @@ export const AgentWaitToolCard: React.FC<ToolCardProps> = ({
   const session = sessionId ? flowChatStore.getState().sessions.get(sessionId) : undefined;
   const showSteeringHint = shouldShowAgentWaitSteeringHint(status, displayContext, session);
   const steeringHint = t('toolCards.agentWait.steeringHint');
-  const readAvatarSnapshot = useCallback(() => {
-    const { sessions } = flowChatStore.getState();
-    return JSON.stringify(resolveAgentWaitAvatarTargets(
+  const selectAvatarTargets = useCallback((state: FlowChatState) => {
+    const { sessions } = state;
+    return resolveAgentWaitAvatarTargets(
       readInteractionInput(toolItem),
       readToolRecord(toolResult?.result),
       sessionId ? sessions.get(sessionId) : undefined,
       { sessions, parentSessionId: sessionId },
-    ));
+    );
   }, [sessionId, toolItem, toolResult?.result]);
-  const avatarSnapshot = useSyncExternalStore(
-    subscribeToFlowChatStore,
-    readAvatarSnapshot,
-    readAvatarSnapshot,
+  const cachedAvatarTargetsRef = useRef<AgentWaitAvatarTarget[]>([]);
+  const subscribeAvatarTargets = useCallback((listener: () => void) => (
+    typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          selectAvatarTargets,
+          () => listener(),
+          { isEqual: areAvatarTargetsEqual },
+        )
+      : flowChatStore.subscribe(() => listener())
+  ), [selectAvatarTargets]);
+  const readAvatarTargets = useCallback(() => {
+    const next = selectAvatarTargets(flowChatStore.getState());
+    const prev = cachedAvatarTargetsRef.current;
+    if (areAvatarTargetsEqual(prev, next)) {
+      return prev;
+    }
+    cachedAvatarTargetsRef.current = next;
+    return next;
+  }, [selectAvatarTargets]);
+  const avatarTargets = useSyncExternalStore(
+    subscribeAvatarTargets,
+    readAvatarTargets,
+    readAvatarTargets,
   );
-  const avatarTargets = useMemo(() => JSON.parse(avatarSnapshot) as AgentWaitAvatarTarget[], [avatarSnapshot]);
   const batchSeenByType = new Map<string, number>();
   const avatarCharacters = avatarTargets.map(target => {
     const child = target.sessionId ? flowChatStore.getState().sessions.get(target.sessionId) : undefined;

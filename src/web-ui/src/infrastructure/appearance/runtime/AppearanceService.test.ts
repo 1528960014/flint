@@ -11,7 +11,7 @@ import type {
 } from '../types';
 import { APPEARANCE_SCHEMA_VERSION } from '../types';
 import type { AppearanceRuntime } from './AppearanceRuntime';
-import { AppearanceService } from './AppearanceService';
+import { AppearanceService, consumeBootstrapAppearance } from './AppearanceService';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 const configMocks = vi.hoisted(() => ({
@@ -139,6 +139,16 @@ describe('AppearanceService', () => {
     });
     expect(Object.prototype.hasOwnProperty.call(globalThis, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(globalThis, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__')).toBe(false);
+  });
+
+  it('reads immutable Electron preload hints exactly once without deleting them', () => {
+    const source = Object.freeze({
+      __OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__: 'openbitfun-dark',
+      __OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__: 'system',
+    });
+    expect(consumeBootstrapAppearance(source)).toEqual({ resolvedId: 'openbitfun-dark', selection: 'system' });
+    expect(consumeBootstrapAppearance(source)).toEqual({});
+    expect(source.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__).toBe('openbitfun-dark');
   });
 
   it('persists explicit selections through appearance.selection', async () => {

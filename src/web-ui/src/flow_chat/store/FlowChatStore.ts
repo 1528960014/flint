@@ -105,6 +105,7 @@ import {
 import type { WorkspaceInfo } from '@/shared/types';
 import { sessionMatchesWorkspace } from '../utils/workspaceScope';
 import { useBackgroundSubagentActivityStore } from './backgroundSubagentActivityStore';
+import { useCheckpointStore } from '@/features/turn-checkpoint/useCheckpointStore';
 import { askUserQuestionDraftStore } from './askUserQuestionDraftStore';
 import { sessionComposerStore } from './sessionComposerStore';
 import { completeSessionMutationReconciliation } from './sessionMutationStore';
@@ -281,6 +282,25 @@ interface SessionTurnWindowProtection extends OrdinalInterval {
   retainCount: number;
 }
 
+const STREAMING_CONTENT_ONLY_UPDATE_KEYS = new Set<string>([
+  'content',
+  'isStreaming',
+  '_paramsBuffer',
+  '_genUIStream',
+  '_progressMessage',
+  '_progressPercentage',
+  '_progressLogs',
+  'partialParams',
+  'toolCall',
+  '_contentSize',
+  'isParamsStreaming',
+]);
+
+function isStreamingContentOnlyItemUpdate(updates: Partial<FlowItem>): boolean {
+  const keys = Object.keys(updates);
+  return keys.length > 0 && keys.every(key => STREAMING_CONTENT_ONLY_UPDATE_KEYS.has(key));
+}
+
 export class FlowChatStore {
   private static instance: FlowChatStore;
   private surfaceContainers = new Map<DeviceSurfaceId, SurfaceStateContainer>();
@@ -318,6 +338,10 @@ export class FlowChatStore {
   /** Requested intervals remain protected until every deduplicated caller processes the response. */
   private sessionTurnWindowProtections = new Map<string, SessionTurnWindowProtection>();
   private unsupportedRestoreCommands = new Set<string>();
+  private unreadRevision = 0;
+  private navStatusRevision = 0;
+  private streamingUnreadSkipDepth = 0;
+  private streamingNavSkipDepth = 0;
   private onPersistUnreadCompletion?: (sessionId: string, value: 'completed' | 'error' | 'interrupted' | undefined, receipt?: SessionLastTurn) => void;
 
   private constructor() {
@@ -330,6 +354,8 @@ export class FlowChatStore {
         container.relaySessionHistory.clear();
       }
       this.sessionMetadataModelConfigRequests.clear();
+      this.unreadRevision += 1;
+      this.navStatusRevision += 1;
       this.notifyListeners();
     });
   }
@@ -1667,6 +1693,8 @@ export class FlowChatStore {
       this.sessionHistoryViews.delete(sessionId);
       this.sessionHistoryTurnAccessTimes.delete(sessionId);
       this.userQuestionSnapshotRevisions.delete(sessionId);
+      this.persistedHistoryTurnIds.delete(this.surfaceKey(sessionId));
+      useCheckpointStore.getState().resetSession(sessionId);
     }
 
     const activeSurfaceId = getActiveSurfaceId();
@@ -2715,9 +2743,26 @@ export class FlowChatStore {
     }
   }
 
+  public getUnreadRevision(): number {
+    return this.unreadRevision;
+  }
+
+  public getNavStatusRevision(): number {
+    return this.navStatusRevision;
+  }
+
   public setState(updater: (prevState: FlowChatState) => FlowChatState): void {
-    const newState = updater(this.state);
+    const prevState = this.state;
+    const newState = updater(prevState);
     this.state = newState;
+    if (newState.sessions !== prevState.sessions) {
+      if (this.streamingUnreadSkipDepth === 0) {
+        this.unreadRevision += 1;
+      }
+      if (this.streamingNavSkipDepth === 0) {
+        this.navStatusRevision += 1;
+      }
+    }
     this.scheduleHistoryBudget();
     
     if (!this.silentMode) {
@@ -4385,6 +4430,7 @@ export class FlowChatStore {
       if (surfaceOfScopedKey(id) !== surfaceId) continue;
       resourceBudget.delete(resident.key);
       this.historyResidency.delete(id);
+      this.persistedHistoryTurnIds.delete(id);
     }
     sessionComposerStore.getState().removeSurfaceDrafts(surfaceId);
     askUserQuestionDraftStore.getState().removeSurfaceDrafts(surfaceId);
@@ -4414,6 +4460,8 @@ export class FlowChatStore {
     }
 
     if (surfaceId === getActiveSurfaceId()) {
+      this.unreadRevision += 1;
+      this.navStatusRevision += 1;
       this.notifyListeners();
     }
     this.notifySurfaceSessions(surfaceId, 'discarded');
@@ -4712,6 +4760,8 @@ export class FlowChatStore {
     container.fullHistoryProjectionApplyRequests.delete(sessionId);
 
     if (surfaceId === getActiveSurfaceId()) {
+      this.unreadRevision += 1;
+      this.navStatusRevision += 1;
       this.notifyListeners();
     }
   }
@@ -5405,21 +5455,34 @@ export class FlowChatStore {
   ): void {
     if (updates.length === 0) return;
 
-    this.updateDialogTurn(sessionId, dialogTurnId, turn =>
-      applyBatchModelRoundItemUpdates(turn, updates),
-    );
+    const navSafe = updates.every(({ changes }) => isStreamingContentOnlyItemUpdate(changes));
+    this.streamingUnreadSkipDepth += 1;
+    if (navSafe) this.streamingNavSkipDepth += 1;
+    try {
+      this.updateDialogTurn(sessionId, dialogTurnId, turn =>
+        applyBatchModelRoundItemUpdates(turn, updates),
+      );
+    } finally {
+      this.streamingUnreadSkipDepth -= 1;
+      if (navSafe) this.streamingNavSkipDepth -= 1;
+    }
   }
 
   public addModelRoundItem(sessionId: string, dialogTurnId: string, item: AnyFlowItem, modelRoundId?: string): void {
-    this.updateDialogTurn(sessionId, dialogTurnId, turn => {
-      const result = appendModelRoundItem(turn, item, modelRoundId);
-      if (result.missingRoundReason === 'round_not_found') {
-        log.warn('Model round not found', { sessionId, dialogTurnId, modelRoundId });
-      } else if (result.missingRoundReason === 'no_rounds') {
-        log.warn('No available model rounds', { sessionId, dialogTurnId });
-      }
-      return result.turn;
-    });
+    this.streamingUnreadSkipDepth += 1;
+    try {
+      this.updateDialogTurn(sessionId, dialogTurnId, turn => {
+        const result = appendModelRoundItem(turn, item, modelRoundId);
+        if (result.missingRoundReason === 'round_not_found') {
+          log.warn('Model round not found', { sessionId, dialogTurnId, modelRoundId });
+        } else if (result.missingRoundReason === 'no_rounds') {
+          log.warn('No available model rounds', { sessionId, dialogTurnId });
+        }
+        return result.turn;
+      });
+    } finally {
+      this.streamingUnreadSkipDepth -= 1;
+    }
   }
 
   /**
@@ -5438,14 +5501,22 @@ export class FlowChatStore {
 
   public updateModelRoundItem(sessionId: string, dialogTurnId: string, itemId: string, updates: Partial<FlowItem>): boolean {
     let updated = false;
-    this.updateDialogTurn(sessionId, dialogTurnId, turn => {
-      const result = applyModelRoundItemUpdate(turn, itemId, updates);
-      updated = result.updated;
-      if (!updated) {
-        log.warn('Item not found for update', { sessionId, dialogTurnId, itemId });
-      }
-      return result.turn;
-    });
+    const navSafe = isStreamingContentOnlyItemUpdate(updates);
+    this.streamingUnreadSkipDepth += 1;
+    if (navSafe) this.streamingNavSkipDepth += 1;
+    try {
+      this.updateDialogTurn(sessionId, dialogTurnId, turn => {
+        const result = applyModelRoundItemUpdate(turn, itemId, updates);
+        updated = result.updated;
+        if (!updated) {
+          log.warn('Item not found for update', { sessionId, dialogTurnId, itemId });
+        }
+        return result.turn;
+      });
+    } finally {
+      this.streamingUnreadSkipDepth -= 1;
+      if (navSafe) this.streamingNavSkipDepth -= 1;
+    }
     if (!updated) {
       markRuntimeSessionProjectionStale(getActiveSurfaceScope().surfaceId, sessionId);
     }

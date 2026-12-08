@@ -9,6 +9,7 @@ import {
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { notificationService } from '@/shared/notification-system';
 import { isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import './SuperAgentShellCapsule.scss';
 
 const RECENT_DELIVERY_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -45,7 +46,7 @@ export const SuperAgentShellCapsule: React.FC = () => {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    if (!isDesktopRuntime()) {
       return undefined;
     }
     return ensureSubscribed();

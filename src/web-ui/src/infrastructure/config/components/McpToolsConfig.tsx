@@ -35,7 +35,7 @@ import {
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   requestSettingsDraftExit,
   useSettingsDraft,
@@ -188,7 +188,7 @@ const McpToolsConfig: React.FC = () => {
   const notification = useNotification();
   const peerDevice = usePeerDeviceModeOptional();
   const remoteConnectionActive = peerDevice?.peerMode.active === true;
-  const desktopConfigAvailable = isTauriRuntime() && !remoteConnectionActive;
+  const desktopConfigAvailable = isDesktopRuntime() && !remoteConnectionActive;
   const classifyError = createErrorClassifier(tMcp);
 
   // ─── MCP state ─────────────────────────────────────────────────────────────

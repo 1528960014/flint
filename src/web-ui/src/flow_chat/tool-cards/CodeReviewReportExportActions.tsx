@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Tooltip, Icon } from '@openbitfun/ui';
 import { notificationService } from '@/shared/notification-system';
 import { createMarkdownEditorTab } from '@/shared/utils/tabUtils';
+import { isDesktopHostRuntime } from '@/infrastructure/desktop-host';
 import { saveDesktopDialog } from '@/infrastructure/desktop-host/dialog';
 import { writeDesktopFile } from '@/infrastructure/desktop-host/fs';
 import { downloadMarkdownInBrowser } from '@/shared/utils/browserDownload';
@@ -31,10 +32,6 @@ function timestampForFileName(): string {
     .replace(/[:.]/g, '-')
     .replace('T', '_')
     .slice(0, 19);
-}
-
-function isTauriDesktop(): boolean {
-  return typeof window !== 'undefined' && '__TAURI__' in window;
 }
 
 export const CodeReviewReportExportActions: React.FC<CodeReviewReportExportActionsProps> = ({
@@ -150,7 +147,7 @@ export const CodeReviewReportExportActions: React.FC<CodeReviewReportExportActio
     event.stopPropagation();
     setSaving(true);
     try {
-      if (isTauriDesktop()) {
+      if (isDesktopHostRuntime()) {
         const filePath = await saveDesktopDialog({
           title: t('toolCards.codeReview.export.saveDialogTitle'),
           defaultPath: fileName,

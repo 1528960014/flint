@@ -53,7 +53,7 @@ import { globalEventBus } from '@/infrastructure/event-bus';
 import { MCP_CONFIG_CHANGED, type MCPConfigChanged } from '@/infrastructure/mcp/configEvents';
 import { isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
@@ -162,7 +162,7 @@ const McpSettingsPage: React.FC = () => {
   const notification = useNotification();
   const peerDevice = usePeerDeviceModeOptional();
   const remoteConnectionActive = peerDevice?.peerMode.active === true;
-  const desktopConfigAvailable = isTauriRuntime() && !remoteConnectionActive;
+  const desktopConfigAvailable = isDesktopRuntime() && !remoteConnectionActive;
 
   const oauthPollTimerRef = useRef<number | null>(null);
   const serverLoadRequestIdRef = useRef(0);

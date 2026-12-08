@@ -87,13 +87,9 @@ export async function writeAssistantIdentityName(
   const { workspaceAPI } = await import('@/infrastructure/api/service-api/WorkspaceAPI');
   const identityPath = getIdentityFilePath(workspace.rootPath);
   let doc = { ...EMPTY_IDENTITY_DOCUMENT };
-  try {
-    const existing = await workspaceAPI.readFileContent(identityPath, workspace.id);
-    if (existing) {
-      doc = parseIdentityDocument(existing);
-    }
-  } catch {
-    // File may not exist yet; create from defaults.
+  if (await workspaceAPI.workspacePathExists(workspace.id, identityPath)) {
+    const existing = await workspaceAPI.readWorkspaceFile(workspace.id, identityPath);
+    if (existing) doc = parseIdentityDocument(existing);
   }
   const nextDoc = {
     ...doc,

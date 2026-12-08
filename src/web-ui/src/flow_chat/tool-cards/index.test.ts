@@ -19,6 +19,8 @@ import { DefaultToolCard } from './DefaultToolCard';
 import { compatibilityToolPresentationOwners, genericToolNames } from '@openbitfun/flow-chat-presentation/registry';
 import { GenerateImageToolCard } from './GenerateImageToolCard';
 import { OrchestrationWorkerToolCard } from './OrchestrationWorkerToolCard';
+import { LSDisplay } from './LSDisplay';
+import { ExecCommandToolCard } from './ExecCommandToolCard';
 
 // These cards remain available for rendering historical or explicitly
 // configured tool calls, but are no longer part of the current presentation
@@ -174,5 +176,12 @@ describe('tool card registry', () => {
     expect(getToolCardComponent(toolName)).toBe(OrchestrationWorkerToolCard);
     expect(usesDefaultToolCard(toolName)).toBe(false);
     expect(isCollapsibleTool(toolName)).toBe(false);
+  });
+
+  it('aliases Ls to LSDisplay and bash to ExecCommandToolCard', () => {
+    expect(getToolCardComponent('Ls')).toBe(LSDisplay);
+    expect(getToolCardComponent('Ls')).toBe(getToolCardComponent('LS'));
+    expect(getToolCardComponent('bash')).toBe(ExecCommandToolCard);
+    expect(getToolCardComponent('bash')).toBe(getToolCardComponent('ExecCommand'));
   });
 });

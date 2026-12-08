@@ -81,6 +81,37 @@ describe('external browser drop fallback', () => {
       hasUnavailableFiles: false,
     });
   });
+
+  it('resolves Electron 32+ pathless File objects through the desktop host getPathForFile bridge', () => {
+    const electronFile = droppedFile('notes.md', 'text/markdown');
+    const electronImage = droppedFile('shot.png', 'image/png');
+    const getPathForFile = vi.fn((file: File) =>
+      file === electronFile
+        ? 'C:\\Users\\demo\\notes.md'
+        : file === electronImage
+          ? '  C:\\Users\\demo\\shot.png  '
+          : '',
+    );
+    vi.stubGlobal('window', {
+      __FLINT_DESKTOP_HOST__: {
+        host: 'electron',
+        protocolVersion: 1,
+        transport: { invoke: vi.fn(), listen: vi.fn(), emit: vi.fn(), emitTo: vi.fn() },
+        window: { getPathForFile },
+      },
+    });
+    try {
+      expect(partitionExternalDropFiles([electronFile, electronImage], true)).toEqual({
+        paths: ['C:\\Users\\demo\\notes.md', 'C:\\Users\\demo\\shot.png'],
+        fallbackImages: [],
+        hasUnavailableFiles: false,
+      });
+      expect(getPathForFile).toHaveBeenCalledWith(electronFile);
+      expect(getPathForFile).toHaveBeenCalledWith(electronImage);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('buildExternalFileContexts', () => {

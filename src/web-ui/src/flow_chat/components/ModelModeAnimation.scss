@@ -337,6 +337,21 @@
   }
 }
 
+:root[data-window-visible='false'] .openbitfun-model-mode,
+.openbitfun-chat-pane__session-slot--inactive .openbitfun-model-mode,
+.openbitfun-scene-viewport__scene:not(.openbitfun-scene-viewport__scene--visible) .openbitfun-model-mode,
+.openbitfun-workspace-body__nav.is-collapsed .openbitfun-model-mode,
+[inert] .openbitfun-model-mode {
+  .openbitfun-model-mode__nebula,
+  .openbitfun-model-mode__sky-layer,
+  .openbitfun-model-mode__sky-star,
+  .openbitfun-model-mode__battery-energy,
+  .openbitfun-model-mode__battery-particles,
+  .openbitfun-model-mode__battery-particle {
+    animation-play-state: paused;
+  }
+}
+
 @media (forced-colors: active) {
   .openbitfun-model-mode {
     display: none;

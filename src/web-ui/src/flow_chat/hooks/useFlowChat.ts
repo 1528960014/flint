@@ -29,9 +29,33 @@ export const useFlowChat = () => {
   const processingLock = useRef<boolean>(false);
 
   useEffect(() => {
-    const unsubscribe = flowChatStore.subscribe((newState) => {
-      setState(newState);
-    });
+    const selectSlice = (nextState: FlowChatState) => {
+      const activeSession = nextState.activeSessionId
+        ? nextState.sessions.get(nextState.activeSessionId)
+        : undefined;
+      return {
+        activeSessionId: nextState.activeSessionId,
+        sessionCount: nextState.sessions.size,
+        activeSession,
+      };
+    };
+    const isSliceEqual = (
+      a: ReturnType<typeof selectSlice>,
+      b: ReturnType<typeof selectSlice>,
+    ) => (
+      a.activeSessionId === b.activeSessionId
+      && a.sessionCount === b.sessionCount
+      && a.activeSession === b.activeSession
+    );
+    const unsubscribe = typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          selectSlice,
+          () => setState(flowChatStore.getState()),
+          { isEqual: isSliceEqual },
+        )
+      : flowChatStore.subscribe((newState) => {
+          setState(newState);
+        });
 
     return unsubscribe;
   }, []);

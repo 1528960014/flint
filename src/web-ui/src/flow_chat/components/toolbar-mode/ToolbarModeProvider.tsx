@@ -1,6 +1,22 @@
 import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
-import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
+import {
+  centerWindow,
+  focusWindow,
+  getCurrentMonitorWorkArea,
+  getDesktopHostBridge,
+  getWindowGeometry,
+  isDesktopHostRuntime,
+  maximizeWindow,
+  setWindowAlwaysOnTop,
+  setWindowDecorations,
+  setWindowMinSize,
+  setWindowPosition,
+  setWindowResizable,
+  setWindowSize,
+  setWindowSkipTaskbar,
+  setWindowTitleBarStyle,
+  unmaximizeWindow,
+} from '@/infrastructure/desktop-host';
 import { createLogger } from '@/shared/utils/logger';
 import {
   MAIN_WINDOW_DEFAULT_SIZE,
@@ -22,7 +38,19 @@ interface ToolbarModeProviderProps {
   children: ReactNode;
 }
 
-type MainWindow = ReturnType<typeof getCurrentWindow>;
+const isDesktopMacOS = (): boolean => {
+  const bridgePlatform = getDesktopHostBridge()?.platform;
+  if (bridgePlatform) {
+    return bridgePlatform === 'darwin';
+  }
+  const hasDesktopHost = isDesktopHostRuntime();
+  return (
+    hasDesktopHost &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.platform === 'string' &&
+    navigator.platform.toUpperCase().includes('MAC')
+  );
+};
 
 const setMainWindowTransientGeometry = async (transient: boolean): Promise<void> => {
   const { systemAPI } = await import('@/infrastructure/api/service-api/SystemAPI');
@@ -30,58 +58,59 @@ const setMainWindowTransientGeometry = async (transient: boolean): Promise<void>
 };
 
 const restoreMainWindowFromToolbarMode = async (
-  win: MainWindow,
   saved: SavedWindowState | null,
   isMacOS: boolean,
 ): Promise<void> => {
   // Remove the toolbar constraint before restoring the normal bounds. The
   // standard client minimum is re-applied once restoration completes.
-  await win.setMinSize(null);
+  await setWindowMinSize(null);
 
   if (isMacOS) {
     try {
-      await win.setTitleBarStyle('overlay');
+      await setWindowTitleBarStyle('overlay');
     } catch (error) {
       log.debug('Failed to restore macOS overlay title bar (early, ignored)', error);
     }
   } else if (saved?.isDecorated === true) {
     try {
-      await win.setDecorations(true);
+      await setWindowDecorations(true);
     } catch (error) {
       log.debug('Failed to restore window decorations (ignored)', error);
     }
   }
 
   await Promise.all([
-    win.setResizable(true),
-    win.setSkipTaskbar(false),
+    setWindowResizable(true),
+    setWindowSkipTaskbar(false),
   ]);
 
   if (saved) {
-    await win.setSize(new PhysicalSize(saved.width, saved.height));
-    await win.setPosition(new PhysicalPosition(saved.x, saved.y));
+    await setWindowSize({ width: saved.width, height: saved.height, unit: 'physical' });
+    await setWindowPosition({ x: saved.x, y: saved.y, unit: 'physical' });
 
     if (saved.isMaximized) {
-      await win.maximize();
+      await maximizeWindow();
     }
   } else {
-    await win.setSize(new LogicalSize(
-      MAIN_WINDOW_DEFAULT_SIZE.width,
-      MAIN_WINDOW_DEFAULT_SIZE.height,
-    ));
-    await win.center();
+    await setWindowSize({
+      width: MAIN_WINDOW_DEFAULT_SIZE.width,
+      height: MAIN_WINDOW_DEFAULT_SIZE.height,
+      unit: 'logical',
+    });
+    await centerWindow();
   }
 
-  await win.setMinSize(new LogicalSize(
-    MAIN_WINDOW_MIN_SIZE.width,
-    MAIN_WINDOW_MIN_SIZE.height,
-  ));
+  await setWindowMinSize({
+    width: MAIN_WINDOW_MIN_SIZE.width,
+    height: MAIN_WINDOW_MIN_SIZE.height,
+    unit: 'logical',
+  });
 
   if (isMacOS) {
     try {
-      await win.setTitleBarStyle('overlay');
+      await setWindowTitleBarStyle('overlay');
       await new Promise<void>((resolve) => setTimeout(resolve, 60));
-      await win.setTitleBarStyle('overlay');
+      await setWindowTitleBarStyle('overlay');
     } catch (error) {
       log.debug('Failed to re-apply macOS overlay title bar (ignored)', error);
     }
@@ -89,9 +118,9 @@ const restoreMainWindowFromToolbarMode = async (
 
   // Keep the native side in transient mode until all normal geometry has been
   // restored. Turning this off persists only the final standard-client state.
-  await win.setAlwaysOnTop(false);
+  await setWindowAlwaysOnTop(false);
   await setMainWindowTransientGeometry(false);
-  await win.setFocus();
+  await focusWindow();
 };
 
 export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ children }) => {
@@ -113,41 +142,22 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
   const savedWindowStateRef = useRef<SavedWindowState | null>(null);
 
   const enableToolbarMode = useCallback(async () => {
-    const win = getCurrentWindow();
-    const isMacOS =
-      typeof window !== 'undefined' &&
-      '__TAURI__' in window &&
-      typeof navigator !== 'undefined' &&
-      typeof navigator.platform === 'string' &&
-      navigator.platform.toUpperCase().includes('MAC');
+    const isMacOS = isDesktopMacOS();
 
     try {
       window.dispatchEvent(new CustomEvent('toolbar-mode-activating'));
 
-      const [position, size, isMaximized, isDecorated] = await Promise.all([
-        win.outerPosition(),
-        // setSize restores the inner size, so capture the matching metric.
-        // Using outerSize here grows decorated windows on every mode round-trip.
-        win.innerSize(),
-        win.isMaximized(),
-        (async () => {
-          try {
-            if (typeof (win as any).isDecorated === 'function') {
-              return await (win as any).isDecorated();
-            }
-          } catch {
-          }
-          return undefined;
-        })(),
-      ]);
+      // setSize restores the inner size, so capture innerWidth/innerHeight.
+      // Using outerSize here grows decorated windows on every mode round-trip.
+      const windowGeometry = await getWindowGeometry();
 
       savedWindowStateRef.current = {
-        x: position.x,
-        y: position.y,
-        width: size.width,
-        height: size.height,
-        isMaximized,
-        isDecorated,
+        x: windowGeometry.x,
+        y: windowGeometry.y,
+        width: windowGeometry.innerWidth,
+        height: windowGeometry.innerHeight,
+        isMaximized: windowGeometry.isMaximized,
+        isDecorated: windowGeometry.isDecorated,
       };
 
       await import('./ToolbarMode');
@@ -157,39 +167,39 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
       setIsToolbarMode(true);
       setIsExpanded(true);
 
-      if (isMaximized) {
-        await win.unmaximize();
+      if (windowGeometry.isMaximized) {
+        await unmaximizeWindow();
       }
 
-      const monitor = await currentMonitor();
+      const monitor = await getCurrentMonitorWorkArea();
       const geometry = resolveToolbarWindowGeometry({
         monitor,
         targetSize: TOOLBAR_EXPANDED_SIZE,
         minSize: TOOLBAR_EXPANDED_MIN,
       });
-      await win.setMinSize(new PhysicalSize(geometry.minWidth, geometry.minHeight));
-      await win.setSize(new PhysicalSize(geometry.width, geometry.height));
-      await win.setPosition(new PhysicalPosition(geometry.x, geometry.y));
-      await win.setResizable(true);
-      await win.setAlwaysOnTop(true);
-      await win.setSkipTaskbar(true);
+      await setWindowMinSize({ width: geometry.minWidth, height: geometry.minHeight, unit: 'physical' });
+      await setWindowSize({ width: geometry.width, height: geometry.height, unit: 'physical' });
+      await setWindowPosition({ x: geometry.x, y: geometry.y, unit: 'physical' });
+      await setWindowResizable(true);
+      await setWindowAlwaysOnTop(true);
+      await setWindowSkipTaskbar(true);
 
       if (isMacOS) {
         try {
-          await win.setTitleBarStyle('overlay');
+          await setWindowTitleBarStyle('overlay');
         } catch {
         }
-      } else if (isDecorated === true) {
+      } else if (windowGeometry.isDecorated === true) {
         // Windows main window is already created undecorated; avoid redundant
         // SetWindowLong/SWP_FRAMECHANGED frame rebuilds when already false.
-        await win.setDecorations(false);
+        await setWindowDecorations(false);
       }
     } catch (error) {
       log.error('Failed to enable toolbar mode', error);
       setIsToolbarMode(false);
       setIsExpanded(false);
       try {
-        await restoreMainWindowFromToolbarMode(win, savedWindowStateRef.current, isMacOS);
+        await restoreMainWindowFromToolbarMode(savedWindowStateRef.current, isMacOS);
         savedWindowStateRef.current = null;
       } catch (restoreError) {
         // The native transient flag intentionally remains active if rollback
@@ -202,18 +212,12 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
   }, []);
 
   const disableToolbarMode = useCallback(async () => {
-    const win = getCurrentWindow();
-    const isMacOS =
-      typeof window !== 'undefined' &&
-      '__TAURI__' in window &&
-      typeof navigator !== 'undefined' &&
-      typeof navigator.platform === 'string' &&
-      navigator.platform.toUpperCase().includes('MAC');
+    const isMacOS = isDesktopMacOS();
 
     try {
       setIsToolbarMode(false);
       setIsExpanded(false);
-      await restoreMainWindowFromToolbarMode(win, savedWindowStateRef.current, isMacOS);
+      await restoreMainWindowFromToolbarMode(savedWindowStateRef.current, isMacOS);
       savedWindowStateRef.current = null;
     } catch (error) {
       log.error('Failed to disable toolbar mode', error);
@@ -234,32 +238,32 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
     const newIsExpanded = !isExpanded;
 
     try {
-      const win = getCurrentWindow();
       const targetSize = newIsExpanded ? TOOLBAR_EXPANDED_SIZE : TOOLBAR_COMPACT_SIZE;
       const minSize = newIsExpanded ? TOOLBAR_EXPANDED_MIN : TOOLBAR_COMPACT_MIN;
-      const currentPosition = await win.outerPosition();
-      const currentSize = await win.outerSize();
-      const monitor = await currentMonitor();
+      const [currentGeometry, monitor] = await Promise.all([
+        getWindowGeometry(),
+        getCurrentMonitorWorkArea(),
+      ]);
       const geometry = resolveToolbarWindowGeometry({
         monitor,
         targetSize,
         minSize,
         anchor: {
-          x: currentPosition.x,
-          y: currentPosition.y,
-          width: currentSize.width,
-          height: currentSize.height,
+          x: currentGeometry.x,
+          y: currentGeometry.y,
+          width: currentGeometry.outerWidth,
+          height: currentGeometry.outerHeight,
         },
         fallbackPosition: {
-          x: currentPosition.x,
-          y: Math.max(0, currentPosition.y + currentSize.height - targetSize.height),
+          x: currentGeometry.x,
+          y: Math.max(0, currentGeometry.y + currentGeometry.outerHeight - targetSize.height),
         },
       });
       setIsExpanded(newIsExpanded);
 
-      await win.setMinSize(new PhysicalSize(geometry.minWidth, geometry.minHeight));
-      await win.setSize(new PhysicalSize(geometry.width, geometry.height));
-      await win.setPosition(new PhysicalPosition(geometry.x, geometry.y));
+      await setWindowMinSize({ width: geometry.minWidth, height: geometry.minHeight, unit: 'physical' });
+      await setWindowSize({ width: geometry.width, height: geometry.height, unit: 'physical' });
+      await setWindowPosition({ x: geometry.x, y: geometry.y, unit: 'physical' });
     } catch (error) {
       log.error('Failed to toggle expanded state', { newIsExpanded, error });
     }

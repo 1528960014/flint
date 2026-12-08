@@ -55,4 +55,19 @@ describe('native window dragging', () => {
     expect(getCurrentWindow).not.toHaveBeenCalled();
     expect(nativeWindow.startDragging).not.toHaveBeenCalled();
   });
+
+  it('does not fall through to Tauri APIs in Electron when preload omits startDragging', async () => {
+    vi.stubGlobal('window', {
+      __FLINT_DESKTOP_HOST__: {
+        host: 'electron',
+        transport: { invoke: vi.fn(), listen: vi.fn() },
+        window: { supportsNativeControls: true },
+      },
+    });
+    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows' });
+
+    await expect(startNativeWindowDragging()).resolves.toBeUndefined();
+    expect(getCurrentWindow).not.toHaveBeenCalled();
+    expect(nativeWindow.startDragging).not.toHaveBeenCalled();
+  });
 });

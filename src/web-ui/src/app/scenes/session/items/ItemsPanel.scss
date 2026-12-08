@@ -963,8 +963,6 @@
   row-gap: 6px;
   padding: var(--openbitfun-space-2) var(--openbitfun-space-3) var(--openbitfun-space-3);
   background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 90%, transparent);
-  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
-  backdrop-filter: var(--flint-backdrop-chrome);
   border-bottom: 1px solid var(--flint-hairline);
   box-shadow: var(--flint-specular-subtle);
 }
@@ -1353,8 +1351,6 @@
   align-items: center;
   justify-content: center;
   background: var(--openbitfun-color-overlay-scrim);
-  -webkit-backdrop-filter: var(--openbitfun-overlay-dialog-backdrop-blur);
-  backdrop-filter: var(--openbitfun-overlay-dialog-backdrop-blur);
 
   img {
     max-width: 86vw;
@@ -1429,8 +1425,21 @@
   padding: 10px var(--openbitfun-space-4) 12px;
   border-top: 1px solid var(--flint-hairline);
   background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 94%, transparent);
-  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
-  backdrop-filter: var(--flint-backdrop-chrome);
+}
+
+:root[data-flint-prism-wallpaper='on'],
+:root[data-openbitfun-skin-id],
+.openbitfun-app-layout[data-openbitfun-background-media='video'] {
+  .flint-items-panel__detail-header,
+  .flint-items-panel__reply-composer {
+    -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+    backdrop-filter: var(--flint-backdrop-chrome);
+  }
+
+  .flint-items-panel__lightbox {
+    -webkit-backdrop-filter: var(--openbitfun-overlay-dialog-backdrop-blur);
+    backdrop-filter: var(--openbitfun-overlay-dialog-backdrop-blur);
+  }
 }
 
 .flint-items-panel__reply-fields {

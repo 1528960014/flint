@@ -1,8 +1,17 @@
 import { handleUserQuestionWaiting } from './EventHandlerModule';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FlowChatStore } from '../../store/FlowChatStore';
 import type { DialogTurn, FlowToolItem, ModelRound, Session } from '../../types/flow-chat';
-import { processToolEvent, processToolParamsPartialInternal } from './ToolEventModule';
+import { EventBatcher } from '../EventBatcher';
+import {
+  getPendingTerminalSessionIdCountForTest,
+  handleToolTerminalReady,
+  processToolEvent,
+  processToolGenUIStreamInternal,
+  processToolParamsPartialInternal,
+  prunePendingTerminalSessionIdsForSession,
+} from './ToolEventModule';
+import { settleDialogTurnToTerminalStatus } from '../../utils/dialogTurnStability';
 import { convertDialogTurnToBackendFormat } from './PersistenceModule';
 import { projectEffectiveToolItem } from '../../utils/toolInvocationIdentity';
 
@@ -920,5 +929,165 @@ describe('classified tool failure persistence', () => {
     const session = store.getState().sessions.get('session-1')!;
     const persisted = JSON.parse(JSON.stringify(convertDialogTurnToBackendFormat(session.dialogTurns[0])));
     expect(persisted.modelRounds[0].toolItems[0].toolResult.result.error_detail).toEqual(detail);
+  });
+});
+
+describe('GenUIStream batching, pendingTerminalSessionIds & _paramsBuffer cleanup', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetStore();
+  });
+
+  it('coalesces GenUIStream text deltas through EventBatcher into a single store notification', () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16) as unknown as number);
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id as unknown as ReturnType<typeof setTimeout>));
+    const store = FlowChatStore.getInstance();
+    const session = createSessionWithTool({
+      id: 'genui-batch',
+      type: 'tool',
+      toolName: 'GenerativeUI',
+      timestamp: 1000,
+      status: 'preparing',
+      isParamsStreaming: true,
+      toolCall: { id: 'genui-batch', input: {} },
+    });
+    store.setState(() => ({ sessions: new Map([['session-1', session]]), activeSessionId: 'session-1' }));
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+
+    const context: any = {
+      flowChatStore: store,
+      saveDebouncers: new Map(),
+      lastSaveTimestamps: new Map(),
+      lastSaveHashes: new Map(),
+      turnSaveInFlight: new Map(),
+      turnSavePending: new Set(),
+    };
+    const batcher = new EventBatcher({
+      onFlush: (events) => {
+        store.beginSilentMode();
+        try {
+          for (const { payload } of events) {
+            processToolGenUIStreamInternal(
+              context,
+              payload.sessionId,
+              payload.turnId,
+              payload.roundId,
+              payload.batchedGenUIEvents ?? [payload.toolEvent],
+              payload.attemptId,
+              payload.attemptIndex,
+            );
+          }
+        } finally {
+          store.endSilentMode();
+        }
+      },
+    });
+    context.eventBatcher = batcher;
+
+    for (let seq = 0; seq < 5; seq += 1) {
+      processToolEvent(context, 'session-1', 'turn-1', 'round-1', {
+        event_type: 'GenUIStream',
+        tool_id: 'genui-batch',
+        tool_name: 'GenerativeUI',
+        message_id: 'msg-batch',
+        seq,
+        format: 'openui-lang',
+        text: `part-${seq};`,
+        reset: false,
+      });
+    }
+
+    expect(notifications).toBe(0);
+    batcher.flushNow();
+    expect(notifications).toBe(1);
+
+    const tool = store.findToolItem('session-1', 'turn-1', 'genui-batch') as FlowToolItem;
+    expect(tool._genUIStream).toEqual({
+      messageId: 'msg-batch',
+      format: 'openui-lang',
+      content: 'part-0;part-1;part-2;part-3;part-4;',
+      nextSeq: 5,
+    });
+
+    unsubscribe();
+    batcher.destroy();
+  });
+
+  it('prunes pendingTerminalSessionIds on turn completion and session removal', () => {
+    const store = FlowChatStore.getInstance();
+    const session = createSessionWithTool({
+      id: 'exec-1',
+      type: 'tool',
+      toolName: 'ExecCommand',
+      timestamp: 1000,
+      status: 'running',
+      toolCall: { id: 'exec-1', input: {} },
+    });
+    store.setState(() => ({ sessions: new Map([['session-1', session]]), activeSessionId: 'session-1' }));
+
+    // Queue a pending terminal session id for a tool not yet inserted.
+    handleToolTerminalReady({ tool_use_id: 'exec-pending-turn', terminal_session_id: 'term-99' });
+    expect(getPendingTerminalSessionIdCountForTest()).toBeGreaterThanOrEqual(1);
+
+    // Add tool to turn and prune for that turn/session.
+    session.dialogTurns[0].modelRounds[0].items.push({
+      id: 'exec-pending-turn',
+      type: 'tool',
+      toolName: 'ExecCommand',
+      timestamp: 1001,
+      status: 'running',
+      toolCall: { id: 'exec-pending-turn', input: {} },
+    });
+    prunePendingTerminalSessionIdsForSession(session, 'turn-1');
+    expect(getPendingTerminalSessionIdCountForTest()).toBe(0);
+  });
+
+  it('clears _paramsBuffer when ConfirmationNeeded arrives or turn is interrupted', () => {
+    const store = FlowChatStore.getInstance();
+    const tool: FlowToolItem = {
+      id: 'write-1',
+      type: 'tool',
+      toolName: 'Write',
+      timestamp: 1000,
+      status: 'streaming',
+      isParamsStreaming: true,
+      _paramsBuffer: '{"file_path":"a.ts","content":"abc"}',
+      toolCall: { id: 'write-1', input: { file_path: 'a.ts' } },
+    };
+    const session = createSessionWithTool(tool);
+    store.setState(() => ({ sessions: new Map([['session-1', session]]), activeSessionId: 'session-1' }));
+
+    processToolEvent(makeToolContext(), 'session-1', 'turn-1', 'round-1', {
+      event_type: 'ConfirmationNeeded',
+      tool_id: 'write-1',
+      tool_name: 'Write',
+      params: { file_path: 'a.ts', content: 'abc' },
+    });
+    const confirmedTool = store.findToolItem('session-1', 'turn-1', 'write-1') as FlowToolItem;
+    expect(confirmedTool._paramsBuffer).toBeUndefined();
+    expect(confirmedTool.isParamsStreaming).toBe(false);
+
+    // Also verify settleDialogTurnToTerminalStatus clears _paramsBuffer on interruption.
+    const interruptedTurn = settleDialogTurnToTerminalStatus(
+      {
+        ...session.dialogTurns[0],
+        modelRounds: [{
+          ...session.dialogTurns[0].modelRounds[0],
+          items: [{
+            ...tool,
+            _paramsBuffer: '{"partial":',
+          }],
+        }],
+      },
+      'cancelled',
+      Date.now(),
+    );
+    const settledTool = interruptedTurn.modelRounds[0].items[0] as FlowToolItem;
+    expect(settledTool._paramsBuffer).toBeUndefined();
+    expect(settledTool.isParamsStreaming).toBe(false);
   });
 });

@@ -58,6 +58,7 @@ import {
   type WorkspaceTransferResult,
 } from '@/tools/file-system/services/workspaceFileTransfer';
 import { useWorkspaceFileDrop } from '@/tools/file-system/hooks/useWorkspaceFileDrop';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useShortcut } from '@/infrastructure/hooks/useShortcut';
 import { sshApi } from '@/features/ssh-remote/sshApi';
 import { formatBytes } from '@/shared/utils/format';
@@ -809,7 +810,7 @@ const FilesPanel: React.FC<FilesPanelProps> = ({
     // Tauri menu event — Renderer menu mode path.
     let unlistenTauri: (() => void) | null = null;
     let cancelled = false;
-    if (typeof window !== 'undefined' && ('__TAURI__' in window || '__FLINT_DESKTOP_HOST__' in window)) {
+    if (isDesktopRuntime()) {
       (async () => {
         try {
           const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');

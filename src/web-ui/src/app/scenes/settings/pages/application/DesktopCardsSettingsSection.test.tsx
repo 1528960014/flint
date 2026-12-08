@@ -91,7 +91,7 @@ vi.mock('@/infrastructure/peer-device/deviceSurface', () => ({
   getActiveSurfaceScope: () => ({ isCurrent: () => true }),
 }));
 
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => mocks.tauri }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => mocks.tauri, isTauriRuntime: () => mocks.tauri }));
 
 vi.mock('@/shared/notification-system', () => ({
   useNotification: () => ({ error: mocks.notifyError, success: mocks.notifySuccess }),

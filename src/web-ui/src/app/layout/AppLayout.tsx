@@ -22,7 +22,7 @@ import { useShortcut } from '@/infrastructure/hooks/useShortcut';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { FlowChatManager } from '../../flow_chat/services/FlowChatManager';
 import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getDeviceOpenIntent, selectsDeviceSession } from '@/infrastructure/peer-device/deviceOpenIntent';
 import WorkspaceBody from './WorkspaceBody';
 import { WindowResizeLayout } from './WindowResizeLayout';
@@ -260,31 +260,51 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   // macOS native menubar events (previously in TitleBar)
   useEffect(() => {
     if (!isMacOS) return;
-    let unlistenFns: Array<() => void> = [];
+    let cancelled = false;
+    const unlistenFns: Array<() => void> = [];
+    const registerMenuListener = async (
+      listen: typeof import('@/infrastructure/desktop-host')['listenDesktopEvent'],
+      eventName: string,
+      handler: () => unknown,
+    ) => {
+      const unlisten = await listen(eventName, handler);
+      if (cancelled) {
+        unlisten();
+      } else {
+        unlistenFns.push(unlisten);
+      }
+    };
     void (async () => {
       try {
         const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
+        if (cancelled) return;
         const { pickWorkspaceDirectory } = await import(
           '@/infrastructure/peer-device/pickWorkspaceDirectory'
         );
-        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_open_project', async () => {
+        if (cancelled) return;
+        await registerMenuListener(listenDesktopEvent, 'openbitfun_menu_open_project', async () => {
           try {
             const selected = await pickWorkspaceDirectory({
               title: t('header.selectProjectDirectory'),
             });
             if (selected) await openWorkspace(selected);
           } catch {}
-        }));
-        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_new_project', () => handleNewProject()));
-        unlistenFns.push(await listenDesktopEvent('openbitfun_menu_about', () => handleShowAbout()));
+        });
+        await registerMenuListener(listenDesktopEvent, 'openbitfun_menu_new_project', () => handleNewProject());
+        await registerMenuListener(listenDesktopEvent, 'openbitfun_menu_about', () => handleShowAbout());
       } catch {}
     })();
-    return () => { unlistenFns.forEach(fn => fn()); unlistenFns = []; };
+    return () => {
+      cancelled = true;
+      unlistenFns.splice(0).forEach(fn => fn());
+    };
   }, [isMacOS, openWorkspace, handleNewProject, handleShowAbout, t]);
 
   // Initialize FlowChatManager
   React.useEffect(() => {
     let cancelled = false;
+    let pendingDescriptionTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingSettingsTimer: ReturnType<typeof setTimeout> | null = null;
     const initializeFlowChat = async () => {
       const workspace = currentWorkspaceRef.current;
       if (!workspace?.rootPath) return;
@@ -341,7 +361,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         if (pendingDescription && pendingDescription.trim()) {
           sessionStorage.removeItem('pendingProjectDescription');
 
-          setTimeout(async () => {
+          pendingDescriptionTimer = setTimeout(async () => {
+            pendingDescriptionTimer = null;
             if (cancelled) {
               return;
             }
@@ -371,7 +392,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         const pendingSettings = sessionStorage.getItem('pendingOpenSettings');
         if (pendingSettings) {
           sessionStorage.removeItem('pendingOpenSettings');
-          setTimeout(async () => {
+          pendingSettingsTimer = setTimeout(async () => {
+            pendingSettingsTimer = null;
             if (cancelled) {
               return;
             }
@@ -396,7 +418,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
           return;
         }
         log.error('FlowChatManager initialization failed', error);
-        if (isTauriRuntime()) {
+        if (isDesktopRuntime()) {
           import('@/shared/notification-system').then(({ notificationService }) => {
             notificationService.error(t('appLayout.flowChatInitFailed'), { duration: 5000 });
           });
@@ -407,6 +429,14 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     initializeFlowChat();
     return () => {
       cancelled = true;
+      if (pendingDescriptionTimer !== null) {
+        clearTimeout(pendingDescriptionTimer);
+        pendingDescriptionTimer = null;
+      }
+      if (pendingSettingsTimer !== null) {
+        clearTimeout(pendingSettingsTimer);
+        pendingSettingsTimer = null;
+      }
     };
   }, [
     currentWorkspace?.id,
@@ -423,6 +453,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   // clears Agent companion desktop bubbles until the next chat update—so only run it
   // immediately before we actually exit the process.
   React.useEffect(() => {
+    let cancelled = false;
     let unlistenFn: (() => void) | null = null;
     let handlingClose = false;
 
@@ -433,6 +464,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         // Both macOS and Windows/Linux: Rust intercepts the native close request
         // and emits this event. We decide hide vs quit; persist interrupted turns only on quit.
         const { listenDesktopEvent } = await import('@/infrastructure/desktop-host');
+        if (cancelled) return;
 
         const persistInterruptedTurnsForExit = async () => {
           try {
@@ -443,7 +475,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
           }
         };
 
-        unlistenFn = await listenDesktopEvent('openbitfun_main_window_close_requested', async () => {
+        const unlisten = await listenDesktopEvent('openbitfun_main_window_close_requested', async () => {
           if (handlingClose) return;
           handlingClose = true;
 
@@ -498,27 +530,51 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
             handlingClose = false;
           }
         });
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
       } catch (error) {
         log.error('Failed to setup window close listener', error);
       }
     };
 
     setupWindowCloseListener();
-    return () => { if (unlistenFn) unlistenFn(); };
+    return () => {
+      cancelled = true;
+      if (unlistenFn) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
   }, [canUseNativeWindowControls, isMacOS, tCommon]);
 
   // Handle switch-to-files-panel event
   React.useEffect(() => {
+    let switchPanelTimer: ReturnType<typeof setTimeout> | null = null;
     const handleSwitchToFilesPanel = () => {
       switchLeftPanelTab('files');
       if (state.layout.leftPanelCollapsed) toggleLeftPanel();
       if (state.layout.rightPanelCollapsed && !isStandaloneSettingsActive()) {
-        setTimeout(toggleAvailableRightPanel, 100);
+        if (switchPanelTimer !== null) {
+          clearTimeout(switchPanelTimer);
+        }
+        switchPanelTimer = setTimeout(() => {
+          switchPanelTimer = null;
+          toggleAvailableRightPanel();
+        }, 100);
       }
     };
 
     window.addEventListener('switch-to-files-panel', handleSwitchToFilesPanel);
-    return () => window.removeEventListener('switch-to-files-panel', handleSwitchToFilesPanel);
+    return () => {
+      window.removeEventListener('switch-to-files-panel', handleSwitchToFilesPanel);
+      if (switchPanelTimer !== null) {
+        clearTimeout(switchPanelTimer);
+        switchPanelTimer = null;
+      }
+    };
   }, [state.layout.leftPanelCollapsed, state.layout.rightPanelCollapsed, switchLeftPanelTab, toggleLeftPanel, toggleAvailableRightPanel]);
 
   // Toolbar send message
@@ -547,6 +603,14 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
     { priority: 5, description: 'keyboard.shortcuts.panel.toggleLeft' }
   );
 
+  const toggleBothTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => {
+    if (toggleBothTimerRef.current !== null) {
+      clearTimeout(toggleBothTimerRef.current);
+      toggleBothTimerRef.current = null;
+    }
+  }, []);
+
   // Collapse/expand both panels: mod+Shift+B
   useShortcut(
     'panel.toggleBoth',
@@ -559,7 +623,13 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
       const bothCollapsed = state.layout.leftPanelCollapsed && state.layout.rightPanelCollapsed;
       if (bothCollapsed) {
         toggleLeftPanel();
-        setTimeout(toggleAvailableRightPanel, 50);
+        if (toggleBothTimerRef.current !== null) {
+          clearTimeout(toggleBothTimerRef.current);
+        }
+        toggleBothTimerRef.current = setTimeout(() => {
+          toggleBothTimerRef.current = null;
+          toggleAvailableRightPanel();
+        }, 50);
       } else {
         if (!state.layout.leftPanelCollapsed) toggleLeftPanel();
         if (!state.layout.rightPanelCollapsed) toggleAvailableRightPanel();

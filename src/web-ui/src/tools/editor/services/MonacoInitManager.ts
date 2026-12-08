@@ -30,6 +30,8 @@ class MonacoInitManager {
   private editorOpenerRegistered = false;
   private loaderConfigured = false;
   private resourceCheckScheduled = false;
+  private resourceCheckTimerId: number | null = null;
+  private peekReferencesClickHandler?: (event: MouseEvent) => void;
   
   private constructor() {}
   
@@ -122,7 +124,8 @@ class MonacoInitManager {
     }
 
     this.resourceCheckScheduled = true;
-    window.setTimeout(() => {
+    this.resourceCheckTimerId = window.setTimeout(() => {
+      this.resourceCheckTimerId = null;
       logMonacoResourceCheck().catch(err => {
         log.error('Monaco resource check failed', err);
       });
@@ -323,7 +326,11 @@ class MonacoInitManager {
    * Handle double-click in Peek References widget for cross-file navigation.
    */
   private setupPeekReferencesClickHandler(): void {
-    document.addEventListener('dblclick', async (event) => {
+    if (this.peekReferencesClickHandler) {
+      return;
+    }
+
+    const handler = async (event: MouseEvent) => {
       const target = event.target as HTMLElement;
       
       const peekWidget = target.closest('.peekview-widget, .zone-widget, .references-zone-widget');
@@ -376,7 +383,10 @@ class MonacoInitManager {
           log.error('Cross-file jump failed', { filePath, lineNumber, error });
         }
       }
-    }, true);
+    };
+
+    this.peekReferencesClickHandler = handler;
+    document.addEventListener('dblclick', handler, true);
   }
   
   public getMonaco(): typeof Monaco | null {
@@ -389,6 +399,14 @@ class MonacoInitManager {
   
   /** Reset initialization state (for testing). */
   public reset(): void {
+    if (this.resourceCheckTimerId !== null) {
+      window.clearTimeout(this.resourceCheckTimerId);
+      this.resourceCheckTimerId = null;
+    }
+    if (this.peekReferencesClickHandler) {
+      document.removeEventListener('dblclick', this.peekReferencesClickHandler, true);
+      this.peekReferencesClickHandler = undefined;
+    }
     this.initPromise = null;
     this.monaco = null;
     setMonacoRuntime(null);

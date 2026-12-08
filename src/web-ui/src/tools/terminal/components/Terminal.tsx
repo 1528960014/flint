@@ -408,17 +408,31 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
     onResizeRef.current?.(cols, rows);
   }, []);
 
+  const rafIdsRef = useRef<Set<number>>(new Set());
+  const scheduleRaf = useCallback((callback: () => void): number => {
+    const id = requestAnimationFrame(() => {
+      rafIdsRef.current.delete(id);
+      callback();
+    });
+    rafIdsRef.current.add(id);
+    return id;
+  }, []);
+  const cancelTrackedRaf = useCallback((id: number) => {
+    rafIdsRef.current.delete(id);
+    cancelAnimationFrame(id);
+  }, []);
+
   // Post-resize fixups (refresh and cursor visibility).
   const handleResizeComplete = useCallback(() => {
     const terminal = terminalRef.current;
     if (!terminal) return;
 
-    requestAnimationFrame(() => {
+    scheduleRaf(() => {
       if (terminalRef.current) {
         forceRefresh(terminalRef.current);
       }
     });
-  }, [forceRefresh]);
+  }, [forceRefresh, scheduleRaf]);
 
   const fit = useCallback((immediate = false) => {
     if (!fitAddonRef.current || !terminalRef.current || !containerRef.current) {
@@ -496,7 +510,7 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
       return;
     }
 
-    const frame = requestAnimationFrame(() => {
+    const frame = scheduleRaf(() => {
       // A second drag can begin before this resume frame. Keep the pending fit
       // until it can run; flushing while suspended discards the PTY resize.
       if (resizeSuspendedRef.current) return;
@@ -508,8 +522,8 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
       const terminal = terminalRef.current;
       if (terminal) doBackendResize(terminal.cols, terminal.rows);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [resizeSuspended, doBackendResize]);
+    return () => cancelTrackedRaf(frame);
+  }, [resizeSuspended, doBackendResize, scheduleRaf, cancelTrackedRaf]);
 
   useImperativeHandle(ref, () => ({
     write: (data: string) => {
@@ -664,7 +678,8 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
     });
     resizeDebouncerRef.current = resizeDebouncer;
 
-    requestAnimationFrame(() => {
+    scheduleRaf(() => {
+      if (!terminalRef.current) return;
       fitRef.current(true);
 
       setIsReady(true);
@@ -684,13 +699,13 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
             return;
           }
 
-          requestAnimationFrame(() => {
+          scheduleRaf(() => {
             if (!terminalRef.current) return;
 
             remeasureTerminal(terminalRef.current);
             fitRef.current(true);
 
-            requestAnimationFrame(() => {
+            scheduleRaf(() => {
               if (!terminalRef.current) return;
               forceRefreshRef.current(terminalRef.current);
             });
@@ -845,7 +860,7 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
     }
 
     const resizeObserver = new ResizeObserver(() => {
-      requestAnimationFrame(() => {
+      scheduleRaf(() => {
         fitRef.current(false);
       });
     });
@@ -861,12 +876,12 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
 
       if (isVisible && !wasVisibleRef.current) {
         const startedAt = nowMs();
-        requestAnimationFrame(() => {
+        scheduleRaf(() => {
           resizeDebouncerRef.current?.flush();
           
           fitRef.current(true);
           
-          requestAnimationFrame(() => {
+          scheduleRaf(() => {
             const term = terminalRef.current;
             if (term) {
               term.refresh(0, term.rows - 1);
@@ -912,6 +927,10 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       fontLoadCancelled = true;
+      for (const rafId of rafIdsRef.current) {
+        cancelAnimationFrame(rafId);
+      }
+      rafIdsRef.current.clear();
       resizeDebouncer.dispose();
       webglAddonRef.current?.dispose();
       terminal.dispose();

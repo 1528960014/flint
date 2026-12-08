@@ -12,7 +12,7 @@
 import { useEffect } from 'react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { createLogger } from '@/shared/utils/logger';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   createMainWindowInspectorScript,
   CANCEL_MAIN_WINDOW_INSPECTOR_SCRIPT,
@@ -28,7 +28,7 @@ async function loadDevToolsAvailable(): Promise<boolean> {
   // In a standard web build (non-Tauri) the inspector is useless because we
   // already have browser DevTools. Only enable in the desktop webview.
   if (typeof window === 'undefined') return false;
-  if (!isTauriRuntime()) return false;
+  if (!isDesktopRuntime()) return false;
 
   try {
     return await api.invoke<boolean>('debug_devtools_available');

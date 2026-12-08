@@ -14,6 +14,8 @@
  *    box model, colors, attributes) and send to Rust via Tauri command
  *  - Zero performance impact when inactive
  */
+import { invokeDesktopHost } from '@/infrastructure/desktop-host';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { INSPECTOR_OVERLAY_THEME } from '@/shared/inspector/inspectorOverlayTheme';
 import { tokens as designTokens } from '@openbitfun/design-tokens';
 
@@ -233,9 +235,14 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
     sizeLabel.style.left = rect.left + 'px';
   }
 
-  function invokeTauri(cmd, payload) {
-    if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
-      window.__TAURI_INTERNALS__.invoke(cmd, { request: payload }).catch(function(){});
+  function invokeDesktop(cmd, payload) {
+    if (typeof window.__openbitfun_main_inspector_invoke === 'function') {
+      window.__openbitfun_main_inspector_invoke(cmd, payload);
+      return;
+    }
+    var host = window.__FLINT_DESKTOP_HOST__;
+    if (host && host.transport && typeof host.transport.invoke === 'function') {
+      host.transport.invoke(cmd, { request: payload }).catch(function(){});
     }
   }
 
@@ -284,7 +291,7 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
       })(),
     };
 
-    invokeTauri('debug_element_picked', data);
+    invokeDesktop('debug_element_picked', data);
 
     overlay.style.borderColor = '${INSPECTOR_OVERLAY_THEME.selectedBorder}';
     overlay.style.background = '${INSPECTOR_OVERLAY_THEME.selectedBackground}';
@@ -310,6 +317,13 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
 
 /** Returns the JavaScript string to eval() inside the main webview. */
 export function createMainWindowInspectorScript(): string {
+  if (typeof window !== 'undefined' && isDesktopRuntime()) {
+    (window as unknown as {
+      __openbitfun_main_inspector_invoke?: (cmd: string, payload: unknown) => void;
+    }).__openbitfun_main_inspector_invoke = (cmd: string, payload: unknown) => {
+      invokeDesktopHost(cmd, { request: payload }).catch(() => {});
+    };
+  }
   return INSPECTOR_SCRIPT_BODY;
 }
 

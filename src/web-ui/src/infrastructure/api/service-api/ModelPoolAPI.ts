@@ -1,4 +1,4 @@
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { api } from './ApiClient';
 import { peerConnectionManager } from '@/infrastructure/peer-device/PeerConnectionManager';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
@@ -68,7 +68,7 @@ async function invoke<T>(command: string, request?: unknown): Promise<T> {
 
 export function supportsModelPools(): boolean {
   const scope = getActiveSurfaceScope();
-  return scope.surfaceId === 'local' ? isTauriRuntime() : peerConnectionManager.list()
+  return scope.surfaceId === 'local' ? isDesktopRuntime() : peerConnectionManager.list()
     .find(peer => peer.surfaceId === scope.surfaceId)?.capabilities.modelPoolSelectionV1 === true;
 }
 

@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { FlowChatStore } from '../store/FlowChatStore';
 import type { DialogTurn, Session } from '../types/flow-chat';
-import { chatInputSessionSubscriptionKey } from './chatInputSessionSubscription';
+import {
+  areChatInputSessionsSnapshotsEqual,
+  chatInputSessionSubscriptionKey,
+  selectChatInputSessionsSnapshot,
+} from './chatInputSessionSubscription';
 
 function session(overrides: Partial<Session> = {}): Session {
   return {
@@ -59,5 +64,69 @@ describe('chatInputSessionSubscriptionKey', () => {
       }],
     });
     expect(chatInputSessionSubscriptionKey(after)).toBe(chatInputSessionSubscriptionKey(before));
+  });
+});
+
+describe('chatInputSessionSubscription selector stability', () => {
+  afterEach(() => {
+    FlowChatStore.getInstance().setState(() => ({
+      sessions: new Map(),
+      activeSessionId: null,
+    }));
+  });
+
+  it('does not invoke subscribeSelector callback on streamed chunks or unrelated sessions', () => {
+    const store = FlowChatStore.getInstance();
+    const targetSession = session({
+      sessionId: 'target-session',
+      dialogTurns: [{
+        id: 'turn-1',
+        sessionId: 'target-session',
+        status: 'processing',
+        startTime: 1,
+        userMessage: { id: 'u1', content: 'hello', timestamp: 1 },
+        modelRounds: [{
+          id: 'round-1',
+          index: 0,
+          startTime: 1,
+          isStreaming: true,
+          isComplete: false,
+          status: 'streaming',
+          items: [{ id: 'text-1', type: 'text', content: 'A', timestamp: 1, isStreaming: true }],
+        }],
+      }],
+    });
+    const unrelatedSession = session({ sessionId: 'other-session', title: 'Other' });
+    store.setState(() => ({
+      sessions: new Map([
+        ['target-session', targetSession],
+        ['other-session', unrelatedSession],
+      ]),
+      activeSessionId: 'target-session',
+    }));
+
+    const callback = vi.fn();
+    const unsubscribe = store.subscribeSelector(
+      state => selectChatInputSessionsSnapshot(state, ['target-session']),
+      callback,
+      { isEqual: areChatInputSessionsSnapshotsEqual },
+    );
+
+    // Initial store write establishes baseline on first notification; simulate streaming updates.
+    store.updateModelRoundItem('target-session', 'turn-1', 'text-1', { content: 'AB', isStreaming: true });
+    expect(callback).toHaveBeenCalledTimes(1);
+    callback.mockClear();
+
+    // Subsequent text chunks and unrelated session updates must NOT trigger callback.
+    store.updateModelRoundItem('target-session', 'turn-1', 'text-1', { content: 'ABC', isStreaming: true });
+    store.updateModelRoundItem('target-session', 'turn-1', 'text-1', { content: 'ABCD', isStreaming: true });
+    store.updateSessionTitle('other-session', 'Renamed Other', 'generated');
+    expect(callback).not.toHaveBeenCalled();
+
+    // Changing a composer-relevant fact on targetSession DOES trigger callback.
+    store.updateSessionMode('target-session', 'Ultimate');
+    expect(callback).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
   });
 });

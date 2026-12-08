@@ -1300,3 +1300,15 @@ $model-mode-dust-sizes: ();
     }
   }
 }
+
+:root[data-window-visible='false'],
+.openbitfun-chat-pane__session-slot--inactive,
+.openbitfun-scene-viewport__scene:not(.openbitfun-scene-viewport__scene--visible),
+[inert] {
+  .openbitfun-model-selector__dropdown[data-menu-level='settings']:is([data-model-mode='smart'], [data-model-mode='pool']) {
+    &::before,
+    &::after {
+      animation-play-state: paused;
+    }
+  }
+}

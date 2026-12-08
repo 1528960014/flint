@@ -250,7 +250,17 @@ const ScheduledJobsView: React.FC<ScheduledJobsViewProps> = ({
   const mounted = useRef(true);
   const savePending = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [flowChatState, setFlowChatState] = useState<FlowChatState>(() => flowChatStore.getState());
+  const selectWorkspaceSessions = useCallback((sessions: Map<string, Session>): Session[] => {
+    return Array.from(sessions.values())
+      .filter(s => {
+        if (s.parentSessionId) return false;
+        return Boolean(workspaceId && sessionBelongsToWorkspaceNavRow(s, workspaceId));
+      })
+      .sort(compareSessionsForDisplay);
+  }, [workspaceId]);
+  const [workspaceSessions, setWorkspaceSessions] = useState<Session[]>(() =>
+    selectWorkspaceSessions(flowChatStore.getState().sessions),
+  );
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [availableModes, setAvailableModes] = useState<ModeInfo[]>([]);
   const [loading, setLoading] = useState(false);
@@ -285,9 +295,35 @@ const ScheduledJobsView: React.FC<ScheduledJobsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    const unsubscribe = flowChatStore.subscribe((state) => setFlowChatState(state));
+    const areSessionsEqual = (a: Session[], b: Session[]): boolean => {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) {
+        const left = a[i];
+        const right = b[i];
+        if (
+          left.sessionId !== right.sessionId
+          || left.title !== right.title
+          || left.titleStatus !== right.titleStatus
+          || left.lastFinishedAt !== right.lastFinishedAt
+          || left.createdAt !== right.createdAt
+          || left.workspaceId !== right.workspaceId
+          || left.projectWorkspaceId !== right.projectWorkspaceId
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+    setWorkspaceSessions(selectWorkspaceSessions(flowChatStore.getState().sessions));
+    const unsubscribe = typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          (state: FlowChatState) => selectWorkspaceSessions(state.sessions),
+          (nextSessions) => setWorkspaceSessions(nextSessions),
+          { isEqual: areSessionsEqual },
+        )
+      : flowChatStore.subscribe((state) => setWorkspaceSessions(selectWorkspaceSessions(state.sessions)));
     return unsubscribe;
-  }, []);
+  }, [selectWorkspaceSessions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -311,15 +347,6 @@ const ScheduledJobsView: React.FC<ScheduledJobsViewProps> = ({
       cancelled = true;
     };
   }, [assistantWorkspaceMode, targetKind]);
-
-  const workspaceSessions = useMemo(() => {
-    return Array.from(flowChatState.sessions.values())
-      .filter(s => {
-        if (s.parentSessionId) return false;
-        return Boolean(workspaceId && sessionBelongsToWorkspaceNavRow(s, workspaceId));
-      })
-      .sort(compareSessionsForDisplay);
-  }, [flowChatState.sessions, workspaceId]);
 
   const defaultSessionIdForWorkspace = useMemo(
     () => sessionId || workspaceSessions[0]?.sessionId || '',

@@ -4,44 +4,759 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Notification,
+  powerSaveBlocker,
   screen,
   shell,
+  type BrowserWindowConstructorOptions,
+  type MenuItemConstructorOptions,
+  type MessageBoxOptions,
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from 'electron';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { FlintDaemonClient } from './daemonClient';
-import { IPC_CHANNELS, type HostEventEnvelope } from './protocol';
-import { createFlintTray, type FlintTrayController } from './tray';
-import { attachWindowBoundsPersistence, loadPersistedWindowBounds } from './windowState';
+import { fileURLToPath } from 'node:url';
+import { DaemonRpcError, FlintDaemonClient } from './daemonClient.ts';
+import {
+  IPC_CHANNELS,
+  type HostEventEnvelope,
+  type MonitorWorkAreaPayload,
+  type OpenAuxiliaryWindowPayload,
+  type TransportInvokeResponse,
+  type WindowBoundsPayload,
+  type WindowCoordinateUnit,
+  type WindowCorner,
+  type WindowGeometryPayload,
+  type WindowPositionPayload,
+  type WindowResizeDirection,
+  type WindowSizePayload,
+  type WindowTitleBarStyle,
+} from './protocol.ts';
+import { createFlintTray, type FlintTrayController } from './tray.ts';
+import {
+  encodeBootstrapArg,
+  loadStartupBootstrapConfig,
+  syncLegacyThemesDirectory,
+} from './startupBootstrap.ts';
+import {
+  DESKTOP_CARD_WINDOW_PREFIX,
+  FlintWindowManager,
+  MAIN_WINDOW_LABEL,
+  registerFlintAppProtocolHandler,
+  registerFlintAppSchemePrivileges,
+  resolveAppIconPath,
+  resolveFlintDataDir,
+  SPARK_PIP_WINDOW_LABEL,
+} from './windows.ts';
+import { attachWindowBoundsPersistence, loadPersistedWindowBounds } from './windowState.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+const SMOKE_TEST_TIMEOUT_MS = 20_000;
+const FS_READ_DIR_STAT_BATCH_SIZE = 64;
+const DRAG_TICK_MS = 16;
+
+const VALID_RESIZE_DIRECTIONS = new Set<WindowResizeDirection>([
+  'North',
+  'South',
+  'East',
+  'West',
+  'NorthEast',
+  'NorthWest',
+  'SouthEast',
+  'SouthWest',
+]);
+
+const isSmokeTestMode =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  (process.argv.includes('--flint-smoke-test') || process.env.FLINT_ELECTRON_SMOKE === '1');
+
+const sandboxUserDataDir = resolveSandboxUserDataDir(process.env);
+const isHiddenSandboxWindow = sandboxUserDataDir !== null && process.env.FLINT_ELECTRON_QA_HEADLESS === '1';
 
 let mainWindow: BrowserWindow | null = null;
 let trayController: FlintTrayController | null = null;
-const windowsByLabel = new Map<string, BrowserWindow>();
+let preventSleepBlockerId: number | null = null;
+let isQuitting = false;
+let isQuittingAfterCleanup = false;
+let isRestarting = false;
+let shutdownCleanupPromise: Promise<void> | null = null;
+let isMainWindowTransientGeometry = false;
+let pendingTrayUnreadCount = 0;
+let currentAppLocale = 'zh-CN';
+let restoreMaximizedAfterFullscreen = false;
 
-function broadcastHostEvent(envelope: HostEventEnvelope): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.TRANSPORT_EVENT, envelope);
+interface ActiveDragState {
+  timer: NodeJS.Timeout;
+  cleanup: () => void;
+}
+
+const activeWindowDrags = new WeakMap<BrowserWindow, ActiveDragState>();
+const windowManager = new FlintWindowManager();
+
+// ─── Exported Pure Helpers (also covered by unit tests) ───────────────────────
+
+export function resolveSandboxUserDataDir(env: NodeJS.ProcessEnv): string | null {
+  const userData = env.FLINT_ELECTRON_USER_DATA_DIR?.trim();
+  if (!userData) return null;
+  for (const key of ['FLINT_DATA_DIR', 'FLINT_CONFIG_PATH', 'FLINT_HOME_DIR'] as const) {
+    if (!path.isAbsolute(env[key]?.trim() ?? '')) {
+      throw new Error(`${key} must be absolute when FLINT_ELECTRON_USER_DATA_DIR is set`);
     }
+  }
+  if (!path.isAbsolute(userData)) {
+    throw new Error('FLINT_ELECTRON_USER_DATA_DIR must be absolute');
+  }
+  return userData;
+}
+
+export async function mapInBatches<T, R>(
+  items: readonly T[],
+  batchSize: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const safeBatchSize = Math.max(1, Math.floor(batchSize));
+  const results: R[] = new Array(items.length);
+  for (let start = 0; start < items.length; start += safeBatchSize) {
+    const end = Math.min(start + safeBatchSize, items.length);
+    const slice: Array<Promise<R>> = [];
+    for (let i = start; i < end; i += 1) {
+      slice.push(mapper(items[i], i));
+    }
+    const batchResults = await Promise.all(slice);
+    for (let i = 0; i < batchResults.length; i += 1) {
+      results[start + i] = batchResults[i];
+    }
+  }
+  return results;
+}
+
+export function validatePathJoinParts(parts: unknown): string[] {
+  if (!Array.isArray(parts)) {
+    throw new TypeError('path.join requires an array of path segments');
+  }
+  for (let i = 0; i < parts.length; i += 1) {
+    if (typeof parts[i] !== 'string') {
+      throw new TypeError(`path.join segment at index ${i} must be a string`);
+    }
+  }
+  return parts as string[];
+}
+
+export interface OpenDialogPayload {
+  title?: string;
+  defaultPath?: string;
+  directory?: boolean;
+  multiple?: boolean;
+  canCreateDirectories?: boolean;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}
+
+export interface SaveDialogPayload {
+  title?: string;
+  defaultPath?: string;
+  canCreateDirectories?: boolean;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}
+
+export interface MessageDialogPayload {
+  title?: string;
+  kind?: 'info' | 'warning' | 'error';
+  okLabel?: string;
+}
+
+export function buildSaveDialogOptions(options?: SaveDialogPayload): SaveDialogOptions {
+  const properties: NonNullable<SaveDialogOptions['properties']> = [];
+  if (options?.canCreateDirectories) {
+    properties.push('createDirectory');
+  }
+  return {
+    title: options?.title,
+    defaultPath: options?.defaultPath,
+    filters: options?.filters,
+    ...(properties.length > 0 ? { properties } : {}),
+  };
+}
+
+export function extractDaemonErrorInfo(error: unknown): {
+  error: string;
+  code?: number | string;
+  data?: unknown;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof DaemonRpcError) {
+    return {
+      error: message,
+      code: error.code,
+      ...(error.data !== undefined ? { data: error.data } : {}),
+    };
+  }
+  if (error && typeof error === 'object') {
+    const rec = error as Record<string, unknown>;
+    const code =
+      typeof rec.code === 'number' || typeof rec.code === 'string' ? rec.code : undefined;
+    const data = 'data' in rec ? rec.data : undefined;
+    return {
+      error: message,
+      ...(code !== undefined ? { code } : {}),
+      ...(data !== undefined ? { data } : {}),
+    };
+  }
+  return { error: message };
+}
+
+export function isExpectedQuietInvokeError(
+  command: string,
+  args: unknown,
+  message: string,
+  _code?: number | string,
+  data?: unknown,
+): boolean {
+  if (message.includes('Config path not found:')) {
+    return true;
+  }
+  if (command === 'get_config') {
+    const req = unwrapRequestRecord(args);
+    if (req.skipRetryOnNotFound && /config path.*not found/i.test(message)) {
+      return true;
+    }
+  }
+  if (command.startsWith('get_external_source_')) {
+    if (
+      data &&
+      typeof data === 'object' &&
+      (data as Record<string, unknown>).code === 'host_unavailable'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeMoveBounds(
+  startBounds: { x: number; y: number; width: number; height: number },
+  deltaX: number,
+  deltaY: number,
+): { x: number; y: number; width: number; height: number } {
+  return {
+    x: Math.round(startBounds.x + deltaX),
+    y: Math.round(startBounds.y + deltaY),
+    width: startBounds.width,
+    height: startBounds.height,
+  };
+}
+
+export function computeResizeBounds(
+  direction: WindowResizeDirection,
+  startBounds: { x: number; y: number; width: number; height: number },
+  deltaX: number,
+  deltaY: number,
+  minWidth: number,
+  minHeight: number,
+): { x: number; y: number; width: number; height: number } {
+  const effectiveMinW = Math.max(80, minWidth);
+  const effectiveMinH = Math.max(60, minHeight);
+
+  let { x, y, width, height } = startBounds;
+  const right = startBounds.x + startBounds.width;
+  const bottom = startBounds.y + startBounds.height;
+
+  if (direction.includes('East')) {
+    width = Math.max(effectiveMinW, startBounds.width + deltaX);
+  }
+  if (direction.includes('South')) {
+    height = Math.max(effectiveMinH, startBounds.height + deltaY);
+  }
+  if (direction.includes('West')) {
+    const nextWidth = Math.max(effectiveMinW, startBounds.width - deltaX);
+    x = right - nextWidth;
+    width = nextWidth;
+  }
+  if (direction.includes('North')) {
+    const nextHeight = Math.max(effectiveMinH, startBounds.height - deltaY);
+    y = bottom - nextHeight;
+    height = nextHeight;
+  }
+
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export interface DesktopCardChangedEventPayload {
+  cardId: string;
+  deleted: boolean;
+  card?: {
+    id?: string;
+    title?: string;
+    visible?: boolean;
+    alwaysOnTop?: boolean;
+    always_on_top?: boolean;
+    size?: { width?: number; height?: number };
+    position?: { x?: number; y?: number };
+  } | null;
+}
+
+export function parseDesktopCardChangedPayload(
+  payload: unknown,
+): DesktopCardChangedEventPayload | null {
+  const rec = asPlainRecord(payload);
+  if (!rec) return null;
+  const rawCardId =
+    typeof rec.cardId === 'string'
+      ? rec.cardId
+      : typeof rec.card_id === 'string'
+        ? rec.card_id
+        : '';
+  const cardId = rawCardId.trim();
+  if (!cardId || !/^[A-Za-z0-9_-]{1,64}$/.test(cardId)) {
+    return null;
+  }
+  const deleted = Boolean(rec.deleted);
+  const card = asPlainRecord(rec.card) as DesktopCardChangedEventPayload['card'] | null;
+  return { cardId, deleted, card };
+}
+
+// ─── Internal Helpers ─────────────────────────────────────────────────────────
+
+function isPreventSleepActive(): boolean {
+  return preventSleepBlockerId !== null && powerSaveBlocker.isStarted(preventSleepBlockerId);
+}
+
+function setPreventSleepActive(enabled: boolean): void {
+  if (enabled) {
+    if (!isPreventSleepActive()) {
+      preventSleepBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    }
+    return;
+  }
+  if (preventSleepBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(preventSleepBlockerId)) {
+      powerSaveBlocker.stop(preventSleepBlockerId);
+    }
+    preventSleepBlockerId = null;
   }
 }
 
-function sendHostEventTo(target: string, envelope: HostEventEnvelope): void {
-  const win = windowsByLabel.get(target);
-  if (win && !win.isDestroyed()) {
-    win.webContents.send(IPC_CHANNELS.TRANSPORT_EVENT, envelope);
+function setLaunchAtLoginEnabled(enabled: boolean): void {
+  if (sandboxUserDataDir) return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: enabled });
+  } catch (error) {
+    console.warn(
+      `[flint:login-item] Failed to update launch_at_login (${enabled}):`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+async function restartFlintApp(): Promise<void> {
+  if (isSmokeTestMode || isRestarting) {
     return;
   }
-  broadcastHostEvent(envelope);
+  isRestarting = true;
+  isQuitting = true;
+  isQuittingAfterCleanup = true;
+  await cleanupProcessResourcesAsync();
+  app.relaunch();
+  app.exit(0);
+}
+
+function ensureTrayInitialized(): FlintTrayController | null {
+  if (sandboxUserDataDir) return null;
+  if (trayController) {
+    return trayController;
+  }
+  trayController = createFlintTray({
+    getMainWindow: () => resolveMainWindowTarget(),
+    broadcastHostEvent: envelope => windowManager.broadcastHostEvent(envelope),
+    locale: currentAppLocale,
+    onRestart: () => {
+      void restartFlintApp();
+    },
+    onQuit: () => {
+      if (!isSmokeTestMode) {
+        isQuitting = true;
+        setImmediate(() => app.quit());
+      }
+    },
+  });
+  if (trayController && pendingTrayUnreadCount > 0) {
+    trayController.setUnreadCount(pendingTrayUnreadCount);
+  }
+  return trayController;
+}
+
+function applyMacosApplicationMenu(mode: 'system' | 'renderer'): void {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+
+  const emitToMain = (event: string): void => {
+    windowManager.sendHostEventTo(MAIN_WINDOW_LABEL, { event, payload: null });
+  };
+
+  const editSubmenu: MenuItemConstructorOptions[] =
+    mode === 'renderer'
+      ? [
+          { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => emitToMain('openbitfun_menu_edit_undo') },
+          { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => emitToMain('openbitfun_menu_edit_redo') },
+          { type: 'separator' },
+          { label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => emitToMain('openbitfun_menu_edit_cut') },
+          { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => emitToMain('openbitfun_menu_edit_copy') },
+          { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => emitToMain('openbitfun_menu_edit_paste') },
+          { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => emitToMain('openbitfun_menu_edit_select_all') },
+        ]
+      : [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ];
+
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: 'Flint',
+      submenu: [
+        { label: 'About Flint', click: () => emitToMain('openbitfun_menu_about') },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: editSubmenu,
+    },
+    {
+      label: 'Project',
+      submenu: [
+        { label: 'Open Project…', click: () => emitToMain('openbitfun_menu_open_project') },
+        { label: 'New Project…', click: () => emitToMain('openbitfun_menu_new_project') },
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+export interface ResolveDaemonBinaryOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  resourcesPath?: string;
+  baseDir?: string;
+}
+
+export function resolveDaemonBinaryPath(
+  options: ResolveDaemonBinaryOptions = {},
+): string | undefined {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
+  const baseDir = options.baseDir ?? __dirname;
+
+  if (env.FLINT_DAEMON_BIN) {
+    return env.FLINT_DAEMON_BIN;
+  }
+  const exeName = platform === 'win32' ? 'flint-daemon.exe' : 'flint-daemon';
+
+  const packagedCandidate = resourcesPath ? path.join(resourcesPath, 'bin', exeName) : '';
+  if (packagedCandidate && fsSync.existsSync(packagedCandidate)) {
+    return packagedCandidate;
+  }
+
+  const cargoTargetDir = env.CARGO_TARGET_DIR;
+  const devCandidates = [
+    path.join(baseDir, 'bin', exeName),
+    ...(cargoTargetDir
+      ? [
+          path.join(cargoTargetDir, 'release', exeName),
+          path.join(cargoTargetDir, 'debug', exeName),
+        ]
+      : []),
+    ...(platform === 'win32'
+      ? [
+          path.join('E:\\DevCache\\cargo-target', 'release', exeName),
+          path.join('E:\\DevCache\\cargo-target', 'debug', exeName),
+        ]
+      : []),
+    path.resolve(baseDir, '..', '..', '..', '..', 'target', 'release', exeName),
+    path.resolve(baseDir, '..', '..', '..', '..', 'target', 'debug', exeName),
+  ];
+
+  let bestCandidate: string | undefined;
+  let bestMtimeMs = -Infinity;
+  const seen = new Set<string>();
+  for (const candidate of devCandidates) {
+    if (!candidate) continue;
+    const normalized = path.resolve(candidate);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    if (!fsSync.existsSync(candidate)) continue;
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fsSync.statSync(candidate).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (bestCandidate === undefined || mtimeMs > bestMtimeMs) {
+      bestCandidate = candidate;
+      bestMtimeMs = mtimeMs;
+    }
+  }
+  return bestCandidate;
+}
+
+const resolvedDaemonBinaryPath = resolveDaemonBinaryPath();
+
+function handleDesktopCardChanged(payload: unknown): void {
+  const parsed = parseDesktopCardChangedPayload(payload);
+  if (!parsed) return;
+  const label = `${DESKTOP_CARD_WINDOW_PREFIX}${parsed.cardId}`;
+  const card = parsed.card;
+  if (parsed.deleted || !card || card.visible === false) {
+    windowManager.closeWindowByLabel(label);
+    return;
+  }
+
+  const alwaysOnTop = Boolean(card.alwaysOnTop ?? card.always_on_top);
+  const title =
+    typeof card.title === 'string' && card.title.trim()
+      ? `Flint Card - ${card.title.trim()}`
+      : 'Flint Card';
+  const width =
+    typeof card.size?.width === 'number' && Number.isFinite(card.size.width)
+      ? card.size.width
+      : undefined;
+  const height =
+    typeof card.size?.height === 'number' && Number.isFinite(card.size.height)
+      ? card.size.height
+      : undefined;
+  const x =
+    typeof card.position?.x === 'number' && Number.isFinite(card.position.x)
+      ? card.position.x
+      : undefined;
+  const y =
+    typeof card.position?.y === 'number' && Number.isFinite(card.position.y)
+      ? card.position.y
+      : undefined;
+
+  windowManager.openAuxiliaryWindow({
+    label,
+    kind: 'desktop-card',
+    title,
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(x !== undefined ? { x } : {}),
+    ...(y !== undefined ? { y } : {}),
+    alwaysOnTop,
+    skipTaskbar: true,
+    resizable: true,
+    frame: false,
+    transparent: true,
+    focus: false,
+  });
+}
+
+function handleConfigChanged(payload: unknown): void {
+  const rec = asPlainRecord(payload);
+  if (!rec) return;
+  const configPath = typeof rec.path === 'string' ? rec.path : null;
+  const isReset = Boolean(rec.reset);
+  const value = rec.value;
+
+  if (configPath === null && isReset) {
+    setPreventSleepActive(false);
+    setLaunchAtLoginEnabled(false);
+    return;
+  }
+  if (configPath === 'app.prevent_sleep') {
+    setPreventSleepActive(isReset ? false : Boolean(value));
+  } else if (configPath === 'system.launch_at_login' || configPath === 'app.launch_at_login') {
+    setLaunchAtLoginEnabled(isReset ? false : Boolean(value));
+  } else if (configPath === 'app.language' || configPath === 'i18n.currentLanguage') {
+    const nextLocale = !isReset && typeof value === 'string' && value.trim() ? value.trim() : 'zh-CN';
+    currentAppLocale = nextLocale;
+    trayController?.setLocale(nextLocale);
+  }
+}
+
+export interface MainWindowFullscreenState {
+  isFullscreen: boolean;
+  isMaximized: boolean;
+}
+
+function applyMainWindowFullscreen(
+  target: BrowserWindow,
+  nextFullscreen: boolean,
+): MainWindowFullscreenState {
+  const currentFullscreen = target.isFullScreen();
+  if (nextFullscreen === currentFullscreen) {
+    return {
+      isFullscreen: currentFullscreen,
+      isMaximized: !currentFullscreen && target.isMaximized(),
+    };
+  }
+
+  if (nextFullscreen) {
+    restoreMaximizedAfterFullscreen = target.isMaximized();
+    target.setFullScreen(true);
+    return {
+      isFullscreen: target.isFullScreen(),
+      isMaximized: false,
+    };
+  }
+
+  target.setFullScreen(false);
+  let restoredMaximized = false;
+  if (restoreMaximizedAfterFullscreen) {
+    if (!target.isMaximized()) {
+      target.maximize();
+    }
+    restoredMaximized = true;
+  }
+  restoreMaximizedAfterFullscreen = false;
+  return {
+    isFullscreen: target.isFullScreen(),
+    isMaximized: restoredMaximized || target.isMaximized(),
+  };
+}
+
+function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
+  const payload = asPlainRecord(envelope.payload);
+  switch (envelope.event) {
+    case 'flint://window-minimize-to-tray': {
+      resolveMainWindowTarget()?.hide();
+      break;
+    }
+    case 'flint://app-quit': {
+      if (!isSmokeTestMode) {
+        isQuitting = true;
+        setImmediate(() => app.quit());
+      }
+      break;
+    }
+    case 'flint://tray-unread-count': {
+      const count = typeof payload?.count === 'number' ? payload.count : 0;
+      pendingTrayUnreadCount = count;
+      trayController?.setUnreadCount(count);
+      break;
+    }
+    case 'flint://tray-initialize': {
+      if (!isSmokeTestMode) {
+        ensureTrayInitialized();
+      }
+      break;
+    }
+    case 'flint://window-toggle-fullscreen': {
+      const target = resolveMainWindowTarget();
+      if (target && !target.isDestroyed()) {
+        const nextFullscreen =
+          typeof payload?.isFullscreen === 'boolean'
+            ? payload.isFullscreen
+            : typeof payload?.is_fullscreen === 'boolean'
+              ? payload.is_fullscreen
+              : !target.isFullScreen();
+        applyMainWindowFullscreen(target, nextFullscreen);
+      }
+      break;
+    }
+    case 'flint://startup-window-control': {
+      const target = resolveMainWindowTarget();
+      if (!target || target.isDestroyed()) break;
+      const action = typeof payload?.action === 'string' ? payload.action : '';
+      if (action === 'minimize') {
+        target.minimize();
+      } else if (action === 'toggle_maximize') {
+        if (target.isMaximized()) {
+          target.unmaximize();
+        } else {
+          target.maximize();
+        }
+      } else if (action === 'close') {
+        target.close();
+      }
+      break;
+    }
+    case 'flint://window-transient-geometry': {
+      isMainWindowTransientGeometry = Boolean(payload?.transient);
+      break;
+    }
+    case 'flint://system-notification': {
+      if (Notification.isSupported()) {
+        const title =
+          typeof payload?.title === 'string' && payload.title.trim()
+            ? payload.title
+            : 'Flint';
+        const body = typeof payload?.body === 'string' ? payload.body : undefined;
+        new Notification({ title, ...(body ? { body } : {}) }).show();
+      }
+      break;
+    }
+    case 'flint://open-html-file': {
+      const filePath = typeof payload?.path === 'string' ? payload.path.trim() : '';
+      if (filePath) {
+        void shell.openPath(filePath);
+      }
+      break;
+    }
+    case 'flint://macos-edit-menu-mode': {
+      const mode = payload?.mode === 'renderer' ? 'renderer' : 'system';
+      applyMacosApplicationMenu(mode);
+      break;
+    }
+    case 'desktop-card://changed': {
+      if (!isSmokeTestMode) {
+        handleDesktopCardChanged(envelope.payload);
+      }
+      break;
+    }
+    case 'config://changed': {
+      handleConfigChanged(envelope.payload);
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 const daemonClient = new FlintDaemonClient({
-  onHostEvent: envelope => broadcastHostEvent(envelope),
+  binaryPath: resolvedDaemonBinaryPath,
+  autoRestart: !isSmokeTestMode,
+  maxRestartAttempts: 5,
+  restartBaseDelayMs: 500,
+  onStateChange: (state, detail, attempt) => {
+    windowManager.broadcastHostEvent({
+      event: 'flint://daemon-status',
+      payload: {
+        state,
+        detail: detail ?? null,
+        attempt: attempt ?? 0,
+      },
+    });
+  },
+  onHostEvent: envelope => {
+    handleHostEventSideEffects(envelope);
+    windowManager.broadcastHostEvent(envelope);
+  },
   onLog: (level, message) => {
     if (level === 'error') {
       console.error(message);
@@ -53,47 +768,525 @@ const daemonClient = new FlintDaemonClient({
   },
 });
 
-interface OpenDialogPayload {
-  title?: string;
-  defaultPath?: string;
-  directory?: boolean;
-  multiple?: boolean;
-  canCreateDirectories?: boolean;
-  filters?: Array<{ name: string; extensions: string[] }>;
+function getWindowScaleFactor(win: BrowserWindow): number {
+  return screen.getDisplayMatching(win.getBounds()).scaleFactor || 1;
 }
 
-interface SaveDialogPayload {
-  title?: string;
-  defaultPath?: string;
-  filters?: Array<{ name: string; extensions: string[] }>;
-}
-
-interface MessageDialogPayload {
-  title?: string;
-  kind?: 'info' | 'warning' | 'error';
-  okLabel?: string;
+function toDip(value: number, unit: WindowCoordinateUnit | undefined, scaleFactor: number): number {
+  if (unit === 'logical') {
+    return Math.round(value);
+  }
+  return Math.round(value / (scaleFactor || 1));
 }
 
 function resolveSenderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
   return BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
 }
 
+function resolveMainWindowTarget(): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return mainWindow;
+  }
+  return windowManager.getMainWindow();
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || ArrayBuffer.isView(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+}
+
+function unwrapRequestRecord(args: unknown): Record<string, unknown> {
+  const top = asPlainRecord(args);
+  if (!top) return {};
+  const nested = asPlainRecord(top.request);
+  return nested ?? top;
+}
+
+function extractBooleanArg(args: unknown, key: string): boolean | null {
+  if (typeof args === 'boolean') {
+    return args;
+  }
+  const req = unwrapRequestRecord(args);
+  if (typeof req[key] === 'boolean') {
+    return req[key] as boolean;
+  }
+  const top = asPlainRecord(args);
+  if (top && typeof top[key] === 'boolean') {
+    return top[key] as boolean;
+  }
+  return null;
+}
+
+function extractPathArg(args: unknown): string | null {
+  if (typeof args === 'string') {
+    const trimmed = args.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  const sources = [unwrapRequestRecord(args), asPlainRecord(args)].filter(
+    (record): record is Record<string, unknown> => record !== null,
+  );
+  for (const source of sources) {
+    for (const key of ['path', 'filePath'] as const) {
+      const candidate = source[key];
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function extractImageBuffer(args: unknown): Buffer | null {
+  if (Buffer.isBuffer(args)) {
+    return args;
+  }
+  if (args instanceof Uint8Array) {
+    return Buffer.from(args.buffer, args.byteOffset, args.byteLength);
+  }
+  if (args instanceof ArrayBuffer) {
+    return Buffer.from(args);
+  }
+  if (Array.isArray(args)) {
+    return Buffer.from(args.map(v => Number(v) & 0xff));
+  }
+  if (typeof args === 'string') {
+    const trimmed = args.trim();
+    if (!trimmed) return null;
+    const base64Payload =
+      trimmed.includes(',') && trimmed.startsWith('data:')
+        ? trimmed.slice(trimmed.indexOf(',') + 1)
+        : trimmed;
+    return Buffer.from(base64Payload, 'base64');
+  }
+  const record = asPlainRecord(args);
+  if (!record) return null;
+  if (record.request !== undefined) {
+    const nested = extractImageBuffer(record.request);
+    if (nested) return nested;
+  }
+  for (const key of ['bytes', 'data', 'png', 'buffer', 'image', 'base64'] as const) {
+    if (record[key] !== undefined) {
+      const extracted = extractImageBuffer(record[key]);
+      if (extracted) return extracted;
+    }
+  }
+  return null;
+}
+
+function stopWindowDragLoop(win: BrowserWindow | null): void {
+  if (!win) return;
+  const active = activeWindowDrags.get(win);
+  if (active) {
+    clearInterval(active.timer);
+    active.cleanup();
+    activeWindowDrags.delete(win);
+  }
+}
+
+function registerWindowDragTimer(win: BrowserWindow, timer: NodeJS.Timeout): void {
+  const onStop = (): void => stopWindowDragLoop(win);
+  win.once('closed', onStop);
+  win.once('blur', onStop);
+  activeWindowDrags.set(win, {
+    timer,
+    cleanup: () => {
+      if (!win.isDestroyed()) {
+        win.removeListener('closed', onStop);
+        win.removeListener('blur', onStop);
+      }
+    },
+  });
+}
+
+function startWindowMoveDragLoop(win: BrowserWindow): void {
+  stopWindowDragLoop(win);
+  if (win.isDestroyed() || win.isFullScreen()) return;
+  if (win.isMaximized() && process.platform !== 'win32') return;
+
+  const startCursor = screen.getCursorScreenPoint();
+  let startBounds = win.getBounds();
+
+  if (win.isMaximized() && process.platform === 'win32') {
+    const maxBounds = startBounds;
+    const ratio =
+      maxBounds.width > 0
+        ? Math.min(Math.max((startCursor.x - maxBounds.x) / maxBounds.width, 0.1), 0.9)
+        : 0.5;
+    const cursorOffsetY = Math.min(28, Math.max(10, startCursor.y - maxBounds.y));
+    win.unmaximize();
+    const normalBounds = win.getNormalBounds();
+    const restoredWidth = normalBounds.width > 0 ? normalBounds.width : win.getBounds().width;
+    const restoredHeight = normalBounds.height > 0 ? normalBounds.height : win.getBounds().height;
+    const displayWorkArea = screen.getDisplayNearestPoint(startCursor).workArea;
+    const nextX = Math.round(startCursor.x - restoredWidth * ratio);
+    const nextY = Math.round(Math.max(displayWorkArea.y, startCursor.y - cursorOffsetY));
+    startBounds = {
+      x: nextX,
+      y: nextY,
+      width: restoredWidth,
+      height: restoredHeight,
+    };
+    win.setBounds(startBounds);
+  }
+
+  const timer = setInterval(() => {
+    if (win.isDestroyed()) {
+      stopWindowDragLoop(win);
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const dx = cursor.x - startCursor.x;
+    const dy = cursor.y - startCursor.y;
+    if (dx !== 0 || dy !== 0) {
+      // Preserve width/height explicitly via setBounds so Windows frameless
+      // windows do not drift in size at fractional DPI (125%/150%/175%).
+      win.setBounds(computeMoveBounds(startBounds, dx, dy));
+    }
+  }, DRAG_TICK_MS);
+
+  registerWindowDragTimer(win, timer);
+}
+
+function startWindowResizeDragLoop(win: BrowserWindow, direction: WindowResizeDirection): void {
+  stopWindowDragLoop(win);
+  if (win.isDestroyed() || win.isFullScreen() || win.isMaximized() || !win.isResizable()) {
+    return;
+  }
+
+  const startCursor = screen.getCursorScreenPoint();
+  const startBounds = win.getBounds();
+  const [minW, minH] = win.getMinimumSize();
+
+  const timer = setInterval(() => {
+    if (win.isDestroyed()) {
+      stopWindowDragLoop(win);
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const dx = cursor.x - startCursor.x;
+    const dy = cursor.y - startCursor.y;
+    if (dx !== 0 || dy !== 0) {
+      win.setBounds(computeResizeBounds(direction, startBounds, dx, dy, minW, minH));
+    }
+  }, DRAG_TICK_MS);
+
+  registerWindowDragTimer(win, timer);
+}
+
+type NativeHostCommandResult = { handled: true; value: unknown } | { handled: false };
+
+async function tryHandleNativeHostCommand(
+  event: Electron.IpcMainInvokeEvent,
+  command: string,
+  args?: unknown,
+): Promise<NativeHostCommandResult> {
+  switch (command) {
+    case 'show_main_window': {
+      const target = resolveMainWindowTarget();
+      if (target) {
+        if (target.isMinimized()) target.restore();
+        target.show();
+        target.focus();
+      }
+      return { handled: true, value: null };
+    }
+
+    case 'hide_main_window_after_close_request':
+    case 'minimize_to_tray': {
+      const target = resolveMainWindowTarget();
+      target?.hide();
+      return { handled: true, value: null };
+    }
+
+    case 'quit_app': {
+      if (!isSmokeTestMode) {
+        isQuitting = true;
+        setImmediate(() => app.quit());
+      }
+      return { handled: true, value: null };
+    }
+
+    case 'restart_app': {
+      void restartFlintApp();
+      return { handled: true, value: null };
+    }
+
+    case 'toggle_main_window_fullscreen': {
+      const target = resolveMainWindowTarget();
+      if (!target || target.isDestroyed()) {
+        throw new Error('Main window not found');
+      }
+      return {
+        handled: true,
+        value: applyMainWindowFullscreen(target, !target.isFullScreen()),
+      };
+    }
+
+    case 'set_main_window_fullscreen': {
+      const target = resolveMainWindowTarget();
+      if (!target || target.isDestroyed()) {
+        throw new Error('Main window not found');
+      }
+      const nextFullscreen =
+        extractBooleanArg(args, 'isFullscreen') ??
+        extractBooleanArg(args, 'is_fullscreen') ??
+        extractBooleanArg(args, 'fullscreen') ??
+        extractBooleanArg(args, 'enabled');
+      if (nextFullscreen === null) {
+        throw new Error('set_main_window_fullscreen requires a boolean fullscreen parameter');
+      }
+      return {
+        handled: true,
+        value: applyMainWindowFullscreen(target, nextFullscreen),
+      };
+    }
+
+    case 'get_main_window_state': {
+      const target = resolveMainWindowTarget();
+      if (!target || target.isDestroyed()) {
+        throw new Error('Main window not found');
+      }
+      return {
+        handled: true,
+        value: {
+          isFullscreen: target.isFullScreen(),
+          isMaximized: target.isMaximized(),
+          isMinimized: target.isMinimized(),
+          isVisible: target.isVisible(),
+          isFocused: target.isFocused(),
+        },
+      };
+    }
+
+    case 'startup_window_control': {
+      const target = resolveMainWindowTarget();
+      if (!target || target.isDestroyed()) {
+        throw new Error('Main window not found');
+      }
+      const req = unwrapRequestRecord(args);
+      const action = typeof req.action === 'string' ? req.action : '';
+      let isMaximized = target.isMaximized();
+      if (action === 'minimize') {
+        target.minimize();
+      } else if (action === 'toggle_maximize') {
+        if (isMaximized) {
+          target.unmaximize();
+        } else {
+          target.maximize();
+        }
+        isMaximized = !isMaximized;
+      } else if (action === 'close') {
+        let behavior = 'minimize_to_tray';
+        if (daemonClient.isRunning()) {
+          try {
+            const configured = await daemonClient.invoke<unknown>('get_config', {
+              request: { path: 'app.close_button_behavior', skipRetryOnNotFound: true },
+            });
+            if (typeof configured === 'string' && configured.trim()) {
+              behavior = configured.trim();
+            }
+          } catch {
+            // Default to minimize_to_tray when unconfigured.
+          }
+        }
+        if (behavior === 'quit') {
+          if (!isSmokeTestMode) {
+            isQuitting = true;
+            setImmediate(() => app.quit());
+          }
+        } else {
+          if (!isSmokeTestMode) {
+            ensureTrayInitialized();
+          }
+          target.hide();
+        }
+      }
+      return { handled: true, value: { isMaximized } };
+    }
+
+    case 'set_main_window_transient_geometry': {
+      const transient = extractBooleanArg(args, 'transient');
+      if (transient !== null) {
+        isMainWindowTransientGeometry = transient;
+      }
+      return { handled: true, value: null };
+    }
+
+    case 'set_tray_unread_count': {
+      const req = unwrapRequestRecord(args);
+      const count = typeof req.count === 'number' ? req.count : 0;
+      pendingTrayUnreadCount = count;
+      trayController?.setUnreadCount(count);
+      return { handled: true, value: null };
+    }
+
+    case 'initialize_tray_after_startup': {
+      if (!isSmokeTestMode) {
+        ensureTrayInitialized();
+      }
+      return { handled: true, value: null };
+    }
+
+    case 'debug_devtools_available': {
+      return { handled: true, value: true };
+    }
+
+    case 'debug_open_devtools': {
+      const win = resolveSenderWindow(event);
+      if (win && !win.isDestroyed()) {
+        win.webContents.openDevTools({ mode: 'detach' });
+      }
+      return { handled: true, value: true };
+    }
+
+    case 'debug_close_devtools': {
+      const win = resolveSenderWindow(event);
+      if (win && !win.isDestroyed()) {
+        win.webContents.closeDevTools();
+      }
+      return { handled: true, value: true };
+    }
+
+    case 'get_prevent_sleep_enabled': {
+      return { handled: true, value: isPreventSleepActive() };
+    }
+
+    case 'set_prevent_sleep_enabled': {
+      const enabled = extractBooleanArg(args, 'enabled');
+      if (enabled === null) {
+        throw new Error('set_prevent_sleep_enabled requires a boolean enabled parameter');
+      }
+      setPreventSleepActive(enabled);
+      return { handled: true, value: null };
+    }
+
+    case 'reveal_in_explorer': {
+      const rawPath = extractPathArg(args);
+      if (!rawPath) {
+        throw new Error('reveal_in_explorer requires a non-empty path');
+      }
+      const normalizedPath = path.normalize(rawPath);
+      try {
+        await fs.access(normalizedPath);
+      } catch {
+        throw new Error(`Path does not exist: ${rawPath}`);
+      }
+      shell.showItemInFolder(normalizedPath);
+      return { handled: true, value: null };
+    }
+
+    case 'get_clipboard_image': {
+      const image = clipboard.readImage();
+      if (image.isEmpty()) {
+        return { handled: true, value: { base64: null, mimeType: null } };
+      }
+      const pngBuffer = image.toPNG();
+      if (pngBuffer.length === 0) {
+        return { handled: true, value: { base64: null, mimeType: null } };
+      }
+      return {
+        handled: true,
+        value: {
+          base64: pngBuffer.toString('base64'),
+          mimeType: 'image/png',
+        },
+      };
+    }
+
+    case 'write_clipboard_image': {
+      const buffer = extractImageBuffer(args);
+      if (!buffer || buffer.length === 0) {
+        throw new Error('write_clipboard_image received an empty image');
+      }
+      const image = nativeImage.createFromBuffer(buffer);
+      if (image.isEmpty()) {
+        throw new Error('Clipboard image is not a readable image buffer');
+      }
+      clipboard.writeImage(image);
+      return { handled: true, value: null };
+    }
+
+    case 'flint_spark_pip_open': {
+      const req = unwrapRequestRecord(args);
+      const appId = typeof req.appId === 'string' ? req.appId.trim() : '';
+      const url = typeof req.url === 'string' ? req.url.trim() : '';
+      const title =
+        (typeof req.title === 'string' && req.title.trim()) || appId || 'Flint Spark PiP';
+      const corner = typeof req.corner === 'string' ? (req.corner as WindowCorner) : undefined;
+      const width =
+        typeof req.width === 'number' && Number.isFinite(req.width) ? req.width : undefined;
+      const height =
+        typeof req.height === 'number' && Number.isFinite(req.height) ? req.height : undefined;
+      const frame = typeof req.frame === 'boolean' ? req.frame : true;
+
+      windowManager.openAuxiliaryWindow({
+        label: SPARK_PIP_WINDOW_LABEL,
+        kind: 'spark-pip',
+        title,
+        ...(url ? { url } : {}),
+        ...(corner ? { corner } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: true,
+        frame,
+      });
+      return { handled: true, value: null };
+    }
+
+    case 'flint_spark_pip_snap': {
+      const req = unwrapRequestRecord(args);
+      const corner = (typeof req.corner === 'string' ? req.corner : 'br') as WindowCorner;
+      windowManager.snapWindowToCorner(SPARK_PIP_WINDOW_LABEL, corner);
+      return { handled: true, value: null };
+    }
+
+    case 'flint_spark_pip_close': {
+      windowManager.closeWindowByLabel(SPARK_PIP_WINDOW_LABEL);
+      return { handled: true, value: null };
+    }
+
+    default:
+      return { handled: false };
+  }
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.TRANSPORT_INVOKE,
-    async (_event, command: string, args?: Record<string, unknown>) => {
-      return daemonClient.invoke(command, args);
+    async (event, command: string, args?: unknown): Promise<TransportInvokeResponse> => {
+      try {
+        const intercepted = await tryHandleNativeHostCommand(event, command, args);
+        if (intercepted.handled) {
+          return { ok: true, value: intercepted.value };
+        }
+        const daemonArgs = asPlainRecord(args) ?? undefined;
+        const value = await daemonClient.invoke(command, daemonArgs);
+        return { ok: true, value };
+      } catch (error) {
+        const info = extractDaemonErrorInfo(error);
+        if (!isExpectedQuietInvokeError(command, args, info.error, info.code, info.data)) {
+          console.warn(`[flint:invoke] ${command} failed: ${info.error}`);
+        }
+        return {
+          ok: false,
+          ...info,
+        };
+      }
     },
   );
 
   ipcMain.handle(IPC_CHANNELS.TRANSPORT_EMIT, (_event, eventName: string, payload?: unknown) => {
-    broadcastHostEvent({ event: eventName, payload });
+    windowManager.broadcastHostEvent({ event: eventName, payload });
   });
 
   ipcMain.handle(
     IPC_CHANNELS.TRANSPORT_EMIT_TO,
     (_event, target: string, eventName: string, payload?: unknown) => {
-      sendHostEventTo(target, { event: eventName, payload });
+      windowManager.sendHostEventTo(target, { event: eventName, payload });
     },
   );
 
@@ -123,11 +1316,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.DIALOG_SAVE, async (event, options?: SaveDialogPayload) => {
     const win = resolveSenderWindow(event);
-    const dialogOptions: SaveDialogOptions = {
-      title: options?.title,
-      defaultPath: options?.defaultPath,
-      filters: options?.filters,
-    };
+    const dialogOptions = buildSaveDialogOptions(options);
     const result = win
       ? await dialog.showSaveDialog(win, dialogOptions)
       : await dialog.showSaveDialog(dialogOptions);
@@ -138,12 +1327,12 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.DIALOG_MESSAGE,
     async (event, message: string, options?: MessageDialogPayload) => {
       const win = resolveSenderWindow(event);
-      const boxOptions = {
+      const boxOptions: MessageBoxOptions = {
         type: options?.kind ?? 'info',
         title: options?.title ?? 'Flint',
         message,
         buttons: [options?.okLabel ?? 'OK'],
-      } as const;
+      };
       if (win) {
         await dialog.showMessageBox(win, boxOptions);
       } else {
@@ -154,8 +1343,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.PATH_HOME_DIR, () => os.homedir());
   ipcMain.handle(IPC_CHANNELS.PATH_DOWNLOAD_DIR, () => app.getPath('downloads'));
-  ipcMain.handle(IPC_CHANNELS.PATH_APP_DATA_DIR, () => app.getPath('userData'));
-  ipcMain.handle(IPC_CHANNELS.PATH_JOIN, (_event, parts: string[]) => path.join(...parts));
+  ipcMain.handle(IPC_CHANNELS.PATH_APP_DATA_DIR, () => resolveFlintDataDir());
+  ipcMain.handle(IPC_CHANNELS.PATH_JOIN, (_event, parts: unknown) =>
+    path.join(...validatePathJoinParts(parts)),
+  );
 
   ipcMain.handle(IPC_CHANNELS.OPENER_OPEN_URL, async (_event, url: string) => {
     const parsed = new URL(url);
@@ -180,9 +1371,12 @@ function registerIpcHandlers(): void {
     await fs.writeFile(targetPath, Buffer.from(data));
   });
 
-  ipcMain.handle(IPC_CHANNELS.FS_WRITE_TEXT_FILE, async (_event, targetPath: string, content: string) => {
-    await fs.writeFile(targetPath, content, 'utf8');
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.FS_WRITE_TEXT_FILE,
+    async (_event, targetPath: string, content: string) => {
+      await fs.writeFile(targetPath, content, 'utf8');
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.FS_EXISTS, async (_event, targetPath: string) => {
     try {
@@ -202,30 +1396,28 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.FS_READ_DIR, async (_event, targetPath: string) => {
     const entries = await fs.readdir(targetPath, { withFileTypes: true });
-    return Promise.all(
-      entries.map(async entry => {
-        const fullPath = path.join(targetPath, entry.name);
-        let size: number | undefined;
-        let mtimeMs: number | undefined;
-        let isSymlink = entry.isSymbolicLink();
-        try {
-          const stat = await fs.lstat(fullPath);
-          isSymlink = stat.isSymbolicLink();
-          size = stat.size;
-          mtimeMs = stat.mtimeMs;
-        } catch {
-          // Ignore stat failures for transient entries.
-        }
-        return {
-          name: entry.name,
-          isFile: entry.isFile(),
-          isDirectory: entry.isDirectory(),
-          isSymlink,
-          size,
-          mtimeMs,
-        };
-      }),
-    );
+    return mapInBatches(entries, FS_READ_DIR_STAT_BATCH_SIZE, async entry => {
+      const fullPath = path.join(targetPath, entry.name);
+      let size: number | undefined;
+      let mtimeMs: number | undefined;
+      let isSymlink = entry.isSymbolicLink();
+      try {
+        const stat = await fs.lstat(fullPath);
+        isSymlink = stat.isSymbolicLink();
+        size = stat.size;
+        mtimeMs = stat.mtimeMs;
+      } catch {
+        // Ignore stat failures for transient entries.
+      }
+      return {
+        name: entry.name,
+        isFile: entry.isFile(),
+        isDirectory: entry.isDirectory(),
+        isSymlink,
+        size,
+        mtimeMs,
+      };
+    });
   });
 
   ipcMain.handle(IPC_CHANNELS.CLIPBOARD_READ_TEXT, () => clipboard.readText());
@@ -275,15 +1467,203 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WINDOW_SCALE_FACTOR, event => {
     const win = resolveSenderWindow(event);
     if (!win) return 1;
-    return screen.getDisplayMatching(win.getBounds()).scaleFactor || 1;
+    return getWindowScaleFactor(win);
   });
   ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ZOOM, (event, factor: number) => {
     event.sender.setZoomFactor(factor);
   });
 
+  ipcMain.handle(IPC_CHANNELS.WINDOW_START_DRAGGING, event => {
+    const win = resolveSenderWindow(event);
+    if (win) {
+      startWindowMoveDragLoop(win);
+    }
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_START_RESIZE_DRAGGING,
+    (event, direction: WindowResizeDirection) => {
+      const win = resolveSenderWindow(event);
+      if (win && VALID_RESIZE_DIRECTIONS.has(direction)) {
+        startWindowResizeDragLoop(win, direction);
+      }
+    },
+  );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_STOP_DRAGGING, event => {
+    stopWindowDragLoop(resolveSenderWindow(event));
+  });
+
+  // Window geometry & chrome controls
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_GEOMETRY, (event): WindowGeometryPayload => {
+    const win = resolveSenderWindow(event);
+    if (!win) {
+      return {
+        x: 0,
+        y: 0,
+        innerWidth: 0,
+        innerHeight: 0,
+        outerWidth: 0,
+        outerHeight: 0,
+        scaleFactor: 1,
+        isMaximized: false,
+        isDecorated: false,
+      };
+    }
+    const bounds = win.getBounds();
+    const [innerW, innerH] = win.getContentSize();
+    const sf = getWindowScaleFactor(win);
+    return {
+      x: Math.round(bounds.x * sf),
+      y: Math.round(bounds.y * sf),
+      innerWidth: Math.round(innerW * sf),
+      innerHeight: Math.round(innerH * sf),
+      outerWidth: Math.round(bounds.width * sf),
+      outerHeight: Math.round(bounds.height * sf),
+      scaleFactor: sf,
+      isMaximized: win.isMaximized(),
+      isDecorated: windowManager.isWindowDecorated(win),
+    };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_GET_MONITOR_WORK_AREA,
+    (event): MonitorWorkAreaPayload | null => {
+      const win = resolveSenderWindow(event);
+      const display = win
+        ? screen.getDisplayMatching(win.getBounds())
+        : screen.getPrimaryDisplay();
+      if (!display) {
+        return null;
+      }
+      const sf = display.scaleFactor || 1;
+      return {
+        position: {
+          x: Math.round(display.bounds.x * sf),
+          y: Math.round(display.bounds.y * sf),
+        },
+        size: {
+          width: Math.round(display.bounds.width * sf),
+          height: Math.round(display.bounds.height * sf),
+        },
+        workArea: {
+          position: {
+            x: Math.round(display.workArea.x * sf),
+            y: Math.round(display.workArea.y * sf),
+          },
+          size: {
+            width: Math.round(display.workArea.width * sf),
+            height: Math.round(display.workArea.height * sf),
+          },
+        },
+        scaleFactor: sf,
+      };
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_BOUNDS, (event, bounds: WindowBoundsPayload) => {
+    const win = resolveSenderWindow(event);
+    if (!win) return;
+    const current = win.getBounds();
+    const sf = getWindowScaleFactor(win);
+    win.setBounds({
+      x: bounds.x !== undefined ? toDip(bounds.x, bounds.unit, sf) : current.x,
+      y: bounds.y !== undefined ? toDip(bounds.y, bounds.unit, sf) : current.y,
+      width:
+        bounds.width !== undefined
+          ? Math.max(1, toDip(bounds.width, bounds.unit, sf))
+          : current.width,
+      height:
+        bounds.height !== undefined
+          ? Math.max(1, toDip(bounds.height, bounds.unit, sf))
+          : current.height,
+    });
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_SIZE, (event, size: WindowSizePayload) => {
+    const win = resolveSenderWindow(event);
+    if (!win) return;
+    const sf = getWindowScaleFactor(win);
+    const width = Math.max(1, toDip(size.width, size.unit, sf));
+    const height = Math.max(1, toDip(size.height, size.unit, sf));
+    win.setContentSize(width, height);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_POSITION, (event, position: WindowPositionPayload) => {
+    const win = resolveSenderWindow(event);
+    if (!win) return;
+    const sf = getWindowScaleFactor(win);
+    win.setPosition(
+      toDip(position.x, position.unit, sf),
+      toDip(position.y, position.unit, sf),
+    );
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_MIN_SIZE, (event, size: WindowSizePayload | null) => {
+    const win = resolveSenderWindow(event);
+    if (!win) return;
+    if (size === null) {
+      win.setMinimumSize(0, 0);
+      return;
+    }
+    const sf = getWindowScaleFactor(win);
+    win.setMinimumSize(
+      Math.max(0, toDip(size.width, size.unit, sf)),
+      Math.max(0, toDip(size.height, size.unit, sf)),
+    );
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_RESIZABLE, (event, resizable: boolean) => {
+    resolveSenderWindow(event)?.setResizable(Boolean(resizable));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_DECORATIONS, (event, decorations: boolean) => {
+    const win = resolveSenderWindow(event);
+    if (win) {
+      windowManager.setWindowDecorations(win, Boolean(decorations));
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_SKIP_TASKBAR, (event, skip: boolean) => {
+    resolveSenderWindow(event)?.setSkipTaskbar(Boolean(skip));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ALWAYS_ON_TOP, (event, alwaysOnTop: boolean) => {
+    const win = resolveSenderWindow(event);
+    if (!win) return;
+    win.setAlwaysOnTop(Boolean(alwaysOnTop), alwaysOnTop ? 'floating' : 'normal');
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_STYLE, (event, style: WindowTitleBarStyle) => {
+    const win = resolveSenderWindow(event);
+    if (!win || process.platform !== 'darwin') return;
+    if (typeof win.setWindowButtonVisibility === 'function') {
+      win.setWindowButtonVisibility(style !== 'transparent');
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CENTER, event => {
+    resolveSenderWindow(event)?.center();
+  });
+
+  // Multi-window registry (main, desktop-card, spark-pip, auxiliary)
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_OPEN_AUXILIARY,
+    (_event, options: OpenAuxiliaryWindowPayload) => windowManager.openAuxiliaryWindow(options),
+  );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE_BY_LABEL, (_event, label: string) =>
+    windowManager.closeWindowByLabel(label),
+  );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_BY_LABEL, (_event, label: string) =>
+    windowManager.focusWindowByLabel(label),
+  );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_LIST_OPEN, () => windowManager.listOpenWindows());
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SNAP_CORNER, (_event, label: string, corner: WindowCorner) =>
+    windowManager.snapWindowToCorner(label, corner),
+  );
+
   ipcMain.on(IPC_CHANNELS.LOG_FORWARD, (_event, level: string, message: string) => {
+    appendRendererLogLine(level, message);
     if (level === 'error') {
-      console.error(`[renderer] ${message}`);
+      console.error(`[renderer:error] ${message}`);
     } else if (level === 'warn') {
       console.warn(`[renderer] ${message}`);
     } else {
@@ -292,100 +1672,589 @@ function registerIpcHandlers(): void {
   });
 }
 
-function createMainWindow(): BrowserWindow {
+let sessionWebviewLogPath: string | null = null;
+
+function initElectronSessionLogFile(): void {
+  if (sessionWebviewLogPath) return;
+  try {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}T${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const sessionLogDir =
+      process.env.FLINT_SESSION_LOG_DIR?.trim() ||
+      path.join(resolveFlintDataDir(), 'logs', `electron-${stamp}`);
+    fsSync.mkdirSync(sessionLogDir, { recursive: true });
+    process.env.FLINT_SESSION_LOG_DIR = sessionLogDir;
+    sessionWebviewLogPath = path.join(sessionLogDir, 'webview.log');
+  } catch {
+    sessionWebviewLogPath = null;
+  }
+}
+
+function appendRendererLogLine(level: string, message: string): void {
+  if (!sessionWebviewLogPath) return;
+  const line = `[${new Date().toISOString()}][${level.toUpperCase()}][webview] ${message}\n`;
+  fsSync.appendFile(sessionWebviewLogPath, line, () => {
+    // Best-effort log persistence; never block or throw into Electron main.
+  });
+}
+
+function createMainWindow(options?: { smokeMode?: boolean }): BrowserWindow {
+  const smokeMode = options?.smokeMode ?? false;
   const isMac = process.platform === 'darwin';
-  const persisted = loadPersistedWindowBounds();
-  const win = new BrowserWindow({
-    ...(persisted.x !== undefined ? { x: persisted.x } : {}),
-    ...(persisted.y !== undefined ? { y: persisted.y } : {}),
-    width: persisted.width,
-    height: persisted.height,
-    minWidth: 960,
-    minHeight: 620,
-    show: false,
-    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
-    ...(isMac ? { trafficLightPosition: { x: 14, y: 14 }, vibrancy: 'sidebar' as const } : {}),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+  const isWindows = process.platform === 'win32';
+  const persisted = smokeMode ? { width: 1200, height: 800 } : loadPersistedWindowBounds();
+  const appIconPath = resolveAppIconPath();
+  const bootstrap = loadStartupBootstrapConfig({
+    shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
   });
+  currentAppLocale = bootstrap.locale;
 
-  windowsByLabel.set('main', win);
-  attachWindowBoundsPersistence(win);
+  const buildMainWindowOptions = (
+    useNativeMaterial: boolean,
+  ): BrowserWindowConstructorOptions => {
+    const effectiveBootstrap = {
+      ...bootstrap,
+      nativeSidebarMaterial: useNativeMaterial,
+    };
+    return {
+      title: 'Flint',
+      ...(appIconPath ? { icon: appIconPath } : {}),
+      ...(!smokeMode && persisted.x !== undefined ? { x: persisted.x } : {}),
+      ...(!smokeMode && persisted.y !== undefined ? { y: persisted.y } : {}),
+      width: persisted.width,
+      height: persisted.height,
+      minWidth: 800,
+      minHeight: 600,
+      show: false,
+      titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+      backgroundColor: useNativeMaterial ? '#00000000' : bootstrap.appearance.bgPrimary,
+      ...(isMac && useNativeMaterial
+        ? { trafficLightPosition: { x: 14, y: 14 }, vibrancy: 'sidebar' as const }
+        : isMac
+          ? { trafficLightPosition: { x: 14, y: 14 } }
+          : {}),
+      ...(isWindows && useNativeMaterial ? { backgroundMaterial: 'acrylic' as const } : {}),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        ...(isHiddenSandboxWindow ? { backgroundThrottling: false } : {}),
+        additionalArguments: [
+          `--flint-window-label=${MAIN_WINDOW_LABEL}`,
+          encodeBootstrapArg(effectiveBootstrap),
+        ],
+      },
+    };
+  };
 
-  win.once('ready-to-show', () => {
-    if (persisted.maximized) {
-      win.maximize();
+  const wantNativeMaterial = !smokeMode && bootstrap.nativeSidebarMaterial;
+  let win: BrowserWindow;
+  if (wantNativeMaterial && isWindows) {
+    try {
+      win = new BrowserWindow(buildMainWindowOptions(true));
+    } catch (error) {
+      console.warn(
+        '[flint:window] Native acrylic material unavailable, falling back to opaque background:',
+        error instanceof Error ? error.message : String(error),
+      );
+      win = new BrowserWindow(buildMainWindowOptions(false));
     }
-    win.show();
-  });
+  } else {
+    win = new BrowserWindow(buildMainWindowOptions(wantNativeMaterial));
+  }
 
-  win.on('resize', () => {
-    if (!win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_RESIZED);
-    }
-  });
-  win.on('focus', () => {
-    if (!win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_FOCUS, true);
-    }
-  });
-  win.on('blur', () => {
-    if (!win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_FOCUS, false);
-    }
-  });
+  windowManager.registerMainWindow(win, false);
+
+  if (!smokeMode) {
+    attachWindowBoundsPersistence(win, {
+      shouldPersist: () => !isMainWindowTransientGeometry,
+    });
+
+    win.on('close', event => {
+      if (isQuitting || isSmokeTestMode) {
+        return;
+      }
+      event.preventDefault();
+      windowManager.sendHostEventTo(MAIN_WINDOW_LABEL, {
+        event: 'openbitfun_main_window_close_requested',
+        payload: null,
+      });
+    });
+
+    win.once('ready-to-show', () => {
+      if (isHiddenSandboxWindow) return;
+      if (persisted.maximized) {
+        win.maximize();
+      }
+      win.show();
+    });
+  }
+
   win.on('closed', () => {
-    windowsByLabel.delete('main');
+    stopWindowDragLoop(win);
     if (mainWindow === win) {
       mainWindow = null;
     }
   });
 
-  const devUrl = process.env.FLINT_RENDERER_URL;
-  if (devUrl) {
-    void win.loadURL(devUrl);
-  } else {
-    const distIndex = path.resolve(__dirname, '..', '..', '..', '..', 'dist', 'index.html');
-    void win.loadFile(distIndex);
+  if (!smokeMode) {
+    windowManager.loadRenderer(win);
   }
 
   return win;
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+interface SmokeProbeBridgeResult {
+  present: boolean;
+  host: string | null;
+  protocolVersion: number | null;
+  platform: string | null;
+  apis: {
+    transportInvoke: boolean;
+    window: boolean;
+    dialog: boolean;
+    fs: boolean;
+    path: boolean;
+    opener: boolean;
+    clipboard: boolean;
+  };
+}
+
+interface SmokeProbeExecutionResult {
+  bridge: SmokeProbeBridgeResult;
+  rpc: {
+    daemon_ping?: unknown;
+    get_app_version?: unknown;
+    get_system_info?: unknown;
+    get_i18n_config?: unknown;
+    debug_devtools_available?: unknown;
+    get_prevent_sleep_enabled?: unknown;
+  };
+  rpcErrors: Record<string, string>;
+}
+
+interface SmokeTestResult {
+  ok: boolean;
+  durationMs: number;
+  rendererUrl: string;
+  daemonBinary: string | null;
+  daemonRunning: boolean;
+  bridge: SmokeProbeBridgeResult | null;
+  rpc: SmokeProbeExecutionResult['rpc'] | null;
+  rpcErrors: Record<string, string>;
+  pageErrors: string[];
+  consoleErrors: string[];
+  error?: string;
+}
+
+async function runSmokeTest(): Promise<void> {
+  const startedAt = Date.now();
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  let finished = false;
+  let rendererUrl = '';
+  let settleTimer: NodeJS.Timeout | null = null;
+  let cleanupSmokeListeners: (() => void) | null = null;
+
+  const finalize = (result: SmokeTestResult): void => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timeoutHandle);
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    cleanupSmokeListeners?.();
+    cleanupSmokeListeners = null;
+    console.log(`[FLINT_ELECTRON_SMOKE_RESULT] ${JSON.stringify(result)}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.destroy();
+    }
+    setPreventSleepActive(false);
+    daemonClient.stop();
+    app.exit(result.ok ? 0 : 1);
+  };
+
+  const timeoutHandle = setTimeout(() => {
+    finalize({
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      rendererUrl,
+      daemonBinary: resolvedDaemonBinaryPath ?? null,
+      daemonRunning: daemonClient.isRunning(),
+      bridge: null,
+      rpc: null,
+      rpcErrors: {},
+      pageErrors,
+      consoleErrors,
+      error: `Smoke test timed out after ${SMOKE_TEST_TIMEOUT_MS}ms`,
+    });
+  }, SMOKE_TEST_TIMEOUT_MS);
+
+  try {
+    registerFlintAppProtocolHandler({
+      daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
+      allowWorkbenchRevision: false,
+    });
+    registerIpcHandlers();
+    daemonClient.start();
+
+    const win = createMainWindow({ smokeMode: true });
+    mainWindow = win;
+    const { webContents } = win;
+
+    const onConsoleMessage = (details: Electron.Event & { level: string; message: string; sourceId: string; lineNumber: number }) => {
+      if (details.level === 'error') {
+        const location = details.sourceId ? ` (${details.sourceId}:${details.lineNumber})` : '';
+        const formatted = `${details.message}${location}`;
+        consoleErrors.push(formatted);
+        console.error(`[smoke:console-error] ${formatted}`);
+        if (details.message.startsWith('Uncaught ')) {
+          pageErrors.push(formatted);
+        }
+      }
+    };
+    const onPreloadError = (_event: Electron.Event, preloadPath: string, error: Error) => {
+      const formatted = `preload-error (${preloadPath}): ${error?.message ?? String(error)}`;
+      pageErrors.push(formatted);
+      console.error(`[smoke:preload-error] ${formatted}`);
+    };
+    const onRenderProcessGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
+      const formatted = `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`;
+      pageErrors.push(formatted);
+      console.error(`[smoke:render-process-gone] ${formatted}`);
+    };
+
+    webContents.on('console-message', onConsoleMessage as unknown as (...args: unknown[]) => void);
+    webContents.on('preload-error', onPreloadError);
+    webContents.on('render-process-gone', onRenderProcessGone);
+
+    let onFinishLoad: (() => void) | null = null;
+    let onFailLoad:
+      | ((
+          event: Electron.Event,
+          errorCode: number,
+          errorDescription: string,
+          validatedURL: string,
+          isMainFrame: boolean,
+        ) => void)
+      | null = null;
+
+    cleanupSmokeListeners = () => {
+      if (!webContents.isDestroyed()) {
+        if (onFinishLoad) webContents.removeListener('did-finish-load', onFinishLoad);
+        if (onFailLoad) webContents.removeListener('did-fail-load', onFailLoad);
+        webContents.removeListener(
+          'console-message',
+          onConsoleMessage as unknown as (...args: unknown[]) => void,
+        );
+        webContents.removeListener('preload-error', onPreloadError);
+        webContents.removeListener('render-process-gone', onRenderProcessGone);
+      }
+      onFinishLoad = null;
+      onFailLoad = null;
+    };
+
+    const loadedPromise = new Promise<void>((resolve, reject) => {
+      onFinishLoad = () => {
+        if (onFailLoad && !webContents.isDestroyed()) {
+          webContents.removeListener('did-fail-load', onFailLoad);
+        }
+        onFinishLoad = null;
+        onFailLoad = null;
+        resolve();
+      };
+      onFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (!isMainFrame) return;
+        if (onFinishLoad && !webContents.isDestroyed()) {
+          webContents.removeListener('did-finish-load', onFinishLoad);
+        }
+        onFinishLoad = null;
+        onFailLoad = null;
+        const formatted = `did-fail-load (${errorCode}): ${errorDescription} [${validatedURL}]`;
+        pageErrors.push(formatted);
+        reject(new Error(formatted));
+      };
+      webContents.once('did-finish-load', onFinishLoad);
+      webContents.on('did-fail-load', onFailLoad);
+    });
+
+    rendererUrl = windowManager.loadRenderer(win);
+    await loadedPromise;
+
+    // Allow initial module scripts a brief settle window so synchronous bootstrap errors surface.
+    await new Promise<void>(resolve => {
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        resolve();
+      }, 400);
+    });
+
+    const probeScript = `
+      (async () => {
+        const host = window.__FLINT_DESKTOP_HOST__;
+        const bridge = {
+          present: Boolean(host && typeof host === 'object'),
+          host: host && typeof host.host === 'string' ? host.host : null,
+          protocolVersion: host && typeof host.protocolVersion === 'number' ? host.protocolVersion : null,
+          platform: host && typeof host.platform === 'string' ? host.platform : null,
+          apis: {
+            transportInvoke: Boolean(host && host.transport && typeof host.transport.invoke === 'function'),
+            window: Boolean(host && host.window && typeof host.window === 'object'),
+            dialog: Boolean(host && host.dialog && typeof host.dialog === 'object'),
+            fs: Boolean(host && host.fs && typeof host.fs === 'object'),
+            path: Boolean(host && host.path && typeof host.path === 'object'),
+            opener: Boolean(host && host.opener && typeof host.opener === 'object'),
+            clipboard: Boolean(host && host.clipboard && typeof host.clipboard === 'object'),
+          },
+        };
+        const rpc = {};
+        const rpcErrors = {};
+        const commands = [
+          'daemon_ping',
+          'get_app_version',
+          'get_system_info',
+          'get_i18n_config',
+          'debug_devtools_available',
+          'get_prevent_sleep_enabled',
+        ];
+        if (bridge.apis.transportInvoke) {
+          for (const cmd of commands) {
+            try {
+              rpc[cmd] = await host.transport.invoke(cmd);
+            } catch (err) {
+              rpcErrors[cmd] = err instanceof Error ? err.message : String(err);
+            }
+          }
+        } else {
+          for (const cmd of commands) {
+            rpcErrors[cmd] = 'window.__FLINT_DESKTOP_HOST__.transport.invoke is unavailable';
+          }
+        }
+        return { bridge, rpc, rpcErrors };
+      })()
+    `;
+
+    const probe = (await webContents.executeJavaScript(probeScript, true)) as SmokeProbeExecutionResult;
+
+    const apis = probe.bridge.apis;
+    const bridgeOk =
+      probe.bridge.present &&
+      probe.bridge.host === 'electron' &&
+      apis.transportInvoke &&
+      apis.window &&
+      apis.dialog &&
+      apis.fs &&
+      apis.path &&
+      apis.opener &&
+      apis.clipboard;
+
+    const pingResult = probe.rpc.daemon_ping as { pong?: unknown } | undefined;
+    const versionResult = probe.rpc.get_app_version;
+    const sysInfoResult = probe.rpc.get_system_info as { platform?: unknown; arch?: unknown } | undefined;
+    const i18nResult = probe.rpc.get_i18n_config as
+      | { currentLanguage?: unknown; fallbackLanguage?: unknown }
+      | undefined;
+    const devtoolsAvailable = probe.rpc.debug_devtools_available;
+    const preventSleepEnabled = probe.rpc.get_prevent_sleep_enabled;
+
+    const rpcOk =
+      Object.keys(probe.rpcErrors).length === 0 &&
+      pingResult?.pong === true &&
+      typeof versionResult === 'string' &&
+      versionResult.length > 0 &&
+      typeof sysInfoResult?.platform === 'string' &&
+      typeof sysInfoResult?.arch === 'string' &&
+      typeof i18nResult?.currentLanguage === 'string' &&
+      typeof i18nResult?.fallbackLanguage === 'string' &&
+      devtoolsAvailable === true &&
+      preventSleepEnabled === false;
+
+    const ok = bridgeOk && rpcOk && pageErrors.length === 0;
+    const failureReasons: string[] = [];
+    if (!bridgeOk) failureReasons.push('Desktop host bridge verification failed');
+    if (!rpcOk) failureReasons.push(`Daemon RPC verification failed: ${JSON.stringify(probe.rpcErrors)}`);
+    if (pageErrors.length > 0) failureReasons.push(`Uncaught renderer page errors (${pageErrors.length})`);
+
+    finalize({
+      ok,
+      durationMs: Date.now() - startedAt,
+      rendererUrl,
+      daemonBinary: resolvedDaemonBinaryPath ?? null,
+      daemonRunning: daemonClient.isRunning(),
+      bridge: probe.bridge,
+      rpc: probe.rpc,
+      rpcErrors: probe.rpcErrors,
+      pageErrors,
+      consoleErrors,
+      ...(failureReasons.length > 0 ? { error: failureReasons.join('; ') } : {}),
+    });
+  } catch (error) {
+    finalize({
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      rendererUrl,
+      daemonBinary: resolvedDaemonBinaryPath ?? null,
+      daemonRunning: daemonClient.isRunning(),
+      bridge: null,
+      rpc: null,
+      rpcErrors: {},
+      pageErrors,
+      consoleErrors,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function syncStartupConfigSideEffects(): Promise<void> {
+  if (!daemonClient.isRunning()) return;
+  try {
+    const preventSleep = await daemonClient.invoke<unknown>('get_config', {
+      request: { path: 'app.prevent_sleep', skipRetryOnNotFound: true },
+    });
+    if (typeof preventSleep === 'boolean') {
+      setPreventSleepActive(preventSleep);
+    }
+  } catch {
+    // Default false when not configured.
+  }
+  try {
+    const launchAtLogin = await daemonClient.invoke<unknown>('get_config', {
+      request: { path: 'system.launch_at_login', skipRetryOnNotFound: true },
+    });
+    if (typeof launchAtLogin === 'boolean') {
+      setLaunchAtLoginEnabled(launchAtLogin);
+    }
+  } catch {
+    // Default false when not configured.
+  }
+  try {
+    const language = await daemonClient.invoke<unknown>('get_config', {
+      request: { path: 'app.language', skipRetryOnNotFound: true },
+    });
+    if (typeof language === 'string' && language.trim()) {
+      currentAppLocale = language.trim();
+      trayController?.setLocale(currentAppLocale);
+    }
+  } catch {
+    // Keep bootstrap locale when not configured.
+  }
+}
+
+function cleanupNonDaemonProcessResources(): void {
+  setPreventSleepActive(false);
+  trayController?.destroy();
+  trayController = null;
+}
+
+function cleanupProcessResources(): void {
+  cleanupNonDaemonProcessResources();
+  daemonClient.stop();
+}
+
+async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<void> {
+  if (shutdownCleanupPromise) {
+    return shutdownCleanupPromise;
+  }
+  cleanupNonDaemonProcessResources();
+  const pending = daemonClient.stopAndWait(graceMs).finally(() => {
+    if (shutdownCleanupPromise === pending) {
+      shutdownCleanupPromise = null;
+    }
+  });
+  shutdownCleanupPromise = pending;
+  return pending;
+}
+
+function bootstrapElectronMain(): void {
+  app.setName('Flint');
+  // Keep Chromium caches/LocalStorage isolated inside %APPDATA%/flint/electron-userdata
+  // so they never clutter Flint's shared config/data root (%APPDATA%/flint).
+  if (sandboxUserDataDir) {
+    // Set both before app.ready so Chromium's profile, cache, and local storage stay isolated.
+    app.setPath('userData', sandboxUserDataDir);
+    app.setPath('sessionData', sandboxUserDataDir);
+  } else {
+    const appDataRoot = app.getPath('appData');
+    app.setPath('userData', path.join(appDataRoot, 'flint', 'electron-userdata'));
+    syncLegacyThemesDirectory(appDataRoot);
+  }
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('dev.yunmeng.flint');
+  }
+  initElectronSessionLogFile();
+
+  registerFlintAppSchemePrivileges();
+
+  const onTerminationSignal = (): void => {
+    isQuitting = true;
+    void cleanupProcessResourcesAsync().finally(() => {
+      isQuittingAfterCleanup = true;
+      app.quit();
+    });
+  };
+  process.once('SIGINT', onTerminationSignal);
+  process.once('SIGTERM', onTerminationSignal);
+
+  if (isSmokeTestMode) {
+    void app.whenReady().then(() => {
+      void runSmokeTest();
+    });
+    return;
+  }
+
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+    const target = resolveMainWindowTarget();
+    if (target) {
+      if (target.isMinimized()) target.restore();
+      target.show();
+      target.focus();
     }
   });
 
   void app.whenReady().then(() => {
-    registerIpcHandlers();
-    daemonClient.start();
-    mainWindow = createMainWindow();
-    trayController = createFlintTray({
-      getMainWindow: () => mainWindow,
-      broadcastHostEvent,
+    registerFlintAppProtocolHandler({
+      daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
+      allowWorkbenchRevision: true,
     });
+    registerIpcHandlers();
+    applyMacosApplicationMenu('system');
+    daemonClient.start();
+    void syncStartupConfigSideEffects();
+    mainWindow = createMainWindow();
+    ensureTrayInitialized();
 
     app.on('activate', () => {
+      const target = resolveMainWindowTarget();
+      if (target && !target.isDestroyed()) {
+        if (target.isMinimized()) target.restore();
+        target.show();
+        target.focus();
+        return;
+      }
       if (BrowserWindow.getAllWindows().length === 0) {
         mainWindow = createMainWindow();
       }
     });
   });
 
-  app.on('before-quit', () => {
-    trayController?.destroy();
-    trayController = null;
-    daemonClient.stop();
+  app.on('before-quit', event => {
+    isQuitting = true;
+    if (isQuittingAfterCleanup) {
+      return;
+    }
+    event.preventDefault();
+    void cleanupProcessResourcesAsync().finally(() => {
+      isQuittingAfterCleanup = true;
+      app.quit();
+    });
   });
 
   app.on('window-all-closed', () => {
@@ -393,4 +2262,8 @@ if (!app.requestSingleInstanceLock()) {
       app.quit();
     }
   });
+}
+
+if (typeof process !== 'undefined' && Boolean(process.versions?.electron)) {
+  bootstrapElectronMain();
 }

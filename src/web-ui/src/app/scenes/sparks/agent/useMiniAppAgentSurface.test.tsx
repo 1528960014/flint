@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 vi.mock('@/infrastructure/api/service-api/SparkAgentSurfaceAPI', () => ({

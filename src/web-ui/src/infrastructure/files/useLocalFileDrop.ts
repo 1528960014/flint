@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { isDesktopHostRuntime } from '@/infrastructure/desktop-host';
 import { isDragPositionOverElement } from '@/tools/file-system/services/workspaceFileTransfer';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -105,9 +106,7 @@ export function useLocalFileDrop({
   onDropPathsRef.current = onDropPaths;
 
   useEffect(() => {
-    const hasWindow = typeof window !== 'undefined';
-    const hasDesktopHost = hasWindow && ('__TAURI__' in window || '__FLINT_DESKTOP_HOST__' in window);
-    if (!hasWindow || !hasDesktopHost) return;
+    if (!isDesktopHostRuntime()) return;
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;

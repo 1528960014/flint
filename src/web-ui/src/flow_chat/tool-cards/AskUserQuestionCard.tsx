@@ -91,7 +91,7 @@ function normalizeQuestionsFromParams(input: unknown): QuestionData[] {
 
     return [{
       header: typeof rawQuestion.header === 'string' ? rawQuestion.header : '',
-      multiSelect: Boolean(rawQuestion.multiSelect),
+      multiSelect: Boolean(rawQuestion.multiSelect ?? rawQuestion.multi_select),
       options,
       question: typeof rawQuestion.question === 'string'
         ? rawQuestion.question

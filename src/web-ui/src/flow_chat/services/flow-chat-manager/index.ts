@@ -24,8 +24,11 @@ export {
 
 export {
   processToolEvent,
+  processToolGenUIStreamInternal,
   processToolParamsPartialInternal,
   processToolProgressInternal,
+  prunePendingTerminalSessionIdsForSession,
+  clearPendingTerminalSessionIds,
   handleToolExecutionProgress
 } from './ToolEventModule';
 

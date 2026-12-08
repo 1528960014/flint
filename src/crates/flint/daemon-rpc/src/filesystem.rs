@@ -1592,6 +1592,13 @@ fn search_file_contents_sync(root: &Path, options: &SearchOptions) -> Result<Sea
 /// - Search: `search_files`, `search_filenames`, `search_files_by_name`,
 ///   `search_file_contents`, `search_files_content`, `cancel_search`
 pub fn register_filesystem_commands(router: &mut DaemonRouter) {
+    register_filesystem_commands_with_infra_ext(router, None);
+}
+
+pub fn register_filesystem_commands_with_infra_ext(
+    router: &mut DaemonRouter,
+    infra_ext_store: Option<Arc<crate::infra_ext::InfraExtStore>>,
+) {
     let active_searches: ActiveSearches = Arc::new(Mutex::new(HashMap::new()));
 
     // --- File write & mutation ---
@@ -2031,12 +2038,17 @@ pub fn register_filesystem_commands(router: &mut DaemonRouter) {
 
     {
         let registry = Arc::clone(&active_searches);
+        let infra_ext = infra_ext_store.clone();
         router.register("cancel_search", move |params, _events| {
             let registry = Arc::clone(&registry);
+            let infra_ext = infra_ext.clone();
             async move {
                 let req = unwrap_request(&params);
                 if let Some(search_id) = get_non_empty_str(req, &["searchId", "search_id"]) {
                     cancel_active_search(&registry, search_id);
+                    if let Some(store) = &infra_ext {
+                        let _ = store.cancel_search_stream(search_id).await;
+                    }
                 }
                 Ok(Value::Null)
             }

@@ -6,6 +6,7 @@
  * Every helper tolerates hosts without a selection API
  * (`input[type=email|number]`) and WebViews that deny clipboard reads.
  */
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { readNativeClipboardText } from '@/shared/utils/nativeClipboard';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -30,11 +31,8 @@ const NON_TEXT_INPUT_TYPES = new Set([
 const CONTENT_EDITABLE_HOST_VALUES = new Set(['', 'true', 'plaintext-only']);
 
 export function isMacOSDesktop(): boolean {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-
-  return '__TAURI__' in window
+  return isDesktopRuntime()
+    && typeof navigator !== 'undefined'
     && typeof navigator.platform === 'string'
     && navigator.platform.toUpperCase().includes('MAC');
 }

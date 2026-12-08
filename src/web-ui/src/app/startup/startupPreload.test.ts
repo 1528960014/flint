@@ -378,4 +378,74 @@ describe('startup preload shell', () => {
     expect(dom.window.document.getElementById('root')?.hasAttribute('data-startup-stage')).toBe(false);
     dom.window.close();
   });
+
+  it('wires pre-React startup window controls and drag/dblclick gestures for Electron desktop host', async () => {
+    let isMaximized = false;
+    const invoke = vi.fn(async (command: string, payload?: { request?: { action?: string } }) => {
+      if (command === 'startup_window_control') {
+        if (payload?.request?.action === 'toggle_maximize') isMaximized = !isMaximized;
+        return { isMaximized };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const startDragging = vi.fn(async () => {});
+    const dom = new JSDOM(readIndexHtml(), {
+      url: 'flint://app/index.html',
+      runScripts: 'dangerously',
+      beforeParse(window) {
+        Object.defineProperty(window.navigator, 'platform', { value: 'Win32' });
+        Object.assign(window, {
+          __OPENBITFUN_BOOTSTRAP_LOCALE__: 'en-US',
+          __OPENBITFUN_SHOW_STARTUP_WINDOW_CONTROLS__: true,
+          __OPENBITFUN_BOOTSTRAP_APPEARANCE__: {
+            id: 'flint-obsidian',
+            isLight: false,
+            bgPrimary: '#171614',
+            bgSecondary: '#23221f',
+            bgScene: '#1e1d1b',
+            textPrimary: '#eceae6',
+            textMuted: '#aba69e',
+            accentColor: '#e89b52',
+            nativeSidebarMaterial: true,
+          },
+          __FLINT_DESKTOP_HOST__: {
+            host: 'electron',
+            transport: { invoke },
+            window: {
+              supportsNativeControls: true,
+              isMaximized: async () => isMaximized,
+              isFullscreen: async () => false,
+              startDragging,
+            },
+          },
+        });
+      },
+    });
+
+    try {
+      const root = dom.window.document.documentElement;
+      expect(root.getAttribute('data-openbitfun-appearance')).toBe('flint-obsidian');
+      expect(root.getAttribute('data-color-scheme')).toBe('dark');
+      expect(root.getAttribute('data-openbitfun-native-material')).toBe('sidebar');
+
+      const overlay = dom.window.document.getElementById('openbitfun-startup-overlay')!;
+      const controls = overlay.querySelector<HTMLElement>('[data-startup-window-controls]')!;
+      expect(controls.hidden).toBe(false);
+
+      overlay.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(startDragging).toHaveBeenCalledTimes(1);
+
+      overlay.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, button: 0, detail: 2 }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(isMaximized).toBe(true);
+      expect(controls.getAttribute('data-openbitfun-state')).toBe('maximized');
+
+      const minimizeBtn = controls.querySelector<HTMLButtonElement>('[data-startup-window-action="minimize"]');
+      minimizeBtn?.click();
+      expect(invoke).toHaveBeenCalledWith('startup_window_control', { request: { action: 'minimize' } });
+    } finally {
+      dom.window.close();
+    }
+  });
 });

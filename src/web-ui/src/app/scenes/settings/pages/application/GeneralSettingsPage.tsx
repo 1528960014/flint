@@ -4,6 +4,7 @@ import type { CloseBehavior } from '@/infrastructure/api/service-api/SystemAPI';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { ConfigLoadingState, ConfigMessage, ConfigPageRow, ConfigPageSection, ConfigRetryState } from '@/infrastructure/config/components/common';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { Button, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -16,7 +17,7 @@ const log = createLogger('GeneralSettingsPage');
 
 function LaunchAtLoginSetting() {
   const { t } = useTranslation('settings/application');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktop = isDesktopRuntime();
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -29,7 +30,7 @@ function LaunchAtLoginSetting() {
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!isTauri) return;
+    if (!isDesktop) return;
     setLoading(true);
     setLoadFailed(false);
     try {
@@ -41,15 +42,15 @@ function LaunchAtLoginSetting() {
     } finally {
       setLoading(false);
     }
-  }, [isTauri]);
+  }, [isDesktop]);
 
   useEffect(() => {
-    if (!isTauri) {
+    if (!isDesktop) {
       setLoading(false);
       return;
     }
     void loadData().catch(() => undefined);
-  }, [isTauri, loadData]);
+  }, [isDesktop, loadData]);
 
   const handleToggle = useCallback(
     async (next: boolean) => {
@@ -69,7 +70,7 @@ function LaunchAtLoginSetting() {
     [enabled, showMessage, t]
   );
 
-  if (!isTauri) {
+  if (!isDesktop) {
     return null;
   }
 
@@ -111,7 +112,7 @@ function LaunchAtLoginSetting() {
 
 function PreventSleepSetting() {
   const { t } = useTranslation('settings/application');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktop = isDesktopRuntime();
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -124,7 +125,7 @@ function PreventSleepSetting() {
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!isTauri) return;
+    if (!isDesktop) return;
     setLoading(true);
     setLoadFailed(false);
     try {
@@ -135,15 +136,15 @@ function PreventSleepSetting() {
     } finally {
       setLoading(false);
     }
-  }, [isTauri]);
+  }, [isDesktop]);
 
   useEffect(() => {
-    if (!isTauri) {
+    if (!isDesktop) {
       setLoading(false);
       return;
     }
     void loadData();
-  }, [isTauri, loadData]);
+  }, [isDesktop, loadData]);
 
   const handleToggle = useCallback(
     async (next: boolean) => {
@@ -164,7 +165,7 @@ function PreventSleepSetting() {
     [enabled, showMessage, t]
   );
 
-  if (!isTauri) {
+  if (!isDesktop) {
     return null;
   }
 
@@ -206,7 +207,7 @@ function PreventSleepSetting() {
 
 function WindowBehaviorSetting() {
   const { t } = useTranslation('settings/application');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktop = isDesktopRuntime();
   const seed = useConfigSeed(['app.close_button_behavior']);
   const [behavior, setBehavior] = useState<CloseBehavior>(seed.get<CloseBehavior | null>('app.close_button_behavior', null) ?? 'minimize_to_tray');
   const [loading, setLoading] = useState(!seed.loaded);
@@ -229,7 +230,7 @@ function WindowBehaviorSetting() {
   );
 
   const loadData = useCallback(async () => {
-    if (!isTauri) return;
+    if (!isDesktop) return;
     setLoading(!seed.loaded);
     setLoadFailed(false);
     try {
@@ -241,15 +242,15 @@ function WindowBehaviorSetting() {
     } finally {
       setLoading(false);
     }
-  }, [isTauri, seed.loaded]);
+  }, [isDesktop, seed.loaded]);
 
   useEffect(() => {
-    if (!isTauri) {
+    if (!isDesktop) {
       setLoading(false);
       return;
     }
     if (!seed.loaded) void loadData();
-  }, [isTauri, loadData, seed.loaded]);
+  }, [isDesktop, loadData, seed.loaded]);
 
   const handleChange = useCallback(
     async (value: string) => {
@@ -272,7 +273,7 @@ function WindowBehaviorSetting() {
     [behavior, showMessage, t]
   );
 
-  if (!isTauri) return null;
+  if (!isDesktop) return null;
 
   if (loading) {
     return <ConfigLoadingState label={t('windowBehavior.messages.loading')} rows={1} />;
@@ -416,11 +417,11 @@ const GeneralSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings/application');
   const { t: tSettings } = useTranslation('settings');
   const updatesAnchor = useSettingsSectionAnchor('updates');
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktop = isDesktopRuntime();
   return (
     <SettingsPage pageId="application.general" data-openbitfun-component="application-settings" data-openbitfun-part="root">
       <LanguageSettingsSection />
-      {isTauri && (
+      {isDesktop && (
         <ConfigPageSection title={t('applicationGroups.startup.title')}>
           <LaunchAtLoginSetting />
           <PreventSleepSetting />
@@ -430,7 +431,7 @@ const GeneralSettingsPage: React.FC = () => {
         <WindowBehaviorSetting />
         <NotificationSettings />
       </ConfigPageSection>
-      {isTauri && (
+      {isDesktop && (
         <div id={updatesAnchor}>
           <AppUpdateSettingsSection />
         </div>

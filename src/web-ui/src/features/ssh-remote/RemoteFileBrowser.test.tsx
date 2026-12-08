@@ -71,6 +71,10 @@ it('renames a remote file once and keeps IME and outside clicks from dismissing 
 
 it('stops a browser download using the id of its in-flight command', async () => {
   Object.defineProperty(window, '__TAURI__', { value: {}, configurable: true });
+  Object.defineProperty(window, '__TAURI_INTERNALS__', {
+    value: { invoke: vi.fn() },
+    configurable: true,
+  });
   let finishDownload!: () => void;
   api.downloadToLocalPath.mockImplementationOnce(() => new Promise<void>((resolve) => {
     finishDownload = resolve;
@@ -96,6 +100,7 @@ it('stops a browser download using the id of its in-flight command', async () =>
     act(() => root.unmount());
     container.remove();
     delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   }
 });
 

@@ -60,8 +60,8 @@ async function preloadDeferredRenderersDefault(): Promise<void> {
 }
 
 async function checkAppUpdatesDefault(): Promise<void> {
-  const { isTauriRuntime } = await import('@/infrastructure/runtime');
-  if (!isTauriRuntime()) {
+  const { isDesktopRuntime } = await import('@/infrastructure/runtime');
+  if (!isDesktopRuntime()) {
     return;
   }
   const [{ appUpdateAPI }, { notificationService }, { i18nService }] = await Promise.all([

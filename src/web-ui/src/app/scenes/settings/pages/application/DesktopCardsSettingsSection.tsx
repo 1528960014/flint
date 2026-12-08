@@ -10,7 +10,7 @@ import {
 } from '@/infrastructure/api/service-api/DesktopCardAPI';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
@@ -29,7 +29,7 @@ function useDesktopCardPinning(active: boolean) {
   const [cards, setCards] = useState<DesktopCardRecord[]>([]);
 
   useEffect(() => {
-    if (!active || !isTauriRuntime()) return;
+    if (!active || !isDesktopRuntime()) return;
     let disposed = false;
     void desktopCardAPI.list()
       .then(list => {

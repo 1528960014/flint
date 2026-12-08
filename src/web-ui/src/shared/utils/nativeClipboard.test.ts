@@ -31,11 +31,15 @@ import {
 } from './nativeClipboard';
 
 function markTauriHost(): void {
-  (window as Window & { __TAURI__?: unknown }).__TAURI__ = {};
+  (window as Window & { __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown }).__TAURI__ = {};
+  (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+    invoke: vi.fn(),
+  };
 }
 
 function clearTauriHost(): void {
   delete (window as Window & { __TAURI__?: unknown }).__TAURI__;
+  delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 }
 
 beforeEach(() => {

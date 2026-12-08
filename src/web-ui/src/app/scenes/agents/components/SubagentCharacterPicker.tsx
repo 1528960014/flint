@@ -7,7 +7,7 @@ import {
   characterPackService,
   useCharacterPacks,
 } from '@/infrastructure/config/services/CharacterPackService';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { SceneGraphCharacter } from '@/shared/character-engine';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import SubagentCharacterTile from './SubagentCharacterTile';
@@ -173,7 +173,7 @@ export const SubagentCharacterPicker: React.FC<SubagentCharacterPickerProps> = (
                 </button>
               );
             })}
-            {isTauriRuntime() ? (
+            {isDesktopRuntime() ? (
               <button
                 type="button"
                 className="subagent-character-picker__pack-import"

@@ -18,7 +18,7 @@ import {
   ProgressMode
 } from '../types';
 import { i18nService } from '@/infrastructure/i18n/core/I18nService';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 
 class NotificationService {
   private idCounter = 0;
@@ -35,7 +35,7 @@ class NotificationService {
 
    
   error(message: string, options?: ToastOptions): string {
-    if (!isTauriRuntime() && /WebSocket connection failed/i.test(message)) {
+    if (!isDesktopRuntime() && /WebSocket connection failed/i.test(message)) {
       return this.generateId();
     }
     return this.toast('error', message, {

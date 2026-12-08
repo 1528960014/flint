@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "agent-runtime", feature = "flint-checkpoint"))]
 use crate::service::session::{DialogTurnData, DialogTurnKind};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ pub(crate) struct SessionWorkspaceCheckpoint {
     pub(crate) snapshot_id: Option<String>,
 }
 
+#[cfg(feature = "agent-runtime")]
 impl SessionWorkspaceCheckpoint {
     pub(crate) fn display_path(&self) -> String {
         self.path.to_string_lossy().into_owned()
@@ -39,6 +41,7 @@ pub(crate) struct SessionRevertState {
 }
 
 impl SessionRevertState {
+    #[cfg(any(test, feature = "agent-runtime", feature = "flint-checkpoint"))]
     fn initial(boundary_turn: usize, original_turn_end: usize) -> Self {
         Self {
             schema_version: SESSION_REVERT_SCHEMA_VERSION,
@@ -49,6 +52,7 @@ impl SessionRevertState {
         }
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) fn diagnostic_mutation_id(&self, session_id: &str) -> String {
         format!(
             "session-revert:{session_id}:{}:{}",
@@ -57,6 +61,7 @@ impl SessionRevertState {
     }
 }
 
+#[cfg(any(test, feature = "agent-runtime", feature = "flint-checkpoint"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionRevertTransition {
     Stage {
@@ -104,6 +109,7 @@ impl SessionRevertTransition {
     }
 }
 
+#[cfg(any(test, feature = "agent-runtime"))]
 pub(crate) fn resolve_undo(
     turns: &[DialogTurnData],
     current: Option<&SessionRevertState>,
@@ -143,6 +149,7 @@ pub(crate) fn resolve_undo(
     })
 }
 
+#[cfg(any(test, feature = "agent-runtime", feature = "flint-checkpoint"))]
 pub(crate) fn resolve_targeted(
     turns: &[DialogTurnData],
     target_turn_id: &str,
@@ -177,6 +184,7 @@ pub(crate) fn resolve_targeted(
     })
 }
 
+#[cfg(any(test, feature = "agent-runtime"))]
 pub(crate) fn resolve_redo(
     turns: &[DialogTurnData],
     current: Option<&SessionRevertState>,
@@ -210,6 +218,7 @@ pub(crate) fn resolve_redo(
     })
 }
 
+#[cfg(any(test, feature = "agent-runtime", feature = "flint-checkpoint"))]
 fn original_turn_end(turns: &[DialogTurnData]) -> usize {
     turns
         .iter()

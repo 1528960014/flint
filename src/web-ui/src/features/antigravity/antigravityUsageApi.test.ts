@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: mocks.isTauriRuntime,
   isTauriRuntime: mocks.isTauriRuntime,
 }));
 

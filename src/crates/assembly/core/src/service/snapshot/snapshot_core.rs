@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "agent-runtime"))]
 use crate::service::session::revert::{SessionRevertState, SessionWorkspaceCheckpoint};
 use crate::service::snapshot::snapshot_system::FileSnapshotSystem;
 use crate::service::snapshot::types::{
@@ -1034,6 +1035,7 @@ impl SnapshotCore {
     /// after the requested boundary. Repeated undo can safely discover earlier
     /// paths because paths not already checkpointed are still at their original
     /// pre-undo state before that earlier boundary is applied.
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) async fn prepare_workspace_revert(
         &mut self,
         session_id: &str,
@@ -1085,6 +1087,7 @@ impl SnapshotCore {
 
     /// Applies a staged Session boundary without deleting operation history.
     /// Restoring the original checkpoint first makes retries and redo idempotent.
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) async fn apply_workspace_revert(
         &self,
         session_id: &str,
@@ -1105,6 +1108,7 @@ impl SnapshotCore {
         Ok(unique_paths(restored.into_iter()))
     }
 
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) async fn restore_workspace_revert(
         &self,
         state: &SessionRevertState,
@@ -1134,6 +1138,7 @@ impl SnapshotCore {
         Ok(unique_paths(restored.into_iter()))
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn commit_workspace_revert(
         &mut self,
         session_id: &str,
@@ -1181,6 +1186,7 @@ impl SnapshotCore {
         self.delete_workspace_revert_checkpoint(state).await
     }
 
+    #[cfg(any(test, feature = "agent-runtime"))]
     pub(crate) async fn delete_workspace_revert_checkpoint(
         &mut self,
         state: &SessionRevertState,

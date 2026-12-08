@@ -162,8 +162,8 @@ function isMacOSDesktop(): boolean {
     return false;
   }
 
-  const isTauri = '__TAURI__' in window;
-  return isTauri && typeof navigator.platform === 'string' && navigator.platform.toUpperCase().includes('MAC');
+  const isDesktop = '__TAURI__' in window || Boolean(window.__FLINT_DESKTOP_HOST__);
+  return isDesktop && typeof navigator.platform === 'string' && navigator.platform.toUpperCase().includes('MAC');
 }
 
 const CodeEditor: React.FC<CodeEditorProps> = ({
@@ -260,6 +260,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
   const [detectedLanguage, setDetectedLanguage] = useState(() => {
     return fileName ? detectLanguageFromFileName(fileName) : language;
   });
+  const detectedLanguageRef = useRef(detectedLanguage);
+  detectedLanguageRef.current = detectedLanguage;
+  const jumpRafIdsRef = useRef<Set<number>>(new Set());
   const [monacoReady, setMonacoReady] = useState(false);
   const [editorConfig, setEditorConfig] = useState<Partial<EditorConfigType>>({
     font_size: DEFAULT_EDITOR_FONT_SIZE,
@@ -678,8 +681,8 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     const container = containerRef.current;
     let editor: monaco.editor.IStandaloneCodeEditor | null = null;
     let model: monaco.editor.ITextModel | null = null;
-    let indentationListener: monaco.IDisposable | undefined;
-    let findStateListener: monaco.IDisposable | undefined;
+    const disposables: monaco.IDisposable[] = [];
+    let blurTimerId: number | null = null;
     let cancelled = false;
     isUnmountedRef.current = false;
     setMonacoReady(false);
@@ -722,7 +725,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
 
         model = monacoModelManager.getOrCreateModel(
           filePath,
-          detectedLanguage,
+          detectedLanguageRef.current,
           documentSession?.snapshot?.content ?? contentRef.current ?? '',
           workspacePathRuntimeRef.current,
           modelKey
@@ -730,9 +733,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
         
         modelRef.current = model;
         setIndentation(applyModelIndentation(model, latestEditorConfigRef.current ?? editorConfigRuntimeRef.current));
-        indentationListener = model.onDidChangeOptions(() => {
+        disposables.push(model.onDidChangeOptions(() => {
           setIndentation(readModelIndentation(model!));
-        });
+        }));
         const modelContent = model.getValue();
         const initialLargeFileMode = detectLargeFileMode(modelContent);
         largeFileModeRef.current = initialLargeFileMode;
@@ -866,22 +869,32 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           findState?.isRevealed || findState?.searchString || findState?.replaceString,
         ));
         syncFindInteraction();
-        findStateListener = findState?.onFindReplaceStateChange(syncFindInteraction);
+        const findStateListener = findState?.onFindReplaceStateChange(syncFindInteraction);
+        if (findStateListener) disposables.push(findStateListener);
         const editTarget = createMonacoEditTarget(editor);
         const unbindEditTarget = activeEditTargetService.bindTarget(editTarget);
         const focusDisposable = editor.onDidFocusEditorText(() => {
           activeEditTargetService.setActiveTarget(editTarget.id);
         });
         const blurDisposable = editor.onDidBlurEditorText(() => {
-          window.setTimeout(() => {
-            if (editor?.hasTextFocus()) {
+          if (blurTimerId !== null) {
+            window.clearTimeout(blurTimerId);
+          }
+          blurTimerId = window.setTimeout(() => {
+            blurTimerId = null;
+            if (cancelled || editor?.hasTextFocus()) {
               return;
             }
 
             activeEditTargetService.clearActiveTarget(editTarget.id);
           }, 0);
         });
+        disposables.push(focusDisposable, blurDisposable);
         macosEditorBindingCleanupRef.current = () => {
+          if (blurTimerId !== null) {
+            window.clearTimeout(blurTimerId);
+            blurTimerId = null;
+          }
           focusDisposable.dispose();
           blurDisposable.dispose();
           unbindEditTarget();
@@ -924,7 +937,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
 
         // Intercept cross-file jumps from Peek References
         const originalModel = model;
-        editor.onDidChangeModel((e) => {
+        disposables.push(editor.onDidChangeModel((e) => {
           if (e.newModelUrl && e.oldModelUrl && e.newModelUrl.toString() !== e.oldModelUrl.toString()) {
             const newUri = e.newModelUrl.toString();
             let targetLine = 1;
@@ -959,7 +972,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
               }
             })();
           }
-        });
+        }));
 
         contentChangeListenerRef.current = model.onDidChangeContent(() => {
           if (isLoadingContentRef.current) {
@@ -979,14 +992,14 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           onContentChangeRef.current?.(newContent, changed);
         });
 
-        editor.onDidChangeCursorPosition((e) => {
+        disposables.push(editor.onDidChangeCursorPosition((e) => {
           setCursorPosition({
             line: e.position.lineNumber,
             column: e.position.column
           });
-        });
+        }));
 
-        editor.onDidChangeCursorSelection((e) => {
+        disposables.push(editor.onDidChangeCursorSelection((e) => {
           const sel = e.selection;
           if (sel.isEmpty()) {
             setSelection({ chars: 0, lines: 0 });
@@ -998,7 +1011,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
               lines: lines > 1 ? lines : 0
             });
           }
-        });
+        }));
 
         const updateCursorPosition = (e: monaco.editor.IEditorMouseEvent) => {
           if (e.target.position && container.parentElement?.parentElement) {
@@ -1015,7 +1028,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           }
         };
 
-        editor.onMouseDown((e) => {
+        disposables.push(editor.onMouseDown((e) => {
           updateCursorPosition(e);
 
           if ((e.event.ctrlKey || e.event.metaKey) && e.event.leftButton && e.target.position) {
@@ -1029,9 +1042,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
               column: e.target.position.column
             });
           }
-        });
+        }));
 
-        editor.onMouseMove((e) => {
+        disposables.push(editor.onMouseMove((e) => {
           updateCursorPosition(e);
 
           if (!(e.event.ctrlKey || e.event.metaKey)) {
@@ -1064,7 +1077,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
               }]);
             }
           }
-        });
+        }));
 
         setMonacoReady(true);
         
@@ -1080,8 +1093,22 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
       cancelled = true;
       isUnmountedRef.current = true;
       encodingReloadIdRef.current += 1;
-      indentationListener?.dispose();
-      findStateListener?.dispose();
+      if (blurTimerId !== null) {
+        window.clearTimeout(blurTimerId);
+        blurTimerId = null;
+      }
+      for (const rafId of jumpRafIdsRef.current) {
+        cancelAnimationFrame(rafId);
+      }
+      jumpRafIdsRef.current.clear();
+      for (const disposable of disposables) {
+        try {
+          disposable.dispose();
+        } catch {
+          // Ignore disposable errors during editor teardown.
+        }
+      }
+      disposables.length = 0;
       // The document retains this exact model, including its undo stack. Keep
       // access to it for saves from an inactive tab's close guard.
       if (!documentSession && modelRef.current === model) modelRef.current = null;
@@ -1117,7 +1144,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
       if (model) monacoModelManager.releaseModel(modelKey);
 
     };
-  }, [clearScheduledNavigationSettlement, detectedLanguage, detectLargeFileMode, documentSession, filePath, modelKey, viewResident]);
+  }, [clearScheduledNavigationSettlement, detectLargeFileMode, documentSession, filePath, modelKey, viewResident]);
 
   useEffect(() => {
     if (monacoReady && pendingModelContentRef.current !== null) {
@@ -1147,8 +1174,17 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     const maxColumnForLine = model.getLineMaxColumn(targetLine);
     const targetColumn = Math.min(Math.max(1, column), maxColumnForLine);
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    for (const rafId of jumpRafIdsRef.current) {
+      cancelAnimationFrame(rafId);
+    }
+    jumpRafIdsRef.current.clear();
+
+    const outerId = requestAnimationFrame(() => {
+      jumpRafIdsRef.current.delete(outerId);
+      if (isUnmountedRef.current) return;
+      const innerId = requestAnimationFrame(() => {
+        jumpRafIdsRef.current.delete(innerId);
+        if (isUnmountedRef.current) return;
         try {
           editor.setPosition({
             lineNumber: targetLine,
@@ -1184,7 +1220,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           log.error('Jump execution failed', error);
         }
       });
+      jumpRafIdsRef.current.add(innerId);
     });
+    jumpRafIdsRef.current.add(outerId);
   }, []);
 
   const isJumpStillApplied = useCallback((

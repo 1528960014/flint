@@ -2,7 +2,7 @@ import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { peerConnectionManager } from '@/infrastructure/peer-device/PeerConnectionManager';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { flowChatStore } from '../store/FlowChatStore';
 import { resolveSessionDriverId } from '../session-drivers/resolve';
 import { isAcpFlowSession } from '../utils/acpSession';
@@ -14,7 +14,7 @@ const pending = new Map<number, Promise<ControlConversation>>();
 export function supportsControlConversation(): boolean {
   const { surfaceId } = getActiveSurfaceScope();
   return surfaceId === 'local'
-    ? isTauriRuntime()
+    ? isDesktopRuntime()
     : peerConnectionManager.get(surfaceId)?.getState().capabilities.controlConversationV1 === true;
 }
 

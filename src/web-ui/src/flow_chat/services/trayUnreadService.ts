@@ -1,4 +1,4 @@
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { createLogger } from '@/shared/utils/logger';
 import { flowChatStore } from '../store/FlowChatStore';
@@ -16,7 +16,7 @@ export function countUnreadSessions(sessions: Iterable<Session>): number {
 
 /** Reuse persisted receipts and the selected surface's session projection. */
 export function installTrayUnreadService(): () => void {
-  if (!isTauriRuntime()) return () => {};
+  if (!isDesktopRuntime()) return () => {};
   let disposed = false;
   let sent: number | undefined;
   let running = false;
@@ -38,7 +38,15 @@ export function installTrayUnreadService(): () => void {
       running = false;
     }
   };
+  let lastUnreadRevision = typeof flowChatStore.getUnreadRevision === 'function'
+    ? flowChatStore.getUnreadRevision()
+    : -1;
   const schedule = () => {
+    if (typeof flowChatStore.getUnreadRevision === 'function') {
+      const nextUnreadRevision = flowChatStore.getUnreadRevision();
+      if (nextUnreadRevision === lastUnreadRevision && sent !== undefined) return;
+      lastUnreadRevision = nextUnreadRevision;
+    }
     if (timer !== undefined) return;
     // Coalesce terminal events and foreground read receipts before native IO.
     timer = setTimeout(() => { timer = undefined; void flush(); }, 100);

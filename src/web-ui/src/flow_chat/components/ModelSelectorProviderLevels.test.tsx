@@ -106,6 +106,7 @@ vi.mock('react-i18next', () => {
 
 vi.mock('@/infrastructure/runtime/environment', () => ({
   isTauriRuntime: () => true,
+  isDesktopRuntime: () => true,
 }));
 
 vi.mock('@openbitfun/ui', async importOriginal => ({

@@ -1,19 +1,34 @@
 {
   "name": "@flint/electron-shell",
   "version": "0.1.0",
+  "author": "OpenBitFun Team",
   "private": true,
+  "type": "module",
   "description": "Flint Electron desktop shell backed by the Rust flint-daemon sidecar",
   "main": "dist/main.js",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/main.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --external:electron --outfile=dist/main.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.js",
+    "typecheck": "tsc --noEmit",
     "type-check": "tsc --noEmit",
-    "test": "node --test src/daemonClient.test.ts",
-    "dev": "pnpm run build && electron .",
-    "start": "electron ."
+    "test": "node --experimental-test-module-mocks --test src/*.test.ts",
+    "qa:sandbox": "node ../../../scripts/qa/electron-sandbox-verify.mjs",
+    "smoke": "electron . --flint-smoke-test",
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "stage:daemon": "node stage-daemon.mjs",
+    "pack:dir": "npm run build && node stage-daemon.mjs --allow-debug && electron-builder --config electron-builder.yml --dir",
+    "dist:win": "npm run build && node stage-daemon.mjs && electron-builder --config electron-builder.yml --win nsis portable",
+    "dist:mac": "npm run build && node stage-daemon.mjs && electron-builder --config electron-builder.yml --mac dmg",
+    "dist:linux": "npm run build && node stage-daemon.mjs && electron-builder --config electron-builder.yml --linux AppImage",
+    "package:dir": "npm run pack:dir",
+    "package:win": "npm run dist:win",
+    "package:mac": "npm run dist:mac",
+    "package:linux": "npm run dist:linux"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.2"
   }

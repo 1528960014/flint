@@ -57,14 +57,22 @@ declare global {
   var __OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__: string | undefined;
 }
 
-function consumeBootstrapAppearance(): {
+type BootstrapAppearanceSource = Pick<typeof globalThis,
+  '__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__' | '__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__'>;
+const consumedAppearanceSources = new WeakSet<BootstrapAppearanceSource>();
+
+export function consumeBootstrapAppearance(source: BootstrapAppearanceSource = globalThis): {
   resolvedId?: string;
   selection?: AppearanceSelectionId;
 } {
-  const resolvedId = globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__;
-  const selection = globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__;
-  delete globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__;
-  delete globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__;
+  if (consumedAppearanceSources.has(source)) return {};
+  const resolvedId = source.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__;
+  const selection = source.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__;
+  // Electron's contextBridge exposes immutable globals; Reflect.deleteProperty
+  // returns false instead of throwing here. Do not consume those hints twice.
+  const deletedId = Reflect.deleteProperty(source, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__');
+  const deletedSelection = Reflect.deleteProperty(source, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__');
+  if (!deletedId || !deletedSelection) consumedAppearanceSources.add(source);
   return {
     resolvedId: typeof resolvedId === 'string' && resolvedId.trim() ? resolvedId.trim() : undefined,
     selection: typeof selection === 'string' && selection.trim() ? selection.trim() : undefined,

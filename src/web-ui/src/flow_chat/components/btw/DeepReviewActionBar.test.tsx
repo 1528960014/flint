@@ -137,6 +137,7 @@ vi.mock('@/infrastructure/api/service-api/AgentAPI', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
   isOpenHarmonyRuntime: () => false,
 }));

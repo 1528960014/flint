@@ -143,6 +143,7 @@ describe('AppUpdateSettingsSection', () => {
     vi.clearAllMocks();
     (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     (window as unknown as Record<string, unknown>).__TAURI__ = {};
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn() };
     mocks.onDownloadProgress.mockResolvedValue(() => undefined);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -155,6 +156,7 @@ describe('AppUpdateSettingsSection', () => {
     });
     container.remove();
     delete (window as unknown as Record<string, unknown>).__TAURI__;
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
   it('shows local staged update card and triggers one-click restart & apply', async () => {

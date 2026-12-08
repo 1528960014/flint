@@ -259,6 +259,7 @@ export class ExplorerController {
       clearTimeout(this.pendingRefreshTimer);
       this.pendingRefreshTimer = undefined;
     }
+    this.queuedForceRefreshPaths.clear();
     this.listeners.clear();
   }
 
@@ -437,8 +438,9 @@ export class ExplorerController {
       });
     }
 
-    this.model.setDirectoryRefreshing(canonicalPath, true);
-    this.emit();
+    if (this.model.setDirectoryRefreshing(canonicalPath, true)) {
+      this.emit();
+    }
 
     try {
       const children = await this.provider.getChildren({
@@ -646,6 +648,11 @@ export class ExplorerController {
 
   private resetForRoot(rootPath?: string): void {
     this.stopWatchers();
+    if (this.pendingRefreshTimer) {
+      clearTimeout(this.pendingRefreshTimer);
+      this.pendingRefreshTimer = undefined;
+    }
+    this.queuedForceRefreshPaths.clear();
     this.generation += 1;
     this.model.reset(rootPath);
   }

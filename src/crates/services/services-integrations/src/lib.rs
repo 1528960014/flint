@@ -8,7 +8,6 @@
     feature = "mcp",
     feature = "models-dev",
     feature = "remote-connect",
-    feature = "review-platform",
     feature = "skillhub",
     feature = "web-tools",
 ))]
@@ -44,7 +43,7 @@ pub mod models_dev;
 #[cfg(feature = "plugin-source")]
 pub mod plugin_source;
 
-#[cfg(any(feature = "git", feature = "review-platform"))]
+#[cfg(feature = "git")]
 mod repository_trust;
 
 #[cfg(feature = "remote-connect")]

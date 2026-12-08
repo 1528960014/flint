@@ -14,6 +14,7 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: apiMocks.isTauriRuntime,
   isTauriRuntime: apiMocks.isTauriRuntime,
 }));
 

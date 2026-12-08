@@ -2,7 +2,9 @@
 //! a directory enumeration of the app store, never in a request or descriptor.
 mod pending;
 mod plan;
-pub(crate) use pending::{prepare_session_deletion, retry_pending_deletions};
+#[cfg(feature = "agent-runtime")]
+pub(crate) use pending::prepare_session_deletion;
+pub(crate) use pending::retry_pending_deletions;
 mod writer_lease;
 pub(super) use writer_lease::{ViewStamp, WriterLease};
 

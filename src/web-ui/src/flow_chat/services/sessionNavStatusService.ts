@@ -202,7 +202,15 @@ export function installSessionNavStatusService(): () => void {
     publish(sessionId);
     refresh(sessionId);
   }));
+  let lastNavRevision = typeof flowChatStore.getNavStatusRevision === 'function'
+    ? flowChatStore.getNavStatusRevision()
+    : -1;
   disposers.push(flowChatStore.subscribe(state => {
+    if (typeof flowChatStore.getNavStatusRevision === 'function') {
+      const nextNavRevision = flowChatStore.getNavStatusRevision();
+      if (nextNavRevision === lastNavRevision) return;
+      lastNavRevision = nextNavRevision;
+    }
     const surfaceId = getActiveSurfaceId();
     for (const sessionId of ordering.sessionIds(surfaceId)) {
       if (!state.sessions.has(sessionId)) publish(sessionId);

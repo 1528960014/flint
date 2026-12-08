@@ -24,7 +24,7 @@ vi.mock('../services/flow-chat-manager/PendingQueueModule', () => ({ pendingQueu
 vi.mock('../services/btwSessionPane', () => ({ openBtwSessionInAuxPane: mocks.openPane }));
 vi.mock('../services/sessionActivation', () => ({ openMainSession: vi.fn() }));
 vi.mock('@/app/scenes/session/sessionPanelLayout', () => ({ expandSessionAuxPane: mocks.expand }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => true }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => true, isTauriRuntime: () => true }));
 vi.mock('../session-drivers/resolve', () => ({ resolveSessionDriverId: () => 'local' }));
 
 const excerpt: ConversationExcerptContext = {

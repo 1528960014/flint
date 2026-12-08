@@ -967,6 +967,7 @@ mod tests {
 
 /// Temporary pre-ID wire adapter. Paths may only be resolved here, never used
 /// as runtime workspace keys. A missing or ambiguous reference fails closed.
+#[cfg(feature = "agent-runtime")]
 pub(crate) async fn upgrade_optional_workspace_reference(
     workspace_id: Option<&str>,
     legacy_path: Option<&str>,
@@ -991,102 +992,8 @@ pub(crate) async fn upgrade_optional_workspace_reference(
         .map(Some)
 }
 
-#[cfg(feature = "external-sources")]
-pub(crate) fn upgrade_external_policy_key<T: Clone>(
-    overrides: &mut std::collections::BTreeMap<String, T>,
-    records: &[WorkspaceInfo],
-    workspace_id: &str,
-    new_key: &str,
-) -> Result<bool, String> {
-    use sha2::{Digest, Sha256};
-    let record = records
-        .iter()
-        .find(|record| record.id == workspace_id)
-        .ok_or_else(|| "Unknown workspace ID during policy migration".to_string())?;
-    if overrides.contains_key(new_key) {
-        return Ok(false);
-    }
-    // Reproduce only the retired on-disk key algorithm. Runtime routes never
-    // use this value. Preserve old entries for rollback and old readers.
-    let legacy_key = |record: &WorkspaceInfo| {
-        let root =
-            dunce::canonicalize(&record.root_path).unwrap_or_else(|_| record.root_path.clone());
-        let normalized = root.to_string_lossy().replace('\\', "/");
-        #[cfg(windows)]
-        let normalized = normalized.to_ascii_lowercase();
-        let digest = Sha256::digest(normalized.as_bytes());
-        format!("workspace:{}", hex::encode(&digest[..16]))
-    };
-    let old_key = legacy_key(record);
-    let Some(value) = overrides.get(&old_key).cloned() else {
-        return Ok(false);
-    };
-    if records
-        .iter()
-        .filter(|other| legacy_key(other) == old_key)
-        .count()
-        != 1
-    {
-        return Err("Legacy external integration policy belongs to an ambiguous workspace; original settings were preserved".into());
-    }
-    overrides.insert(new_key.to_owned(), value);
-    Ok(true)
-}
-
-#[cfg(all(test, feature = "external-sources"))]
-mod external_policy_upgrade_tests {
-    use super::super::{WorkspaceInfoRuntimeExt, WorkspaceOpenOptions};
-    use super::*;
-    use sha2::{Digest, Sha256};
-    use std::collections::BTreeMap;
-
-    #[tokio::test]
-    async fn copies_legacy_policy_once_without_overwriting_id_settings_or_old_data() {
-        let root = tempfile::tempdir().unwrap();
-        let record = WorkspaceInfo::new_without_worktree(
-            root.path().to_owned(),
-            WorkspaceOpenOptions::default(),
-        )
-        .await
-        .unwrap();
-        let path = dunce::canonicalize(root.path())
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        #[cfg(windows)]
-        let path = path.to_ascii_lowercase();
-        let legacy_key = format!(
-            "workspace:{}",
-            hex::encode(&Sha256::digest(path.as_bytes())[..16])
-        );
-        let mut settings = BTreeMap::from([(legacy_key.clone(), false)]);
-        let records = vec![record.clone()];
-        assert!(
-            upgrade_external_policy_key(&mut settings, &records, &record.id, "new-id-key").unwrap()
-        );
-        assert_eq!(settings.get("new-id-key"), Some(&false));
-        assert_eq!(settings.get(&legacy_key), Some(&false));
-        settings.insert("new-id-key".into(), true);
-        assert!(
-            !upgrade_external_policy_key(&mut settings, &records, &record.id, "new-id-key")
-                .unwrap()
-        );
-        assert_eq!(settings.get("new-id-key"), Some(&true));
-        settings.remove("new-id-key");
-        let mut remote = record.clone();
-        remote.id = "another-workspace".into();
-        remote.workspace_kind = WorkspaceKind::Remote;
-        let before = settings.clone();
-        assert!(upgrade_external_policy_key(
-            &mut settings,
-            &[record.clone(), remote],
-            &record.id,
-            "new-id-key"
-        )
-        .is_err());
-        assert_eq!(settings, before);
-    }
-
+#[cfg(all(test, feature = "agent-runtime"))]
+mod route_key_tests {
     #[test]
     fn route_keys_preserve_id_case_and_never_canonicalize_as_paths() {
         use crate::agentic::workspace::workspace_route_key;

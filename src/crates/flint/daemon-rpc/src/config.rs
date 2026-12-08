@@ -4,7 +4,9 @@
 //! `src/web-ui/src/infrastructure/api/adapters/tauri-adapter.ts` (`isExpectedTauriRequestError`).
 
 use crate::{DaemonEventBus, DaemonRouter};
+use flint_host_paths::{hidden_data_directory, FlintHostPaths};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,16 +25,18 @@ pub(crate) fn unwrap_request(params: &Value) -> &Value {
         .unwrap_or(params)
 }
 
-/// Resolves Flint's base data directory:
-/// 1. `FLINT_DATA_DIR` environment variable (if set and non-empty)
+/// Resolves Flint's base user root directory (`PathManager::user_root_dir`):
+/// 1. `FLINT_DATA_DIR` or `OPENBITFUN_USER_ROOT` environment variable (if set and non-empty)
 /// 2. OS default:
 ///    - Windows: `%APPDATA%/flint`
 ///    - macOS:   `~/Library/Application Support/flint`
 ///    - Linux:   `$XDG_CONFIG_HOME/flint` or `~/.config/flint`
 pub fn resolve_flint_data_dir() -> PathBuf {
-    if let Some(custom) = std::env::var_os("FLINT_DATA_DIR") {
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
+    for env_key in ["FLINT_DATA_DIR", "OPENBITFUN_USER_ROOT"] {
+        if let Some(custom) = std::env::var_os(env_key) {
+            if !custom.is_empty() {
+                return PathBuf::from(custom);
+            }
         }
     }
 
@@ -93,6 +97,490 @@ pub fn resolve_config_path() -> PathBuf {
         }
     }
     resolve_flint_data_dir().join("config").join("app.json")
+}
+
+/// Resolves Flint's product home directory (`~/.flint`), matching Tauri `PathManager::product_home_dir`.
+///
+/// Precedence:
+/// 1. `FLINT_HOME_DIR` / `OPENBITFUN_HOME` / `OPENBITFUN_E2E_HOME`
+/// 2. OS user home directory + `.flint` (`%USERPROFILE%\.flint` / `$HOME/.flint`).
+///
+/// Note: `FLINT_DATA_DIR` / `OPENBITFUN_USER_ROOT` intentionally do NOT override
+/// `product_home_dir` so setting `FLINT_DATA_DIR` never detaches the daemon from
+/// the user's real `~/.flint/projects/` and `~/.flint/personal_assistant/` trees.
+/// Hermetic tests should use [`FlintStorageRoots::from_test_root`] /
+/// [`FlintStorageRoots::from_user_root`] or set `FLINT_HOME_DIR` explicitly.
+pub fn resolve_flint_product_home_dir() -> PathBuf {
+    for env_key in ["FLINT_HOME_DIR", "OPENBITFUN_HOME", "OPENBITFUN_E2E_HOME"] {
+        if let Some(custom) = std::env::var_os(env_key) {
+            if !custom.is_empty() {
+                return PathBuf::from(custom);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile).join(hidden_data_directory());
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(hidden_data_directory());
+        }
+    }
+    resolve_flint_data_dir().join(hidden_data_directory())
+}
+
+const SSH_CONNECTION_ID_PORT_SEPARATOR: char = '#';
+const WORKSPACE_HOST_PREFIX: &str = "workspace-host-";
+
+fn direct_port_scope(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("ssh-")?;
+    let at = rest.find('@')?;
+    let after_at = &rest[at + 1..];
+    let separator = after_at.find(SSH_CONNECTION_ID_PORT_SEPARATOR)?;
+    let scope_and_suffix = &after_at[separator + 1..];
+    let scope = scope_and_suffix
+        .split_once('-')
+        .map_or(scope_and_suffix, |(scope, _)| scope);
+    let (port, disambiguator) = match scope.split_once('~') {
+        Some((port, n)) => (port, Some(n)),
+        None => (scope, None),
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
+    {
+        return None;
+    }
+    if disambiguator.is_some_and(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(scope)
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex_digits = value.get(index + 1..index + 3)?;
+            if !hex_digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex_digits, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Port scope carried by a port-scoped SSH connection id (`ssh-user@host#2222`),
+/// matching `openbitfun_services_core::workspace_identity::ssh_connection_id_port_scope`.
+pub fn ssh_connection_id_port_scope(connection_id: &str) -> Option<String> {
+    let id = connection_id.trim();
+    if let Some(wrapped) = id.strip_prefix(WORKSPACE_HOST_PREFIX) {
+        return direct_port_scope(&percent_decode(wrapped)?).map(str::to_string);
+    }
+    direct_port_scope(id).map(str::to_string)
+}
+
+/// SSH host string used for workspace identity (stable id, runtime key, and session path),
+/// matching `openbitfun_services_core::workspace_identity::ssh_workspace_identity_host`.
+pub fn ssh_workspace_identity_host(
+    host: &str,
+    connection_id: Option<&str>,
+    _root: &str,
+) -> String {
+    let Some(connection_id) = connection_id else {
+        return host.to_string();
+    };
+    match ssh_connection_id_port_scope(connection_id) {
+        Some(scope) => format!(
+            "{}{SSH_CONNECTION_ID_PORT_SEPARATOR}{scope}",
+            host.trim()
+        ),
+        None => host.to_string(),
+    }
+}
+
+/// Normalizes a remote POSIX workspace root path, matching
+/// `openbitfun_services_core::workspace_identity::normalize_remote_workspace_path`.
+pub fn normalize_remote_workspace_path(path: &str) -> String {
+    let mut s = path.trim().replace('\\', "/");
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
+    if s == "/" {
+        return s;
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+/// Pre-24-hex local project runtime slug, matching
+/// `openbitfun_services_core::workspace_identity::build_project_runtime_slug`.
+pub fn build_project_runtime_slug(canonical: &str) -> String {
+    let slug: String = canonical
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "workspace" } else { slug };
+
+    if slug.len() <= 120 {
+        return slug.to_string();
+    }
+
+    let hash = hex::encode(Sha256::digest(canonical.as_bytes()));
+    let suffix = &hash[..12];
+    let max_prefix_len = 120_usize.saturating_sub(suffix.len() + 1);
+    let prefix = slug[..max_prefix_len].trim_end_matches('-');
+    format!("{prefix}-{suffix}")
+}
+
+#[cfg(windows)]
+fn sanitize_windows_path_component(component: &str) -> String {
+    let mut sanitized: String = component
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | '"' | ':' | '/' | '\\' | '|' | '?' | '*' => '-',
+            c if c.is_control() => '-',
+            _ => c,
+        })
+        .collect();
+    while sanitized.ends_with('.') || sanitized.ends_with(' ') {
+        sanitized.pop();
+    }
+    if sanitized.is_empty() {
+        return "_".to_string();
+    }
+    let stem = sanitized
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        sanitized.insert(0, '_');
+    }
+    sanitized
+}
+
+/// Sanitizes a single path component for the legacy `remote_ssh` mirror tree,
+/// matching `openbitfun_services_core::workspace_identity::sanitize_remote_mirror_path_component`.
+pub fn sanitize_remote_mirror_path_component(component: &str) -> String {
+    let t = component.trim();
+    if t.is_empty() {
+        return "_".to_string();
+    }
+    if t == "." {
+        return "_dot_".to_string();
+    }
+    if t == ".." {
+        return "_dotdot_".to_string();
+    }
+    #[cfg(windows)]
+    {
+        sanitize_windows_path_component(t)
+    }
+    #[cfg(not(windows))]
+    {
+        t.chars()
+            .map(|c| if c == '/' || c == '\0' { '-' } else { c })
+            .collect()
+    }
+}
+
+/// SSH host or alias as a single directory name under `remote_ssh/`, matching
+/// `openbitfun_services_core::workspace_identity::sanitize_ssh_hostname_for_mirror`.
+pub fn sanitize_ssh_hostname_for_mirror(host: &str) -> String {
+    sanitize_remote_mirror_path_component(&host.trim().to_lowercase())
+}
+
+/// Maps a normalized remote workspace root to relative path segments under the host mirror dir,
+/// matching `openbitfun_services_core::workspace_identity::remote_root_to_mirror_subpath`.
+pub fn remote_root_to_mirror_subpath(remote_root_norm: &str) -> PathBuf {
+    let mut pb = PathBuf::new();
+    if remote_root_norm == "/" {
+        pb.push("_root");
+        return pb;
+    }
+    for seg in remote_root_norm.trim_start_matches('/').split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            pb.pop();
+            continue;
+        }
+        pb.push(sanitize_remote_mirror_path_component(seg));
+    }
+    if pb.as_os_str().is_empty() {
+        pb.push("_root");
+    }
+    pb
+}
+
+/// Legacy pre-24-hex local sessions directory: `<projects_root>/<slug>/sessions`.
+pub fn legacy_local_workspace_sessions_dir(projects_root: &Path, workspace_path: &Path) -> PathBuf {
+    let canonical = canonical_workspace_root_norm(workspace_path);
+    projects_root
+        .join(build_project_runtime_slug(&canonical))
+        .join("sessions")
+}
+
+/// Legacy pre-24-hex remote sessions mirror directory:
+/// `<product_home_dir>/remote_ssh/<sanitized_host>/<remote_path_segments>/sessions`.
+pub fn legacy_remote_workspace_sessions_dir(
+    product_home_dir: &Path,
+    ssh_host: &str,
+    remote_root: &str,
+) -> PathBuf {
+    let norm = normalize_remote_workspace_path(remote_root);
+    product_home_dir
+        .join("remote_ssh")
+        .join(sanitize_ssh_hostname_for_mirror(ssh_host))
+        .join(remote_root_to_mirror_subpath(&norm))
+        .join("sessions")
+}
+
+/// Canonical normalized path matching `PathManager::project_runtime_key` (`dunce::canonicalize`
+/// + forward slashes).
+pub fn canonical_workspace_root_norm(path: &Path) -> String {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().replace('\\', "/")
+}
+
+/// 24-hex local project runtime key matching `openbitfun_services_core::workspace_identity::local_workspace_runtime_key`.
+pub fn local_workspace_runtime_key(canonical_root_norm: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"runtime-local\0");
+    hasher.update(canonical_root_norm.as_bytes());
+    hex::encode(&hasher.finalize()[..12])
+}
+
+/// Computes the 24-hex local project runtime key directly from a workspace filesystem path.
+pub fn local_workspace_runtime_key_for_path(path: &Path) -> String {
+    local_workspace_runtime_key(&canonical_workspace_root_norm(path))
+}
+
+/// 24-hex remote workspace runtime key matching `openbitfun_services_core::workspace_identity::remote_workspace_runtime_key`.
+pub fn remote_workspace_runtime_key(ssh_host: &str, remote_root_norm: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"runtime-remote\0");
+    hasher.update(ssh_host.trim().to_ascii_lowercase().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(remote_root_norm.as_bytes());
+    hex::encode(&hasher.finalize()[..12])
+}
+
+/// Stable local workspace ID (`local_<32-hex>`) matching `openbitfun_services_core::workspace_identity::local_workspace_stable_storage_id`.
+pub fn local_workspace_stable_storage_id(canonical_root_norm: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"localhost\n");
+    hasher.update(canonical_root_norm.as_bytes());
+    format!("local_{}", hex::encode(&hasher.finalize()[..16]))
+}
+
+/// Authoritative storage roots shared with Tauri Flint (`openbitfun-core::PathManager`).
+#[derive(Debug, Clone)]
+pub struct FlintStorageRoots {
+    /// User config/root dir (Windows: `%APPDATA%\flint`, macOS: `~/Library/Application Support/flint`).
+    pub user_root: PathBuf,
+    /// User data dir (`<user_root>/data`).
+    pub user_data_dir: PathBuf,
+    /// Product home dir (`%USERPROFILE%\.flint` / `~/.flint`).
+    pub product_home_dir: PathBuf,
+}
+
+impl FlintStorageRoots {
+    pub fn from_env() -> Self {
+        let user_root = resolve_flint_data_dir();
+        let user_data_dir = user_root.join("data");
+        let product_home_dir = resolve_flint_product_home_dir();
+        Self {
+            user_root,
+            user_data_dir,
+            product_home_dir,
+        }
+    }
+
+    pub fn from_user_root(user_root: PathBuf) -> Self {
+        let user_data_dir = user_root.join("data");
+        let product_home_dir = user_root.join("flint-home");
+        Self {
+            user_root,
+            user_data_dir,
+            product_home_dir,
+        }
+    }
+
+    /// Creates isolated storage roots anchored under `test_root` so hermetic tests
+    /// never read or mutate the host user's real `~/.flint` directory.
+    pub fn from_test_root(test_root: PathBuf) -> Self {
+        Self::from_user_root(test_root)
+    }
+
+    pub fn new(user_root: PathBuf, user_data_dir: PathBuf, product_home_dir: PathBuf) -> Self {
+        Self {
+            user_root,
+            user_data_dir,
+            product_home_dir,
+        }
+    }
+
+    pub fn workspace_data_file(&self) -> PathBuf {
+        self.user_data_dir.join("workspace_data.json")
+    }
+
+    pub fn personal_assistant_dir(&self) -> PathBuf {
+        self.product_home_dir.join("personal_assistant")
+    }
+
+    pub fn projects_root_dir(&self) -> PathBuf {
+        self.product_home_dir.join("projects")
+    }
+
+    pub fn remote_ssh_mirror_root_dir(&self) -> PathBuf {
+        self.product_home_dir.join("remote_ssh")
+    }
+
+    pub fn local_workspace_sessions_dir(&self, workspace_path: &Path) -> PathBuf {
+        self.projects_root_dir()
+            .join(local_workspace_runtime_key_for_path(workspace_path))
+            .join("sessions")
+    }
+
+    pub fn legacy_local_workspace_sessions_dir(&self, workspace_path: &Path) -> PathBuf {
+        legacy_local_workspace_sessions_dir(&self.projects_root_dir(), workspace_path)
+    }
+
+    pub fn remote_workspace_sessions_dir(&self, ssh_host: &str, remote_root: &str) -> PathBuf {
+        let norm = normalize_remote_workspace_path(remote_root);
+        self.projects_root_dir()
+            .join(remote_workspace_runtime_key(ssh_host, &norm))
+            .join("sessions")
+    }
+
+    pub fn legacy_remote_workspace_sessions_dir(
+        &self,
+        ssh_host: &str,
+        remote_root: &str,
+    ) -> PathBuf {
+        legacy_remote_workspace_sessions_dir(&self.product_home_dir, ssh_host, remote_root)
+    }
+
+    pub fn memory_home_dir(&self) -> PathBuf {
+        self.product_home_dir.join("memory")
+    }
+
+    pub fn memory_credentials_dir(&self) -> PathBuf {
+        self.user_data_dir.join("memory")
+    }
+
+    pub fn items_db_file(&self) -> PathBuf {
+        self.user_data_dir.join("flint_items.db")
+    }
+
+    pub fn super_agent_db_file(&self) -> PathBuf {
+        self.user_data_dir.join("flint_super_agent.db")
+    }
+
+    pub fn cron_jobs_file(&self) -> PathBuf {
+        self.user_data_dir.join("cron").join("jobs.json")
+    }
+
+    pub fn automations_file(&self) -> PathBuf {
+        self.user_data_dir.join("automations.json")
+    }
+
+    pub fn bg_jobs_dir(&self) -> PathBuf {
+        self.user_data_dir.join("bg_jobs")
+    }
+
+    pub fn sparks_dir(&self) -> PathBuf {
+        self.user_data_dir.join("sparks")
+    }
+
+    pub fn token_usage_dir(&self) -> PathBuf {
+        self.user_data_dir.join("token_usage")
+    }
+
+    pub fn antigravity_accounts_dir(&self) -> PathBuf {
+        self.user_data_dir.join("antigravity_accounts")
+    }
+
+    pub fn acp_model_catalog_cache_file(&self) -> PathBuf {
+        self.user_data_dir.join("acp_model_catalog_cache.json")
+    }
+}
+
+impl FlintHostPaths for FlintStorageRoots {
+    fn product_home_dir(&self) -> PathBuf {
+        self.product_home_dir.clone()
+    }
+
+    fn user_data_dir(&self) -> PathBuf {
+        self.user_data_dir.clone()
+    }
+
+    fn is_local_assistant_workspace_path(&self, path: &str) -> bool {
+        let p = Path::new(path);
+        p.is_absolute() && p.starts_with(self.personal_assistant_dir())
+    }
+
+    fn resolve_assistant_workspace_dir(
+        &self,
+        assistant_id: Option<&str>,
+        fallback: Option<&str>,
+    ) -> PathBuf {
+        let base = fallback
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|f| PathBuf::from(f).join("personal_assistant"))
+            .unwrap_or_else(|| self.personal_assistant_dir());
+        match assistant_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => base.join(format!("workspace-{id}")),
+            None => base.join("workspace"),
+        }
+    }
 }
 
 /// Atomically writes a JSON value to `path` via a unique sibling temp file + rename.
@@ -207,32 +695,43 @@ fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
         .is_some())
 }
 
-fn load_config_file(path: &Path) -> Value {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfigLoadState {
+    Missing,
+    Loaded,
+    Unreadable(String),
+}
+
+struct ConfigRuntimeState {
+    data: Value,
+    load_state: ConfigLoadState,
+}
+
+fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
     match fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str::<Value>(&content) {
-            Ok(Value::Object(map)) => Value::Object(map),
+            Ok(Value::Object(map)) => (Value::Object(map), ConfigLoadState::Loaded),
             Ok(_) => {
-                eprintln!(
-                    "[flint-daemon] config file '{}' does not contain a JSON object; using empty config",
+                let reason = format!(
+                    "Config file '{}' does not contain a JSON object",
                     path.display()
                 );
-                Value::Object(Map::new())
+                eprintln!("[flint-daemon] {reason}; refusing blind overwrites until repaired");
+                (Value::Object(Map::new()), ConfigLoadState::Unreadable(reason))
             }
             Err(err) => {
-                eprintln!(
-                    "[flint-daemon] failed to parse config file '{}': {err}; using empty config",
-                    path.display()
-                );
-                Value::Object(Map::new())
+                let reason = format!("Failed to parse config file '{}': {err}", path.display());
+                eprintln!("[flint-daemon] {reason}; refusing blind overwrites until repaired");
+                (Value::Object(Map::new()), ConfigLoadState::Unreadable(reason))
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (Value::Object(Map::new()), ConfigLoadState::Missing)
+        }
         Err(err) => {
-            eprintln!(
-                "[flint-daemon] failed to read config file '{}': {err}; using empty config",
-                path.display()
-            );
-            Value::Object(Map::new())
+            let reason = format!("Failed to read config file '{}': {err}", path.display());
+            eprintln!("[flint-daemon] {reason}; refusing blind overwrites until readable");
+            (Value::Object(Map::new()), ConfigLoadState::Unreadable(reason))
         }
     }
 }
@@ -240,16 +739,18 @@ fn load_config_file(path: &Path) -> Value {
 /// Thread-safe, atomically persisted JSON configuration store.
 pub struct ConfigStore {
     path: PathBuf,
-    state: Mutex<Value>,
+    state: Mutex<ConfigRuntimeState>,
+    io_lock: Mutex<()>,
 }
 
 impl ConfigStore {
     /// Creates a store backed by an explicit config file path (ideal for hermetic tests).
     pub fn new(path: PathBuf) -> Self {
-        let initial = load_config_file(&path);
+        let (data, load_state) = load_config_file(&path);
         Self {
             path,
-            state: Mutex::new(initial),
+            state: Mutex::new(ConfigRuntimeState { data, load_state }),
+            io_lock: Mutex::new(()),
         }
     }
 
@@ -262,15 +763,45 @@ impl ConfigStore {
         &self.path
     }
 
+    /// Ensures the store is not stuck in an `Unreadable` state before allowing
+    /// normal field writes. If the file was transiently unreadable at startup
+    /// and has since become readable, recovers its full contents from disk first.
+    async fn ensure_writable_locked(&self) -> Result<(), String> {
+        let needs_recheck = {
+            let guard = self.state.lock().await;
+            matches!(guard.load_state, ConfigLoadState::Unreadable(_))
+        };
+        if !needs_recheck {
+            return Ok(());
+        }
+        let disk_path = self.path.clone();
+        let (reloaded, reloaded_state) =
+            tokio::task::spawn_blocking(move || load_config_file(&disk_path))
+                .await
+                .map_err(|err| format!("Config re-read task failed: {err}"))?;
+        match reloaded_state {
+            ConfigLoadState::Loaded | ConfigLoadState::Missing => {
+                let mut guard = self.state.lock().await;
+                guard.data = reloaded;
+                guard.load_state = reloaded_state;
+                Ok(())
+            }
+            ConfigLoadState::Unreadable(reason) => Err(format!(
+                "Refusing to overwrite unreadable config file '{}': {reason}",
+                self.path.display()
+            )),
+        }
+    }
+
     pub async fn get_all(&self) -> Value {
-        self.state.lock().await.clone()
+        self.state.lock().await.data.clone()
     }
 
     pub async fn get_path(&self, path: Option<&str>) -> Result<Value, String> {
         let guard = self.state.lock().await;
         match path.map(str::trim).filter(|p| !p.is_empty()) {
-            None => Ok(guard.clone()),
-            Some(dot_path) => get_by_dot_path(&guard, dot_path)
+            None => Ok(guard.data.clone()),
+            Some(dot_path) => get_by_dot_path(&guard.data, dot_path)
                 .cloned()
                 .ok_or_else(|| format!("Config path not found: '{dot_path}'")),
         }
@@ -284,7 +815,7 @@ impl ConfigStore {
             if out.contains_key(trimmed) {
                 continue;
             }
-            let value = get_by_dot_path(&guard, trimmed)
+            let value = get_by_dot_path(&guard.data, trimmed)
                 .cloned()
                 .ok_or_else(|| format!("Config path not found: '{trimmed}'"))?;
             out.insert(trimmed.to_string(), value);
@@ -299,12 +830,25 @@ impl ConfigStore {
         events: &DaemonEventBus,
     ) -> Result<(), String> {
         let trimmed = path.trim();
-        let mut guard = self.state.lock().await;
-        let mut next = guard.clone();
-        set_by_dot_path(&mut next, trimmed, value.clone())?;
-        atomic_write_json(&self.path, &next)?;
-        *guard = next;
-        drop(guard);
+        let _io_guard = self.io_lock.lock().await;
+        self.ensure_writable_locked().await?;
+        let next = {
+            let guard = self.state.lock().await;
+            let mut candidate = guard.data.clone();
+            set_by_dot_path(&mut candidate, trimmed, value.clone())?;
+            candidate
+        };
+        let disk_path = self.path.clone();
+        let disk_value = next.clone();
+        tokio::task::spawn_blocking(move || atomic_write_json(&disk_path, &disk_value))
+            .await
+            .map_err(|err| format!("Config write task failed: {err}"))??;
+        {
+            let mut guard = self.state.lock().await;
+            guard.data = next;
+            guard.load_state = ConfigLoadState::Loaded;
+        }
+        drop(_io_guard);
 
         events.emit(
             "config://changed",
@@ -322,19 +866,45 @@ impl ConfigStore {
         events: &DaemonEventBus,
     ) -> Result<(), String> {
         let normalized = path.map(str::trim).filter(|p| !p.is_empty());
-        let mut guard = self.state.lock().await;
-        let mut next = guard.clone();
-        match normalized {
-            Some(dot_path) => {
-                remove_by_dot_path(&mut next, dot_path)?;
-            }
-            None => {
-                next = Value::Object(Map::new());
+        let _io_guard = self.io_lock.lock().await;
+        if normalized.is_some() {
+            self.ensure_writable_locked().await?;
+        } else {
+            // Full explicit reset on an unreadable file backs up the original
+            // bytes before replacing it so user settings are never silently lost.
+            let unreadable = matches!(
+                self.state.lock().await.load_state,
+                ConfigLoadState::Unreadable(_)
+            );
+            if unreadable && self.path.exists() {
+                let backup = self.path.with_extension("json.corrupt.bak");
+                let _ = fs::copy(&self.path, &backup);
             }
         }
-        atomic_write_json(&self.path, &next)?;
-        *guard = next;
-        drop(guard);
+        let next = {
+            let guard = self.state.lock().await;
+            let mut candidate = guard.data.clone();
+            match normalized {
+                Some(dot_path) => {
+                    remove_by_dot_path(&mut candidate, dot_path)?;
+                }
+                None => {
+                    candidate = Value::Object(Map::new());
+                }
+            }
+            candidate
+        };
+        let disk_path = self.path.clone();
+        let disk_value = next.clone();
+        tokio::task::spawn_blocking(move || atomic_write_json(&disk_path, &disk_value))
+            .await
+            .map_err(|err| format!("Config reset write task failed: {err}"))??;
+        {
+            let mut guard = self.state.lock().await;
+            guard.data = next;
+            guard.load_state = ConfigLoadState::Loaded;
+        }
+        drop(_io_guard);
 
         events.emit(
             "config://changed",
@@ -347,9 +917,22 @@ impl ConfigStore {
     }
 
     pub async fn reload(&self) -> Result<Value, String> {
-        let reloaded = load_config_file(&self.path);
-        let mut guard = self.state.lock().await;
-        *guard = reloaded.clone();
+        let _io_guard = self.io_lock.lock().await;
+        let disk_path = self.path.clone();
+        let (reloaded, reloaded_state) =
+            tokio::task::spawn_blocking(move || load_config_file(&disk_path))
+                .await
+                .map_err(|err| format!("Config reload task failed: {err}"))?;
+        if let ConfigLoadState::Unreadable(reason) = reloaded_state {
+            let mut guard = self.state.lock().await;
+            guard.load_state = ConfigLoadState::Unreadable(reason.clone());
+            return Err(reason);
+        }
+        {
+            let mut guard = self.state.lock().await;
+            guard.data = reloaded.clone();
+            guard.load_state = reloaded_state;
+        }
         Ok(reloaded)
     }
 }
@@ -628,5 +1211,136 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn reload_config_reads_external_disk_changes_into_memory() {
+        let path = fresh_temp_config_path("reload");
+        let store = Arc::new(ConfigStore::new(path.clone()));
+        let mut router = DaemonRouter::new();
+        register_config_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(8);
+
+        store
+            .set_path("logging.level", Value::String("info".to_string()), &events)
+            .await
+            .unwrap();
+
+        // Externally update app.json on disk.
+        atomic_write_json(
+            &path,
+            &serde_json::json!({
+                "logging": { "level": "trace" },
+                "appearance": { "theme": "flint-light" }
+            }),
+        )
+        .unwrap();
+
+        let reload_resp = router
+            .dispatch("reload_config", serde_json::json!({}), events.clone())
+            .await;
+        assert!(reload_resp.error.is_none());
+        assert_eq!(reload_resp.result, Some(Value::Null));
+
+        let level = router
+            .dispatch(
+                "get_config",
+                serde_json::json!({ "request": { "path": "logging.level" } }),
+                events.clone(),
+            )
+            .await;
+        assert_eq!(level.result, Some(Value::String("trace".to_string())));
+
+        let all = router
+            .dispatch("get_all_config", serde_json::json!({}), events)
+            .await;
+        assert_eq!(
+            all.result.as_ref().unwrap()["appearance"]["theme"],
+            "flint-light"
+        );
+
+        let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn ssh_workspace_identity_host_and_legacy_helpers_match_tauri_contracts() {
+        assert_eq!(
+            ssh_workspace_identity_host("devbox-01", None, "/home/dev/app"),
+            "devbox-01"
+        );
+        assert_eq!(
+            ssh_workspace_identity_host("devbox-01", Some("ssh-dev@devbox-01"), "/home/dev/app"),
+            "devbox-01"
+        );
+        assert_eq!(
+            ssh_workspace_identity_host("devbox-01", Some("ssh-dev@devbox-01:2222"), "/home/dev/app"),
+            "devbox-01"
+        );
+        assert_eq!(
+            ssh_workspace_identity_host("devbox-01", Some("ssh-dev@devbox-01#2222"), "/home/dev/app"),
+            "devbox-01#2222"
+        );
+        assert_eq!(
+            ssh_workspace_identity_host(
+                "devbox-01",
+                Some("ssh-dev@devbox-01#2222-container-web"),
+                "/home/dev/app"
+            ),
+            "devbox-01#2222"
+        );
+        assert_eq!(
+            ssh_workspace_identity_host(
+                "devbox-01",
+                Some("workspace-host-ssh-dev%40devbox-01%232222"),
+                "/home/dev/app"
+            ),
+            "devbox-01#2222"
+        );
+
+        assert_eq!(
+            build_project_runtime_slug("/Users/alice/Projects/Flint_App"),
+            "users-alice-projects-flint-app"
+        );
+
+        let roots = FlintStorageRoots::from_test_root(PathBuf::from("/tmp/flint-test"));
+        assert_eq!(
+            roots.legacy_remote_workspace_sessions_dir("DEVBOX-01", "/home/dev/flint/"),
+            PathBuf::from("/tmp/flint-test/flint-home/remote_ssh/devbox-01/home/dev/flint/sessions")
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_config_refuses_blind_overwrite_and_preserves_original_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "flint-daemon-config-guard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.json");
+        let original = "{ invalid json that must not be clobbered";
+        fs::write(&path, original).unwrap();
+
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(8);
+
+        let err = store
+            .set_path("app.language", Value::String("en-US".to_string()), &events)
+            .await
+            .expect_err("must refuse overwriting corrupt config");
+        assert!(err.contains("Refusing to overwrite unreadable config file"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        // Once the file is repaired on disk, writes recover seamlessly without restart.
+        fs::write(&path, r#"{"ai":{"defaultModel":"gemini"}}"#).unwrap();
+        store
+            .set_path("app.language", Value::String("zh-CN".to_string()), &events)
+            .await
+            .expect("should recover once readable");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["ai"]["defaultModel"], "gemini");
+        assert_eq!(saved["app"]["language"], "zh-CN");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

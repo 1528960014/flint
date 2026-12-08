@@ -5,7 +5,7 @@ import { confirmDialog } from '@/infrastructure/confirm-dialog';
 import { useI18n } from '@/infrastructure/i18n';
 import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { isLocalSurface, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { isRemoteWorkspace, type WorkspaceInfo } from '@/shared/types';
 
 export function useProjectDirectoryActions(workspace: WorkspaceInfo, scope: SurfaceScope, isActive: boolean) {
@@ -19,7 +19,7 @@ export function useProjectDirectoryActions(workspace: WorkspaceInfo, scope: Surf
   const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [revealingPath, setRevealingPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const canReveal = isLocalSurface(scope.surfaceId) && isTauriRuntime()
+  const canReveal = isLocalSurface(scope.surfaceId) && isDesktopRuntime()
     && !isRemoteWorkspace(workspace) && !workspace.connectionId;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const reveal = useCallback(async (path: string) => {

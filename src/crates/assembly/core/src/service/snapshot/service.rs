@@ -490,6 +490,7 @@ impl SnapshotService {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn prepare_workspace_revert(
         &self,
         session_id: &str,
@@ -503,6 +504,7 @@ impl SnapshotService {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn apply_workspace_revert(
         &self,
         session_id: &str,
@@ -516,6 +518,7 @@ impl SnapshotService {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn commit_workspace_revert(
         &self,
         session_id: &str,
@@ -529,6 +532,7 @@ impl SnapshotService {
             .await
     }
 
+    #[cfg(feature = "agent-runtime")]
     pub(crate) async fn delete_workspace_revert_checkpoint(
         &self,
         state: &crate::service::session::revert::SessionRevertState,

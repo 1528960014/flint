@@ -89,6 +89,44 @@
         window.__OPENBITFUN_RESOLVE_BOOTSTRAP_MESSAGES__ = resolveMessages;
         window.__OPENBITFUN_RESOLVE_BOOTSTRAP_LOCALE__ = resolveLocale;
         window.__OPENBITFUN_STARTUP_OVERLAY_STARTED_AT__ = performance.now();
+        var bootstrapAppearance = window.__OPENBITFUN_BOOTSTRAP_APPEARANCE__;
+        if (bootstrapAppearance && typeof bootstrapAppearance === 'object') {
+          var appearanceMode = bootstrapAppearance.isLight ? 'light' : 'dark';
+          if (typeof bootstrapAppearance.id === 'string' && bootstrapAppearance.id) {
+            root.setAttribute('data-openbitfun-appearance', bootstrapAppearance.id);
+          }
+          root.setAttribute('data-openbitfun-appearance-mode', appearanceMode);
+          root.setAttribute('data-color-scheme', appearanceMode);
+          if (bootstrapAppearance.nativeSidebarMaterial) {
+            root.setAttribute('data-openbitfun-native-material', 'sidebar');
+          } else {
+            root.removeAttribute('data-openbitfun-native-material');
+          }
+          if (typeof bootstrapAppearance.bgPrimary === 'string') {
+            root.style.setProperty('--openbitfun-color-surface-canvas', bootstrapAppearance.bgPrimary);
+            root.style.setProperty('--openbitfun-color-surface-tertiary', bootstrapAppearance.bgPrimary);
+            root.style.setProperty('--openbitfun-color-surface-workbench', bootstrapAppearance.bgPrimary);
+            root.style.setProperty('--openbitfun-color-surface-chrome', bootstrapAppearance.bgPrimary);
+            root.style.backgroundColor = bootstrapAppearance.nativeSidebarMaterial
+              ? 'transparent'
+              : bootstrapAppearance.bgPrimary;
+          }
+          if (typeof bootstrapAppearance.bgSecondary === 'string') {
+            root.style.setProperty('--openbitfun-color-surface-panel', bootstrapAppearance.bgSecondary);
+          }
+          if (typeof bootstrapAppearance.bgScene === 'string') {
+            root.style.setProperty('--openbitfun-color-surface-scene', bootstrapAppearance.bgScene);
+          }
+          if (typeof bootstrapAppearance.textPrimary === 'string') {
+            root.style.setProperty('--openbitfun-color-content-primary', bootstrapAppearance.textPrimary);
+          }
+          if (typeof bootstrapAppearance.textMuted === 'string') {
+            root.style.setProperty('--openbitfun-color-content-muted', bootstrapAppearance.textMuted);
+          }
+          if (typeof bootstrapAppearance.accentColor === 'string') {
+            root.style.setProperty('--openbitfun-color-accent-default', bootstrapAppearance.accentColor);
+          }
+        }
         root.setAttribute('lang', resolveLocale());
         root.setAttribute('data-openbitfun-design-system-root', '');
         if (!root.hasAttribute('data-color-scheme')) {
@@ -495,6 +533,7 @@
           });
           controls.hidden = false;
         }
+        var electronHost = window.__FLINT_DESKTOP_HOST__;
         var tauri = window.__TAURI_INTERNALS__;
         var stateRequestVersion = 0;
         var maximizeButton = controls && controls.querySelector('[data-startup-window-action="toggle_maximize"]');
@@ -517,9 +556,30 @@
           return startupOverlay && startupOverlay.isConnected && !startupOverlay.hasAttribute('inert');
         }
         function invokeWindowControl(action) {
-          if (!tauri || typeof tauri.invoke !== 'function') return;
           var requestVersion = ++stateRequestVersion;
-          tauri.invoke('startup_window_control', { request: { action: action } })
+          var promise = null;
+          if (electronHost && electronHost.transport && typeof electronHost.transport.invoke === 'function') {
+            promise = electronHost.transport.invoke('startup_window_control', { request: { action: action } });
+          } else if (electronHost && electronHost.window) {
+            var ew = electronHost.window;
+            if (action === 'minimize' && typeof ew.minimize === 'function') {
+              promise = Promise.resolve(ew.minimize()).then(function () {
+                return typeof ew.isMaximized === 'function' ? ew.isMaximized().then(function (m) { return { isMaximized: m }; }) : null;
+              });
+            } else if (action === 'toggle_maximize' && typeof ew.toggleMaximize === 'function') {
+              promise = Promise.resolve(ew.toggleMaximize()).then(function () {
+                return typeof ew.isMaximized === 'function' ? ew.isMaximized().then(function (m) { return { isMaximized: m }; }) : null;
+              });
+            } else if (action === 'close' && typeof ew.close === 'function') {
+              promise = Promise.resolve(ew.close()).then(function () { return null; });
+            } else if (action === 'get_state' && typeof ew.isMaximized === 'function') {
+              promise = ew.isMaximized().then(function (m) { return { isMaximized: m }; });
+            }
+          } else if (tauri && typeof tauri.invoke === 'function') {
+            promise = tauri.invoke('startup_window_control', { request: { action: action } });
+          }
+          if (!promise) return;
+          promise
             .then(function (response) {
               if (requestVersion === stateRequestVersion && isStartupOverlayInteractive()) {
                 applyWindowState(response);
@@ -529,24 +589,42 @@
         }
 
         // The pre-React shell cannot use the runtime adapter yet. Match its
-        // live native-state guard instead of exposing an unchecked Tauri drag region.
+        // live native-state guard instead of exposing an unchecked drag region.
         var currentWindow = tauri && tauri.metadata && tauri.metadata.currentWindow;
-        if (startupOverlay && tauri && typeof tauri.invoke === 'function'
-          && currentWindow && typeof currentWindow.label === 'string') {
-          var windowLabel = currentWindow.label;
+        var hasElectronWindow = Boolean(
+          electronHost && electronHost.window
+          && electronHost.window.supportsNativeControls !== false
+          && typeof electronHost.window.isMaximized === 'function'
+          && typeof electronHost.window.isFullscreen === 'function'
+          && typeof electronHost.window.startDragging === 'function'
+        );
+        var hasTauriWindow = Boolean(
+          tauri && typeof tauri.invoke === 'function'
+          && currentWindow && typeof currentWindow.label === 'string'
+        );
+        if (startupOverlay && (hasElectronWindow || hasTauriWindow)) {
           function canUseStartupWindowGesture(event) {
             return !event.defaultPrevented && event.button === 0
               && event.target === startupOverlay && isStartupOverlayInteractive();
           }
           startupOverlay.addEventListener('mousedown', function (event) {
             if (!canUseStartupWindowGesture(event) || event.detail > 1) return;
-            Promise.all([
-              tauri.invoke('plugin:window|is_maximized', { label: windowLabel }),
-              tauri.invoke('plugin:window|is_fullscreen', { label: windowLabel })
-            ]).then(function (states) {
+            var statePromise = hasElectronWindow
+              ? Promise.all([
+                  electronHost.window.isMaximized(),
+                  electronHost.window.isFullscreen()
+                ])
+              : Promise.all([
+                  tauri.invoke('plugin:window|is_maximized', { label: currentWindow.label }),
+                  tauri.invoke('plugin:window|is_fullscreen', { label: currentWindow.label })
+                ]);
+            statePromise.then(function (states) {
               if (typeof states[0] !== 'boolean' || (states[0] && !isWindows) || states[1] !== false
                 || !isStartupOverlayInteractive()) return;
-              return tauri.invoke('plugin:window|start_dragging', { label: windowLabel });
+              if (hasElectronWindow) {
+                return electronHost.window.startDragging();
+              }
+              return tauri.invoke('plugin:window|start_dragging', { label: currentWindow.label });
             }).catch(function () {});
           });
           startupOverlay.addEventListener('dblclick', function (event) {

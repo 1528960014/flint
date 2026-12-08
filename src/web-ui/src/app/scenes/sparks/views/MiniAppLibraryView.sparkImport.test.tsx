@@ -49,6 +49,7 @@ vi.mock('../components/MiniAppSystemAppActions', () => ({ MiniAppSystemAppAction
 vi.mock('@/shared/utils/motionPreference', () => ({ getInteractionMotion: () => 'none' }));
 vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: mocks }));
 vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
   isTauriRuntime: () => true,
 }));
 vi.mock('../utils/miniAppSystemIcon', () => ({ renderMiniAppSystemIcon: () => '<svg />' }));

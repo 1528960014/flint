@@ -19,9 +19,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::ProviderKind;
+use crate::config::{ProviderKind, SessionMeta};
 use crate::providers::Provider;
 use crate::session_tree::{DisplayHint, SessionTree, SessionTreeError};
+use crate::transcript::write_json_atomic;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LegacyImportError {
@@ -416,6 +417,26 @@ pub fn lazy_import_legacy_session_into_tree(
         }
     }
 
+    let initial_turn = view
+        .turns
+        .iter()
+        .map(|t| (t.turn_index as u64).saturating_add(1))
+        .max()
+        .unwrap_or(0)
+        .max(view.turns.len() as u64)
+        .max(view.metadata.turn_count as u64);
+    if initial_turn > 0 {
+        if let Some(session_dir) = target_jsonl_path.parent() {
+            let meta_path = session_dir.join(".state").join("meta.json");
+            if !meta_path.exists() {
+                let mut meta = SessionMeta::default();
+                meta.session_id = legacy_id.clone();
+                meta.turn = initial_turn;
+                let _ = write_json_atomic(&meta_path, &meta);
+            }
+        }
+    }
+
     Ok(LazyImportOutcome::Imported {
         legacy_session_id: legacy_id,
         turns_imported: view.turns.len(),
@@ -554,6 +575,14 @@ mod tests {
             assert_eq!(tree.imported_from_legacy_id(), Some("old-sess-42"));
             let wire = tree.active_wire_items(provider);
             assert_eq!(wire.len(), 4);
+
+            // `.state/meta.json` initializes `meta.turn` from imported turn count so
+            // continuing the legacy session does not overwrite `turn-0000.json`.
+            let meta_path = target.parent().unwrap().join(".state").join("meta.json");
+            assert!(meta_path.is_file());
+            let imported_meta: SessionMeta =
+                serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+            assert_eq!(imported_meta.turn, 2);
         }
 
         // Legacy files MUST remain byte-for-byte unmodified.

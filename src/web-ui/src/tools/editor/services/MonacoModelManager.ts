@@ -477,15 +477,27 @@ class MonacoModelManager {
       this.modelLoadStates.set(uriString, loadState);
     }
     
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error(`Model content load timeout: ${filePath}`)), timeout);
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        reject(new Error(`Model content load timeout: ${filePath}`));
+      }, timeout);
     });
     
     try {
       await Promise.race([loadState.promise, timeoutPromise]);
     } catch (error) {
+      if (timedOut && this.modelLoadStates.get(uriString) === loadState) {
+        this.modelLoadStates.delete(uriString);
+      }
       log.error('Failed to wait for model content', { filePath, error });
       throw error;
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
     }
   }
   

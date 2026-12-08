@@ -1,5 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import type {
   CharacterPackDescriptor,
@@ -91,7 +91,7 @@ async function readPackAssetBytes(pack: CharacterPackDescriptor, relativePath: s
     }
     return new Uint8Array(await res.arrayBuffer());
   }
-  if (!isTauriRuntime()) {
+  if (!isDesktopRuntime()) {
     throw new Error(`User character pack ${pack.id} requires desktop runtime`);
   }
   const response = await api.invoke<ArrayBuffer | Uint8Array | number[]>('load_character_pack_asset', {

@@ -10,7 +10,7 @@ import { NotificationCenter } from '../shared/notification-system/components/Not
 import { ConfirmDialogRenderer } from '@/infrastructure/confirm-dialog';
 import { createLogger } from '@/shared/utils/logger';
 import { startupTrace } from '@/shared/utils/startupTrace';
-import { isTauriRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime, isElectronRuntime } from '@/infrastructure/runtime';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { useWorkspaceContext } from '../infrastructure/contexts/WorkspaceContext';
 import { useGlobalSceneShortcuts } from './hooks/useGlobalSceneShortcuts';
@@ -201,7 +201,7 @@ function App() {
   // immutable host confirmation window keeps its primary action disabled
   // until this handshake succeeds.
   useEffect(() => {
-    if (!interactiveShellReady || !openBitFunControlReady || !isTauriRuntime() || peerSurfaceActive) {
+    if (!interactiveShellReady || !openBitFunControlReady || !isDesktopRuntime() || peerSurfaceActive) {
       return;
     }
     const transactionId = new URLSearchParams(window.location.search)
@@ -297,7 +297,7 @@ function App() {
   }, [workspaceLoading, appLayoutReady, releaseInteractiveShellReadyIfReady]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       return;
     }
 
@@ -334,6 +334,21 @@ function App() {
     }
     mainWindowShownRef.current = true;
 
+    if (isElectronRuntime()) {
+      try {
+        const { focusDesktopWindow, showDesktopWindow } = await import('@/infrastructure/desktop-host');
+        await showDesktopWindow();
+        await focusDesktopWindow();
+        log.debug('Main window shown via Electron host bridge', { reason });
+        startupTrace.markPhase('main_window_shown', { reason });
+        window.dispatchEvent(new CustomEvent('openbitfun:main-window-shown', { detail: { reason } }));
+      } catch (error) {
+        log.error('Failed to show Electron main window', error);
+        mainWindowShownRef.current = false;
+      }
+      return;
+    }
+
     try {
       await api.invoke('show_main_window');
       log.debug('Main window shown', { reason });
@@ -365,7 +380,7 @@ function App() {
       return;
     }
 
-    if (!isTauriRuntime()) {
+    if (!isDesktopRuntime()) {
       void showMainWindow(reason);
       return;
     }
@@ -388,7 +403,7 @@ function App() {
   // Mark it here so deferred work can wait until the first visible shell exists.
   useEffect(() => {
     startupTrace.markPhase('app_effect_mounted');
-    if (isTauriRuntime()) {
+    if (isDesktopRuntime()) {
       mainWindowShownRef.current = true;
       startupTrace.markPhase('main_window_shown', { reason: 'startup-native' });
       window.dispatchEvent(new CustomEvent('openbitfun:main-window-shown', {
@@ -429,7 +444,7 @@ function App() {
   }, [verifyMainWindowVisible]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isDesktopRuntime()) return;
     const subscription = import('@/infrastructure/api/adapters/figureInspectionBridge')
       .then(bridge => bridge.listenForFigureChecks())
       .catch(error => { log.error('Failed to attach the figure renderer', error); });
@@ -441,7 +456,7 @@ function App() {
   // Desktop setup; only UI navigation/product actions require this handshake.
   useEffect(() => {
     if (
-      !isTauriRuntime()
+      !isDesktopRuntime()
       || !shouldScheduleDeferredStartupSystems({ interactiveShellReady, startupOverlayVisible })
       || openBitFunControlStartupRef.current
     ) {
@@ -479,7 +494,7 @@ function App() {
   }, [interactiveShellReady, startupOverlayVisible]);
 
   useEffect(() => {
-    if (!isTauriRuntime() || !interactiveShellReady || startupOverlayVisible) {
+    if (!isDesktopRuntime() || !interactiveShellReady || startupOverlayVisible) {
       return;
     }
 
@@ -531,7 +546,7 @@ function App() {
   }, [interactiveShellReady, startupOverlayVisible]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isDesktopRuntime()) return;
     let disposed = false;
     const subscription = import('@/infrastructure/api/service-api/DesktopExternalControlAPI')
       .then(({ listenForControllerSessionOpen }) => listenForControllerSessionOpen(async (sessionId, workspaceId) => {
@@ -620,7 +635,7 @@ function App() {
   useDebugInspector();
 
   useEffect(() => {
-    if (!isTauriRuntime() || !interactiveShellReady) {
+    if (!isDesktopRuntime() || !interactiveShellReady) {
       return;
     }
 

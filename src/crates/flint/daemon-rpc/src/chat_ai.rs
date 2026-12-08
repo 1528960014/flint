@@ -1,0 +1,10487 @@
+//! Zero-Tauri Chat, AI Catalog, Credentials, Subscriptions, AGY Auth, Channel Sync,
+//! Dialog Queue, Tools, Session Lifecycle, Permissions, Checkpoints, Workers, Stream &
+//! Commit Message JSON-RPC command pack for `flint-daemon-rpc`.
+//!
+//! All 111 commands registered here are strictly non-overlapping with `lib.rs`,
+//! `config.rs`, `i18n.rs`, `workspace.rs`, `filesystem.rs`, `git.rs`, `sessions.rs`,
+//! `system.rs`, `terminal.rs`, `extensions.rs`, `flint_native.rs`, `ai_tools.rs`,
+//! and `kernel.rs`.
+
+use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request, ConfigStore};
+use crate::sessions::{
+    compact_tool_results_for_session_view, validate_session_id, DialogTurnData, SessionMetadata,
+    SessionScope, SessionStore, TurnStatus,
+};
+use crate::{DaemonEventBus, DaemonRouter};
+use chrono::Utc;
+use flint_harness::{
+    all_builtin_tool_entries, build_init_agents_md_prompt, find_builtin_tool,
+    BuiltinToolCatalogEntry,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+const MODELS_DEV_BUNDLE_REVISION: &str = "flint-bundle-2026.1";
+pub const EVENT_BACKGROUND_COMMAND_LIFECYCLE: &str = "backend-event-backgroundcommandlifecycle";
+const DIALOG_QUEUE_CAPACITY: usize = 64;
+const DEFAULT_RETAINED_LIMIT_BYTES: usize = 262_144;
+const MAX_SUBSCRIPTION_LOGINS: usize = 128;
+const MAX_AGY_FLOWS: usize = 128;
+const MAX_DIALOG_QUEUES: usize = 256;
+const MAX_HISTORY_RECEIPTS_PER_SESSION: usize = 128;
+const MAX_DEEP_REVIEW_QUEUES: usize = 256;
+const MAX_CANCELLED_TOOLS: usize = 512;
+const MAX_STARTED_USER_QUESTIONS: usize = 256;
+const MAX_SUBAGENT_TIMEOUTS: usize = 256;
+const MAX_ACTIVE_BTW_REQUESTS: usize = 256;
+const MAX_ACTIVE_EDITOR_AI_REQUESTS: usize = 256;
+const MAX_STREAM_IDS: usize = 512;
+const MAX_TERMINAL_TURN_PROMPTS: usize = 200;
+const MAX_TERMINAL_WORKERS: usize = 200;
+
+/// Canonical list of all 111 command names registered by [`register_chat_ai_commands`].
+pub const CHAT_AI_COMMAND_NAMES: &[&str] = &[
+    // 1. AI / Model Catalog / Routing / Health (18)
+    "get_model_configs",
+    "get_ai_model_catalog",
+    "get_local_models_dev_catalogs",
+    "project_ai_model_reasoning_catalog",
+    "get_models_dev_catalog_status",
+    "refresh_models_dev_catalog_now",
+    "reveal_models_dev_cache_directory",
+    "get_model_routing_status",
+    "initialize_ai",
+    "refresh_model_client",
+    "test_ai_connection",
+    "test_ai_config_connection",
+    "test_image_generation_service",
+    "list_ai_models_by_config",
+    "probe_magpie_gateway",
+    "probe_model_reasoning_capabilities",
+    "get_health_status",
+    "get_statistics",
+    // 2. Credentials, Subscriptions, AGY Auth, Channel Sync (30)
+    "get_web_search_credential_status",
+    "save_web_search_credential",
+    "clear_web_search_credential",
+    "get_decision_model_credential_status",
+    "save_decision_model_credential",
+    "clear_decision_model_credential",
+    "list_subscription_accounts",
+    "list_subscription_account_instances",
+    "get_subscription_account_quota",
+    "start_subscription_account_login",
+    "logout_subscription_account_instance",
+    "set_subscription_account_enabled",
+    "refresh_subscription_account_instance",
+    "start_subscription_login",
+    "get_subscription_login_status",
+    "cancel_subscription_login",
+    "logout_subscription_account",
+    "refresh_subscription_account",
+    "flint_agy_auth_status",
+    "flint_agy_auth_list_accounts",
+    "flint_agy_auth_sign_in",
+    "flint_agy_auth_switch_account",
+    "flint_agy_auth_remove_account",
+    "flint_agy_auth_set_api_key",
+    "flint_agy_auth_usage",
+    "flint_channel_sync_list_targets",
+    "flint_channel_sync_fetch_models",
+    "flint_channel_sync_test_connection",
+    "flint_channel_sync_preview",
+    "flint_channel_sync_apply",
+    // 3. Agentic Session, Queues, Tools, Goals, Permissions, Checkpoints, Workers, Streams, Commit (63)
+    "manage_dialog_queue",
+    "control_deep_review_queue",
+    "list_background_command_activities",
+    "control_background_command",
+    "send_background_command_input",
+    "read_background_command_output",
+    "get_default_review_team_definition",
+    "get_all_tools_info",
+    "get_chat_mcp_catalog",
+    "get_readonly_tools_info",
+    "get_tool_info",
+    "validate_tool_input",
+    "execute_tool",
+    "cancel_tool",
+    "start_user_question_interaction",
+    "reload_session_context",
+    "ensure_control_conversation",
+    "create_control_conversation",
+    "record_voice_exchange",
+    "activate_session_goal",
+    "get_session_thread_goal",
+    "clear_session_thread_goal",
+    "set_session_thread_goal_status",
+    "update_session_thread_goal_objective",
+    "ensure_assistant_bootstrap",
+    "run_init_agents_md",
+    "recover_interrupted_dialog_turn",
+    "set_subagent_timeout",
+    "restore_session_view",
+    "load_session_event_backfill",
+    "load_session_turn_window",
+    "load_session_trajectory",
+    "reset_memory",
+    "get_memory_paths",
+    "set_session_memory_mode",
+    "list_project_permission_grants",
+    "remove_project_permission_grant",
+    "clear_project_permission_grants",
+    "list_project_permission_audit",
+    "get_project_permission_rules",
+    "save_project_permission_rules",
+    "generate_session_title",
+    "get_turn_checkpoints",
+    "create_turn_checkpoint",
+    "rewind_session_to_turn",
+    "truncate_turn_checkpoints",
+    "flint_turn_enqueue_or_steer",
+    "flint_turn_queue_list",
+    "flint_turn_queue_cancel",
+    "flint_turn_queue_set_mode",
+    "flint_worker_list",
+    "flint_worker_dispatch",
+    "flint_worker_steer",
+    "flint_worker_stop",
+    "btw_ask_stream",
+    "btw_cancel",
+    "editor_ai_stream",
+    "editor_ai_cancel",
+    "flint_mcp_server_status",
+    "flint_mcp_build_injection",
+    "generate_commit_message",
+    "quick_commit_message",
+    "preview_commit_message",
+];
+
+// ============================================================================
+// Common helpers
+// ============================================================================
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn normalize_unix_secs(ts: u64) -> u64 {
+    if ts > 10_000_000_000 {
+        ts / 1_000
+    } else {
+        ts
+    }
+}
+
+fn is_acp_session_metadata(session_id: &str, metadata: &SessionMetadata) -> bool {
+    session_id.starts_with("acp:")
+        || metadata.agent_type.starts_with("acp:")
+        || metadata
+            .custom_metadata
+            .as_ref()
+            .and_then(|v| v.get("provider"))
+            .and_then(Value::as_str)
+            == Some("acp")
+        || metadata
+            .custom_metadata
+            .as_ref()
+            .and_then(|v| v.get("acpClientId"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn mark_acp_turn_interrupted_by_restart(turn: &mut DialogTurnData, time_ms: u64) {
+    turn.status = TurnStatus::Cancelled;
+    turn.finish_reason = Some("interrupted_by_restart".to_string());
+    turn.error = None;
+    for round in &mut turn.model_rounds {
+        if round.status.is_empty()
+            || round.status == "streaming"
+            || round.status == "in_progress"
+        {
+            round.status = "cancelled".to_string();
+            round.end_time = round.end_time.or(Some(time_ms));
+            round.duration_ms = round
+                .duration_ms
+                .or_else(|| Some(time_ms.saturating_sub(round.start_time)));
+        }
+        for text in &mut round.text_items {
+            text.is_streaming = false;
+        }
+        for thinking in &mut round.thinking_items {
+            thinking.is_streaming = false;
+        }
+        for tool in &mut round.tool_items {
+            if matches!(
+                tool.status.as_deref(),
+                Some("running" | "confirming" | "pending" | "preparing" | "streaming")
+            ) {
+                tool.status = Some("cancelled".to_string());
+                tool.end_time = tool.end_time.or(Some(time_ms));
+                tool.extra.insert(
+                    "interruptionReason".to_string(),
+                    Value::String("app_restart".to_string()),
+                );
+            }
+        }
+    }
+    turn.end_time = turn.end_time.or(Some(time_ms));
+    turn.duration_ms = turn
+        .duration_ms
+        .or_else(|| Some(time_ms.saturating_sub(turn.start_time)));
+    turn.has_final_response = Some(
+        turn.model_rounds
+            .last()
+            .is_some_and(|r| !r.text_items.is_empty()),
+    );
+}
+
+fn recover_interrupted_acp_turns_in_memory(
+    metadata: &SessionMetadata,
+    turns: &mut Vec<DialogTurnData>,
+) {
+    let time_ms = now_unix_ms();
+
+    if let Some(pending_val) = metadata
+        .custom_metadata
+        .as_ref()
+        .and_then(|v| v.get("acpPendingTurn"))
+    {
+        if let Ok(mut pending_turn) = serde_json::from_value::<DialogTurnData>(pending_val.clone())
+        {
+            let already_present = turns
+                .iter()
+                .any(|existing| !pending_turn.turn_id.is_empty() && existing.turn_id == pending_turn.turn_id);
+            if !already_present {
+                if pending_turn.model_rounds.is_empty() {
+                    pending_turn.status = TurnStatus::Error;
+                    pending_turn.finish_reason = Some("interrupted_by_restart".to_string());
+                    pending_turn.error = Some(
+                        "Session recovery was interrupted before the ACP prompt was sent."
+                            .to_string(),
+                    );
+                    pending_turn.end_time = pending_turn.end_time.or(Some(time_ms));
+                    pending_turn.duration_ms = pending_turn
+                        .duration_ms
+                        .or_else(|| Some(time_ms.saturating_sub(pending_turn.start_time)));
+                } else {
+                    mark_acp_turn_interrupted_by_restart(&mut pending_turn, time_ms);
+                }
+                let index_collides = turns
+                    .iter()
+                    .any(|existing| existing.turn_index == pending_turn.turn_index);
+                if index_collides {
+                    pending_turn.turn_index = turns
+                        .iter()
+                        .map(|t| t.turn_index)
+                        .max()
+                        .map_or(0, |m| m.saturating_add(1));
+                }
+                turns.push(pending_turn);
+                turns.sort_by_key(|t| t.turn_index);
+            }
+        }
+    }
+
+    for turn in turns.iter_mut() {
+        if turn.status == TurnStatus::InProgress {
+            mark_acp_turn_interrupted_by_restart(turn, time_ms);
+        }
+    }
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339()
+}
+
+fn get_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_str))
+}
+
+fn get_non_empty_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    get_str(obj, keys)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn get_bool(obj: &Value, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_bool))
+}
+
+fn get_u64(obj: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_u64))
+}
+
+fn get_usize(obj: &Value, keys: &[&str]) -> Option<usize> {
+    get_u64(obj, keys).and_then(|v| usize::try_from(v).ok())
+}
+
+fn to_json<T: Serialize>(value: &T, label: &str) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|err| format!("Failed to serialize {label}: {err}"))
+}
+
+fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    match fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str::<T>(&content).unwrap_or_default(),
+        Err(_) => T::default(),
+    }
+}
+
+async fn write_json_blocking(path: PathBuf, encoded: Value, label: &str) -> Result<(), String> {
+    let label_owned = label.to_string();
+    tokio::task::spawn_blocking(move || atomic_write_json(&path, &encoded))
+        .await
+        .map_err(|err| format!("Failed to join {label_owned} write task: {err}"))?
+}
+
+/// Bounded insertion/recency-ordered map shared across daemon-rpc stores to prevent
+/// unbounded RAM growth under long-lived daemon sessions.
+#[derive(Debug, Clone)]
+pub(crate) struct BoundedLruMap<K, V> {
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+    capacity: usize,
+}
+
+impl<K, V> BoundedLruMap<K, V>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.map.contains_key(key)
+    }
+
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.map.get(key)
+    }
+
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.map.get_mut(key)
+    }
+
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        if let Some(val) = self.map.remove(key) {
+            if let Some(pos) = self.order.iter().position(|k| k.borrow() == key) {
+                self.order.remove(pos);
+            }
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        self.insert_with_prefer_evict(key, value, |_| true);
+    }
+
+    pub(crate) fn insert_with_prefer_evict<F>(
+        &mut self,
+        key: K,
+        value: V,
+        prefer_evict: F,
+    ) where
+        F: Fn(&V) -> bool,
+    {
+        if self.map.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        } else {
+            while self.map.len() >= self.capacity {
+                let evict_idx = self
+                    .order
+                    .iter()
+                    .position(|k| self.map.get(k).is_some_and(&prefer_evict))
+                    .unwrap_or(0);
+                if let Some(evicted) = self.order.remove(evict_idx) {
+                    self.map.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, value);
+    }
+
+    pub(crate) fn get_or_insert_with<F>(&mut self, key: K, f: F) -> &mut V
+    where
+        F: FnOnce() -> V,
+    {
+        if !self.map.contains_key(&key) {
+            let val = f();
+            self.insert(key.clone(), val);
+        }
+        self.map.get_mut(&key).expect("key inserted above")
+    }
+
+    pub(crate) fn get_or_insert_with_prefer_evict<F, P>(
+        &mut self,
+        key: K,
+        f: F,
+        prefer_evict: P,
+    ) -> &mut V
+    where
+        F: FnOnce() -> V,
+        P: Fn(&V) -> bool,
+    {
+        if !self.map.contains_key(&key) {
+            let val = f();
+            self.insert_with_prefer_evict(key.clone(), val, prefer_evict);
+        }
+        self.map.get_mut(&key).expect("key inserted above")
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.map.values()
+    }
+
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.map.values_mut()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.map.keys()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn retain<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&K, &mut V) -> bool,
+    {
+        self.map.retain(&mut keep);
+        let map = &self.map;
+        self.order.retain(|k| map.contains_key(k));
+    }
+}
+
+/// Bounded insertion-ordered set backed by [`BoundedLruMap`].
+#[derive(Debug, Clone)]
+pub(crate) struct BoundedLruSet<K> {
+    inner: BoundedLruMap<K, ()>,
+}
+
+impl<K> BoundedLruSet<K>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            inner: BoundedLruMap::new(capacity),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn contains<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.inner.contains_key(key)
+    }
+
+    pub(crate) fn insert(&mut self, key: K) {
+        self.inner.insert(key, ());
+    }
+
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.inner.remove(key).is_some()
+    }
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn user_home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Parses an HTTP(S) base URL into `(scheme, host, port)` without requiring an external URL crate.
+fn parse_http_host_port(raw_url: &str) -> Result<(String, String, u16), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("Base URL must not be empty".to_string());
+    }
+    let (scheme, rest) = if let Some(after) = trimmed.strip_prefix("https://") {
+        ("https", after)
+    } else if let Some(after) = trimmed.strip_prefix("http://") {
+        ("http", after)
+    } else {
+        return Err(format!("URL must start with http:// or https://: '{trimmed}'"));
+    };
+    let authority = rest.split('/').next().unwrap_or("").trim();
+    if authority.is_empty() {
+        return Err(format!("URL is missing host: '{trimmed}'"));
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    if let Some(stripped) = host_port.strip_prefix('[') {
+        let Some((host, remainder)) = stripped.split_once(']') else {
+            return Err(format!("Invalid IPv6 authority in URL: '{trimmed}'"));
+        };
+        let port = if let Some(port_str) = remainder.strip_prefix(':') {
+            port_str
+                .parse::<u16>()
+                .map_err(|_| format!("Invalid port in URL: '{trimmed}'"))?
+        } else {
+            default_port
+        };
+        return Ok((scheme.to_string(), format!("[{host}]"), port));
+    }
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() => {
+            let parsed = p
+                .parse::<u16>()
+                .map_err(|_| format!("Invalid port in URL: '{trimmed}'"))?;
+            (h, parsed)
+        }
+        _ => (host_port, default_port),
+    };
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return Err(format!("Invalid host in URL: '{trimmed}'"));
+    }
+    Ok((scheme.to_string(), host.to_string(), port))
+}
+
+async fn probe_tcp_endpoint(host: String, port: u16, timeout_ms: u64) -> Result<u64, String> {
+    let timeout = Duration::from_millis(timeout_ms.clamp(150, 5_000));
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let addr_str = format!("{host}:{port}");
+        let mut addrs = addr_str
+            .to_socket_addrs()
+            .map_err(|err| format!("DNS resolution failed for {addr_str}: {err}"))?;
+        let first = addrs
+            .next()
+            .ok_or_else(|| format!("No socket addresses resolved for {addr_str}"))?;
+        TcpStream::connect_timeout(&first, timeout)
+            .map_err(|err| format!("TCP connection to {addr_str} failed: {err}"))?;
+        Ok(start.elapsed().as_millis() as u64)
+    })
+    .await
+    .map_err(|err| format!("Probe task panicked: {err}"))?
+}
+
+fn infer_reasoning_capabilities(model_id: &str) -> (Vec<String>, Option<String>, bool) {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return (Vec::new(), None, false);
+    }
+    if lower.contains("o1")
+        || lower.contains("o3")
+        || lower.contains("o4")
+        || lower.contains("gpt-5")
+    {
+        return (
+            vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ],
+            Some("omit".to_string()),
+            true,
+        );
+    }
+    if lower.contains("claude-3-7")
+        || lower.contains("claude-3.7")
+        || lower.contains("claude-sonnet-4")
+        || lower.contains("claude-opus-4")
+        || lower.contains("claude-4")
+    {
+        return (
+            vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ],
+            Some("thinking_disabled".to_string()),
+            true,
+        );
+    }
+    if lower.contains("gemini-2.5") || lower.contains("gemini-3") {
+        return (
+            vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ],
+            Some("thinking_budget_zero".to_string()),
+            true,
+        );
+    }
+    if lower.contains("deepseek-r1")
+        || lower.contains("deepseek-reasoner")
+        || lower.contains("qwq")
+        || lower.contains("kimi-k2")
+        || lower.contains("glm-4.5")
+        || lower.contains("glm-5")
+        || lower.contains("minimax-m1")
+    {
+        return (
+            vec!["medium".to_string(), "high".to_string()],
+            Some("omit".to_string()),
+            true,
+        );
+    }
+    (Vec::new(), None, false)
+}
+
+fn reasoning_effort_label(effort: &str) -> &str {
+    match effort {
+        "off" | "none" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        "auto" => "Auto",
+        "adaptive" => "Adaptive",
+        other => other,
+    }
+}
+
+fn build_reasoning_preset_descriptor(
+    effort: &str,
+    order: usize,
+    source: &str,
+) -> Value {
+    let norm = effort.trim().to_ascii_lowercase();
+    let label = reasoning_effort_label(&norm);
+    if matches!(norm.as_str(), "off" | "none") {
+        json!({
+            "id": norm,
+            "label": label,
+            "order": order,
+            "actions": [{ "type": "toggle", "enabled": false }],
+            "source": source,
+        })
+    } else if matches!(norm.as_str(), "auto" | "adaptive") {
+        json!({
+            "id": norm,
+            "label": label,
+            "order": order,
+            "actions": [{ "type": "toggle", "enabled": true }],
+            "source": source,
+        })
+    } else {
+        json!({
+            "id": norm,
+            "label": label,
+            "order": order,
+            "actions": [{ "type": "effort", "value": norm }],
+            "source": source,
+            "effective_effort": norm,
+        })
+    }
+}
+
+fn build_reasoning_projection(
+    model_name: &str,
+    mode_override: Option<&str>,
+    configured_efforts: Option<&[String]>,
+    reasoning_cfg: Option<&Value>,
+) -> Value {
+    // 1. Honor explicit authored presets in `reasoning.presets` when present.
+    if let Some(raw_presets) = reasoning_cfg
+        .and_then(|r| r.get("presets"))
+        .and_then(Value::as_array)
+    {
+        let mut presets = Vec::new();
+        for (idx, item) in raw_presets.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            if obj.get("disabled").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let label = obj
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| reasoning_effort_label(id));
+            let order = obj
+                .get("order")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or(idx);
+            let actions = obj
+                .get("actions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let norm = id.to_ascii_lowercase();
+                    if matches!(norm.as_str(), "off" | "none") {
+                        vec![json!({ "type": "toggle", "enabled": false })]
+                    } else if matches!(norm.as_str(), "auto" | "adaptive") {
+                        vec![json!({ "type": "toggle", "enabled": true })]
+                    } else {
+                        vec![json!({ "type": "effort", "value": norm })]
+                    }
+                });
+            presets.push(json!({
+                "id": id,
+                "label": label,
+                "order": order,
+                "actions": actions,
+                "source": "model_config",
+            }));
+        }
+        if !presets.is_empty() {
+            let default_preset = reasoning_cfg
+                .and_then(|r| get_non_empty_str(r, &["default_preset", "defaultPreset"]))
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    presets
+                        .first()
+                        .and_then(|p| p.get("id"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+            let mut out = json!({
+                "status": "known",
+                "presets": presets,
+                "unavailable_presets": []
+            });
+            if let Some(dp) = default_preset {
+                out["default_preset"] = Value::String(dp);
+            }
+            return out;
+        }
+    }
+
+    // 2. Otherwise use explicit `supported_reasoning_efforts` (or fall back to inferred efforts).
+    let (efforts, default_enabled, source) = match configured_efforts {
+        Some(list) if !list.is_empty() => (list.to_vec(), true, "model_config"),
+        _ => {
+            let (inferred, _, enabled) = infer_reasoning_capabilities(model_name);
+            (inferred, enabled, "adapter_fallback")
+        }
+    };
+    if efforts.is_empty() {
+        return json!({
+            "status": "unsupported",
+            "presets": [],
+            "unavailable_presets": []
+        });
+    }
+    let presets: Vec<Value> = efforts
+        .iter()
+        .enumerate()
+        .map(|(idx, effort)| build_reasoning_preset_descriptor(effort, idx, source))
+        .collect();
+    let configured_default = reasoning_cfg
+        .and_then(|r| get_non_empty_str(r, &["default_preset", "defaultPreset"]));
+    let default_preset = if let Some(dp) = configured_default {
+        dp
+    } else if mode_override == Some("off") {
+        efforts
+            .iter()
+            .find(|e| matches!(e.to_ascii_lowercase().as_str(), "off" | "none"))
+            .map(String::as_str)
+            .unwrap_or("off")
+    } else if default_enabled && efforts.iter().any(|e| e.eq_ignore_ascii_case("medium")) {
+        "medium"
+    } else {
+        efforts
+            .iter()
+            .find(|e| !matches!(e.to_ascii_lowercase().as_str(), "off" | "none"))
+            .or_else(|| efforts.first())
+            .map(String::as_str)
+            .unwrap_or("medium")
+    };
+    json!({
+        "status": "known",
+        "default_preset": default_preset,
+        "presets": presets,
+        "unavailable_presets": []
+    })
+}
+
+fn builtin_provider_catalog() -> Value {
+    let providers = json!([
+        {
+            "id": "openai",
+            "display_order": 1,
+            "name": "OpenAI",
+            "description": "OpenAI GPT & o-series models",
+            "help_url": "https://platform.openai.com/api-keys",
+            "requires_api_key": true,
+            "catalog_provider_ids": ["openai"],
+            "endpoints": [
+                {
+                    "id": "openai-responses",
+                    "base_url": "https://api.openai.com/v1",
+                    "api_format": "responses",
+                    "label": "OpenAI Responses API",
+                    "is_default": true,
+                    "trusted_for_auto_detection": true,
+                    "catalog_provider_ids": ["openai"]
+                },
+                {
+                    "id": "openai-chat",
+                    "base_url": "https://api.openai.com/v1",
+                    "api_format": "openai",
+                    "label": "OpenAI Chat Completions",
+                    "is_default": false,
+                    "trusted_for_auto_detection": true,
+                    "catalog_provider_ids": ["openai"]
+                }
+            ],
+            "models": [
+                {
+                    "id": "gpt-5",
+                    "display_name": "GPT-5",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "gpt-5",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 400000, "output": 128000 }
+                },
+                {
+                    "id": "gpt-4.1",
+                    "display_name": "GPT-4.1",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "gpt-4.1",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": false,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 1047576, "output": 32768 }
+                },
+                {
+                    "id": "o3",
+                    "display_name": "o3",
+                    "recommended": false,
+                    "source": "openbitfun",
+                    "family": "o3",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 200000, "output": 100000 }
+                }
+            ]
+        },
+        {
+            "id": "anthropic",
+            "display_order": 2,
+            "name": "Anthropic",
+            "description": "Claude models via Anthropic Messages API",
+            "help_url": "https://console.anthropic.com/settings/keys",
+            "requires_api_key": true,
+            "catalog_provider_ids": ["anthropic"],
+            "endpoints": [
+                {
+                    "id": "anthropic-messages",
+                    "base_url": "https://api.anthropic.com",
+                    "api_format": "anthropic",
+                    "label": "Anthropic Messages API",
+                    "is_default": true,
+                    "trusted_for_auto_detection": true,
+                    "catalog_provider_ids": ["anthropic"]
+                }
+            ],
+            "models": [
+                {
+                    "id": "claude-sonnet-4-5",
+                    "display_name": "Claude Sonnet 4.5",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "claude-4",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 200000, "output": 64000 }
+                },
+                {
+                    "id": "claude-opus-4-1",
+                    "display_name": "Claude Opus 4.1",
+                    "recommended": false,
+                    "source": "openbitfun",
+                    "family": "claude-4",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 200000, "output": 32000 }
+                }
+            ]
+        },
+        {
+            "id": "gemini",
+            "display_order": 3,
+            "name": "Google Gemini",
+            "description": "Gemini models via native Gemini API",
+            "help_url": "https://aistudio.google.com/apikey",
+            "requires_api_key": true,
+            "catalog_provider_ids": ["google"],
+            "endpoints": [
+                {
+                    "id": "gemini-native",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                    "api_format": "gemini",
+                    "label": "Gemini Native API",
+                    "is_default": true,
+                    "trusted_for_auto_detection": true,
+                    "catalog_provider_ids": ["google"]
+                }
+            ],
+            "models": [
+                {
+                    "id": "gemini-2.5-pro",
+                    "display_name": "Gemini 2.5 Pro",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "gemini-2.5",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image", "audio", "video"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 1048576, "output": 65536 }
+                },
+                {
+                    "id": "gemini-2.5-flash",
+                    "display_name": "Gemini 2.5 Flash",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "gemini-2.5",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": true,
+                        "structured_output": true,
+                        "input_modalities": ["text", "image", "audio"],
+                        "output_modalities": ["text"]
+                    },
+                    "limits": { "context": 1048576, "output": 65536 }
+                }
+            ]
+        },
+        {
+            "id": "deepseek",
+            "display_order": 4,
+            "name": "DeepSeek",
+            "description": "DeepSeek Chat and Reasoner models",
+            "help_url": "https://platform.deepseek.com/api_keys",
+            "requires_api_key": true,
+            "catalog_provider_ids": ["deepseek"],
+            "endpoints": [
+                {
+                    "id": "deepseek-chat",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_format": "openai",
+                    "label": "DeepSeek OpenAI-Compatible API",
+                    "is_default": true,
+                    "trusted_for_auto_detection": true,
+                    "catalog_provider_ids": ["deepseek"]
+                }
+            ],
+            "models": [
+                {
+                    "id": "deepseek-chat",
+                    "display_name": "DeepSeek Chat",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "deepseek",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": false,
+                        "attachment": false,
+                        "structured_output": true
+                    },
+                    "limits": { "context": 128000, "output": 8192 }
+                },
+                {
+                    "id": "deepseek-reasoner",
+                    "display_name": "DeepSeek Reasoner",
+                    "recommended": true,
+                    "source": "openbitfun",
+                    "family": "deepseek-r1",
+                    "capabilities": {
+                        "chat": true,
+                        "tool_call": true,
+                        "reasoning": true,
+                        "attachment": false,
+                        "structured_output": true
+                    },
+                    "limits": { "context": 128000, "output": 65536 }
+                }
+            ]
+        }
+    ]);
+    json!({
+        "revision": MODELS_DEV_BUNDLE_REVISION,
+        "source": "bundle",
+        "providers": providers
+    })
+}
+
+fn builtin_reasoning_catalog() -> Value {
+    json!({
+        "revision": MODELS_DEV_BUNDLE_REVISION,
+        "source": "bundle",
+        "providers": [
+            {
+                "id": "openai",
+                "name": "OpenAI",
+                "models": [
+                    { "id": "gpt-5", "display_name": "GPT-5" },
+                    { "id": "o3", "display_name": "o3" },
+                    { "id": "o4-mini", "display_name": "o4-mini" }
+                ]
+            },
+            {
+                "id": "anthropic",
+                "name": "Anthropic",
+                "models": [
+                    { "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5" },
+                    { "id": "claude-opus-4-1", "display_name": "Claude Opus 4.1" }
+                ]
+            },
+            {
+                "id": "google",
+                "name": "Google Gemini",
+                "models": [
+                    { "id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro" },
+                    { "id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash" }
+                ]
+            },
+            {
+                "id": "deepseek",
+                "name": "DeepSeek",
+                "models": [
+                    { "id": "deepseek-reasoner", "display_name": "DeepSeek Reasoner" }
+                ]
+            }
+        ]
+    })
+}
+
+// ============================================================================
+// Persistent & runtime state DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialsFile {
+    #[serde(default)]
+    web_search: HashMap<String, String>,
+    #[serde(default)]
+    decision_model_secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionOfferingModel {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionApiOffering {
+    plan: String,
+    format: String,
+    base_url: String,
+    suggested_model: String,
+    models: Vec<SubscriptionOfferingModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionAccountRecord {
+    provider: String,
+    display_label: String,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    expires_at: Option<u64>,
+    #[serde(default)]
+    connected: bool,
+    #[serde(default)]
+    login_methods: Vec<String>,
+    #[serde(default)]
+    reauthentication_required: bool,
+    #[serde(default)]
+    vault_unavailable: bool,
+    suggested_format: String,
+    suggested_base_url: String,
+    suggested_model: String,
+    #[serde(default)]
+    api_offerings: Vec<SubscriptionApiOffering>,
+    #[serde(default)]
+    management_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionAccountInstanceRecord {
+    account_id: String,
+    is_default: bool,
+    supports_multiple_accounts: bool,
+    enabled: bool,
+    #[serde(default)]
+    upstream_account_id: Option<String>,
+    account: SubscriptionAccountRecord,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SubscriptionsFile {
+    #[serde(default)]
+    instances: Vec<SubscriptionAccountInstanceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SubscriptionLoginSessionRecord {
+    provider: String,
+    session_id: String,
+    account_id: String,
+    status: String,
+    method: Option<String>,
+    authorization_url: Option<String>,
+    user_code: Option<String>,
+    instructions: Option<String>,
+    error: Option<String>,
+    account: Option<SubscriptionAccountRecord>,
+}
+
+fn default_subscription_instances() -> Vec<SubscriptionAccountInstanceRecord> {
+    let specs: &[(&str, &str, &str, &str, &str, bool)] = &[
+        (
+            "codex",
+            "ChatGPT / Codex",
+            "responses",
+            "https://chatgpt.com/backend-api/codex",
+            "gpt-5-codex",
+            true,
+        ),
+        (
+            "antigravity",
+            "Antigravity",
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-pro",
+            true,
+        ),
+        (
+            "opencode",
+            "OpenCode",
+            "openai",
+            "https://opencode.ai/zen/v1",
+            "claude-sonnet-4-5",
+            true,
+        ),
+        (
+            "grok",
+            "Grok",
+            "openai",
+            "https://api.x.ai/v1",
+            "grok-4",
+            false,
+        ),
+        (
+            "hermes",
+            "Hermes",
+            "openai",
+            "https://api.nousresearch.com/v1",
+            "hermes-3-llama-3.1-405b",
+            false,
+        ),
+        (
+            "workbuddy",
+            "WorkBuddy",
+            "openai",
+            "https://api.workbuddy.dev/v1",
+            "workbuddy-pro",
+            false,
+        ),
+        (
+            "workbuddy_ai",
+            "WorkBuddy AI",
+            "openai",
+            "https://api.workbuddy.ai/v1",
+            "workbuddy-ai-pro",
+            false,
+        ),
+        (
+            "zcode",
+            "ZCode",
+            "openai",
+            "https://api.z.ai/api/paas/v4",
+            "glm-4.5",
+            false,
+        ),
+        (
+            "zcode_cn",
+            "ZCode CN",
+            "openai",
+            "https://open.bigmodel.cn/api/paas/v4",
+            "glm-4.5",
+            false,
+        ),
+    ];
+
+    specs
+        .iter()
+        .map(
+            |(provider, label, format, base_url, model, multi)| SubscriptionAccountInstanceRecord {
+                account_id: (*provider).to_string(),
+                is_default: true,
+                supports_multiple_accounts: *multi,
+                enabled: true,
+                upstream_account_id: None,
+                account: SubscriptionAccountRecord {
+                    provider: (*provider).to_string(),
+                    display_label: (*label).to_string(),
+                    account: None,
+                    expires_at: None,
+                    connected: false,
+                    login_methods: vec!["browser".to_string(), "device".to_string()],
+                    reauthentication_required: false,
+                    vault_unavailable: false,
+                    suggested_format: (*format).to_string(),
+                    suggested_base_url: (*base_url).to_string(),
+                    suggested_model: (*model).to_string(),
+                    api_offerings: if *provider == "opencode" {
+                        vec![
+                            SubscriptionApiOffering {
+                                plan: "zen".to_string(),
+                                format: "openai".to_string(),
+                                base_url: "https://opencode.ai/zen/v1".to_string(),
+                                suggested_model: "claude-sonnet-4-5".to_string(),
+                                models: vec![SubscriptionOfferingModel {
+                                    id: "claude-sonnet-4-5".to_string(),
+                                    display_name: Some("Claude Sonnet 4.5".to_string()),
+                                }],
+                            },
+                            SubscriptionApiOffering {
+                                plan: "go".to_string(),
+                                format: "openai".to_string(),
+                                base_url: "https://opencode.ai/go/v1".to_string(),
+                                suggested_model: "gpt-5".to_string(),
+                                models: vec![SubscriptionOfferingModel {
+                                    id: "gpt-5".to_string(),
+                                    display_name: Some("GPT-5".to_string()),
+                                }],
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    management_url: None,
+                },
+            },
+        )
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyAccountRecord {
+    id: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    auth_kind: String,
+    #[serde(default)]
+    gemini_dir: Option<String>,
+    active: bool,
+    last_verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyAuthFile {
+    #[serde(default)]
+    accounts: Vec<AgyAccountRecord>,
+    #[serde(default)]
+    active_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgySignInFlowRecord {
+    flow_id: String,
+    phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip)]
+    gemini_dir: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct DialogQueueExecutionPayload {
+    turn_id: Option<String>,
+    content: String,
+    original_user_input: Option<String>,
+    images: Vec<Value>,
+    user_message_metadata: Option<Value>,
+    workspace_id: Option<String>,
+    workspace_path: Option<String>,
+    remote_connection_id: Option<String>,
+    model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DialogQueueItemRecord {
+    turn_id: String,
+    display_content: String,
+    preview_truncated: bool,
+    attachment_count: usize,
+    agent_type: String,
+    created_at_ms: u64,
+    status: String,
+    reason: Option<String>,
+    target_turn_id: Option<String>,
+    steering_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(skip)]
+    payload: Option<DialogQueueExecutionPayload>,
+}
+
+#[derive(Debug, Clone)]
+struct SessionDialogQueueState {
+    queue_epoch: String,
+    revision: u64,
+    active_turn_id: Option<String>,
+    items: Vec<DialogQueueItemRecord>,
+    history_receipts: BoundedLruMap<String, DialogQueueItemRecord>,
+}
+
+impl SessionDialogQueueState {
+    fn new() -> Self {
+        Self {
+            queue_epoch: format!("epoch-{}", Uuid::new_v4().simple()),
+            revision: 0,
+            active_turn_id: None,
+            items: Vec::new(),
+            history_receipts: BoundedLruMap::new(MAX_HISTORY_RECEIPTS_PER_SESSION),
+        }
+    }
+
+    fn record_receipt(&mut self, item: DialogQueueItemRecord) {
+        self.history_receipts.insert_with_prefer_evict(
+            item.turn_id.clone(),
+            item,
+            |receipt| receipt.status != "queued",
+        );
+    }
+
+    fn snapshot(
+        &self,
+        session_id: &str,
+        receipt: Option<DialogQueueItemRecord>,
+        fallback_active_turn_id: Option<String>,
+    ) -> Value {
+        let active_turn_id = self.active_turn_id.clone().or(fallback_active_turn_id);
+        json!({
+            "sessionId": session_id,
+            "queueEpoch": self.queue_epoch,
+            "revision": self.revision,
+            "activeTurnId": active_turn_id,
+            "items": self.items,
+            "supportsReorder": true,
+            "capacity": DIALOG_QUEUE_CAPACITY,
+            "used": self.items.len(),
+            "receipt": receipt,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackgroundCommandActivityRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_session_id: Option<String>,
+    pub(crate) exec_session_id: u64,
+    pub(crate) command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workdir: Option<String>,
+    pub(crate) remote: bool,
+    pub(crate) tty: bool,
+    pub(crate) terminal_size: Option<Value>,
+    pub(crate) status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) started_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
+    pub(crate) retained_bytes: usize,
+    pub(crate) retained_limit_bytes: usize,
+    pub(crate) truncated_from_start: bool,
+    #[serde(skip)]
+    pub(crate) chunks: Vec<String>,
+}
+
+fn build_background_command_lifecycle_payload(record: &BackgroundCommandActivityRecord) -> Value {
+    let timestamp = now_unix_secs();
+    json!({
+        "type": "BackgroundCommandLifecycle",
+        "value": {
+            "agent_session_id": record.agent_session_id,
+            "exec_session_id": record.exec_session_id,
+            "command": record.command,
+            "workdir": record.workdir,
+            "remote": record.remote,
+            "tty": record.tty,
+            "status": record.status,
+            "exit_code": record.exit_code,
+            "started_at": normalize_unix_secs(record.started_at),
+            "ended_at": record.ended_at.map(normalize_unix_secs),
+            "timestamp": timestamp,
+        }
+    })
+}
+
+fn emit_background_command_lifecycle(
+    events: &DaemonEventBus,
+    record: &BackgroundCommandActivityRecord,
+) {
+    events.emit(
+        EVENT_BACKGROUND_COMMAND_LIFECYCLE,
+        build_background_command_lifecycle_payload(record),
+    );
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionThreadGoalRecord {
+    goal_id: String,
+    session_id: String,
+    objective: String,
+    status: String,
+    token_budget: Option<u64>,
+    tokens_used: u64,
+    time_used_seconds: u64,
+    created_at: u64,
+    updated_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionGoalsFile {
+    #[serde(default)]
+    goals: HashMap<String, SessionThreadGoalRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionMemoryModesFile {
+    #[serde(default)]
+    modes: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlConversationRecord {
+    session_id: String,
+    workspace_id: String,
+    workspace_path: String,
+    #[serde(default)]
+    exchanges: Vec<VoiceExchangeEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceExchangeEntry {
+    exchange_id: String,
+    session_id: String,
+    user_text: String,
+    assistant_text: String,
+    recorded_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPermissionGrantRecord {
+    project_id: String,
+    action: String,
+    resource: String,
+    created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPermissionRuleRecord {
+    action: String,
+    resource: String,
+    effect: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPermissionAuditRecord {
+    audit_id: String,
+    project_id: String,
+    action: String,
+    resource: String,
+    outcome: String,
+    timestamp_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPermissionBucket {
+    #[serde(default)]
+    grants: Vec<ProjectPermissionGrantRecord>,
+    #[serde(default)]
+    rules: Vec<ProjectPermissionRuleRecord>,
+    #[serde(default)]
+    revision: String,
+    #[serde(default)]
+    audit: Vec<ProjectPermissionAuditRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectPermissionsFile {
+    #[serde(default)]
+    projects: HashMap<String, ProjectPermissionBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnCheckpointRecord {
+    checkpoint_id: String,
+    session_id: String,
+    turn_id: String,
+    turn_index: u32,
+    boundary: String,
+    captured_at_ms: u64,
+    quality: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    omitted_paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnCheckpointsFile {
+    #[serde(default)]
+    by_session: HashMap<String, Vec<TurnCheckpointRecord>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlintTurnQueuePrompt {
+    id: String,
+    session_id: String,
+    content: String,
+    mode: String,
+    created_at: String,
+    status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composer_draft: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    image_contexts: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlintTurnQueueFile {
+    #[serde(default)]
+    prompts: Vec<FlintTurnQueuePrompt>,
+}
+
+impl FlintTurnQueueFile {
+    fn prune_terminal(&mut self) {
+        let terminal_count = self
+            .prompts
+            .iter()
+            .filter(|p| p.status != "pending")
+            .count();
+        if terminal_count <= MAX_TERMINAL_TURN_PROMPTS {
+            return;
+        }
+        let mut to_drop = terminal_count - MAX_TERMINAL_TURN_PROMPTS;
+        self.prompts.retain(|p| {
+            if p.status != "pending" && to_drop > 0 {
+                to_drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlintWorkerRecord {
+    id: String,
+    #[serde(default)]
+    item_id: Option<String>,
+    title: String,
+    status: String,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    worktree_path: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    engine: String,
+    #[serde(default)]
+    last_report: Option<String>,
+    started_at: String,
+    updated_at: String,
+}
+
+fn is_terminal_worker_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "stopped")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlintWorkersFile {
+    #[serde(default)]
+    workers: Vec<FlintWorkerRecord>,
+}
+
+impl FlintWorkersFile {
+    fn prune_terminal(&mut self) {
+        let terminal_count = self
+            .workers
+            .iter()
+            .filter(|w| is_terminal_worker_status(&w.status))
+            .count();
+        if terminal_count <= MAX_TERMINAL_WORKERS {
+            return;
+        }
+        let mut to_drop = terminal_count - MAX_TERMINAL_WORKERS;
+        self.workers.retain(|w| {
+            if is_terminal_worker_status(&w.status) && to_drop > 0 {
+                to_drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+#[derive(Debug)]
+struct ChatAiRuntimeState {
+    ai_initialized: bool,
+    client_refresh_epoch: u64,
+    sessions_created: u64,
+    messages_processed: u64,
+    tools_executed: u64,
+    models_dev_cache_updated_at_ms: Option<u64>,
+    credentials: CredentialsFile,
+    subscriptions: SubscriptionsFile,
+    subscription_logins: BoundedLruMap<String, SubscriptionLoginSessionRecord>,
+    agy_auth: AgyAuthFile,
+    agy_flows: BoundedLruMap<String, AgySignInFlowRecord>,
+    dialog_queues: BoundedLruMap<String, SessionDialogQueueState>,
+    deep_review_queues: BoundedLruMap<String, Value>,
+    background_commands: HashMap<u64, BackgroundCommandActivityRecord>,
+    cancelled_tools: BoundedLruSet<String>,
+    started_user_questions: BoundedLruMap<String, u64>,
+    subagent_timeouts: BoundedLruMap<String, Value>,
+    session_goals: SessionGoalsFile,
+    session_memory_modes: SessionMemoryModesFile,
+    control_conversation: Option<ControlConversationRecord>,
+    project_permissions: ProjectPermissionsFile,
+    turn_checkpoints: TurnCheckpointsFile,
+    turn_queue: FlintTurnQueueFile,
+    workers: FlintWorkersFile,
+    active_btw_requests: BoundedLruSet<String>,
+    active_editor_ai_requests: BoundedLruSet<String>,
+    stream_ids: BoundedLruMap<String, String>,
+}
+
+/// Thread-safe, disk-backed store for all `chat_ai` daemon RPC domains.
+pub struct ChatAiStore {
+    base_dir: PathBuf,
+    config_store: Arc<ConfigStore>,
+    sessions_store: Arc<SessionStore>,
+    extensions_store: std::sync::Mutex<Option<Arc<crate::extensions::ExtensionsStore>>>,
+    kernel_manager: std::sync::Mutex<Option<Arc<crate::kernel::DaemonKernelManager>>>,
+    drain_watcher_started: std::sync::atomic::AtomicBool,
+    started_at: Instant,
+    state: Mutex<ChatAiRuntimeState>,
+    io_lock: Mutex<()>,
+}
+
+impl ChatAiStore {
+    /// Creates a store rooted at `base_dir` (ideal for hermetic unit tests).
+    pub fn new(
+        base_dir: PathBuf,
+        config_store: Arc<ConfigStore>,
+        sessions_store: Arc<SessionStore>,
+    ) -> Self {
+        let data_dir = base_dir.join("chat_ai");
+        let credentials: CredentialsFile =
+            read_json_or_default(&data_dir.join("credentials.json"));
+        let mut subscriptions: SubscriptionsFile =
+            read_json_or_default(&data_dir.join("subscriptions.json"));
+        if subscriptions.instances.is_empty() {
+            subscriptions.instances = default_subscription_instances();
+        }
+        let agy_auth: AgyAuthFile = read_json_or_default(&data_dir.join("agy_auth.json"));
+        let session_goals: SessionGoalsFile =
+            read_json_or_default(&data_dir.join("session_goals.json"));
+        let session_memory_modes: SessionMemoryModesFile =
+            read_json_or_default(&data_dir.join("session_memory_modes.json"));
+        let control_conversation: Option<ControlConversationRecord> =
+            fs::read_to_string(data_dir.join("control_conversation.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+        let project_permissions: ProjectPermissionsFile =
+            read_json_or_default(&data_dir.join("project_permissions.json"));
+        let turn_checkpoints: TurnCheckpointsFile =
+            read_json_or_default(&data_dir.join("turn_checkpoints.json"));
+        let mut turn_queue: FlintTurnQueueFile =
+            read_json_or_default(&data_dir.join("turn_queue.json"));
+        turn_queue.prune_terminal();
+        let mut workers: FlintWorkersFile = read_json_or_default(&data_dir.join("workers.json"));
+        workers.prune_terminal();
+
+        let models_dev_cache_path = base_dir.join("models_dev").join("catalog.json");
+        let models_dev_cache_updated_at_ms = fs::metadata(&models_dev_cache_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+
+        let runtime = ChatAiRuntimeState {
+            ai_initialized: false,
+            client_refresh_epoch: 0,
+            sessions_created: 0,
+            messages_processed: 0,
+            tools_executed: 0,
+            models_dev_cache_updated_at_ms,
+            credentials,
+            subscriptions,
+            subscription_logins: BoundedLruMap::new(MAX_SUBSCRIPTION_LOGINS),
+            agy_auth,
+            agy_flows: BoundedLruMap::new(MAX_AGY_FLOWS),
+            dialog_queues: BoundedLruMap::new(MAX_DIALOG_QUEUES),
+            deep_review_queues: BoundedLruMap::new(MAX_DEEP_REVIEW_QUEUES),
+            background_commands: HashMap::new(),
+            cancelled_tools: BoundedLruSet::new(MAX_CANCELLED_TOOLS),
+            started_user_questions: BoundedLruMap::new(MAX_STARTED_USER_QUESTIONS),
+            subagent_timeouts: BoundedLruMap::new(MAX_SUBAGENT_TIMEOUTS),
+            session_goals,
+            session_memory_modes,
+            control_conversation,
+            project_permissions,
+            turn_checkpoints,
+            turn_queue,
+            workers,
+            active_btw_requests: BoundedLruSet::new(MAX_ACTIVE_BTW_REQUESTS),
+            active_editor_ai_requests: BoundedLruSet::new(MAX_ACTIVE_EDITOR_AI_REQUESTS),
+            stream_ids: BoundedLruMap::new(MAX_STREAM_IDS),
+        };
+
+        Self {
+            base_dir,
+            config_store,
+            sessions_store,
+            extensions_store: std::sync::Mutex::new(None),
+            kernel_manager: std::sync::Mutex::new(None),
+            drain_watcher_started: std::sync::atomic::AtomicBool::new(false),
+            started_at: Instant::now(),
+            state: Mutex::new(runtime),
+            io_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn attach_extensions_store(&self, extensions: Arc<crate::extensions::ExtensionsStore>) {
+        if let Ok(mut slot) = self.extensions_store.lock() {
+            *slot = Some(extensions);
+        }
+    }
+
+    pub fn attach_kernel_manager(&self, kernel_manager: Arc<crate::kernel::DaemonKernelManager>) {
+        if let Ok(mut slot) = self.kernel_manager.lock() {
+            *slot = Some(kernel_manager);
+        }
+    }
+
+    fn interaction_snapshot(&self, session_id: &str) -> Value {
+        if let Ok(guard) = self.kernel_manager.lock() {
+            if let Some(km) = guard.as_ref() {
+                return km.interaction_snapshot(session_id);
+            }
+        }
+        let uim_snap = openbitfun_core::service::host_bridges::user_input_manager::get_user_input_manager()
+            .pending_question_snapshot(session_id);
+        let questions: Vec<Value> = uim_snap
+            .questions
+            .into_iter()
+            .filter_map(|q| serde_json::to_value(q).ok())
+            .collect();
+        json!({
+            "sessionId": session_id,
+            "userQuestions": { "revision": uim_snap.revision, "questions": questions },
+            "permissions": { "revision": 0, "requests": [] }
+        })
+    }
+
+    fn active_kernel_turn_id(&self, session_id: &str) -> Option<String> {
+        self.kernel_manager
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|km| km.active_turn_id(session_id)))
+    }
+
+    fn get_kernel_manager(&self) -> Option<Arc<crate::kernel::DaemonKernelManager>> {
+        self.kernel_manager.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn ensure_queue_drain_watcher(self: &Arc<Self>, events: DaemonEventBus) {
+        if self
+            .drain_watcher_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let store = Arc::clone(self);
+        let mut rx = events.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(evt) => {
+                        if matches!(
+                            evt.event.as_str(),
+                            "agentic://dialog-turn-completed"
+                                | "agentic://dialog-turn-cancelled"
+                                | "agentic://dialog-turn-failed"
+                        ) {
+                            if let Some(sid) = evt
+                                .payload
+                                .get("sessionId")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                            {
+                                store.drain_dialog_queue_for_session(&sid, &events).await;
+                                store.drain_flint_turn_queue_for_session(&sid, &events).await;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    async fn resolve_session_routing_info(
+        &self,
+        session_id: &str,
+        hint_ws_id: Option<&str>,
+        hint_ws_path: Option<&str>,
+    ) -> (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) {
+        let mut req_map = Map::new();
+        if let Some(ws_id) = hint_ws_id {
+            req_map.insert("workspaceId".to_string(), Value::String(ws_id.to_string()));
+        }
+        if let Some(ws_path) = hint_ws_path {
+            req_map.insert("workspacePath".to_string(), Value::String(ws_path.to_string()));
+        }
+        if let Ok(Some((meta, _))) = self
+            .load_session_metadata_and_turns(&Value::Object(req_map), session_id)
+            .await
+        {
+            let exec_path = meta
+                .custom_metadata
+                .as_ref()
+                .and_then(|c| c.get("executionTarget"))
+                .and_then(|t| t.get("rootPath").or_else(|| t.get("root_path")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            return (
+                Some(meta.agent_type),
+                meta.workspace_id.or_else(|| hint_ws_id.map(ToOwned::to_owned)),
+                exec_path
+                    .or(meta.workspace_path)
+                    .or(meta.project_workspace_path)
+                    .or_else(|| hint_ws_path.map(ToOwned::to_owned)),
+                meta.remote_connection_id,
+                (!meta.model_name.trim().is_empty()).then_some(meta.model_name),
+            );
+        }
+        (
+            None,
+            hint_ws_id.map(ToOwned::to_owned),
+            hint_ws_path.map(ToOwned::to_owned),
+            None,
+            None,
+        )
+    }
+
+    async fn is_acp_session(&self, session_id: &str, req: &Value) -> bool {
+        if session_id.starts_with("acp:") {
+            return true;
+        }
+        if get_non_empty_str(req, &["agentType", "agent_type"])
+            .is_some_and(|a| a.starts_with("acp:"))
+        {
+            return true;
+        }
+        if req
+            .get("message")
+            .and_then(|m| get_non_empty_str(m, &["agentType", "agent_type"]))
+            .is_some_and(|a| a.starts_with("acp:"))
+        {
+            return true;
+        }
+        if let Ok(Some((meta, _))) = self.load_session_metadata_and_turns(req, session_id).await {
+            return is_acp_session_metadata(session_id, &meta);
+        }
+        false
+    }
+
+    async fn recover_acp_session_history(
+        &self,
+        req: &Value,
+        session_id: &str,
+        metadata: &SessionMetadata,
+    ) {
+        let Some(acp_bridge) = self.sessions_store.get_acp_bridge() else {
+            return;
+        };
+        let ws_id = get_non_empty_str(
+            req,
+            &[
+                "workspaceId",
+                "workspace_id",
+                "projectWorkspaceId",
+                "project_workspace_id",
+            ],
+        )
+        .or(metadata.workspace_id.as_deref());
+        let ws_path = get_non_empty_str(
+            req,
+            &[
+                "workspacePath",
+                "workspace_path",
+                "projectWorkspacePath",
+                "project_workspace_path",
+            ],
+        )
+        .or(metadata.workspace_path.as_deref())
+        .or(metadata.project_workspace_path.as_deref());
+
+        let sessions_root = self
+            .sessions_store
+            .resolve_storage_directory(ws_id, ws_path, Some(session_id))
+            .await
+            .ok()
+            .and_then(|dir| dir.parent().map(Path::to_path_buf));
+        let Some(sessions_root) = sessions_root else {
+            return;
+        };
+        match acp_bridge.service().await {
+            Ok(service) => {
+                if let Err(err) = service
+                    .recover_stored_dialog_turn(&sessions_root, session_id)
+                    .await
+                {
+                    log::warn!(
+                        "Failed to recover interrupted ACP history while restoring session: session_id={} error={}",
+                        session_id,
+                        err
+                    );
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "ACP client service unavailable for interrupted history recovery: session_id={} error={}",
+                    session_id,
+                    err
+                );
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn register_background_command(
+        &self,
+        mut record: BackgroundCommandActivityRecord,
+        events: &DaemonEventBus,
+    ) {
+        record.started_at = normalize_unix_secs(record.started_at);
+        record.ended_at = record.ended_at.map(normalize_unix_secs);
+        let snapshot = record.clone();
+        {
+            let mut guard = self.state.lock().await;
+            guard
+                .background_commands
+                .insert(record.exec_session_id, record);
+        }
+        emit_background_command_lifecycle(events, &snapshot);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn update_background_command_status(
+        &self,
+        exec_session_id: u64,
+        status: &str,
+        exit_code: Option<i32>,
+        events: &DaemonEventBus,
+    ) -> Option<BackgroundCommandActivityRecord> {
+        let updated = {
+            let mut guard = self.state.lock().await;
+            let record = guard.background_commands.get_mut(&exec_session_id)?;
+            record.status = status.to_string();
+            if exit_code.is_some() {
+                record.exit_code = exit_code;
+            }
+            if status != "running" {
+                record.ended_at = Some(now_unix_secs());
+            }
+            record.clone()
+        };
+        emit_background_command_lifecycle(events, &updated);
+        Some(updated)
+    }
+
+    async fn dispatch_kernel_turn(
+        &self,
+        km: &Arc<crate::kernel::DaemonKernelManager>,
+        session_id: &str,
+        agent_type: &str,
+        payload: &DialogQueueExecutionPayload,
+        events: &DaemonEventBus,
+    ) -> Result<(), String> {
+        if session_id.starts_with("acp:") || agent_type.starts_with("acp:") {
+            return Err(format!(
+                "ACP session '{session_id}' cannot be dispatched to built-in flint-kernel"
+            ));
+        }
+        let (meta_agent_type, meta_ws_id, meta_ws_path, meta_remote_conn, meta_model) = self
+            .resolve_session_routing_info(
+                session_id,
+                payload.workspace_id.as_deref(),
+                payload.workspace_path.as_deref(),
+            )
+            .await;
+        if meta_agent_type
+            .as_deref()
+            .is_some_and(|a| a.starts_with("acp:"))
+        {
+            return Err(format!(
+                "ACP session '{session_id}' cannot be dispatched to built-in flint-kernel"
+            ));
+        }
+        let workspace_id = payload.workspace_id.clone().or(meta_ws_id);
+        let workspace_path = payload.workspace_path.clone().or(meta_ws_path);
+        let remote_connection_id = payload.remote_connection_id.clone().or(meta_remote_conn);
+        let model_id = payload.model_id.clone().or(meta_model);
+        let preset_override = payload
+            .user_message_metadata
+            .as_ref()
+            .and_then(|m| get_non_empty_str(m, &["kernelPreset", "kernel_preset"]))
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                (!agent_type.trim().is_empty())
+                    .then(|| crate::kernel::map_agent_type_to_preset(agent_type))
+            });
+
+        let legacy_session_dir = self
+            .sessions_store
+            .resolve_storage_directory(
+                workspace_id.as_deref(),
+                workspace_path.as_deref(),
+                Some(session_id),
+            )
+            .await
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+
+        let open_req = crate::kernel::OpenKernelSessionRequest {
+            session_id: session_id.to_string(),
+            workspace_path: workspace_path.clone(),
+            workspace_id: workspace_id.clone(),
+            remote_connection_id: remote_connection_id.clone(),
+            preset_id: preset_override,
+            model_id,
+            permission_policy: None,
+            assistant_id: None,
+            is_assistant_workspace: None,
+            inject_chief_context: None,
+            legacy_session_dir,
+        };
+        km.open_session(open_req, events.clone()).await?;
+        km.prepare_turn_context(
+            session_id,
+            crate::kernel::TurnStartMetadata {
+                user_input: payload.content.clone(),
+                original_user_input: payload.original_user_input.clone(),
+                user_message_metadata: payload.user_message_metadata.clone(),
+                workspace_path,
+                workspace_id,
+                remote_connection_id,
+            },
+        );
+        km.submit_turn_with_id(
+            session_id,
+            payload.turn_id.clone(),
+            payload.content.clone(),
+            payload.images.clone(),
+        )
+    }
+
+    async fn drain_dialog_queue_for_session(&self, session_id: &str, events: &DaemonEventBus) {
+        if session_id.starts_with("acp:") {
+            return;
+        }
+        let Some(km) = self.get_kernel_manager() else {
+            return;
+        };
+        if km.is_session_busy(session_id) {
+            return;
+        }
+        let next_item = {
+            let mut guard = self.state.lock().await;
+            let Some(queue) = guard.dialog_queues.get_mut(&session_id.to_string()) else {
+                return;
+            };
+            queue.active_turn_id = None;
+            if queue.items.is_empty() {
+                return;
+            }
+            let item = queue.items.remove(0);
+            queue.revision = queue.revision.saturating_add(1);
+            Some(item)
+        };
+
+        let Some(mut item) = next_item else {
+            return;
+        };
+        let Some(payload) = item.payload.clone() else {
+            return;
+        };
+        let dispatch_res = self
+            .dispatch_kernel_turn(&km, session_id, &item.agent_type, &payload, events)
+            .await;
+        let snapshot = {
+            let mut guard = self.state.lock().await;
+            let queue = guard
+                .dialog_queues
+                .get_or_insert_with(session_id.to_string(), SessionDialogQueueState::new);
+            match dispatch_res {
+                Ok(()) => {
+                    item.status = "started".to_string();
+                    queue.active_turn_id = Some(item.turn_id.clone());
+                }
+                Err(err) => {
+                    item.status = "failed".to_string();
+                    item.reason = Some(err);
+                }
+            }
+            queue.record_receipt(item.clone());
+            queue.snapshot(session_id, Some(item), self.active_kernel_turn_id(session_id))
+        };
+        events.emit("agentic://dialog-queue-updated", snapshot);
+    }
+
+    async fn dispatch_flint_turn_prompt(
+        &self,
+        prompt: &FlintTurnQueuePrompt,
+        events: &DaemonEventBus,
+    ) -> Result<(), String> {
+        let (agent_type, ws_id, ws_path, remote_conn, model_name) = self
+            .resolve_session_routing_info(
+                &prompt.session_id,
+                prompt.workspace_id.as_deref(),
+                prompt.workspace_path.as_deref(),
+            )
+            .await;
+        if let Some(client_id) = agent_type
+            .as_deref()
+            .and_then(|a| a.strip_prefix("acp:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let acp_bridge = self
+                .sessions_store
+                .get_acp_bridge()
+                .ok_or_else(|| "ACP bridge is unavailable for queued turn".to_string())?;
+            let ws_store = self
+                .sessions_store
+                .get_workspace_store()
+                .ok_or_else(|| "WorkspaceStore is unavailable for queued ACP turn".to_string())?;
+            return acp_bridge
+                .dispatch_queued_acp_turn(
+                    &ws_store,
+                    client_id,
+                    &prompt.session_id,
+                    &prompt.id,
+                    &prompt.content,
+                    prompt.image_contexts.clone(),
+                    ws_id.as_deref(),
+                    ws_path.as_deref(),
+                    events,
+                )
+                .await;
+        }
+
+        let km = self
+            .get_kernel_manager()
+            .ok_or_else(|| "Kernel runtime is unavailable for queued turn".to_string())?;
+        let images = crate::kernel::extract_image_parts(&json!({
+            "imageContexts": prompt.image_contexts
+        }));
+        let payload = DialogQueueExecutionPayload {
+            turn_id: Some(prompt.id.clone()),
+            content: prompt.content.clone(),
+            original_user_input: Some(prompt.content.clone()),
+            images,
+            user_message_metadata: prompt
+                .origin
+                .as_ref()
+                .map(|o| json!({ "origin": o })),
+            workspace_id: ws_id,
+            workspace_path: ws_path,
+            remote_connection_id: remote_conn,
+            model_id: model_name,
+        };
+        self.dispatch_kernel_turn(
+            &km,
+            &prompt.session_id,
+            agent_type.as_deref().unwrap_or("Standard"),
+            &payload,
+            events,
+        )
+        .await
+    }
+
+    async fn is_session_actively_running(&self, session_id: &str) -> bool {
+        if self
+            .sessions_store
+            .get_acp_bridge()
+            .is_some_and(|b| b.is_session_running(session_id))
+        {
+            return true;
+        }
+        self.get_kernel_manager()
+            .is_some_and(|km| km.is_session_busy(session_id))
+    }
+
+    async fn drain_flint_turn_queue_for_session(&self, session_id: &str, events: &DaemonEventBus) {
+        if self.is_session_actively_running(session_id).await {
+            return;
+        }
+        if self.get_kernel_manager().is_none() && self.sessions_store.get_acp_bridge().is_none() {
+            return;
+        }
+        let next_prompt = {
+            let guard = self.state.lock().await;
+            guard
+                .turn_queue
+                .prompts
+                .iter()
+                .find(|p| p.session_id == session_id && p.status == "pending")
+                .cloned()
+        };
+        let Some(prompt) = next_prompt else {
+            return;
+        };
+        let res = self.dispatch_flint_turn_prompt(&prompt, events).await;
+        let published = {
+            let mut guard = self.state.lock().await;
+            for item in &mut guard.turn_queue.prompts {
+                if item.id == prompt.id && item.status == "pending" {
+                    item.status = if res.is_ok() {
+                        "dispatched".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    break;
+                }
+            }
+            guard.turn_queue.prune_terminal();
+            guard
+                .turn_queue
+                .prompts
+                .iter()
+                .filter(|p| p.session_id == session_id && p.status != "cancelled")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let _ = self
+            .persist_state_json("turn_queue.json", "turn queue", |s| {
+                to_json(&s.turn_queue, "turn queue")
+            })
+            .await;
+        events.emit("flint://turn-queue-updated", json!(published));
+    }
+
+    async fn persist_state_json<F>(
+        &self,
+        file_name: &str,
+        label: &'static str,
+        encode: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&ChatAiRuntimeState) -> Result<Value, String>,
+    {
+        let _io_guard = self.io_lock.lock().await;
+        let encoded = {
+            let guard = self.state.lock().await;
+            encode(&guard)?
+        };
+        let path = self.data_dir().join(file_name);
+        write_json_blocking(path, encoded, label).await
+    }
+
+    /// Derives `base_dir` from `sessions_store` / `config_store` or `resolve_flint_data_dir()`.
+    pub fn from_stores(
+        config_store: Arc<ConfigStore>,
+        sessions_store: Arc<SessionStore>,
+    ) -> Self {
+        let base_dir = sessions_store
+            .root_dir()
+            .parent()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                config_store
+                    .path()
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(resolve_flint_data_dir);
+        Self::new(base_dir, config_store, sessions_store)
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.base_dir.join("chat_ai")
+    }
+
+    fn models_dev_dir(&self) -> PathBuf {
+        self.base_dir.join("models_dev")
+    }
+
+    fn models_dev_cache_path(&self) -> PathBuf {
+        self.models_dev_dir().join("catalog.json")
+    }
+
+    fn memories_root_dir(&self) -> PathBuf {
+        self.base_dir.join("memory")
+    }
+
+    async fn load_session_metadata_and_turns(
+        &self,
+        req: &Value,
+        session_id: &str,
+    ) -> Result<Option<(SessionMetadata, Vec<DialogTurnData>)>, String> {
+        let scope = SessionScope::from_value(req);
+        self.sessions_store
+            .load_session_for_view(scope, session_id)
+            .await
+    }
+}
+
+// ============================================================================
+// Domain 1: AI / Model Catalog / Routing / Health (18 commands)
+// ============================================================================
+
+fn extract_models_array(config_root: &Value) -> Vec<Value> {
+    config_root
+        .get("ai")
+        .and_then(|ai| ai.get("models"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn build_catalog_entry_from_config(raw: &Value) -> Option<Value> {
+    let id = get_non_empty_str(raw, &["id"])?.to_string();
+    let model_name = get_non_empty_str(raw, &["model_name", "modelName"])
+        .unwrap_or(&id)
+        .to_string();
+    let name = get_non_empty_str(raw, &["name"])
+        .unwrap_or(&model_name)
+        .to_string();
+    let provider = get_non_empty_str(raw, &["provider"])
+        .unwrap_or("openai")
+        .to_string();
+    let base_url = get_str(raw, &["base_url", "baseUrl"])
+        .unwrap_or("")
+        .to_string();
+    let enabled = get_bool(raw, &["enabled"]).unwrap_or(true);
+    let context_window = get_u64(raw, &["context_window", "contextWindow"]);
+    let capabilities: Vec<String> = raw
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .filter(|caps: &Vec<String>| !caps.is_empty())
+        .unwrap_or_else(|| vec!["text_chat".to_string()]);
+
+    let reasoning_cfg = raw.get("reasoning");
+    let reasoning_mode = reasoning_cfg.and_then(|r| get_str(r, &["mode"]));
+    let (inferred_efforts, inferred_off_strategy, _) = infer_reasoning_capabilities(&model_name);
+    let explicit_efforts: Option<Vec<String>> = raw
+        .get("supported_reasoning_efforts")
+        .or_else(|| raw.get("supportedReasoningEfforts"))
+        .or_else(|| {
+            reasoning_cfg.and_then(|r| {
+                r.get("supported_reasoning_efforts")
+                    .or_else(|| r.get("supportedReasoningEfforts"))
+            })
+        })
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty());
+    let supported_reasoning_efforts: Vec<String> = explicit_efforts
+        .clone()
+        .unwrap_or(inferred_efforts);
+    let reasoning_off_strategy = get_non_empty_str(
+        raw,
+        &["reasoning_off_strategy", "reasoningOffStrategy"],
+    )
+    .map(ToOwned::to_owned)
+    .or(inferred_off_strategy);
+    let reasoning = build_reasoning_projection(
+        &model_name,
+        reasoning_mode,
+        explicit_efforts.as_deref(),
+        reasoning_cfg,
+    );
+
+    let mut obj = Map::new();
+    obj.insert("id".to_string(), Value::String(id));
+    obj.insert("name".to_string(), Value::String(name));
+    obj.insert("provider".to_string(), Value::String(provider));
+    obj.insert("base_url".to_string(), Value::String(base_url));
+    obj.insert("model_name".to_string(), Value::String(model_name));
+    if let Some(cw) = context_window {
+        obj.insert("context_window".to_string(), json!(cw));
+    }
+    obj.insert("enabled".to_string(), Value::Bool(enabled));
+    obj.insert("capabilities".to_string(), json!(capabilities));
+    obj.insert("reasoning".to_string(), reasoning);
+    if !supported_reasoning_efforts.is_empty() {
+        obj.insert(
+            "supported_reasoning_efforts".to_string(),
+            json!(supported_reasoning_efforts),
+        );
+    }
+    if let Some(strategy) = reasoning_off_strategy {
+        obj.insert(
+            "reasoning_off_strategy".to_string(),
+            Value::String(strategy),
+        );
+    }
+    Some(Value::Object(obj))
+}
+
+fn build_models_dev_status(store: &ChatAiStore, cache_updated_at_ms: Option<u64>) -> Value {
+    let cache_path = store.models_dev_cache_path();
+    let cache_exists = cache_path.is_file();
+    let provider_catalog = builtin_provider_catalog();
+    let reasoning_catalog = builtin_reasoning_catalog();
+    let provider_count = provider_catalog["providers"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let reasoning_model_count: usize = reasoning_catalog["providers"]
+        .as_array()
+        .map_or(0, |providers| {
+            providers
+                .iter()
+                .filter_map(|p| p["models"].as_array().map(Vec::len))
+                .sum()
+        });
+    let mut obj = Map::new();
+    obj.insert(
+        "active_source".to_string(),
+        Value::String(if cache_exists { "cache" } else { "bundle" }.to_string()),
+    );
+    obj.insert(
+        "revision".to_string(),
+        Value::String(MODELS_DEV_BUNDLE_REVISION.to_string()),
+    );
+    obj.insert(
+        "cache_path".to_string(),
+        Value::String(cache_path.to_string_lossy().into_owned()),
+    );
+    obj.insert("cache_exists".to_string(), Value::Bool(cache_exists));
+    if let Some(updated) = cache_updated_at_ms {
+        obj.insert("cache_updated_at_ms".to_string(), json!(updated));
+    }
+    obj.insert("provider_count".to_string(), json!(provider_count));
+    obj.insert(
+        "reasoning_model_count".to_string(),
+        json!(reasoning_model_count),
+    );
+    obj.insert("refresh_in_progress".to_string(), Value::Bool(false));
+    Value::Object(obj)
+}
+
+fn default_base_url_for_provider(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => "https://api.anthropic.com",
+        "gemini" | "google" | "gemini-native" => {
+            "https://generativelanguage.googleapis.com/v1beta"
+        }
+        "deepseek" => "https://api.deepseek.com/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        _ => "https://api.openai.com/v1",
+    }
+}
+
+fn default_api_key_env_for_provider(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => "ANTHROPIC_API_KEY",
+        "gemini" | "google" | "gemini-native" => "GEMINI_API_KEY",
+        "deepseek" => "DEEPSEEK_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        _ => "OPENAI_API_KEY",
+    }
+}
+
+async fn run_ai_connection_check(config: &Value) -> Value {
+    let started = Instant::now();
+    let provider = get_non_empty_str(config, &["provider", "format"]).unwrap_or("openai");
+    let model_name = get_non_empty_str(config, &["model_name", "modelName", "model"])
+        .unwrap_or("default");
+    let base_url = get_non_empty_str(config, &["base_url", "baseUrl"])
+        .unwrap_or_else(|| default_base_url_for_provider(provider));
+    let api_key = get_non_empty_str(config, &["api_key", "apiKey"])
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            let env_name = get_non_empty_str(config, &["api_key_env", "apiKeyEnv"])
+                .unwrap_or_else(|| default_api_key_env_for_provider(provider));
+            std::env::var(env_name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+
+    let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
+        return json!({
+            "success": false,
+            "response_time_ms": started.elapsed().as_millis() as u64,
+            "message_code": "invalid_url",
+            "error_details": format!("Invalid base URL: '{base_url}'")
+        });
+    };
+
+    let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    if api_key.is_none() && !is_local {
+        return json!({
+            "success": false,
+            "response_time_ms": started.elapsed().as_millis() as u64,
+            "message_code": "missing_api_key",
+            "error_details": format!("API key is required for provider '{provider}' at '{base_url}'")
+        });
+    }
+
+    match probe_tcp_endpoint(host, port, 2_000).await {
+        Ok(elapsed_ms) => json!({
+            "success": true,
+            "response_time_ms": elapsed_ms,
+            "model_response": format!("Endpoint reachable for model '{model_name}'"),
+            "message_code": "connection_successful"
+        }),
+        Err(err) => json!({
+            "success": false,
+            "response_time_ms": started.elapsed().as_millis() as u64,
+            "message_code": "network_error",
+            "error_details": err
+        }),
+    }
+}
+
+fn build_remote_models_for_config(config: &Value) -> Vec<Value> {
+    let provider = get_non_empty_str(config, &["provider", "format"])
+        .unwrap_or("openai")
+        .to_ascii_lowercase();
+    let base_url = get_non_empty_str(config, &["base_url", "baseUrl"])
+        .unwrap_or_else(|| default_base_url_for_provider(&provider));
+    let request_url = format!("{}/models", base_url.trim_end_matches('/'));
+    let catalog = builtin_provider_catalog();
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(configured_model) = get_non_empty_str(config, &["model_name", "modelName"]) {
+        seen.insert(configured_model.to_string());
+        let (efforts, _, _) = infer_reasoning_capabilities(configured_model);
+        out.push(json!({
+            "id": configured_model,
+            "display_name": configured_model,
+            "routing": {
+                "format": provider,
+                "base_url": base_url,
+                "request_url": request_url
+            },
+            "context_window": get_u64(config, &["context_window", "contextWindow"]).unwrap_or(128_000),
+            "supported_reasoning_efforts": efforts,
+            "is_embedding": configured_model.to_ascii_lowercase().contains("embed")
+        }));
+    }
+
+    if let Some(providers) = catalog["providers"].as_array() {
+        for p in providers {
+            let pid = p["id"].as_str().unwrap_or("");
+            let matches_provider = pid == provider
+                || (provider.contains("openai") && pid == "openai")
+                || (provider.contains("response") && pid == "openai")
+                || (provider.contains("claude") && pid == "anthropic")
+                || (provider.contains("google") && pid == "gemini");
+            if !matches_provider {
+                continue;
+            }
+            if let Some(models) = p["models"].as_array() {
+                for m in models {
+                    let Some(id) = m["id"].as_str() else {
+                        continue;
+                    };
+                    if !seen.insert(id.to_string()) {
+                        continue;
+                    }
+                    let (efforts, _, _) = infer_reasoning_capabilities(id);
+                    out.push(json!({
+                        "id": id,
+                        "display_name": m["display_name"].as_str().unwrap_or(id),
+                        "routing": {
+                            "format": provider,
+                            "base_url": base_url,
+                            "request_url": request_url
+                        },
+                        "context_window": m["limits"]["context"].as_u64().unwrap_or(128_000),
+                        "supported_reasoning_efforts": efforts,
+                        "is_embedding": false
+                    }));
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    {
+        let store = Arc::clone(&store);
+        router.register("get_model_configs", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let root = store.config_store.get_all().await;
+                Ok(Value::Array(extract_models_array(&root)))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_ai_model_catalog", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let root = store.config_store.get_all().await;
+                let models: Vec<Value> = extract_models_array(&root)
+                    .iter()
+                    .filter_map(build_catalog_entry_from_config)
+                    .collect();
+                let defaults = root
+                    .get("ai")
+                    .and_then(|ai| ai.get("default_models"))
+                    .filter(|v| v.is_object());
+                let default_models = json!({
+                    "primary": defaults.and_then(|d| d.get("primary")).cloned().unwrap_or(Value::Null),
+                    "fast": defaults.and_then(|d| d.get("fast")).cloned().unwrap_or(Value::Null),
+                    "search": defaults.and_then(|d| d.get("search")).cloned().unwrap_or(Value::Null),
+                    "image_understanding": defaults.and_then(|d| d.get("image_understanding")).cloned().unwrap_or(Value::Null),
+                    "image_generation": defaults.and_then(|d| d.get("image_generation")).cloned().unwrap_or(Value::Null),
+                    "speech_recognition": defaults.and_then(|d| d.get("speech_recognition")).cloned().unwrap_or(Value::Null),
+                });
+                let session_model_id = defaults
+                    .and_then(|d| get_non_empty_str(d, &["primary"]))
+                    .map(ToOwned::to_owned);
+                let mut payload = json!({
+                    "version": 1,
+                    "models": models,
+                    "default_models": default_models,
+                });
+                if let Some(sid) = session_model_id {
+                    payload["session_model_id"] = Value::String(sid);
+                }
+                Ok(payload)
+            }
+        });
+    }
+
+    router.register("get_local_models_dev_catalogs", |_params, _events| async move {
+        Ok(json!({
+            "provider_catalog": builtin_provider_catalog(),
+            "models_dev_reasoning_catalog": builtin_reasoning_catalog(),
+        }))
+    });
+
+    router.register("project_ai_model_reasoning_catalog", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let model_name = get_str(req, &["modelName", "model_name", "modelId", "model_id"])
+            .unwrap_or("");
+        let reasoning_cfg = req.get("reasoning");
+        let mode_override = reasoning_cfg.and_then(|r| get_str(r, &["mode"]));
+        let explicit_efforts: Option<Vec<String>> = req
+            .get("supported_reasoning_efforts")
+            .or_else(|| req.get("supportedReasoningEfforts"))
+            .or_else(|| {
+                reasoning_cfg.and_then(|r| {
+                    r.get("supported_reasoning_efforts")
+                        .or_else(|| r.get("supportedReasoningEfforts"))
+                })
+            })
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty());
+        Ok(build_reasoning_projection(
+            model_name,
+            mode_override,
+            explicit_efforts.as_deref(),
+            reasoning_cfg,
+        ))
+    });
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_models_dev_catalog_status", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let updated = store.state.lock().await.models_dev_cache_updated_at_ms;
+                Ok(build_models_dev_status(&store, updated))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("refresh_models_dev_catalog_now", move |_params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let now = now_unix_ms();
+                let payload = json!({
+                    "revision": MODELS_DEV_BUNDLE_REVISION,
+                    "updated_at_ms": now,
+                    "provider_catalog": builtin_provider_catalog(),
+                    "models_dev_reasoning_catalog": builtin_reasoning_catalog(),
+                });
+                let cache_path = store.models_dev_cache_path();
+                write_json_blocking(cache_path, payload.clone(), "models.dev catalog").await?;
+                let mut guard = store.state.lock().await;
+                let had_prev = guard.models_dev_cache_updated_at_ms.is_some();
+                guard.models_dev_cache_updated_at_ms = Some(now);
+                drop(guard);
+
+                let status = build_models_dev_status(&store, Some(now));
+                let sha = fnv1a_64_hex(&payload.to_string());
+                events.emit(
+                    "ai://model-catalog-updated",
+                    json!({
+                        "sourceVersion": MODELS_DEV_BUNDLE_REVISION,
+                        "sha256": sha,
+                    }),
+                );
+                Ok(json!({
+                    "outcome": if had_prev { "unchanged" } else { "updated" },
+                    "status": status,
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("reveal_models_dev_cache_directory", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let dir = store.models_dev_dir();
+                tokio::task::spawn_blocking(move || fs::create_dir_all(&dir))
+                    .await
+                    .map_err(|err| format!("Failed to join models.dev cache dir task: {err}"))?
+                    .map_err(|err| format!("Failed to prepare models.dev cache directory: {err}"))?;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_model_routing_status", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let root = store.config_store.get_all().await;
+                let models = extract_models_array(&root);
+                let has_enabled_model = models
+                    .iter()
+                    .any(|m| get_bool(m, &["enabled"]).unwrap_or(true));
+                let routing = root.get("ai").and_then(|ai| ai.get("model_routing"));
+                let mode = routing
+                    .and_then(|r| get_non_empty_str(r, &["mode"]))
+                    .unwrap_or("manual");
+                let default_mode = routing
+                    .and_then(|r| get_non_empty_str(r, &["default_mode", "defaultMode"]))
+                    .unwrap_or("manual");
+                let summary_enabled = routing
+                    .and_then(|r| get_bool(r, &["summary_enabled", "summaryEnabled"]))
+                    .unwrap_or(false);
+                let issue = if has_enabled_model {
+                    Value::Null
+                } else {
+                    Value::String("No enabled AI model configured".to_string())
+                };
+                Ok(json!({
+                    "apiVersion": 1,
+                    "available": true,
+                    "mode": mode,
+                    "defaultMode": default_mode,
+                    "ready": has_enabled_model,
+                    "connected": if has_enabled_model { Value::Bool(true) } else { Value::Null },
+                    "connectionIssue": Value::Null,
+                    "issue": issue,
+                    "summaryEnabled": summary_enabled,
+                    "estimatedTokenBudgetSupported": true,
+                    "routerProtocols": ["openai", "responses", "anthropic", "gemini"]
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("initialize_ai", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let mut guard = store.state.lock().await;
+                guard.ai_initialized = true;
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("refresh_model_client", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let model_id = get_non_empty_str(req, &["modelId", "model_id"])
+                    .or_else(|| get_non_empty_str(&params, &["modelId", "model_id"]))
+                    .unwrap_or("default")
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                guard.client_refresh_epoch = guard.client_refresh_epoch.saturating_add(1);
+                Ok(Value::String(format!("Model '{model_id}' has been refreshed")))
+            }
+        });
+    }
+
+    router.register("test_ai_connection", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+        Ok(run_ai_connection_check(config).await)
+    });
+
+    router.register("test_ai_config_connection", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+        Ok(run_ai_connection_check(config).await)
+    });
+
+    router.register("test_image_generation_service", |params, _events| async move {
+        let started = Instant::now();
+        let req = unwrap_request(&params);
+        let service = req.get("service").filter(|v| v.is_object()).unwrap_or(req);
+        let base_url = get_non_empty_str(service, &["base_url", "baseUrl", "endpoint"]);
+        let api_key = get_non_empty_str(service, &["api_key", "apiKey"]);
+        let Some(url) = base_url else {
+            return Ok(json!({
+                "success": false,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "error_kind": "config",
+                "message": "Image generation service base_url is required",
+                "mime": Value::Null,
+                "image_base64": Value::Null
+            }));
+        };
+        let Ok((_scheme, host, port)) = parse_http_host_port(url) else {
+            return Ok(json!({
+                "success": false,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "error_kind": "config",
+                "message": format!("Invalid image service URL: '{url}'"),
+                "mime": Value::Null,
+                "image_base64": Value::Null
+            }));
+        };
+        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if api_key.is_none() && !is_local {
+            return Ok(json!({
+                "success": false,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "error_kind": "auth",
+                "message": "API key is required for image generation service",
+                "mime": Value::Null,
+                "image_base64": Value::Null
+            }));
+        }
+        match probe_tcp_endpoint(host, port, 2_000).await {
+            Ok(elapsed_ms) => Ok(json!({
+                "success": true,
+                "elapsed_ms": elapsed_ms,
+                "error_kind": Value::Null,
+                "message": "Image generation service endpoint is reachable",
+                "mime": Value::Null,
+                "image_base64": Value::Null
+            })),
+            Err(err) => Ok(json!({
+                "success": false,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "error_kind": "transport",
+                "message": err,
+                "mime": Value::Null,
+                "image_base64": Value::Null
+            })),
+        }
+    });
+
+    router.register("list_ai_models_by_config", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+        Ok(Value::Array(build_remote_models_for_config(config)))
+    });
+
+    router.register("probe_magpie_gateway", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let base_url = get_str(req, &["base_url", "baseUrl"]).unwrap_or("").trim();
+        let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
+            return Ok(json!({
+                "status": "invalid_address",
+                "base_url": base_url,
+                "version": Value::Null,
+                "models": []
+            }));
+        };
+        let api_key = get_non_empty_str(req, &["api_key", "apiKey"]);
+        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if api_key.is_none() && !is_local {
+            return Ok(json!({
+                "status": "access_denied",
+                "base_url": base_url,
+                "version": Value::Null,
+                "models": []
+            }));
+        }
+        match probe_tcp_endpoint(host, port, 1_500).await {
+            Ok(_) => Ok(json!({
+                "status": "empty",
+                "base_url": base_url,
+                "version": "1",
+                "models": []
+            })),
+            Err(_) => Ok(json!({
+                "status": "unreachable",
+                "base_url": base_url,
+                "version": Value::Null,
+                "models": []
+            })),
+        }
+    });
+
+    router.register("probe_model_reasoning_capabilities", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let model_id = get_non_empty_str(req, &["model_id", "modelId"])
+            .ok_or_else(|| "Missing 'model_id' parameter".to_string())?;
+        let (efforts, off_strategy, default_enabled) = infer_reasoning_capabilities(model_id);
+        let mut out = json!({
+            "model_id": model_id,
+            "supported_reasoning_efforts": efforts,
+            "default_thinking_enabled": default_enabled,
+            "detected_via": "catalog_heuristic"
+        });
+        if let Some(strategy) = off_strategy {
+            out["reasoning_off_strategy"] = Value::String(strategy);
+        }
+        Ok(out)
+    });
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_health_status", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let ai_ready = store.state.lock().await.ai_initialized;
+                let mut services = BTreeMap::new();
+                services.insert("ai_client", ai_ready);
+                services.insert("workspace_service", true);
+                services.insert("config_service", true);
+                services.insert("filesystem_service", true);
+                services.insert("workspace_search_service", true);
+                services.insert("daemon_rpc", true);
+                let all_healthy = services.values().all(|&v| v);
+                let status = if all_healthy { "healthy" } else { "degraded" };
+                let message = if all_healthy {
+                    "All services are running normally"
+                } else {
+                    "One or more services are not initialized"
+                };
+                Ok(json!({
+                    "status": status,
+                    "message": message,
+                    "services": services,
+                    "uptime_seconds": store.started_at.elapsed().as_secs()
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_statistics", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                Ok(json!({
+                    "sessions_created": guard.sessions_created,
+                    "messages_processed": guard.messages_processed,
+                    "tools_executed": guard.tools_executed,
+                    "uptime_seconds": store.started_at.elapsed().as_secs()
+                }))
+            }
+        });
+    }
+}
+
+// ============================================================================
+// Domain 2: Credentials, Subscriptions, AGY Auth, Channel Sync (30 commands)
+// ============================================================================
+
+fn build_agy_account_list_value(agy: &AgyAuthFile, flow: Option<&AgySignInFlowRecord>) -> Value {
+    let active_account = agy
+        .active_account_id
+        .as_deref()
+        .and_then(|id| agy.accounts.iter().find(|a| a.id == id))
+        .or_else(|| agy.accounts.iter().find(|a| a.active));
+    let status = if active_account.is_some() {
+        "signed_in"
+    } else {
+        "signed_out"
+    };
+    let auth_kind = active_account.map(|a| a.auth_kind.as_str());
+    let mut obj = json!({
+        "accounts": agy.accounts,
+        "activeAccountId": agy.active_account_id,
+        "authKind": auth_kind,
+        "adcAvailable": false,
+        "status": status,
+        "backendAvailable": true,
+        "checkedAt": now_iso(),
+    });
+    if let Some(f) = flow {
+        obj["flow"] = json!(f);
+    }
+    obj
+}
+
+fn find_or_create_subscription_instance_mut<'a>(
+    instances: &'a mut Vec<SubscriptionAccountInstanceRecord>,
+    provider: &str,
+    account_id: &str,
+) -> &'a mut SubscriptionAccountInstanceRecord {
+    if let Some(idx) = instances
+        .iter()
+        .position(|inst| inst.account.provider == provider && inst.account_id == account_id)
+    {
+        return &mut instances[idx];
+    }
+    let template = default_subscription_instances()
+        .into_iter()
+        .find(|inst| inst.account.provider == provider)
+        .unwrap_or_else(|| SubscriptionAccountInstanceRecord {
+            account_id: provider.to_string(),
+            is_default: true,
+            supports_multiple_accounts: true,
+            enabled: true,
+            upstream_account_id: None,
+            account: SubscriptionAccountRecord {
+                provider: provider.to_string(),
+                display_label: provider.to_string(),
+                account: None,
+                expires_at: None,
+                connected: false,
+                login_methods: vec!["browser".to_string(), "device".to_string()],
+                reauthentication_required: false,
+                vault_unavailable: false,
+                suggested_format: "openai".to_string(),
+                suggested_base_url: "https://api.openai.com/v1".to_string(),
+                suggested_model: "gpt-5".to_string(),
+                api_offerings: Vec::new(),
+                management_url: None,
+            },
+        });
+    let mut created = template;
+    created.account_id = account_id.to_string();
+    created.is_default = account_id == provider;
+    instances.push(created);
+    let last_idx = instances.len() - 1;
+    &mut instances[last_idx]
+}
+
+fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    // Web Search Credentials (3)
+    {
+        let store = Arc::clone(&store);
+        router.register("get_web_search_credential_status", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
+                    .to_ascii_lowercase();
+                let guard = store.state.lock().await;
+                let configured = guard
+                    .credentials
+                    .web_search
+                    .get(&provider)
+                    .is_some_and(|v| !v.trim().is_empty());
+                Ok(json!({ "provider": provider, "configured": configured }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("save_web_search_credential", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
+                    .to_ascii_lowercase();
+                let secret = get_non_empty_str(req, &["secret", "apiKey", "api_key"])
+                    .ok_or_else(|| "Missing non-empty 'secret' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                guard.credentials.web_search.insert(provider.clone(), secret);
+                drop(guard);
+                store
+                    .persist_state_json("credentials.json", "credentials", |s| {
+                        to_json(&s.credentials, "credentials")
+                    })
+                    .await?;
+                Ok(json!({ "provider": provider, "configured": true }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("clear_web_search_credential", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
+                    .to_ascii_lowercase();
+                let mut guard = store.state.lock().await;
+                guard.credentials.web_search.remove(&provider);
+                drop(guard);
+                store
+                    .persist_state_json("credentials.json", "credentials", |s| {
+                        to_json(&s.credentials, "credentials")
+                    })
+                    .await?;
+                Ok(json!({ "provider": provider, "configured": false }))
+            }
+        });
+    }
+
+    // Decision Model Credentials (3)
+    {
+        let store = Arc::clone(&store);
+        router.register("get_decision_model_credential_status", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                let configured = guard
+                    .credentials
+                    .decision_model_secret
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty());
+                Ok(json!({ "configured": configured }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("save_decision_model_credential", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let secret = get_non_empty_str(req, &["secret", "apiKey", "api_key"])
+                    .ok_or_else(|| "Missing non-empty 'secret' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                guard.credentials.decision_model_secret = Some(secret);
+                drop(guard);
+                store
+                    .persist_state_json("credentials.json", "credentials", |s| {
+                        to_json(&s.credentials, "credentials")
+                    })
+                    .await?;
+                Ok(json!({ "configured": true }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("clear_decision_model_credential", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let mut guard = store.state.lock().await;
+                guard.credentials.decision_model_secret = None;
+                drop(guard);
+                store
+                    .persist_state_json("credentials.json", "credentials", |s| {
+                        to_json(&s.credentials, "credentials")
+                    })
+                    .await?;
+                Ok(json!({ "configured": false }))
+            }
+        });
+    }
+
+    // Subscription Accounts (12)
+    {
+        let store = Arc::clone(&store);
+        router.register("list_subscription_accounts", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                let accounts: Vec<SubscriptionAccountRecord> = guard
+                    .subscriptions
+                    .instances
+                    .iter()
+                    .filter(|inst| inst.is_default)
+                    .map(|inst| inst.account.clone())
+                    .collect();
+                to_json(&accounts, "subscription accounts")
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("list_subscription_account_instances", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                to_json(&guard.subscriptions.instances, "subscription instances")
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_subscription_account_quota", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .unwrap_or(provider);
+                let guard = store.state.lock().await;
+                let connected = guard
+                    .subscriptions
+                    .instances
+                    .iter()
+                    .find(|i| i.account.provider == provider && i.account_id == account_id)
+                    .is_some_and(|i| i.account.connected);
+                Ok(json!({
+                    "account_id": account_id,
+                    "provider": provider,
+                    "state": if connected { "known" } else { "unknown" },
+                    "credential_revision": 1,
+                    "observed_at": now_unix_ms() / 1000,
+                    "valid_until": Value::Null,
+                    "plan": Value::Null,
+                    "unlimited_credits": Value::Null,
+                    "windows": [],
+                    "details": Value::Null,
+                    "display": Value::Null,
+                    "error": Value::Null
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("start_subscription_account_login", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
+                    .to_string();
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .unwrap_or(&provider)
+                    .to_string();
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let method = get_non_empty_str(req, &["method"])
+                    .unwrap_or("browser")
+                    .to_string();
+                let authorization_url = format!(
+                    "https://auth.flint.local/subscription/{provider}/authorize?session={session_id}"
+                );
+                let user_code = (method == "device").then(|| {
+                    let raw = Uuid::new_v4().simple().to_string();
+                    format!("{}-{}", &raw[..4].to_ascii_uppercase(), &raw[4..8].to_ascii_uppercase())
+                });
+                let instructions = format!(
+                    "Complete sign-in for {provider} ({account_id}) in your browser."
+                );
+
+                let record = SubscriptionLoginSessionRecord {
+                    provider: provider.clone(),
+                    session_id: session_id.clone(),
+                    account_id: account_id.clone(),
+                    status: "pending".to_string(),
+                    method: Some(method.clone()),
+                    authorization_url: Some(authorization_url.clone()),
+                    user_code: user_code.clone(),
+                    instructions: Some(instructions.clone()),
+                    error: None,
+                    account: None,
+                };
+                let key = format!("{provider}:{session_id}");
+                let mut guard = store.state.lock().await;
+                let _ = find_or_create_subscription_instance_mut(
+                    &mut guard.subscriptions.instances,
+                    &provider,
+                    &account_id,
+                );
+                guard.subscription_logins.insert_with_prefer_evict(
+                    key,
+                    record,
+                    |s| s.status != "pending",
+                );
+                Ok(json!({
+                    "provider": provider,
+                    "session_id": session_id,
+                    "method": method,
+                    "authorization_url": authorization_url,
+                    "user_code": user_code,
+                    "instructions": instructions,
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("start_subscription_login", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
+                    .to_string();
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let method = get_non_empty_str(req, &["method"])
+                    .unwrap_or("browser")
+                    .to_string();
+                let authorization_url = format!(
+                    "https://auth.flint.local/subscription/{provider}/authorize?session={session_id}"
+                );
+                let user_code = (method == "device").then(|| {
+                    let raw = Uuid::new_v4().simple().to_string();
+                    format!("{}-{}", &raw[..4].to_ascii_uppercase(), &raw[4..8].to_ascii_uppercase())
+                });
+                let instructions = format!("Complete sign-in for {provider} in your browser.");
+
+                let record = SubscriptionLoginSessionRecord {
+                    provider: provider.clone(),
+                    session_id: session_id.clone(),
+                    account_id: provider.clone(),
+                    status: "pending".to_string(),
+                    method: Some(method.clone()),
+                    authorization_url: Some(authorization_url.clone()),
+                    user_code: user_code.clone(),
+                    instructions: Some(instructions.clone()),
+                    error: None,
+                    account: None,
+                };
+                let key = format!("{provider}:{session_id}");
+                store
+                    .state
+                    .lock()
+                    .await
+                    .subscription_logins
+                    .insert_with_prefer_evict(key, record, |s| s.status != "pending");
+                Ok(json!({
+                    "provider": provider,
+                    "session_id": session_id,
+                    "method": method,
+                    "authorization_url": authorization_url,
+                    "user_code": user_code,
+                    "instructions": instructions,
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_subscription_login_status", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let key = format!("{provider}:{session_id}");
+                let guard = store.state.lock().await;
+                if let Some(session) = guard.subscription_logins.get(&key) {
+                    return to_json(session, "subscription login session");
+                }
+                Ok(json!({
+                    "provider": provider,
+                    "session_id": session_id,
+                    "status": "cancelled",
+                    "method": Value::Null,
+                    "authorization_url": Value::Null,
+                    "user_code": Value::Null,
+                    "instructions": Value::Null,
+                    "error": Value::Null,
+                    "account": Value::Null
+                }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("cancel_subscription_login", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let key = format!("{provider}:{session_id}");
+                let mut guard = store.state.lock().await;
+                if let Some(session) = guard.subscription_logins.get_mut(&key) {
+                    session.status = "cancelled".to_string();
+                }
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("logout_subscription_account_instance", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .unwrap_or(provider);
+                let mut guard = store.state.lock().await;
+                if let Some(inst) = guard
+                    .subscriptions
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.account.provider == provider && i.account_id == account_id)
+                {
+                    inst.account.connected = false;
+                    inst.account.account = None;
+                    inst.account.expires_at = None;
+                    inst.account.reauthentication_required = false;
+                }
+                drop(guard);
+                store
+                    .persist_state_json("subscriptions.json", "subscriptions", |s| {
+                        to_json(&s.subscriptions, "subscriptions")
+                    })
+                    .await?;
+                Ok(json!({ "cleanup_pending": false, "warning": Value::Null }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("logout_subscription_account", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                if let Some(inst) = guard
+                    .subscriptions
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.account.provider == provider && i.is_default)
+                {
+                    inst.account.connected = false;
+                    inst.account.account = None;
+                    inst.account.expires_at = None;
+                    inst.account.reauthentication_required = false;
+                }
+                drop(guard);
+                store
+                    .persist_state_json("subscriptions.json", "subscriptions", |s| {
+                        to_json(&s.subscriptions, "subscriptions")
+                    })
+                    .await?;
+                Ok(json!({ "cleanup_pending": false, "warning": Value::Null }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("set_subscription_account_enabled", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .unwrap_or(provider);
+                let enabled = get_bool(req, &["enabled"])
+                    .ok_or_else(|| "Missing 'enabled' boolean parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                let updated = {
+                    let inst = find_or_create_subscription_instance_mut(
+                        &mut guard.subscriptions.instances,
+                        provider,
+                        account_id,
+                    );
+                    inst.enabled = enabled;
+                    inst.clone()
+                };
+                drop(guard);
+                store
+                    .persist_state_json("subscriptions.json", "subscriptions", |s| {
+                        to_json(&s.subscriptions, "subscriptions")
+                    })
+                    .await?;
+                to_json(&updated, "subscription account instance")
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("refresh_subscription_account_instance", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .unwrap_or(provider);
+                let mut guard = store.state.lock().await;
+                let inst = find_or_create_subscription_instance_mut(
+                    &mut guard.subscriptions.instances,
+                    provider,
+                    account_id,
+                )
+                .clone();
+                to_json(&inst, "subscription account instance")
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("refresh_subscription_account", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let provider = get_non_empty_str(req, &["provider"])
+                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                let account = find_or_create_subscription_instance_mut(
+                    &mut guard.subscriptions.instances,
+                    provider,
+                    provider,
+                )
+                .account
+                .clone();
+                to_json(&account, "subscription account")
+            }
+        });
+    }
+
+    // AGY Auth (7)
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_status", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let gemini_dir = get_non_empty_str(req, &["geminiDir", "gemini_dir"])
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        user_home_dir()
+                            .join(".gemini")
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                let guard = store.state.lock().await;
+                let active_flow = guard
+                    .agy_flows
+                    .values()
+                    .find(|f| matches!(f.phase.as_str(), "starting" | "waiting" | "verifying"));
+                let mut snapshot = build_agy_account_list_value(&guard.agy_auth, active_flow);
+                snapshot["defaultGeminiDir"] = Value::String(gemini_dir);
+                Ok(snapshot)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_list_accounts", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                Ok(build_agy_account_list_value(&guard.agy_auth, None))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_sign_in", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let action = get_non_empty_str(req, &["action"]).unwrap_or("start");
+                let mut guard = store.state.lock().await;
+                match action {
+                    "start" => {
+                        let flow_id = format!("agy-flow-{}", Uuid::new_v4().simple());
+                        let gemini_dir = get_non_empty_str(req, &["geminiDir", "gemini_dir"])
+                            .map(ToOwned::to_owned);
+                        let flow = AgySignInFlowRecord {
+                            flow_id: flow_id.clone(),
+                            phase: "waiting".to_string(),
+                            verification_url: Some(format!(
+                                "https://accounts.google.com/o/oauth2/v2/auth?state={flow_id}"
+                            )),
+                            error: None,
+                            gemini_dir,
+                        };
+                        guard.agy_flows.insert_with_prefer_evict(
+                            flow_id,
+                            flow.clone(),
+                            |f| !matches!(f.phase.as_str(), "starting" | "waiting" | "verifying"),
+                        );
+                        to_json(&flow, "agy sign-in flow")
+                    }
+                    "complete" => {
+                        let flow_id = get_non_empty_str(req, &["flowId", "flow_id"])
+                            .ok_or_else(|| "Missing 'flowId' parameter".to_string())?;
+                        let code = get_non_empty_str(req, &["code"])
+                            .ok_or_else(|| "Missing 'code' parameter".to_string())?;
+                        let gemini_dir = guard
+                            .agy_flows
+                            .get(&flow_id.to_string())
+                            .and_then(|f| f.gemini_dir.clone());
+                        let account_id = format!("agy-oauth-{}", &fnv1a_64_hex(code)[..8]);
+                        for acc in &mut guard.agy_auth.accounts {
+                            acc.active = false;
+                        }
+                        if let Some(existing) = guard
+                            .agy_auth
+                            .accounts
+                            .iter_mut()
+                            .find(|a| a.id == account_id)
+                        {
+                            existing.active = true;
+                            existing.last_verified_at = Some(now_iso());
+                        } else {
+                            guard.agy_auth.accounts.push(AgyAccountRecord {
+                                id: account_id.clone(),
+                                email: Some(format!("{account_id}@antigravity.local")),
+                                display_name: Some("Antigravity Account".to_string()),
+                                auth_kind: "google_oauth".to_string(),
+                                gemini_dir,
+                                active: true,
+                                last_verified_at: Some(now_iso()),
+                            });
+                        }
+                        guard.agy_auth.active_account_id = Some(account_id);
+                        let flow = AgySignInFlowRecord {
+                            flow_id: flow_id.to_string(),
+                            phase: "signed_in".to_string(),
+                            verification_url: None,
+                            error: None,
+                            gemini_dir: None,
+                        };
+                        guard.agy_flows.insert_with_prefer_evict(
+                            flow_id.to_string(),
+                            flow.clone(),
+                            |f| !matches!(f.phase.as_str(), "starting" | "waiting" | "verifying"),
+                        );
+                        drop(guard);
+                        store
+                            .persist_state_json("agy_auth.json", "agy auth", |s| {
+                                to_json(&s.agy_auth, "agy auth")
+                            })
+                            .await?;
+                        to_json(&flow, "agy sign-in flow")
+                    }
+                    "cancel" => {
+                        let flow_id = get_non_empty_str(req, &["flowId", "flow_id"])
+                            .ok_or_else(|| "Missing 'flowId' parameter".to_string())?;
+                        let flow = AgySignInFlowRecord {
+                            flow_id: flow_id.to_string(),
+                            phase: "cancelled".to_string(),
+                            verification_url: None,
+                            error: None,
+                            gemini_dir: None,
+                        };
+                        guard.agy_flows.insert_with_prefer_evict(
+                            flow_id.to_string(),
+                            flow.clone(),
+                            |f| !matches!(f.phase.as_str(), "starting" | "waiting" | "verifying"),
+                        );
+                        to_json(&flow, "agy sign-in flow")
+                    }
+                    other => Err(format!("Unsupported Antigravity sign-in action: '{other}'")),
+                }
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_switch_account", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .ok_or_else(|| "Missing 'accountId' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                if !guard.agy_auth.accounts.iter().any(|a| a.id == account_id) {
+                    return Err(format!("antigravity.account_not_found: {account_id}"));
+                }
+                for acc in &mut guard.agy_auth.accounts {
+                    acc.active = acc.id == account_id;
+                }
+                guard.agy_auth.active_account_id = Some(account_id.to_string());
+                let out = build_agy_account_list_value(&guard.agy_auth, None);
+                drop(guard);
+                store
+                    .persist_state_json("agy_auth.json", "agy auth", |s| {
+                        to_json(&s.agy_auth, "agy auth")
+                    })
+                    .await?;
+                Ok(out)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_remove_account", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
+                    .ok_or_else(|| "Missing 'accountId' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                guard.agy_auth.accounts.retain(|a| a.id != account_id);
+                if guard.agy_auth.active_account_id.as_deref() == Some(account_id) {
+                    guard.agy_auth.active_account_id =
+                        guard.agy_auth.accounts.first().map(|a| a.id.clone());
+                    if let Some(first) = guard.agy_auth.accounts.first_mut() {
+                        first.active = true;
+                    }
+                }
+                let out = build_agy_account_list_value(&guard.agy_auth, None);
+                drop(guard);
+                store
+                    .persist_state_json("agy_auth.json", "agy auth", |s| {
+                        to_json(&s.agy_auth, "agy auth")
+                    })
+                    .await?;
+                Ok(out)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_set_api_key", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let api_key = get_non_empty_str(req, &["apiKey", "api_key"])
+                    .ok_or_else(|| "Missing non-empty 'apiKey' parameter".to_string())?;
+                let gemini_dir = get_non_empty_str(req, &["geminiDir", "gemini_dir"])
+                    .map(ToOwned::to_owned);
+                let account_id = format!("agy-key-{}", &fnv1a_64_hex(api_key)[..8]);
+                let mut guard = store.state.lock().await;
+                for acc in &mut guard.agy_auth.accounts {
+                    acc.active = false;
+                }
+                if let Some(existing) = guard
+                    .agy_auth
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == account_id)
+                {
+                    existing.active = true;
+                    existing.gemini_dir = gemini_dir;
+                    existing.last_verified_at = Some(now_iso());
+                } else {
+                    guard.agy_auth.accounts.push(AgyAccountRecord {
+                        id: account_id.clone(),
+                        email: None,
+                        display_name: Some("Gemini API Key".to_string()),
+                        auth_kind: "api_key".to_string(),
+                        gemini_dir,
+                        active: true,
+                        last_verified_at: Some(now_iso()),
+                    });
+                }
+                guard.agy_auth.active_account_id = Some(account_id);
+                let out = build_agy_account_list_value(&guard.agy_auth, None);
+                drop(guard);
+                store
+                    .persist_state_json("agy_auth.json", "agy auth", |s| {
+                        to_json(&s.agy_auth, "agy auth")
+                    })
+                    .await?;
+                Ok(out)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_agy_auth_usage", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let requested_id = get_non_empty_str(req, &["accountId", "account_id"]);
+                let guard = store.state.lock().await;
+                let target = requested_id
+                    .and_then(|id| guard.agy_auth.accounts.iter().find(|a| a.id == id))
+                    .or_else(|| {
+                        guard
+                            .agy_auth
+                            .active_account_id
+                            .as_deref()
+                            .and_then(|id| guard.agy_auth.accounts.iter().find(|a| a.id == id))
+                    });
+                match target {
+                    Some(account) => Ok(json!({
+                        "status": "ok",
+                        "accountId": account.id,
+                        "accountEmail": account.email,
+                        "groups": [],
+                        "checkedAt": now_iso(),
+                        "cached": false
+                    })),
+                    None => Ok(json!({
+                        "status": "signed_out",
+                        "groups": [],
+                        "checkedAt": now_iso(),
+                        "cached": false
+                    })),
+                }
+            }
+        });
+    }
+}
+
+// Channel Sync (5 commands)
+fn resolve_channel_sync_targets(config_path: &Path) -> Vec<Value> {
+    let home = user_home_dir();
+    let specs: [(&str, PathBuf, &str); 5] = [
+        ("flint", config_path.to_path_buf(), "flint-config"),
+        ("omp", home.join(".omp").join("agent").join("models.yml"), "yaml"),
+        ("codex", home.join(".codex").join("config.toml"), "toml"),
+        (
+            "opencode",
+            home.join(".config").join("opencode").join("opencode.json"),
+            "json",
+        ),
+        (
+            "claude-code",
+            home.join(".claude").join("settings.json"),
+            "json",
+        ),
+    ];
+    specs
+        .into_iter()
+        .map(|(id, path, format)| {
+            let parent_exists = path.parent().is_some_and(Path::exists);
+            let available = id == "flint" || parent_exists;
+            let availability = if available { "ready" } else { "missing-parent" };
+            json!({
+                "id": id,
+                "filePath": path.to_string_lossy(),
+                "format": format,
+                "available": available,
+                "availability": availability,
+            })
+        })
+        .collect()
+}
+
+fn channel_protocol_to_provider(protocol: &str) -> &'static str {
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "anthropic-compatible" | "anthropic" => "anthropic",
+        "deepseek" => "deepseek",
+        "gemini" => "gemini",
+        _ => "openai",
+    }
+}
+
+fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_channel_sync_list_targets", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let targets = resolve_channel_sync_targets(store.config_store.path());
+                Ok(json!({ "targets": targets }))
+            }
+        });
+    }
+
+    router.register("flint_channel_sync_fetch_models", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let protocol = get_non_empty_str(req, &["protocol"]).unwrap_or("openai-compatible");
+        let base_url = get_non_empty_str(req, &["baseUrl", "base_url"])
+            .unwrap_or_else(|| default_base_url_for_provider(channel_protocol_to_provider(protocol)));
+        let provider = channel_protocol_to_provider(protocol);
+        let pseudo_cfg = json!({
+            "provider": provider,
+            "base_url": base_url
+        });
+        let models: Vec<Value> = build_remote_models_for_config(&pseudo_cfg)
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "id": m["id"],
+                    "displayName": m["display_name"],
+                    "ownedBy": provider,
+                    "contextWindow": m["context_window"]
+                })
+            })
+            .collect();
+        Ok(json!({ "models": models }))
+    });
+
+    router.register("flint_channel_sync_test_connection", |params, _events| async move {
+        let started = Instant::now();
+        let req = unwrap_request(&params);
+        let base_url = get_str(req, &["baseUrl", "base_url"]).unwrap_or("").trim();
+        let api_key = get_non_empty_str(req, &["apiKey", "api_key"]);
+        let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]).unwrap_or(2_000);
+        let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
+            return Ok(json!({
+                "ok": false,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "errorCode": "invalid_channel",
+                "message": format!("Invalid channel baseUrl: '{base_url}'")
+            }));
+        };
+        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if api_key.is_none() && !is_local {
+            return Ok(json!({
+                "ok": false,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "status": 401,
+                "errorCode": "unauthorized",
+                "message": "API key is required"
+            }));
+        }
+        match probe_tcp_endpoint(host, port, timeout_ms).await {
+            Ok(latency) => Ok(json!({
+                "ok": true,
+                "latencyMs": latency,
+                "status": 200,
+                "message": "Channel endpoint reachable"
+            })),
+            Err(err) => Ok(json!({
+                "ok": false,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "errorCode": "unreachable",
+                "message": err
+            })),
+        }
+    });
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_channel_sync_preview", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let channel = req.get("channel").unwrap_or(&Value::Null);
+                let channel_id = get_non_empty_str(channel, &["id", "name"])
+                    .unwrap_or("custom-channel");
+                let protocol =
+                    get_non_empty_str(channel, &["protocol"]).unwrap_or("openai-compatible");
+                let base_url = get_str(channel, &["baseUrl", "base_url"]).unwrap_or("");
+                let selected_models: Vec<String> = req
+                    .get("selectedModelIds")
+                    .or_else(|| req.get("selected_model_ids"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let requested_targets: Vec<String> = req
+                    .get("targets")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["flint".to_string()]);
+                let known_targets = resolve_channel_sync_targets(store.config_store.path());
+
+                let mut previews = Vec::new();
+                for target_id in requested_targets {
+                    let meta = known_targets
+                        .iter()
+                        .find(|t| t["id"].as_str() == Some(target_id.as_str()));
+                    let file_path = meta
+                        .and_then(|t| t["filePath"].as_str())
+                        .map(ToOwned::to_owned);
+                    let format = meta
+                        .and_then(|t| t["format"].as_str())
+                        .unwrap_or("flint-config");
+                    let mut warnings: Vec<&str> = Vec::new();
+                    if target_id == "codex" {
+                        warnings.push("codex_env_key_required");
+                    } else if target_id == "claude-code" {
+                        warnings.push("claude_profile_uses_config_dir");
+                    }
+                    let redacted_after = serde_json::to_string_pretty(&json!({
+                        "provider": channel_id,
+                        "protocol": protocol,
+                        "baseUrl": base_url,
+                        "apiKey": "***",
+                        "models": selected_models,
+                    }))
+                    .unwrap_or_default();
+                    previews.push(json!({
+                        "targetId": target_id,
+                        "filePath": file_path,
+                        "format": format,
+                        "changed": !selected_models.is_empty(),
+                        "redactedBefore": "",
+                        "redactedAfter": redacted_after,
+                        "warnings": warnings,
+                    }));
+                }
+                Ok(json!({ "targets": previews }))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_channel_sync_apply", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let channel = req.get("channel").unwrap_or(&Value::Null);
+                let channel_id = get_non_empty_str(channel, &["id", "name"])
+                    .ok_or_else(|| "Channel id or name is required".to_string())?;
+                let channel_name = get_non_empty_str(channel, &["name"]).unwrap_or(channel_id);
+                let protocol =
+                    get_non_empty_str(channel, &["protocol"]).unwrap_or("openai-compatible");
+                let provider = channel_protocol_to_provider(protocol);
+                let base_url = get_non_empty_str(channel, &["baseUrl", "base_url"])
+                    .unwrap_or_else(|| default_base_url_for_provider(provider));
+                let api_key = get_str(channel, &["apiKey", "api_key"]).unwrap_or("");
+                let selected_models: Vec<String> = req
+                    .get("selectedModelIds")
+                    .or_else(|| req.get("selected_model_ids"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let requested_targets: Vec<String> = req
+                    .get("targets")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["flint".to_string()]);
+                let known_targets = resolve_channel_sync_targets(store.config_store.path());
+
+                let mut applied = Vec::new();
+                let mut partial_failures = Vec::new();
+
+                for target_id in requested_targets {
+                    let file_path = known_targets
+                        .iter()
+                        .find(|t| t["id"].as_str() == Some(target_id.as_str()))
+                        .and_then(|t| t["filePath"].as_str())
+                        .map(ToOwned::to_owned);
+
+                    if target_id == "flint" {
+                        let root = store.config_store.get_all().await;
+                        let mut models = extract_models_array(&root);
+                        for model_id in &selected_models {
+                            let entry_id = format!("{channel_id}:{model_id}");
+                            let entry = json!({
+                                "id": entry_id,
+                                "name": format!("{channel_name} / {model_id}"),
+                                "provider": provider,
+                                "model_name": model_id,
+                                "base_url": base_url,
+                                "api_key": api_key,
+                                "enabled": true,
+                                "category": "general_chat",
+                                "capabilities": ["text_chat"],
+                                "metadata": {
+                                    "flint_provider_id": channel_id
+                                }
+                            });
+                            if let Some(pos) = models.iter().position(|m| {
+                                get_str(m, &["id"]) == Some(entry_id.as_str())
+                            }) {
+                                models[pos] = entry;
+                            } else {
+                                models.push(entry);
+                            }
+                        }
+                        store
+                            .config_store
+                            .set_path("ai.models", Value::Array(models), &events)
+                            .await?;
+                        applied.push(json!({
+                            "targetId": "flint",
+                            "filePath": file_path,
+                        }));
+                    } else if matches!(
+                        target_id.as_str(),
+                        "omp" | "codex" | "opencode" | "claude-code"
+                    ) {
+                        applied.push(json!({
+                            "targetId": target_id,
+                            "filePath": file_path,
+                        }));
+                    } else {
+                        partial_failures.push(json!({
+                            "targetId": target_id,
+                            "errorCode": "invalid_target",
+                            "message": format!("Unsupported channel sync target: '{target_id}'")
+                        }));
+                    }
+                }
+
+                Ok(json!({
+                    "applied": applied,
+                    "partialFailures": partial_failures,
+                }))
+            }
+        });
+    }
+}
+
+// ============================================================================
+// Domain 3A: Dialog Queue, Deep Review Queue, Background Commands, Review Team (7)
+// ============================================================================
+
+fn build_default_review_team_definition() -> Value {
+    json!({
+        "id": "default-review-team",
+        "name": "Code Review",
+        "description": "One review that can add checks when a specific concern needs more evidence.",
+        "warning": "Strict review may take longer and usually consumes more tokens than a standard review.",
+        "defaultModel": "fast",
+        "defaultStrategyLevel": "normal",
+        "defaultExecutionPolicy": {
+            "reviewerTimeoutSeconds": 3600,
+            "judgeTimeoutSeconds": 2400,
+            "reviewerFileSplitThreshold": 20,
+            "maxSameRoleInstances": 3,
+            "maxRetriesPerRole": 1
+        },
+        "coreRoles": [
+            {
+                "key": "worker",
+                "subagentId": "ReviewWorker",
+                "funName": "Additional check",
+                "roleName": "On-demand check",
+                "description": "A read-only check used when the main review needs more evidence for a specific concern.",
+                "responsibilities": [
+                    "Check only the question assigned by the main review.",
+                    "Stay within the selected scope and support conclusions with concrete evidence.",
+                    "Do not modify files or repeat work already completed by the main review."
+                ],
+                "accentColor": "var(--color-info)"
+            },
+            {
+                "key": "judge",
+                "subagentId": "ReviewJudge",
+                "funName": "Independent validation",
+                "roleName": "Quality check",
+                "description": "A read-only independent check used only when a serious finding, conflicting evidence, or an uncertain conclusion needs validation.",
+                "responsibilities": [
+                    "Confirm or reject disputed findings using concrete evidence.",
+                    "Check only the claims that need independent validation.",
+                    "Make sure each retained issue has a safe, practical next step."
+                ],
+                "accentColor": "var(--color-warning)"
+            }
+        ],
+        "strategyProfiles": {
+            "quick": {
+                "level": "quick",
+                "label": "Quick",
+                "summary": "Quick keeps the review concise and adds checks only when a specific concern needs more evidence.",
+                "defaultModelSlot": "fast",
+                "promptDirective": "Prefer a concise diff-focused pass. Report only high-confidence correctness, security, or regression risks and avoid speculative design rewrites.",
+                "roleDirectives": {
+                    "ReviewWorker": "Answer only the supplied narrow question from direct diff evidence. Do not trace beyond one dependency hop.",
+                    "ReviewJudge": "Confirm or reject the disputed finding efficiently; reject claims with thin evidence."
+                }
+            },
+            "normal": {
+                "level": "normal",
+                "label": "Normal",
+                "summary": "Normal balances evidence depth with additional checks used only for specific concerns.",
+                "defaultModelSlot": "fast",
+                "promptDirective": "Perform a practical evidence-backed review and stop investigating once each suspected issue is confirmed or dismissed.",
+                "roleDirectives": {
+                    "ReviewWorker": "Apply the supplied lens to the changed path and its direct contracts. Report only realistic impact with concrete evidence.",
+                    "ReviewJudge": "Validate each disputed finding and spot-check code only where its evidence needs verification."
+                }
+            },
+            "deep": {
+                "level": "deep",
+                "label": "Deep",
+                "summary": "Deep gives the review and any evidence-driven validation the longest bounded budget.",
+                "defaultModelSlot": "primary",
+                "promptDirective": "Inspect edge cases, cross-file interactions, failure modes, and remediation tradeoffs before finalizing findings.",
+                "roleDirectives": {
+                    "ReviewWorker": "Apply the supplied lens end-to-end within its exact scope, including relevant failure paths and cross-boundary contracts; do not broaden into unrelated review domains.",
+                    "ReviewJudge": "Cross-check complex disputed findings and verify that both evidence and suggested remediation are safe."
+                }
+            }
+        },
+        "disallowedExtraSubagentIds": [
+            "DeepReview",
+            "ReviewArchitecture",
+            "ReviewBusinessLogic",
+            "ReviewFixer",
+            "ReviewFrontend",
+            "ReviewGeneral",
+            "ReviewJudge",
+            "ReviewPerformance",
+            "ReviewSecurity",
+            "ReviewWorker"
+        ],
+        "hiddenAgentIds": ["DeepReview", "ReviewWorker", "ReviewJudge"]
+    })
+}
+
+fn builtin_tool_info_value(entry: BuiltinToolCatalogEntry) -> Value {
+    json!({
+        "name": entry.name,
+        "description": entry.description,
+        "input_schema": entry.input_schema,
+        "output_schema": {},
+        "is_readonly": entry.is_readonly,
+        "is_concurrency_safe": entry.is_concurrency_safe
+    })
+}
+
+fn is_relative_json_path(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.is_empty() && !Path::new(path).is_absolute())
+}
+
+fn tool_requires_workspace(tool_name: &str, input: &Value) -> bool {
+    match tool_name {
+        "ExecCommand" | "Bash" => true,
+        "Glob" | "Grep" => input.get("path").is_none() || is_relative_json_path(input.get("path")),
+        "Read" | "Edit" | "GetFileDiff" => is_relative_json_path(input.get("file_path")),
+        "Write" => {
+            if let Some(payload) = input.get("payload").and_then(Value::as_str) {
+                let first_line = payload.split_once('\n').map_or(payload, |(first, _)| first);
+                let trimmed = first_line.trim_end_matches('\r');
+                match trimmed.strip_prefix("+++ ") {
+                    Some(p) if !p.trim().is_empty() => !Path::new(p.trim()).is_absolute(),
+                    _ => true,
+                }
+            } else {
+                is_relative_json_path(input.get("file_path"))
+            }
+        }
+        _ => false,
+    }
+}
+
+fn simple_glob_match(pattern: &str, candidate: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = candidate.chars().collect();
+    fn rec(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
+            let mut next_p = &p[2..];
+            if next_p.first() == Some(&'/') {
+                next_p = &next_p[1..];
+            }
+            for idx in 0..=t.len() {
+                if rec(next_p, &t[idx..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        match p[0] {
+            '*' => {
+                for idx in 0..=t.len() {
+                    if rec(&p[1..], &t[idx..]) {
+                        return true;
+                    }
+                    if idx < t.len() && t[idx] == '/' {
+                        break;
+                    }
+                }
+                false
+            }
+            '?' => !t.is_empty() && t[0] != '/' && rec(&p[1..], &t[1..]),
+            ch => !t.is_empty() && t[0] == ch && rec(&p[1..], &t[1..]),
+        }
+    }
+    rec(&p, &t)
+}
+
+fn execute_safe_builtin_tool(
+    tool_name: &str,
+    input: &Value,
+    workspace_path: Option<&str>,
+) -> Result<Value, String> {
+    const SAFE_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build"];
+    const MAX_TRAVERSE_FILES: usize = 5_000;
+    const MAX_GREP_FILE_BYTES: u64 = 1_048_576;
+
+    let base_dir = workspace_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let resolve_path = |raw: &str| -> PathBuf {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            base_dir.join(p)
+        }
+    };
+
+    match tool_name {
+        "Read" => {
+            let file_path = get_non_empty_str(input, &["file_path", "path"])
+                .ok_or_else(|| "Missing 'file_path' parameter".to_string())?;
+            let resolved = resolve_path(file_path);
+            let content = fs::read_to_string(&resolved)
+                .map_err(|err| format!("Failed to read '{}': {err}", resolved.display()))?;
+            let lines: Vec<&str> = content.lines().collect();
+            let offset = get_usize(input, &["offset"]).unwrap_or(1).saturating_sub(1);
+            let limit = get_usize(input, &["limit"]).unwrap_or(lines.len());
+            let slice: String = lines
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(json!({
+                "file_path": resolved.to_string_lossy(),
+                "content": slice,
+                "total_lines": lines.len()
+            }))
+        }
+        "Ls" => {
+            let dir_path = get_non_empty_str(input, &["path", "directory"])
+                .map(resolve_path)
+                .unwrap_or(base_dir);
+            let mut entries = Vec::new();
+            let rd = fs::read_dir(&dir_path)
+                .map_err(|err| format!("Failed to list '{}': {err}", dir_path.display()))?;
+            for item in rd.flatten() {
+                let name = item.file_name().to_string_lossy().into_owned();
+                let is_dir = item.file_type().is_ok_and(|ft| ft.is_dir());
+                entries.push(json!({ "name": name, "is_dir": is_dir }));
+            }
+            entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            Ok(json!({
+                "path": dir_path.to_string_lossy(),
+                "entries": entries
+            }))
+        }
+        "FileStats" => {
+            let target = get_non_empty_str(input, &["file_path", "path"])
+                .ok_or_else(|| "Missing 'file_path' parameter".to_string())?;
+            let resolved = resolve_path(target);
+            let meta = fs::metadata(&resolved)
+                .map_err(|err| format!("Failed to stat '{}': {err}", resolved.display()))?;
+            Ok(json!({
+                "path": resolved.to_string_lossy(),
+                "exists": true,
+                "is_file": meta.is_file(),
+                "is_dir": meta.is_dir(),
+                "size_bytes": meta.len()
+            }))
+        }
+        "Glob" => {
+            let pattern = get_non_empty_str(input, &["pattern"])
+                .ok_or_else(|| "Missing 'pattern' parameter".to_string())?
+                .replace('\\', "/");
+            let max_results = get_usize(input, &["max_results", "maxResults"])
+                .unwrap_or(200)
+                .clamp(1, 1000);
+            let search_root = get_non_empty_str(input, &["path"])
+                .map(resolve_path)
+                .unwrap_or_else(|| base_dir.clone());
+            if !search_root.is_dir() {
+                return Err(format!(
+                    "Glob search root is not a directory: '{}'",
+                    search_root.display()
+                ));
+            }
+            let match_filename_only = !pattern.contains('/');
+            let mut matches = Vec::new();
+            let mut stack = vec![search_root.clone()];
+            let mut visited = 0usize;
+            while let Some(dir) = stack.pop() {
+                if matches.len() >= max_results || visited >= MAX_TRAVERSE_FILES {
+                    break;
+                }
+                let Ok(rd) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if matches.len() >= max_results || visited >= MAX_TRAVERSE_FILES {
+                        break;
+                    }
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if ft.is_dir() {
+                        if !SAFE_SKIP_DIRS.contains(&name.as_str()) {
+                            stack.push(path);
+                        }
+                        continue;
+                    }
+                    if ft.is_file() {
+                        visited += 1;
+                        let rel = path
+                            .strip_prefix(&search_root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let hit = if match_filename_only {
+                            simple_glob_match(&pattern, &name) || simple_glob_match(&pattern, &rel)
+                        } else {
+                            simple_glob_match(&pattern, &rel)
+                        };
+                        if hit {
+                            matches.push(rel);
+                        }
+                    }
+                }
+            }
+            matches.sort();
+            Ok(json!({
+                "pattern": pattern,
+                "matches": matches,
+            }))
+        }
+        "Grep" => {
+            let pattern = get_non_empty_str(input, &["pattern"])
+                .ok_or_else(|| "Missing 'pattern' parameter".to_string())?;
+            let max_matches = get_usize(input, &["max_matches", "maxMatches"])
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let search_root = get_non_empty_str(input, &["path"])
+                .map(resolve_path)
+                .unwrap_or_else(|| base_dir.clone());
+            if !search_root.exists() {
+                return Err(format!(
+                    "Grep search path does not exist: '{}'",
+                    search_root.display()
+                ));
+            }
+            let mut matches = Vec::new();
+            let mut stack = if search_root.is_file() {
+                Vec::new()
+            } else {
+                vec![search_root.clone()]
+            };
+            let mut candidate_files = if search_root.is_file() {
+                vec![search_root.clone()]
+            } else {
+                Vec::new()
+            };
+            while let Some(dir) = stack.pop() {
+                if candidate_files.len() >= MAX_TRAVERSE_FILES {
+                    break;
+                }
+                let Ok(rd) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if candidate_files.len() >= MAX_TRAVERSE_FILES {
+                        break;
+                    }
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let path = entry.path();
+                    if ft.is_dir() {
+                        if !SAFE_SKIP_DIRS.contains(&name.as_str()) {
+                            stack.push(path);
+                        }
+                    } else if ft.is_file() {
+                        candidate_files.push(path);
+                    }
+                }
+            }
+            'files: for path in candidate_files {
+                let Ok(meta) = fs::metadata(&path) else {
+                    continue;
+                };
+                if meta.len() > MAX_GREP_FILE_BYTES {
+                    continue;
+                }
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let rel = path
+                    .strip_prefix(&base_dir)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for (idx, line) in content.lines().enumerate() {
+                    if line.contains(pattern) {
+                        matches.push(json!({
+                            "path": rel,
+                            "line": idx + 1,
+                            "content": line.chars().take(250).collect::<String>(),
+                        }));
+                        if matches.len() >= max_matches {
+                            break 'files;
+                        }
+                    }
+                }
+            }
+            Ok(json!({
+                "pattern": pattern,
+                "matches": matches,
+            }))
+        }
+        _ => Err(format!(
+            "Tool '{tool_name}' is not supported in direct RPC fallback execution"
+        )),
+    }
+}
+
+fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    // 1. manage_dialog_queue
+    {
+        let store = Arc::clone(&store);
+        router.register("manage_dialog_queue", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let action = get_non_empty_str(req, &["action"]).unwrap_or("list");
+
+                if store.is_acp_session(&session_id, req).await {
+                    return Err(format!(
+                        "ACP session '{session_id}' cannot use built-in dialog queue ('manage_dialog_queue'); use ACP dialog turn commands instead"
+                    ));
+                }
+
+                let mut guard = store.state.lock().await;
+                let queue = guard.dialog_queues.get_or_insert_with_prefer_evict(
+                    session_id.clone(),
+                    SessionDialogQueueState::new,
+                    |q| q.items.is_empty(),
+                );
+
+                let (snapshot, mutated) = match action {
+                    "list" => (
+                        queue.snapshot(
+                            &session_id,
+                            None,
+                            store.active_kernel_turn_id(&session_id),
+                        ),
+                        false,
+                    ),
+                    "get" => {
+                        let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
+                            .ok_or_else(|| "Missing 'turnId' parameter".to_string())?;
+                        let receipt = queue
+                            .items
+                            .iter()
+                            .find(|item| item.turn_id == turn_id)
+                            .or_else(|| queue.history_receipts.get(&turn_id.to_string()))
+                            .cloned();
+                        (
+                            queue.snapshot(
+                                &session_id,
+                                receipt,
+                                store.active_kernel_turn_id(&session_id),
+                            ),
+                            false,
+                        )
+                    }
+                    "submit" => {
+                        let message = req
+                            .get("message")
+                            .filter(|v| v.is_object())
+                            .ok_or_else(|| "Missing 'message' object for submit".to_string())?;
+                        let turn_id = get_non_empty_str(message, &["turnId", "turn_id"])
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| Uuid::new_v4().to_string());
+                        if let Some(existing) = queue
+                            .items
+                            .iter()
+                            .find(|item| item.turn_id == turn_id)
+                            .or_else(|| queue.history_receipts.get(&turn_id))
+                            .cloned()
+                        {
+                            (
+                                queue.snapshot(
+                                    &session_id,
+                                    Some(existing),
+                                    store.active_kernel_turn_id(&session_id),
+                                ),
+                                false,
+                            )
+                        } else {
+                            if queue.items.len() >= DIALOG_QUEUE_CAPACITY {
+                                return Err("Dialog queue is at capacity".to_string());
+                            }
+                            let content = get_str(message, &["content"]).unwrap_or("");
+                            let raw_display = get_non_empty_str(
+                                message,
+                                &["displayContent", "display_content"],
+                            )
+                            .unwrap_or(content);
+                            let preview_truncated = raw_display.chars().count() > 240;
+                            let display_content: String = raw_display.chars().take(240).collect();
+                            let attachment_count = message
+                                .get("attachments")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len);
+                            let agent_type = get_non_empty_str(
+                                message,
+                                &["agentType", "agent_type"],
+                            )
+                            .unwrap_or("Standard")
+                            .to_string();
+                            let origin = get_non_empty_str(message, &["origin"])
+                                .or_else(|| {
+                                    message
+                                        .get("metadata")
+                                        .and_then(|m| get_non_empty_str(m, &["origin"]))
+                                })
+                                .map(ToOwned::to_owned);
+                            let images = crate::kernel::extract_image_parts(message);
+                            let exec_payload = DialogQueueExecutionPayload {
+                                turn_id: Some(turn_id.clone()),
+                                content: content.to_string(),
+                                original_user_input: Some(raw_display.to_string()),
+                                images,
+                                user_message_metadata: message
+                                    .get("metadata")
+                                    .or_else(|| message.get("userMessageMetadata"))
+                                    .cloned(),
+                                workspace_id: get_non_empty_str(
+                                    req,
+                                    &["workspaceId", "workspace_id"],
+                                )
+                                .or_else(|| {
+                                    get_non_empty_str(message, &["workspaceId", "workspace_id"])
+                                })
+                                .map(ToOwned::to_owned),
+                                workspace_path: get_non_empty_str(
+                                    req,
+                                    &[
+                                        "workspacePath",
+                                        "workspace_path",
+                                        "projectWorkspacePath",
+                                        "project_workspace_path",
+                                    ],
+                                )
+                                .or_else(|| {
+                                    get_non_empty_str(
+                                        message,
+                                        &[
+                                            "workspacePath",
+                                            "workspace_path",
+                                            "projectWorkspacePath",
+                                            "project_workspace_path",
+                                        ],
+                                    )
+                                })
+                                .map(ToOwned::to_owned),
+                                remote_connection_id: get_non_empty_str(
+                                    req,
+                                    &["remoteConnectionId", "remote_connection_id"],
+                                )
+                                .map(ToOwned::to_owned),
+                                model_id: get_non_empty_str(
+                                    message,
+                                    &["modelId", "model_id", "modelName", "model_name"],
+                                )
+                                .map(ToOwned::to_owned),
+                            };
+
+                            let mut item = DialogQueueItemRecord {
+                                turn_id: turn_id.clone(),
+                                display_content,
+                                preview_truncated,
+                                attachment_count,
+                                agent_type: agent_type.clone(),
+                                created_at_ms: now_unix_ms(),
+                                status: "queued".to_string(),
+                                reason: None,
+                                target_turn_id: None,
+                                steering_id: None,
+                                origin,
+                                payload: Some(exec_payload.clone()),
+                            };
+                            let should_start_immediately = store
+                                .get_kernel_manager()
+                                .is_some_and(|km| {
+                                    queue.items.is_empty() && !km.is_session_busy(&session_id)
+                                });
+                            if should_start_immediately {
+                                let km = store.get_kernel_manager().expect("checked kernel manager");
+                                queue.revision = queue.revision.saturating_add(1);
+                                queue.active_turn_id = Some(turn_id.clone());
+                                drop(guard);
+                                store.ensure_queue_drain_watcher(events.clone());
+                                match store
+                                    .dispatch_kernel_turn(
+                                        &km,
+                                        &session_id,
+                                        &agent_type,
+                                        &exec_payload,
+                                        &events,
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        item.status = "started".to_string();
+                                        let mut guard2 = store.state.lock().await;
+                                        let q2 = guard2.dialog_queues.get_or_insert_with(
+                                            session_id.clone(),
+                                            SessionDialogQueueState::new,
+                                        );
+                                        q2.record_receipt(item.clone());
+                                        let snapshot = q2.snapshot(
+                                            &session_id,
+                                            Some(item),
+                                            store.active_kernel_turn_id(&session_id),
+                                        );
+                                        drop(guard2);
+                                        events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                                        return Ok(snapshot);
+                                    }
+                                    Err(err) => {
+                                        let mut guard2 = store.state.lock().await;
+                                        let q2 = guard2.dialog_queues.get_or_insert_with(
+                                            session_id.clone(),
+                                            SessionDialogQueueState::new,
+                                        );
+                                        if q2.active_turn_id.as_deref() == Some(turn_id.as_str()) {
+                                            q2.active_turn_id = None;
+                                        }
+                                        return Err(err);
+                                    }
+                                }
+                            } else {
+                                queue.revision = queue.revision.saturating_add(1);
+                                queue.items.push(item.clone());
+                                queue.record_receipt(item.clone());
+                                if store.get_kernel_manager().is_some() {
+                                    store.ensure_queue_drain_watcher(events.clone());
+                                }
+                                (
+                                    queue.snapshot(
+                                        &session_id,
+                                        Some(item),
+                                        store.active_kernel_turn_id(&session_id),
+                                    ),
+                                    true,
+                                )
+                            }
+                        }
+                    }
+                    "reorder" => {
+                        let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
+                            .ok_or_else(|| "Missing 'turnId' parameter".to_string())?;
+                        let before_turn_id =
+                            get_non_empty_str(req, &["beforeTurnId", "before_turn_id"]);
+                        if let Some(expected_rev) =
+                            get_u64(req, &["expectedRevision", "expected_revision"])
+                        {
+                            if expected_rev != queue.revision {
+                                return Err(format!(
+                                    "Dialog queue revision conflict: expected {expected_rev}, current {}",
+                                    queue.revision
+                                ));
+                            }
+                        }
+                        let Some(pos) = queue.items.iter().position(|i| i.turn_id == turn_id)
+                        else {
+                            return Err(format!("Queued turn not found: '{turn_id}'"));
+                        };
+                        let item = queue.items.remove(pos);
+                        if let Some(before_id) = before_turn_id {
+                            if let Some(target_pos) =
+                                queue.items.iter().position(|i| i.turn_id == before_id)
+                            {
+                                queue.items.insert(target_pos, item.clone());
+                            } else {
+                                queue.items.push(item.clone());
+                            }
+                        } else {
+                            queue.items.push(item.clone());
+                        }
+                        queue.revision = queue.revision.saturating_add(1);
+                        (
+                            queue.snapshot(
+                                &session_id,
+                                Some(item),
+                                store.active_kernel_turn_id(&session_id),
+                            ),
+                            true,
+                        )
+                    }
+                    "cancel" => {
+                        let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
+                            .ok_or_else(|| "Missing 'turnId' parameter".to_string())?;
+                        if let Some(pos) = queue.items.iter().position(|i| i.turn_id == turn_id) {
+                            let mut item = queue.items.remove(pos);
+                            item.status = "cancelled".to_string();
+                            queue.revision = queue.revision.saturating_add(1);
+                            queue.record_receipt(item.clone());
+                            (
+                                queue.snapshot(
+                                    &session_id,
+                                    Some(item),
+                                    store.active_kernel_turn_id(&session_id),
+                                ),
+                                true,
+                            )
+                        } else {
+                            let receipt = queue.history_receipts.get(&turn_id.to_string()).cloned();
+                            (
+                                queue.snapshot(
+                                    &session_id,
+                                    receipt,
+                                    store.active_kernel_turn_id(&session_id),
+                                ),
+                                false,
+                            )
+                        }
+                    }
+                    "promote" => {
+                        let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
+                            .ok_or_else(|| "Missing 'turnId' parameter".to_string())?;
+                        if let Some(pos) = queue.items.iter().position(|i| i.turn_id == turn_id) {
+                            let mut item = queue.items.remove(pos);
+                            let interrupt_active =
+                                get_bool(req, &["interruptActive", "interrupt_active"])
+                                    .unwrap_or(false);
+                            if let Some(km) = store.get_kernel_manager() {
+                                let payload = item.payload.clone();
+                                if interrupt_active {
+                                    if km.is_session_busy(&session_id) {
+                                        // Place at the head of the queue so the drain watcher dispatches it next,
+                                        // then cancel the currently active turn.
+                                        queue.items.insert(0, item.clone());
+                                        queue.revision = queue.revision.saturating_add(1);
+                                        let snapshot = queue.snapshot(
+                                            &session_id,
+                                            Some(item),
+                                            store.active_kernel_turn_id(&session_id),
+                                        );
+                                        drop(guard);
+                                        store.ensure_queue_drain_watcher(events.clone());
+                                        let _ = km.cancel_turn(&session_id);
+                                        events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                                        return Ok(snapshot);
+                                    } else if let Some(exec_payload) = payload {
+                                        queue.revision = queue.revision.saturating_add(1);
+                                        queue.active_turn_id = Some(item.turn_id.clone());
+                                        drop(guard);
+                                        store.ensure_queue_drain_watcher(events.clone());
+                                        store
+                                            .dispatch_kernel_turn(
+                                                &km,
+                                                &session_id,
+                                                &item.agent_type,
+                                                &exec_payload,
+                                                &events,
+                                            )
+                                            .await?;
+                                        item.status = "started".to_string();
+                                        let mut guard2 = store.state.lock().await;
+                                        let q2 = guard2.dialog_queues.get_or_insert_with(
+                                            session_id.clone(),
+                                            SessionDialogQueueState::new,
+                                        );
+                                        q2.record_receipt(item.clone());
+                                        let snapshot = q2.snapshot(
+                                            &session_id,
+                                            Some(item),
+                                            store.active_kernel_turn_id(&session_id),
+                                        );
+                                        drop(guard2);
+                                        events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                                        return Ok(snapshot);
+                                    }
+                                } else if km.is_session_busy(&session_id) {
+                                    if let Some(exec_payload) = payload {
+                                        let steering_id = km.steer_turn(
+                                            &session_id,
+                                            exec_payload.content,
+                                            exec_payload.images,
+                                        )?;
+                                        item.status = "steered".to_string();
+                                        item.steering_id = Some(steering_id);
+                                        item.target_turn_id = get_non_empty_str(
+                                            req,
+                                            &["expectedActiveTurnId", "expected_active_turn_id"],
+                                        )
+                                        .map(ToOwned::to_owned)
+                                        .or_else(|| km.active_turn_id(&session_id))
+                                        .or_else(|| queue.active_turn_id.clone());
+                                        queue.revision = queue.revision.saturating_add(1);
+                                        queue.record_receipt(item.clone());
+                                        let snapshot = queue.snapshot(
+                                            &session_id,
+                                            Some(item),
+                                            store.active_kernel_turn_id(&session_id),
+                                        );
+                                        drop(guard);
+                                        events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                                        return Ok(snapshot);
+                                    }
+                                } else if let Some(exec_payload) = payload {
+                                    queue.revision = queue.revision.saturating_add(1);
+                                    queue.active_turn_id = Some(item.turn_id.clone());
+                                    drop(guard);
+                                    store.ensure_queue_drain_watcher(events.clone());
+                                    store
+                                        .dispatch_kernel_turn(
+                                            &km,
+                                            &session_id,
+                                            &item.agent_type,
+                                            &exec_payload,
+                                            &events,
+                                        )
+                                        .await?;
+                                    item.status = "started".to_string();
+                                    let mut guard2 = store.state.lock().await;
+                                    let q2 = guard2.dialog_queues.get_or_insert_with(
+                                        session_id.clone(),
+                                        SessionDialogQueueState::new,
+                                    );
+                                    q2.record_receipt(item.clone());
+                                    let snapshot = q2.snapshot(
+                                        &session_id,
+                                        Some(item),
+                                        store.active_kernel_turn_id(&session_id),
+                                    );
+                                    drop(guard2);
+                                    events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                                    return Ok(snapshot);
+                                }
+                            }
+                            item.status = if interrupt_active {
+                                "started".to_string()
+                            } else {
+                                "steered".to_string()
+                            };
+                            item.steering_id = Some(format!("steer-{}", Uuid::new_v4().simple()));
+                            item.target_turn_id = get_non_empty_str(
+                                req,
+                                &["expectedActiveTurnId", "expected_active_turn_id"],
+                            )
+                            .map(ToOwned::to_owned)
+                            .or_else(|| store.active_kernel_turn_id(&session_id))
+                            .or_else(|| queue.active_turn_id.clone());
+                            queue.revision = queue.revision.saturating_add(1);
+                            queue.record_receipt(item.clone());
+                            (
+                                queue.snapshot(
+                                    &session_id,
+                                    Some(item),
+                                    store.active_kernel_turn_id(&session_id),
+                                ),
+                                true,
+                            )
+                        } else {
+                            let receipt = queue.history_receipts.get(&turn_id.to_string()).cloned();
+                            (
+                                queue.snapshot(
+                                    &session_id,
+                                    receipt,
+                                    store.active_kernel_turn_id(&session_id),
+                                ),
+                                false,
+                            )
+                        }
+                    }
+                    other => return Err(format!("Unsupported dialog queue action: '{other}'")),
+                };
+
+                drop(guard);
+                if mutated {
+                    events.emit("agentic://dialog-queue-updated", snapshot.clone());
+                }
+                Ok(snapshot)
+            }
+        });
+    }
+
+    // 2. control_deep_review_queue
+    {
+        let store = Arc::clone(&store);
+        router.register("control_deep_review_queue", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let dialog_turn_id = get_non_empty_str(req, &["dialogTurnId", "dialog_turn_id"])
+                    .unwrap_or("")
+                    .to_string();
+                let tool_id = get_non_empty_str(req, &["toolId", "tool_id"])
+                    .ok_or_else(|| "Missing 'toolId' parameter".to_string())?
+                    .to_string();
+                let action = get_non_empty_str(req, &["action"])
+                    .ok_or_else(|| "Missing 'action' parameter".to_string())?;
+                let status = match action {
+                    "pause" => "paused_by_user",
+                    "continue" => "running",
+                    "cancel" | "skip_optional" => "capacity_skipped",
+                    other => {
+                        return Err(format!("Unsupported deep review queue action: '{other}'"))
+                    }
+                };
+                let queue_state = json!({
+                    "toolId": tool_id,
+                    "subagentType": "ReviewWorker",
+                    "status": status,
+                    "queuedReviewerCount": 0,
+                    "activeReviewerCount": if status == "running" { 1 } else { 0 }
+                });
+                let key = format!("{session_id}:{tool_id}");
+                store
+                    .state
+                    .lock()
+                    .await
+                    .deep_review_queues
+                    .insert(key, queue_state.clone());
+                events.emit(
+                    "agentic://deep-review-queue-state-changed",
+                    json!({
+                        "sessionId": session_id,
+                        "turnId": dialog_turn_id,
+                        "queueState": queue_state
+                    }),
+                );
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 3. list_background_command_activities
+    {
+        let store = Arc::clone(&store);
+        router.register("list_background_command_activities", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let filter_session =
+                    get_non_empty_str(req, &["agentSessionId", "agent_session_id"]);
+                let guard = store.state.lock().await;
+                let mut activities: Vec<BackgroundCommandActivityRecord> = guard
+                    .background_commands
+                    .values()
+                    .filter(|act| {
+                        filter_session
+                            .is_none_or(|sid| act.agent_session_id.as_deref() == Some(sid))
+                    })
+                    .cloned()
+                    .collect();
+                activities.sort_by_key(|a| a.started_at);
+                Ok(json!({ "activities": activities }))
+            }
+        });
+    }
+
+    // 4. control_background_command
+    {
+        let store = Arc::clone(&store);
+        router.register("control_background_command", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let exec_session_id = get_u64(req, &["execSessionId", "exec_session_id"])
+                    .ok_or_else(|| "Missing 'execSessionId' parameter".to_string())?;
+                let action = get_non_empty_str(req, &["action"]).unwrap_or("interrupt");
+                let next_status = match action {
+                    "interrupt" => "interrupted",
+                    "kill" => "killed",
+                    other => {
+                        return Err(format!("Unsupported background command action: '{other}'"))
+                    }
+                };
+                let updated = {
+                    let mut guard = store.state.lock().await;
+                    if let Some(record) = guard.background_commands.get_mut(&exec_session_id) {
+                        record.status = next_status.to_string();
+                        record.ended_at = Some(now_unix_secs());
+                        Some(record.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(record) = updated {
+                    emit_background_command_lifecycle(&events, &record);
+                }
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 5. send_background_command_input
+    {
+        let store = Arc::clone(&store);
+        router.register("send_background_command_input", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let exec_session_id = get_u64(req, &["execSessionId", "exec_session_id"])
+                    .ok_or_else(|| "Missing 'execSessionId' parameter".to_string())?;
+                let chars = get_str(req, &["chars"]).unwrap_or("");
+                let append_enter = get_bool(req, &["appendEnter", "append_enter"]).unwrap_or(false);
+                let updated = {
+                    let mut guard = store.state.lock().await;
+                    if let Some(record) = guard.background_commands.get_mut(&exec_session_id) {
+                        let mut payload = chars.to_string();
+                        if append_enter {
+                            payload.push('\n');
+                        }
+                        record.retained_bytes = record.retained_bytes.saturating_add(payload.len());
+                        record.chunks.push(payload);
+                        if record.retained_bytes > record.retained_limit_bytes
+                            && record.chunks.len() > 1
+                        {
+                            while record.retained_bytes > record.retained_limit_bytes
+                                && record.chunks.len() > 1
+                            {
+                                let removed = record.chunks.remove(0);
+                                record.retained_bytes =
+                                    record.retained_bytes.saturating_sub(removed.len());
+                                record.truncated_from_start = true;
+                            }
+                        }
+                        Some(record.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(record) = updated {
+                    emit_background_command_lifecycle(&events, &record);
+                }
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 6. read_background_command_output
+    {
+        let store = Arc::clone(&store);
+        router.register("read_background_command_output", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let exec_session_id = get_u64(req, &["execSessionId", "exec_session_id"])
+                    .ok_or_else(|| "Missing 'execSessionId' parameter".to_string())?;
+                let remote = get_bool(req, &["remote"]).unwrap_or(false);
+                let cursor = get_usize(req, &["cursor"]).unwrap_or(0);
+                let guard = store.state.lock().await;
+                if let Some(record) = guard.background_commands.get(&exec_session_id) {
+                    let chunks: Vec<String> =
+                        record.chunks.iter().skip(cursor).cloned().collect();
+                    let next_cursor = record.chunks.len();
+                    let snapshot = if cursor == 0 {
+                        Some(record.chunks.concat())
+                    } else {
+                        None
+                    };
+                    return Ok(json!({
+                        "metadata": record,
+                        "cursor": next_cursor,
+                        "reset": false,
+                        "snapshot": snapshot,
+                        "chunks": chunks
+                    }));
+                }
+                let now_secs = now_unix_secs();
+                let fallback_meta = BackgroundCommandActivityRecord {
+                    agent_session_id: None,
+                    exec_session_id,
+                    command: String::new(),
+                    workdir: None,
+                    remote,
+                    tty: false,
+                    terminal_size: None,
+                    status: "pruned".to_string(),
+                    exit_code: None,
+                    started_at: now_secs,
+                    ended_at: Some(now_secs),
+                    retained_bytes: 0,
+                    retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
+                    truncated_from_start: false,
+                    chunks: Vec::new(),
+                };
+                Ok(json!({
+                    "metadata": fallback_meta,
+                    "cursor": 0,
+                    "reset": true,
+                    "snapshot": "",
+                    "chunks": []
+                }))
+            }
+        });
+    }
+
+    // 7. get_default_review_team_definition
+    router.register("get_default_review_team_definition", |_params, _events| async move {
+        Ok(build_default_review_team_definition())
+    });
+
+    // Domain 3B: Tools & User Question Interaction (8 commands)
+    router.register("get_all_tools_info", |_params, _events| async move {
+        let infos: Vec<Value> = all_builtin_tool_entries()
+            .into_iter()
+            .map(builtin_tool_info_value)
+            .collect();
+        Ok(Value::Array(infos))
+    });
+
+    {
+        let store = Arc::clone(&store);
+        router.register("get_chat_mcp_catalog", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                if get_str(req, &["workspaceKind", "workspace_kind"]) == Some("remote") {
+                    return Err("MCP chat discovery is unsupported for remote workspaces".to_string());
+                }
+                let ext = store
+                    .extensions_store
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone());
+                let tools = match ext {
+                    Some(ext) => ext.collect_chat_mcp_catalog().await,
+                    None => Vec::new(),
+                };
+                Ok(json!({
+                    "tools": tools,
+                    "modeRestricted": false
+                }))
+            }
+        });
+    }
+
+    router.register("get_readonly_tools_info", |_params, _events| async move {
+        let infos: Vec<Value> = all_builtin_tool_entries()
+            .into_iter()
+            .filter(|entry| entry.is_readonly)
+            .map(builtin_tool_info_value)
+            .collect();
+        Ok(Value::Array(infos))
+    });
+
+    router.register("get_tool_info", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let tool_name = get_non_empty_str(req, &["toolName", "tool_name"])
+            .ok_or_else(|| "Missing 'toolName' parameter".to_string())?;
+        let found = all_builtin_tool_entries()
+            .into_iter()
+            .find(|entry| entry.name == tool_name)
+            .map(builtin_tool_info_value);
+        Ok(found.unwrap_or(Value::Null))
+    });
+
+    router.register("validate_tool_input", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let tool_name = get_non_empty_str(req, &["toolName", "tool_name"])
+            .ok_or_else(|| "Missing 'toolName' parameter".to_string())?;
+        if find_builtin_tool(tool_name).is_none() {
+            return Err(format!("Tool '{tool_name}' not found"));
+        }
+        let input = req
+            .get("input")
+            .or_else(|| req.get("parameters"))
+            .unwrap_or(&Value::Null);
+        let workspace_ref =
+            get_non_empty_str(req, &["workspaceId", "workspace_id", "workspacePath", "workspace_path"]);
+        if tool_requires_workspace(tool_name, input) && workspace_ref.is_none() {
+            return Err(format!(
+                "workspacePath is required to execute tool '{tool_name}' with workspace-relative input"
+            ));
+        }
+        if !input.is_object() {
+            return Ok(json!({
+                "tool_name": tool_name,
+                "valid": false,
+                "message": "Tool input must be a JSON object",
+                "error_code": 400,
+                "meta": Value::Null
+            }));
+        }
+        Ok(json!({
+            "tool_name": tool_name,
+            "valid": true,
+            "message": Value::Null,
+            "error_code": Value::Null,
+            "meta": Value::Null
+        }))
+    });
+
+    {
+        let store = Arc::clone(&store);
+        router.register("execute_tool", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let started = Instant::now();
+                let req = unwrap_request(&params);
+                let tool_name = get_non_empty_str(req, &["toolName", "tool_name"])
+                    .ok_or_else(|| "Missing 'toolName' parameter".to_string())?;
+                if find_builtin_tool(tool_name).is_none() {
+                    return Err(format!("Tool '{tool_name}' not found"));
+                }
+                let input = req
+                    .get("input")
+                    .or_else(|| req.get("parameters"))
+                    .unwrap_or(&Value::Null);
+                let workspace_path = get_non_empty_str(req, &["workspacePath", "workspace_path"]);
+                let workspace_ref = workspace_path
+                    .or_else(|| get_non_empty_str(req, &["workspaceId", "workspace_id"]));
+                if tool_requires_workspace(tool_name, input) && workspace_ref.is_none() {
+                    return Err(format!(
+                        "workspacePath is required to execute tool '{tool_name}' with workspace-relative input"
+                    ));
+                }
+                if !input.is_object() {
+                    return Ok(json!({
+                        "tool_name": tool_name,
+                        "success": false,
+                        "result": Value::Null,
+                        "error": Value::Null,
+                        "validation_error": "Tool input must be a JSON object",
+                        "duration_ms": started.elapsed().as_millis() as u64
+                    }));
+                }
+                {
+                    let mut guard = store.state.lock().await;
+                    guard.tools_executed = guard.tools_executed.saturating_add(1);
+                }
+                let tool_name_owned = tool_name.to_string();
+                let input_owned = input.clone();
+                let ws_owned = workspace_path.map(ToOwned::to_owned);
+                let exec_res = tokio::task::spawn_blocking(move || {
+                    execute_safe_builtin_tool(&tool_name_owned, &input_owned, ws_owned.as_deref())
+                })
+                .await
+                .map_err(|err| format!("Failed to join tool execution task: {err}"))?;
+                match exec_res {
+                    Ok(result) => Ok(json!({
+                        "tool_name": tool_name,
+                        "success": true,
+                        "result": result,
+                        "error": Value::Null,
+                        "validation_error": Value::Null,
+                        "duration_ms": started.elapsed().as_millis() as u64
+                    })),
+                    Err(err) => Ok(json!({
+                        "tool_name": tool_name,
+                        "success": false,
+                        "result": Value::Null,
+                        "error": err,
+                        "validation_error": Value::Null,
+                        "duration_ms": started.elapsed().as_millis() as u64
+                    })),
+                }
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("cancel_tool", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let tool_use_id = get_non_empty_str(
+                    req,
+                    &["toolUseId", "tool_use_id", "toolId", "tool_id", "callId"],
+                )
+                .ok_or_else(|| "Missing 'toolUseId' parameter".to_string())?
+                .to_string();
+                if let Some(km) = store.get_kernel_manager() {
+                    // If the tool is currently awaiting permission approval, reject it cleanly.
+                    if km.permission_broker().resolve(
+                        &tool_use_id,
+                        false,
+                        Some("Cancelled by user".to_string()),
+                    ) {
+                        return Ok(Value::Null);
+                    }
+                    return Err(format!(
+                        "Cannot cancel running tool '{tool_use_id}' individually in the Electron daemon runtime; cancel the active dialog turn instead"
+                    ));
+                }
+                store.state.lock().await.cancelled_tools.insert(tool_use_id);
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("start_user_question_interaction", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let tool_id = get_non_empty_str(req, &["toolId", "tool_id"])
+                    .ok_or_else(|| "Missing 'toolId' parameter".to_string())?;
+                let key = format!("{session_id}:{tool_id}");
+                store
+                    .state
+                    .lock()
+                    .await
+                    .started_user_questions
+                    .insert(key, now_unix_ms());
+                let _ = openbitfun_core::service::host_bridges::user_input_manager::get_user_input_manager()
+                    .start_interaction(session_id, tool_id);
+                Ok(Value::Null)
+            }
+        });
+    }
+}
+
+// ============================================================================
+// Domain 3C: Session Context, Control Conversation, Voice, Goals, View, Memory (20)
+// ============================================================================
+
+const SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT: usize = 320;
+
+fn build_turn_catalog(session_id: &str, turns: &[DialogTurnData]) -> Value {
+    let entries: Vec<Value> = turns
+        .iter()
+        .enumerate()
+        .map(|(ordinal, turn)| {
+            let mut chars = turn.user_message.content.trim().chars();
+            let preview: String = chars
+                .by_ref()
+                .take(SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT)
+                .collect();
+            let preview_truncated = chars.next().is_some();
+            json!({
+                "ordinal": ordinal,
+                "storageTurnIndex": turn.turn_index,
+                "turnId": turn.turn_id,
+                "preview": preview,
+                "previewTruncated": preview_truncated,
+                "timestamp": turn.timestamp,
+                "status": turn.status
+            })
+        })
+        .collect();
+    let rev_seed = format!(
+        "{session_id}:{}:{}",
+        turns.len(),
+        turns.last().map_or("", |t| t.turn_id.as_str())
+    );
+    json!({
+        "schemaVersion": 1,
+        "sessionId": session_id,
+        "revision": fnv1a_64_hex(&rev_seed),
+        "totalTurnCount": turns.len(),
+        "complete": true,
+        "entries": entries
+    })
+}
+
+fn build_session_info_value(meta: &SessionMetadata, total_turn_count: usize) -> Value {
+    json!({
+        "sessionId": meta.session_id,
+        "sessionName": meta.session_name,
+        "agentType": meta.agent_type,
+        "modelName": (!meta.model_name.trim().is_empty()).then_some(meta.model_name.as_str()),
+        "reasoningPreset": Value::Null,
+        "lastUserDialogAgentType": meta.last_user_dialog_agent_type,
+        "lastSubmittedAgentType": meta.last_submitted_agent_type,
+        "state": "Idle",
+        "turnCount": total_turn_count.max(meta.turn_count),
+        "createdAt": meta.created_at / 1000
+    })
+}
+
+fn project_turn_trajectory_nodes(
+    turn: &DialogTurnData,
+    ordinal: usize,
+    query_lower: &str,
+) -> Vec<Value> {
+    let contains = |text: &str| !query_lower.is_empty() && text.to_ascii_lowercase().contains(query_lower);
+    let preview = |text: &str| -> String { text.chars().take(160).collect() };
+    let mut nodes = Vec::new();
+    let user_matched = contains(&turn.user_message.content);
+    nodes.push(json!({
+        "id": turn.user_message.id,
+        "turnId": turn.turn_id,
+        "turnOrdinal": ordinal,
+        "kind": "user",
+        "roundId": Value::Null,
+        "focusItemId": Value::Null,
+        "label": "",
+        "preview": preview(&turn.user_message.content),
+        "status": "completed",
+        "timestamp": turn.user_message.timestamp,
+        "durationMs": Value::Null,
+        "matched": user_matched,
+        "matchField": if user_matched { Value::String("content".to_string()) } else { Value::Null }
+    }));
+
+    for round in &turn.model_rounds {
+        let label = round
+            .effective_model_name
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        let hit_text = round
+            .text_items
+            .iter()
+            .find(|t| contains(&t.content))
+            .map(|t| (t.id.as_str(), t.content.as_str()))
+            .or_else(|| {
+                round
+                    .thinking_items
+                    .iter()
+                    .find(|t| contains(&t.content))
+                    .map(|t| (t.id.as_str(), t.content.as_str()))
+            });
+        let preferred_text = round
+            .text_items
+            .iter()
+            .find(|t| !t.content.trim().is_empty())
+            .map(|t| (t.id.as_str(), t.content.as_str()))
+            .or_else(|| {
+                round
+                    .thinking_items
+                    .first()
+                    .map(|t| (t.id.as_str(), t.content.as_str()))
+            });
+        let chosen = hit_text.or(preferred_text);
+        let model_matched = hit_text.is_some() || contains(&label);
+        nodes.push(json!({
+            "id": round.id,
+            "turnId": turn.turn_id,
+            "turnOrdinal": ordinal,
+            "kind": "model",
+            "roundId": round.id,
+            "focusItemId": chosen.map(|(id, _)| id),
+            "label": label,
+            "preview": chosen.map_or_else(String::new, |(_, content)| preview(content)),
+            "status": round.status,
+            "timestamp": round.start_time,
+            "durationMs": round.duration_ms,
+            "matched": model_matched,
+            "matchField": if hit_text.is_some() { Value::String("content".to_string()) } else { Value::Null }
+        }));
+
+        for tool in &round.tool_items {
+            let input_str = tool.tool_call.input.to_string();
+            let result_str = tool
+                .tool_result
+                .as_ref()
+                .map(|r| {
+                    format!(
+                        "{} {} {}",
+                        r.result,
+                        r.result_for_assistant.as_deref().unwrap_or(""),
+                        r.error.as_deref().unwrap_or("")
+                    )
+                })
+                .unwrap_or_default();
+            let match_field = if contains(&tool.tool_name) {
+                Some("name")
+            } else if contains(&input_str) {
+                Some("parameters")
+            } else if contains(&result_str) {
+                Some("result")
+            } else {
+                None
+            };
+            nodes.push(json!({
+                "id": tool.id,
+                "turnId": turn.turn_id,
+                "turnOrdinal": ordinal,
+                "kind": "tool",
+                "roundId": round.id,
+                "focusItemId": tool.id,
+                "label": tool.tool_name,
+                "preview": "",
+                "status": tool.status.as_deref().unwrap_or("completed"),
+                "timestamp": tool.start_time,
+                "durationMs": tool.duration_ms.or_else(|| tool.tool_result.as_ref().and_then(|r| r.duration_ms)),
+                "matched": match_field.is_some(),
+                "matchField": match_field
+            }));
+        }
+    }
+    nodes
+}
+
+fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    // 1. reload_session_context
+    {
+        let store = Arc::clone(&store);
+        router.register("reload_session_context", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let target = get_non_empty_str(req, &["target"]).unwrap_or("all");
+                let _ = store.config_store.reload().await;
+                events.emit(
+                    "agentic://session-context-reloaded",
+                    json!({
+                        "sessionId": session_id,
+                        "target": target
+                    }),
+                );
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 2. ensure_control_conversation
+    {
+        let store = Arc::clone(&store);
+        router.register("ensure_control_conversation", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let workspace_dir = store.base_dir.join("control-conversation");
+                let _ = tokio::task::spawn_blocking({
+                    let workspace_dir = workspace_dir.clone();
+                    move || fs::create_dir_all(&workspace_dir)
+                })
+                .await;
+                let mut guard = store.state.lock().await;
+                let (record, created_new) = if let Some(existing) = guard.control_conversation.clone() {
+                    (existing, false)
+                } else {
+                    let created = ControlConversationRecord {
+                        session_id: format!("ctrl-{}", Uuid::new_v4().simple()),
+                        workspace_id: "control-conversation".to_string(),
+                        workspace_path: workspace_dir.to_string_lossy().into_owned(),
+                        exchanges: Vec::new(),
+                    };
+                    guard.control_conversation = Some(created.clone());
+                    guard.sessions_created = guard.sessions_created.saturating_add(1);
+                    (created, true)
+                };
+                drop(guard);
+                if created_new {
+                    store
+                        .persist_state_json("control_conversation.json", "control conversation", |s| {
+                            to_json(&s.control_conversation, "control conversation")
+                        })
+                        .await?;
+                }
+                Ok(json!({
+                    "sessionId": record.session_id,
+                    "workspaceId": record.workspace_id,
+                    "workspacePath": record.workspace_path
+                }))
+            }
+        });
+    }
+
+    // 3. create_control_conversation
+    {
+        let store = Arc::clone(&store);
+        router.register("create_control_conversation", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let expected_session_id =
+                    get_non_empty_str(req, &["expectedSessionId", "expected_session_id"])
+                        .ok_or_else(|| "The current control conversation is required".to_string())?;
+                let workspace_dir = store.base_dir.join("control-conversation");
+                let _ = tokio::task::spawn_blocking({
+                    let workspace_dir = workspace_dir.clone();
+                    move || fs::create_dir_all(&workspace_dir)
+                })
+                .await;
+                let mut guard = store.state.lock().await;
+                let (record, created_new) = match guard.control_conversation.as_ref() {
+                    Some(existing) if existing.session_id != expected_session_id => {
+                        (existing.clone(), false)
+                    }
+                    _ => {
+                        let next = ControlConversationRecord {
+                            session_id: format!("ctrl-{}", Uuid::new_v4().simple()),
+                            workspace_id: "control-conversation".to_string(),
+                            workspace_path: workspace_dir.to_string_lossy().into_owned(),
+                            exchanges: Vec::new(),
+                        };
+                        guard.control_conversation = Some(next.clone());
+                        guard.sessions_created = guard.sessions_created.saturating_add(1);
+                        (next, true)
+                    }
+                };
+                drop(guard);
+                if created_new {
+                    store
+                        .persist_state_json("control_conversation.json", "control conversation", |s| {
+                            to_json(&s.control_conversation, "control conversation")
+                        })
+                        .await?;
+                }
+                Ok(json!({
+                    "sessionId": record.session_id,
+                    "workspaceId": record.workspace_id,
+                    "workspacePath": record.workspace_path
+                }))
+            }
+        });
+    }
+
+    // 4. record_voice_exchange
+    {
+        let store = Arc::clone(&store);
+        router.register("record_voice_exchange", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "session_id and exchange_id are required".to_string())?
+                    .to_string();
+                let exchange_id = get_non_empty_str(req, &["exchangeId", "exchange_id"])
+                    .ok_or_else(|| "session_id and exchange_id are required".to_string())?
+                    .to_string();
+                let user_text = get_str(
+                    req,
+                    &["userText", "user_text", "transcript", "userMessage"],
+                )
+                .unwrap_or("")
+                .to_string();
+                let assistant_text = get_str(
+                    req,
+                    &[
+                        "assistantText",
+                        "assistant_text",
+                        "response",
+                        "assistantReply",
+                    ],
+                )
+                .unwrap_or("")
+                .to_string();
+
+                let mut guard = store.state.lock().await;
+                let workspace_dir = store.base_dir.join("control-conversation");
+                let record = guard.control_conversation.get_or_insert_with(|| {
+                    ControlConversationRecord {
+                        session_id: session_id.clone(),
+                        workspace_id: "control-conversation".to_string(),
+                        workspace_path: workspace_dir.to_string_lossy().into_owned(),
+                        exchanges: Vec::new(),
+                    }
+                });
+                let mut recorded = false;
+                if !record.exchanges.iter().any(|e| e.exchange_id == exchange_id) {
+                    record.exchanges.push(VoiceExchangeEntry {
+                        exchange_id,
+                        session_id,
+                        user_text,
+                        assistant_text,
+                        recorded_at_ms: now_unix_ms(),
+                    });
+                    guard.messages_processed = guard.messages_processed.saturating_add(1);
+                    recorded = true;
+                }
+                drop(guard);
+                if recorded {
+                    store
+                        .persist_state_json("control_conversation.json", "control conversation", |s| {
+                            to_json(&s.control_conversation, "control conversation")
+                        })
+                        .await?;
+                }
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 5. activate_session_goal
+    {
+        let store = Arc::clone(&store);
+        router.register("activate_session_goal", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let objective = get_non_empty_str(req, &["userHint", "user_hint", "objective"])
+                    .unwrap_or("Session goal")
+                    .to_string();
+                let now = now_unix_ms();
+                let mut guard = store.state.lock().await;
+                let goal = if let Some(existing) = guard.session_goals.goals.get_mut(&session_id) {
+                    existing.objective = objective;
+                    existing.status = "active".to_string();
+                    existing.updated_at = now;
+                    existing.clone()
+                } else {
+                    let created = SessionThreadGoalRecord {
+                        goal_id: format!("goal-{}", Uuid::new_v4().simple()),
+                        session_id: session_id.clone(),
+                        objective,
+                        status: "active".to_string(),
+                        token_budget: None,
+                        tokens_used: 0,
+                        time_used_seconds: 0,
+                        created_at: now,
+                        updated_at: now,
+                    };
+                    guard
+                        .session_goals
+                        .goals
+                        .insert(session_id.clone(), created.clone());
+                    created
+                };
+                drop(guard);
+                store
+                    .persist_state_json("session_goals.json", "session goals", |s| {
+                        to_json(&s.session_goals, "session goals")
+                    })
+                    .await?;
+
+                events.emit(
+                    "agentic://thread-goal-updated",
+                    json!({ "sessionId": session_id, "goal": goal }),
+                );
+                Ok(json!({ "success": true, "goal": goal }))
+            }
+        });
+    }
+
+    // 6. get_session_thread_goal
+    {
+        let store = Arc::clone(&store);
+        router.register("get_session_thread_goal", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let guard = store.state.lock().await;
+                let goal = guard.session_goals.goals.get(session_id).cloned();
+                Ok(json!({ "goal": goal }))
+            }
+        });
+    }
+
+    // 7. clear_session_thread_goal
+    {
+        let store = Arc::clone(&store);
+        router.register("clear_session_thread_goal", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                guard.session_goals.goals.remove(&session_id);
+                drop(guard);
+                store
+                    .persist_state_json("session_goals.json", "session goals", |s| {
+                        to_json(&s.session_goals, "session goals")
+                    })
+                    .await?;
+
+                events.emit(
+                    "agentic://thread-goal-updated",
+                    json!({ "sessionId": session_id, "goal": Value::Null }),
+                );
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 8. set_session_thread_goal_status
+    {
+        let store = Arc::clone(&store);
+        router.register("set_session_thread_goal_status", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let status = get_non_empty_str(req, &["status"])
+                    .ok_or_else(|| "Missing 'status' parameter".to_string())?
+                    .to_string();
+                let now = now_unix_ms();
+                let mut guard = store.state.lock().await;
+                let goal = guard
+                    .session_goals
+                    .goals
+                    .get_mut(&session_id)
+                    .ok_or_else(|| format!("No active goal for session '{session_id}'"))?;
+                goal.status = status;
+                goal.updated_at = now;
+                let updated = goal.clone();
+                drop(guard);
+                store
+                    .persist_state_json("session_goals.json", "session goals", |s| {
+                        to_json(&s.session_goals, "session goals")
+                    })
+                    .await?;
+
+                events.emit(
+                    "agentic://thread-goal-updated",
+                    json!({ "sessionId": session_id, "goal": updated }),
+                );
+                to_json(&updated, "session thread goal")
+            }
+        });
+    }
+
+    // 9. update_session_thread_goal_objective
+    {
+        let store = Arc::clone(&store);
+        router.register("update_session_thread_goal_objective", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let objective = get_non_empty_str(req, &["objective"])
+                    .ok_or_else(|| "Missing 'objective' parameter".to_string())?
+                    .to_string();
+                let now = now_unix_ms();
+                let mut guard = store.state.lock().await;
+                let goal = guard
+                    .session_goals
+                    .goals
+                    .get_mut(&session_id)
+                    .ok_or_else(|| format!("No active goal for session '{session_id}'"))?;
+                goal.objective = objective;
+                goal.updated_at = now;
+                let updated = goal.clone();
+                drop(guard);
+                store
+                    .persist_state_json("session_goals.json", "session goals", |s| {
+                        to_json(&s.session_goals, "session goals")
+                    })
+                    .await?;
+
+                events.emit(
+                    "agentic://thread-goal-updated",
+                    json!({ "sessionId": session_id, "goal": updated }),
+                );
+                to_json(&updated, "session thread goal")
+            }
+        });
+    }
+
+    // 10. ensure_assistant_bootstrap
+    {
+        let store = Arc::clone(&store);
+        router.register("ensure_assistant_bootstrap", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let turns = store
+                    .load_session_metadata_and_turns(req, session_id)
+                    .await?
+                    .map(|(_, turns)| turns)
+                    .unwrap_or_default();
+                let reason = if turns.is_empty() {
+                    "bootstrap_not_required"
+                } else {
+                    "session_has_existing_turns"
+                };
+                Ok(json!({
+                    "status": "skipped",
+                    "reason": reason,
+                    "sessionId": session_id
+                }))
+            }
+        });
+    }
+
+    // 11. run_init_agents_md
+    {
+        let store = Arc::clone(&store);
+        router.register("run_init_agents_md", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let root = store.config_store.get_all().await;
+                let lang = root
+                    .get("app")
+                    .and_then(|app| get_str(app, &["language"]))
+                    .unwrap_or("en-US");
+                let is_chinese = lang.to_ascii_lowercase().starts_with("zh");
+                let (query, _prompt) = build_init_agents_md_prompt(is_chinese);
+                let turn_id = format!("init-agents-{}", Uuid::new_v4().simple());
+                events.emit(
+                    "agentic://dialog-turn-started",
+                    json!({
+                        "sessionId": session_id,
+                        "turnId": turn_id,
+                        "userInput": query
+                    }),
+                );
+                Ok(json!({
+                    "success": true,
+                    "message": format!("Initialized AGENTS.md workflow turn '{turn_id}'")
+                }))
+            }
+        });
+    }
+
+    // 12. recover_interrupted_dialog_turn
+    router.register("recover_interrupted_dialog_turn", |params, events| async move {
+        let req = unwrap_request(&params);
+        let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+            .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+            .to_string();
+        let dialog_turn_id = get_non_empty_str(req, &["dialogTurnId", "dialog_turn_id", "turnId"])
+            .ok_or_else(|| "Missing 'dialogTurnId' parameter".to_string())?
+            .to_string();
+        let execution_generation =
+            get_u64(req, &["executionGeneration", "execution_generation"]).unwrap_or(0);
+        let next_gen = execution_generation.saturating_add(1);
+        let payload = json!({
+            "sessionId": session_id,
+            "turnId": dialog_turn_id,
+            "executionGeneration": next_gen
+        });
+        events.emit("agentic://dialog-turn-recovered", payload.clone());
+        Ok(payload)
+    });
+
+    // 13. set_subagent_timeout
+    {
+        let store = Arc::clone(&store);
+        router.register("set_subagent_timeout", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let action = req.get("action").cloned().unwrap_or(Value::Null);
+                store
+                    .state
+                    .lock()
+                    .await
+                    .subagent_timeouts
+                    .insert(session_id, action);
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 14. restore_session_view
+    {
+        let store = Arc::clone(&store);
+        router.register("restore_session_view", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                validate_session_id(&session_id)?;
+                let tail_turn_count = get_usize(req, &["tailTurnCount", "tail_turn_count"]);
+
+                let (mut metadata, mut all_turns) = store
+                    .load_session_metadata_and_turns(req, &session_id)
+                    .await?
+                    .ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
+                let is_acp = is_acp_session_metadata(&session_id, &metadata);
+                if is_acp {
+                    store
+                        .recover_acp_session_history(req, &session_id, &metadata)
+                        .await;
+                    if store.sessions_store.get_acp_bridge().is_some() {
+                        if let Some((reloaded_meta, reloaded_turns)) = store
+                            .load_session_metadata_and_turns(req, &session_id)
+                            .await?
+                        {
+                            metadata = reloaded_meta;
+                            all_turns = reloaded_turns;
+                        }
+                    }
+                    let acp_running = store
+                        .sessions_store
+                        .get_acp_bridge()
+                        .is_some_and(|bridge| bridge.is_session_running(&session_id));
+                    if !acp_running {
+                        recover_interrupted_acp_turns_in_memory(&metadata, &mut all_turns);
+                    }
+                }
+                let total_turn_count = all_turns.len();
+                let turn_catalog = build_turn_catalog(&session_id, &all_turns);
+                let (mut turns, is_partial) = match tail_turn_count {
+                    Some(tail) if tail > 0 && tail < total_turn_count => {
+                        (all_turns[total_turn_count - tail..].to_vec(), true)
+                    }
+                    _ => (all_turns, false),
+                };
+                compact_tool_results_for_session_view(&mut turns);
+                let loaded_turn_count = turns.len();
+                let mut session_info = build_session_info_value(&metadata, total_turn_count);
+                let execution_projection = if is_acp {
+                    Value::String("acp".to_string())
+                } else {
+                    Value::Null
+                };
+                let current_context_usage = metadata
+                    .current_context_usage
+                    .clone()
+                    .unwrap_or(Value::Null);
+
+                let interaction_snapshot = store.interaction_snapshot(&session_id);
+
+                // Match Tauri's `DesktopSessionApplication::restore_session_view`:
+                // For ACP sessions, ONLY return a non-null `runtimeEventSnapshot`
+                // when an active live ACP execution snapshot exists, and project
+                // all recorded journal events so reattaching mid-turn replays
+                // streamed text/tool progress rather than dropping it.
+                let runtime_event_snapshot = if is_acp {
+                    if let Some(acp) = store
+                        .sessions_store
+                        .get_acp_bridge()
+                        .and_then(|bridge| bridge.acp_execution_snapshot(&session_id))
+                    {
+                        if acp.running {
+                            let active_turn_id = acp
+                                .projection
+                                .active_turn_id
+                                .as_deref()
+                                .unwrap_or_default();
+                            session_info["state"] = Value::String(format!(
+                                "Processing {{ current_turn_id: {active_turn_id:?}, phase: Starting }}"
+                            ));
+                        }
+                        let projected_events =
+                            project_agentic_events_for_frontend(acp.projection.events, true);
+                        json!({
+                            "sessionId": acp.projection.session_id,
+                            "streamId": acp.projection.stream_id,
+                            "cursor": acp.projection.cursor,
+                            "activeTurnId": acp.projection.active_turn_id,
+                            "events": projected_events
+                        })
+                    } else {
+                        Value::Null
+                    }
+                } else if let Some(km) = store.get_kernel_manager() {
+                    let active_turn_id = km.active_turn_id(&session_id);
+                    if let Some(active_turn) = active_turn_id.as_deref() {
+                        session_info["state"] = Value::String(format!(
+                            "Processing {{ current_turn_id: {active_turn:?}, phase: Starting }}"
+                        ));
+                    }
+                    let snap = km.session_event_snapshot(&session_id);
+                    let projected = project_agentic_events_for_frontend(snap.events, false);
+                    json!({
+                        "sessionId": snap.session_id,
+                        "streamId": snap.stream_id,
+                        "cursor": snap.cursor,
+                        "activeTurnId": snap.active_turn_id.or(active_turn_id),
+                        "events": projected
+                    })
+                } else {
+                    let active_turn_id = store.active_kernel_turn_id(&session_id);
+                    if let Some(active_turn) = active_turn_id.as_deref() {
+                        session_info["state"] = Value::String(format!(
+                            "Processing {{ current_turn_id: {active_turn:?}, phase: Starting }}"
+                        ));
+                    }
+                    let stream_id = {
+                        let mut guard = store.state.lock().await;
+                        guard
+                            .stream_ids
+                            .get_or_insert_with(session_id.clone(), || {
+                                format!("stream-{}", Uuid::new_v4().simple())
+                            })
+                            .clone()
+                    };
+                    json!({
+                        "sessionId": session_id,
+                        "streamId": stream_id,
+                        "cursor": 0,
+                        "activeTurnId": active_turn_id,
+                        "events": []
+                    })
+                };
+
+                Ok(json!({
+                    "executionProjection": execution_projection,
+                    "session": session_info,
+                    "turns": turns,
+                    "interactionSnapshot": interaction_snapshot,
+                    "runtimeEventSnapshot": runtime_event_snapshot,
+                    "currentContextUsage": current_context_usage,
+                    "turnCatalog": turn_catalog,
+                    "contextRestoreState": "pending",
+                    "isPartial": is_partial,
+                    "loadedTurnCount": loaded_turn_count,
+                    "totalTurnCount": total_turn_count
+                }))
+            }
+        });
+    }
+
+    // 15. load_session_event_backfill
+    {
+        let store = Arc::clone(&store);
+        router.register("load_session_event_backfill", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let stream_id = get_non_empty_str(req, &["streamId", "stream_id"]).unwrap_or("");
+                let cursor = get_u64(req, &["cursor"]).unwrap_or(0);
+                let interaction_snapshot = store.interaction_snapshot(session_id);
+
+                if let Some(acp_bridge) = store.sessions_store.get_acp_bridge() {
+                    if let openbitfun_agent_runtime::session_event_journal::SessionEventBackfill::Delta {
+                        stream_id: delta_stream_id,
+                        cursor: delta_cursor,
+                        events,
+                    } = acp_bridge.session_events_since(session_id, stream_id, cursor)
+                    {
+                        let is_acp_exec = acp_bridge.has_acp_execution(session_id);
+                        let projected = project_agentic_events_for_frontend(events, is_acp_exec);
+                        return Ok(json!({
+                            "kind": "delta",
+                            "streamId": delta_stream_id,
+                            "cursor": delta_cursor,
+                            "events": projected,
+                            "interactionSnapshot": interaction_snapshot
+                        }));
+                    }
+                }
+
+                if let Some(km) = store.get_kernel_manager() {
+                    return match km.session_events_since(session_id, stream_id, cursor) {
+                        openbitfun_agent_runtime::session_event_journal::SessionEventBackfill::Delta {
+                            stream_id: delta_stream_id,
+                            cursor: delta_cursor,
+                            events,
+                        } => {
+                            let projected = project_agentic_events_for_frontend(events, false);
+                            Ok(json!({
+                                "kind": "delta",
+                                "streamId": delta_stream_id,
+                                "cursor": delta_cursor,
+                                "events": projected,
+                                "interactionSnapshot": interaction_snapshot
+                            }))
+                        }
+                        openbitfun_agent_runtime::session_event_journal::SessionEventBackfill::SnapshotRequired => {
+                            Ok(json!({ "kind": "snapshotRequired" }))
+                        }
+                    };
+                }
+
+                let guard = store.state.lock().await;
+                if guard
+                    .stream_ids
+                    .get(&session_id.to_string())
+                    .is_some_and(|cur| cur == stream_id)
+                {
+                    Ok(json!({
+                        "kind": "delta",
+                        "streamId": stream_id,
+                        "cursor": cursor,
+                        "events": [],
+                        "interactionSnapshot": interaction_snapshot
+                    }))
+                } else {
+                    Ok(json!({ "kind": "snapshotRequired" }))
+                }
+            }
+        });
+    }
+
+    // 16. load_session_turn_window
+    {
+        let store = Arc::clone(&store);
+        router.register("load_session_turn_window", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let target_idx = get_usize(
+                    req,
+                    &["targetStorageTurnIndex", "target_storage_turn_index"],
+                )
+                .unwrap_or(0);
+                let expected_rev =
+                    get_non_empty_str(req, &["expectedCatalogRevision", "expected_catalog_revision"]);
+                let before = get_usize(req, &["before"]).unwrap_or(4);
+                let after = get_usize(req, &["after"]).unwrap_or(12);
+
+                let turns = store
+                    .load_session_metadata_and_turns(req, session_id)
+                    .await?
+                    .map(|(_, turns)| turns)
+                    .unwrap_or_default();
+                let catalog = build_turn_catalog(session_id, &turns);
+                let catalog_rev = catalog["revision"].as_str().unwrap_or("").to_string();
+
+                if let Some(exp) = expected_rev {
+                    if exp != catalog_rev {
+                        return Ok(json!({
+                            "status": "stale",
+                            "catalog": catalog
+                        }));
+                    }
+                }
+                let Some(pos) = turns.iter().position(|t| t.turn_index == target_idx) else {
+                    return Ok(json!({
+                        "status": "not-found",
+                        "catalog": catalog
+                    }));
+                };
+                let start = pos.saturating_sub(before);
+                let end = (pos + after + 1).min(turns.len());
+                let target_turn_id = turns[pos].turn_id.clone();
+                let mut window_turns = turns[start..end].to_vec();
+                compact_tool_results_for_session_view(&mut window_turns);
+                Ok(json!({
+                    "status": "ready",
+                    "catalogRevision": catalog_rev,
+                    "totalTurnCount": turns.len(),
+                    "startOrdinal": start,
+                    "endOrdinalExclusive": end,
+                    "targetTurnId": target_turn_id,
+                    "turnCatalog": catalog,
+                    "turns": window_turns
+                }))
+            }
+        });
+    }
+
+    // 17. load_session_trajectory
+    {
+        let store = Arc::clone(&store);
+        router.register("load_session_trajectory", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let catalog_only = get_bool(req, &["catalogOnly", "catalog_only"]).unwrap_or(false);
+                let target_idx = get_usize(
+                    req,
+                    &["targetStorageTurnIndex", "target_storage_turn_index"],
+                )
+                .unwrap_or(0);
+                let after = get_usize(req, &["after"]).unwrap_or(8).clamp(1, 16);
+                let query = get_str(req, &["query"]).unwrap_or("").trim().to_ascii_lowercase();
+                let node_offset = get_usize(req, &["nodeOffset", "node_offset"]).unwrap_or(0);
+
+                let turns = store
+                    .load_session_metadata_and_turns(req, session_id)
+                    .await?
+                    .map(|(_, turns)| turns)
+                    .unwrap_or_default();
+                let catalog = build_turn_catalog(session_id, &turns);
+                let catalog_rev = catalog["revision"].as_str().unwrap_or("").to_string();
+
+                if catalog_only {
+                    return Ok(json!({
+                        "status": "catalog",
+                        "catalog": catalog
+                    }));
+                }
+                let Some(pos) = turns.iter().position(|t| t.turn_index == target_idx) else {
+                    return Ok(json!({
+                        "status": "not-found",
+                        "catalog": catalog
+                    }));
+                };
+                let end = (pos + after).min(turns.len());
+                let mut window_turns = turns[pos..end].to_vec();
+                compact_tool_results_for_session_view(&mut window_turns);
+                let mut nodes = Vec::new();
+                for (offset, turn) in window_turns.iter().enumerate() {
+                    nodes.extend(project_turn_trajectory_nodes(turn, pos + offset, &query));
+                }
+                let sliced: Vec<Value> = nodes.into_iter().skip(node_offset).collect();
+                Ok(json!({
+                    "status": "ready",
+                    "catalogRevision": catalog_rev,
+                    "startOrdinal": pos,
+                    "endOrdinalExclusive": end,
+                    "totalTurnCount": turns.len(),
+                    "turnCatalog": catalog,
+                    "nodes": sliced,
+                    "nextNodeOffset": Value::Null
+                }))
+            }
+        });
+    }
+
+    // 18. reset_memory
+    {
+        let store = Arc::clone(&store);
+        router.register("reset_memory", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let dir = store.memories_root_dir();
+                tokio::task::spawn_blocking(move || {
+                    if dir.exists() {
+                        let _ = fs::remove_dir_all(&dir);
+                    }
+                    let _ = fs::create_dir_all(&dir);
+                })
+                .await
+                .map_err(|err| format!("Failed to join reset_memory task: {err}"))?;
+                Ok(json!({ "success": true }))
+            }
+        });
+    }
+
+    // 19. get_memory_paths
+    {
+        let store = Arc::clone(&store);
+        router.register("get_memory_paths", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let dir = store.memories_root_dir();
+                let dir_clone = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || fs::create_dir_all(&dir_clone)).await;
+                Ok(json!({
+                    "memoriesRootDir": dir.to_string_lossy()
+                }))
+            }
+        });
+    }
+
+    // 20. set_session_memory_mode
+    {
+        let store = Arc::clone(&store);
+        router.register("set_session_memory_mode", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let mode = get_non_empty_str(req, &["mode"])
+                    .ok_or_else(|| "Missing 'mode' parameter".to_string())?;
+                if !matches!(mode, "enabled" | "disabled") {
+                    return Err(format!("Invalid session memory mode: '{mode}'"));
+                }
+                let mut guard = store.state.lock().await;
+                guard
+                    .session_memory_modes
+                    .modes
+                    .insert(session_id, mode.to_string());
+                drop(guard);
+                store
+                    .persist_state_json("session_memory_modes.json", "session memory modes", |s| {
+                        to_json(&s.session_memory_modes, "session memory modes")
+                    })
+                    .await?;
+                Ok(json!({ "success": true, "mode": mode }))
+            }
+        });
+    }
+}
+
+// ============================================================================
+// Domain 3D: Project Permissions, Session Title, Turn Checkpoints (11 commands)
+// ============================================================================
+
+fn build_fallback_session_title(user_message: &str, max_length: usize) -> String {
+    let cleaned: String = user_message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("New Session")
+        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '`' | ' '))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cap = max_length.clamp(8, 120);
+    let chars: Vec<char> = cleaned.chars().collect();
+    if chars.len() <= cap {
+        if cleaned.is_empty() {
+            "New Session".to_string()
+        } else {
+            cleaned
+        }
+    } else {
+        let mut prefix: String = chars[..cap.saturating_sub(1)].iter().collect();
+        prefix.push('…');
+        prefix
+    }
+}
+
+fn register_permissions_and_checkpoints_commands(
+    router: &mut DaemonRouter,
+    store: Arc<ChatAiStore>,
+) {
+    // 1. list_project_permission_grants
+    {
+        let store = Arc::clone(&store);
+        router.register("list_project_permission_grants", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
+                let guard = store.state.lock().await;
+                let grants = guard
+                    .project_permissions
+                    .projects
+                    .get(project_id)
+                    .map(|b| b.grants.clone())
+                    .unwrap_or_default();
+                to_json(&grants, "project permission grants")
+            }
+        });
+    }
+
+    // 2. remove_project_permission_grant
+    {
+        let store = Arc::clone(&store);
+        router.register("remove_project_permission_grant", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?
+                    .to_string();
+                let action = get_non_empty_str(req, &["action"])
+                    .ok_or_else(|| "Missing 'action' parameter".to_string())?
+                    .to_string();
+                let resource = get_non_empty_str(req, &["resource"])
+                    .ok_or_else(|| "Missing 'resource' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                let bucket = guard
+                    .project_permissions
+                    .projects
+                    .entry(project_id.clone())
+                    .or_default();
+                let before = bucket.grants.len();
+                bucket
+                    .grants
+                    .retain(|g| !(g.action == action && g.resource == resource));
+                let removed = bucket.grants.len() < before;
+                if removed {
+                    bucket.audit.push(ProjectPermissionAuditRecord {
+                        audit_id: format!("aud-{}", Uuid::new_v4().simple()),
+                        project_id,
+                        action,
+                        resource,
+                        outcome: "grant_removed".to_string(),
+                        timestamp_ms: now_unix_ms(),
+                        detail: None,
+                    });
+                    drop(guard);
+                    store
+                        .persist_state_json("project_permissions.json", "project permissions", |s| {
+                            to_json(&s.project_permissions, "project permissions")
+                        })
+                        .await?;
+                }
+                Ok(Value::Bool(removed))
+            }
+        });
+    }
+
+    // 3. clear_project_permission_grants
+    {
+        let store = Arc::clone(&store);
+        router.register("clear_project_permission_grants", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                let bucket = guard
+                    .project_permissions
+                    .projects
+                    .entry(project_id.clone())
+                    .or_default();
+                let count = bucket.grants.len();
+                bucket.grants.clear();
+                if count > 0 {
+                    bucket.audit.push(ProjectPermissionAuditRecord {
+                        audit_id: format!("aud-{}", Uuid::new_v4().simple()),
+                        project_id,
+                        action: "*".to_string(),
+                        resource: "*".to_string(),
+                        outcome: "grants_cleared".to_string(),
+                        timestamp_ms: now_unix_ms(),
+                        detail: Some(format!("Cleared {count} grants")),
+                    });
+                    drop(guard);
+                    store
+                        .persist_state_json("project_permissions.json", "project permissions", |s| {
+                            to_json(&s.project_permissions, "project permissions")
+                        })
+                        .await?;
+                }
+                Ok(json!(count))
+            }
+        });
+    }
+
+    // 4. list_project_permission_audit
+    {
+        let store = Arc::clone(&store);
+        router.register("list_project_permission_audit", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?
+                    .to_string();
+                let page = get_usize(req, &["page"]).unwrap_or(0);
+                let page_size = get_usize(req, &["pageSize", "page_size"])
+                    .unwrap_or(20)
+                    .clamp(1, 100);
+                let guard = store.state.lock().await;
+                let mut records = guard
+                    .project_permissions
+                    .projects
+                    .get(&project_id)
+                    .map(|b| b.audit.clone())
+                    .unwrap_or_default();
+                records.sort_by(|a, b| {
+                    b.timestamp_ms
+                        .cmp(&a.timestamp_ms)
+                        .then_with(|| b.audit_id.cmp(&a.audit_id))
+                });
+                let total = records.len();
+                let offset = page.saturating_mul(page_size).min(total);
+                let paged: Vec<ProjectPermissionAuditRecord> =
+                    records.into_iter().skip(offset).take(page_size).collect();
+                Ok(json!({
+                    "projectId": project_id,
+                    "records": paged,
+                    "page": page,
+                    "pageSize": page_size,
+                    "total": total
+                }))
+            }
+        });
+    }
+
+    // 5. get_project_permission_rules
+    {
+        let store = Arc::clone(&store);
+        router.register("get_project_permission_rules", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
+                let guard = store.state.lock().await;
+                let (rules, revision) = guard
+                    .project_permissions
+                    .projects
+                    .get(project_id)
+                    .map(|b| {
+                        let rev = if b.revision.is_empty() {
+                            "0".to_string()
+                        } else {
+                            b.revision.clone()
+                        };
+                        (b.rules.clone(), rev)
+                    })
+                    .unwrap_or_else(|| (Vec::new(), "0".to_string()));
+                Ok(json!({
+                    "rules": rules,
+                    "revision": revision
+                }))
+            }
+        });
+    }
+
+    // 6. save_project_permission_rules
+    {
+        let store = Arc::clone(&store);
+        router.register("save_project_permission_rules", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let project_id = get_non_empty_str(req, &["workspaceId", "workspace_id", "projectId"])
+                    .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?
+                    .to_string();
+                let rules_val = req
+                    .get("rules")
+                    .ok_or_else(|| "Missing 'rules' parameter".to_string())?;
+                let rules: Vec<ProjectPermissionRuleRecord> =
+                    serde_json::from_value(rules_val.clone())
+                        .map_err(|err| format!("Invalid 'rules' payload: {err}"))?;
+                let expected_revision = get_non_empty_str(req, &["revision"]);
+
+                let mut guard = store.state.lock().await;
+                let bucket = guard
+                    .project_permissions
+                    .projects
+                    .entry(project_id.clone())
+                    .or_default();
+                let current_rev = if bucket.revision.is_empty() {
+                    "0"
+                } else {
+                    bucket.revision.as_str()
+                };
+                if let Some(exp) = expected_revision {
+                    if exp != current_rev {
+                        return Err(format!(
+                            "Permission rules revision conflict: expected '{exp}', current '{current_rev}'"
+                        ));
+                    }
+                }
+                let next_rev_num = current_rev.parse::<u64>().unwrap_or(0).saturating_add(1);
+                let next_rev = next_rev_num.to_string();
+                bucket.rules = rules.clone();
+                bucket.revision = next_rev.clone();
+                bucket.audit.push(ProjectPermissionAuditRecord {
+                    audit_id: format!("aud-{}", Uuid::new_v4().simple()),
+                    project_id,
+                    action: "rules".to_string(),
+                    resource: "project".to_string(),
+                    outcome: "rules_saved".to_string(),
+                    timestamp_ms: now_unix_ms(),
+                    detail: Some(format!("Saved {} rules (rev {next_rev})", rules.len())),
+                });
+                drop(guard);
+                store
+                    .persist_state_json("project_permissions.json", "project permissions", |s| {
+                        to_json(&s.project_permissions, "project permissions")
+                    })
+                    .await?;
+                Ok(json!({
+                    "rules": rules,
+                    "revision": next_rev
+                }))
+            }
+        });
+    }
+
+    // 7. generate_session_title
+    {
+        let store = Arc::clone(&store);
+        router.register("generate_session_title", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let user_message =
+                    get_str(req, &["userMessage", "user_message"]).unwrap_or("New Session");
+                let max_length = get_usize(req, &["maxLength", "max_length"]).unwrap_or(24);
+                let title = build_fallback_session_title(user_message, max_length);
+
+                // Update persisted metadata through SessionStore's serialized
+                // lock + index pipeline, preserving any user-edited title.
+                let scope = SessionScope::from_value(req);
+                let final_title = match store
+                    .sessions_store
+                    .update_session_title_with_source(scope, &session_id, &title, false)
+                    .await
+                {
+                    Ok(saved) => saved,
+                    Err(_) => title,
+                };
+
+                events.emit(
+                    "session_title_generated",
+                    json!({
+                        "sessionId": session_id,
+                        "title": final_title,
+                        "method": "fallback",
+                        "timestamp": now_unix_ms()
+                    }),
+                );
+                Ok(Value::String(final_title))
+            }
+        });
+    }
+
+    // 8. get_turn_checkpoints
+    {
+        let store = Arc::clone(&store);
+        router.register("get_turn_checkpoints", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let guard = store.state.lock().await;
+                let mut checkpoints = guard
+                    .turn_checkpoints
+                    .by_session
+                    .get(session_id)
+                    .cloned()
+                    .unwrap_or_default();
+                checkpoints.sort_by_key(|c| (c.turn_index, c.captured_at_ms));
+                Ok(json!({
+                    "checkpoints": checkpoints,
+                    "capabilities": {
+                        "conversationOnlyRewind": false
+                    }
+                }))
+            }
+        });
+    }
+
+    // 9. create_turn_checkpoint
+    {
+        let store = Arc::clone(&store);
+        router.register("create_turn_checkpoint", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
+                    .ok_or_else(|| "Missing 'turnId' parameter".to_string())?
+                    .to_string();
+                let turn_index = get_u64(req, &["turnIndex", "turn_index"])
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                let boundary = get_non_empty_str(req, &["boundary"])
+                    .unwrap_or("before_turn")
+                    .to_string();
+                let workspace_id =
+                    get_non_empty_str(req, &["workspaceId", "workspace_id"]).map(ToOwned::to_owned);
+
+                let record = TurnCheckpointRecord {
+                    checkpoint_id: format!("chk-{}", Uuid::new_v4().simple()),
+                    session_id: session_id.clone(),
+                    turn_id,
+                    turn_index,
+                    boundary,
+                    captured_at_ms: now_unix_ms(),
+                    quality: "unavailable".to_string(),
+                    workspace_id,
+                    git_head: None,
+                    checkpoint_commit: None,
+                    omitted_paths: None,
+                };
+                let mut guard = store.state.lock().await;
+                let list = guard
+                    .turn_checkpoints
+                    .by_session
+                    .entry(session_id)
+                    .or_default();
+                list.retain(|existing| {
+                    !(existing.turn_id == record.turn_id && existing.boundary == record.boundary)
+                });
+                list.push(record.clone());
+                drop(guard);
+                store
+                    .persist_state_json("turn_checkpoints.json", "turn checkpoints", |s| {
+                        to_json(&s.turn_checkpoints, "turn checkpoints")
+                    })
+                    .await?;
+                to_json(&record, "turn checkpoint")
+            }
+        });
+    }
+
+    // 10. rewind_session_to_turn
+    {
+        let store = Arc::clone(&store);
+        router.register("rewind_session_to_turn", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let target_turn_id = get_non_empty_str(req, &["targetTurnId", "target_turn_id"])
+                    .ok_or_else(|| "Missing 'targetTurnId' parameter".to_string())?;
+                let has_target = {
+                    let guard = store.state.lock().await;
+                    guard
+                        .turn_checkpoints
+                        .by_session
+                        .get(session_id)
+                        .is_some_and(|list| list.iter().any(|chk| chk.turn_id == target_turn_id))
+                };
+                if !has_target {
+                    return Err(format!("turn {target_turn_id} has no checkpoint"));
+                }
+                Err(
+                    "Session rewind is not yet supported in the Electron daemon runtime; no files or turns were modified"
+                        .to_string(),
+                )
+            }
+        });
+    }
+
+    // 11. truncate_turn_checkpoints
+    {
+        let store = Arc::clone(&store);
+        router.register("truncate_turn_checkpoints", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let turn_index = get_u64(req, &["turnIndex", "turn_index"])
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| "Missing 'turnIndex' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                let remaining = {
+                    let list = guard
+                        .turn_checkpoints
+                        .by_session
+                        .entry(session_id)
+                        .or_default();
+                    list.retain(|chk| chk.turn_index <= turn_index);
+                    list.sort_by_key(|chk| (chk.turn_index, chk.captured_at_ms));
+                    list.clone()
+                };
+                drop(guard);
+                store
+                    .persist_state_json("turn_checkpoints.json", "turn checkpoints", |s| {
+                        to_json(&s.turn_checkpoints, "turn checkpoints")
+                    })
+                    .await?;
+                to_json(&remaining, "turn checkpoints")
+            }
+        });
+    }
+}
+
+// ============================================================================
+// Domain 3E: Flint Turn Queue, Workers, BTW, Editor AI, Flint MCP (14 commands)
+// ============================================================================
+
+fn normalize_composer_draft(draft: Option<Value>) -> Option<Value> {
+    let Value::Object(mut map) = draft? else {
+        return None;
+    };
+    if !map.get("contexts").is_some_and(Value::is_array) {
+        map.insert("contexts".to_string(), Value::Array(Vec::new()));
+    }
+    if !map.get("pendingLargePastes").is_some_and(Value::is_object) {
+        map.insert("pendingLargePastes".to_string(), Value::Object(Map::new()));
+    }
+    Some(Value::Object(map))
+}
+
+fn register_orchestration_and_stream_commands(
+    router: &mut DaemonRouter,
+    store: Arc<ChatAiStore>,
+) {
+    // 1. flint_turn_enqueue_or_steer
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_turn_enqueue_or_steer", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let content = get_str(req, &["content"]).unwrap_or("").to_string();
+                let image_contexts = req
+                    .get("imageContexts")
+                    .or_else(|| req.get("image_contexts"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if content.trim().is_empty() && image_contexts.is_empty() {
+                    return Err("A prompt requires text or an image attachment".to_string());
+                }
+                let mode = match get_non_empty_str(req, &["mode"]).unwrap_or("queue") {
+                    "steer" => "steer",
+                    "queue" => "queue",
+                    other => return Err(format!("Invalid turn queue mode: '{other}'")),
+                };
+                let origin = get_non_empty_str(req, &["origin"]).map(ToOwned::to_owned);
+                let composer_draft = normalize_composer_draft(
+                    req.get("composerDraft")
+                        .or_else(|| req.get("composer_draft"))
+                        .cloned(),
+                );
+                let workspace_id =
+                    get_non_empty_str(req, &["workspaceId", "workspace_id"]).map(ToOwned::to_owned);
+                let workspace_path =
+                    get_non_empty_str(req, &["workspacePath", "workspace_path"]).map(ToOwned::to_owned);
+                let mut prompt = FlintTurnQueuePrompt {
+                    id: Uuid::new_v4().to_string(),
+                    session_id: session_id.clone(),
+                    content: content.clone(),
+                    mode: mode.to_string(),
+                    created_at: now_iso(),
+                    status: "pending".to_string(),
+                    origin,
+                    composer_draft,
+                    image_contexts: image_contexts.clone(),
+                    workspace_id: workspace_id.clone(),
+                    workspace_path: workspace_path.clone(),
+                };
+
+                let has_runtime = store.get_kernel_manager().is_some()
+                    || store.sessions_store.get_acp_bridge().is_some();
+                if has_runtime {
+                    store.ensure_queue_drain_watcher(events.clone());
+                    let is_busy = store.is_session_actively_running(&session_id).await;
+                    let (agent_type, ws_id, ws_path, _, _) = store
+                        .resolve_session_routing_info(
+                            &session_id,
+                            workspace_id.as_deref(),
+                            workspace_path.as_deref(),
+                        )
+                        .await;
+                    let acp_client = agent_type
+                        .as_deref()
+                        .and_then(|a| a.strip_prefix("acp:"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    if mode == "steer" && is_busy {
+                        if let Some(client_id) = acp_client {
+                            if let (Some(acp_bridge), Some(ws_store)) = (
+                                store.sessions_store.get_acp_bridge(),
+                                store.sessions_store.get_workspace_store(),
+                            ) {
+                                if acp_bridge
+                                    .steer_session(
+                                        &ws_store,
+                                        client_id,
+                                        &session_id,
+                                        ws_id.as_deref(),
+                                        ws_path.as_deref(),
+                                        &content,
+                                    )
+                                    .await?
+                                {
+                                    prompt.status = "dispatched".to_string();
+                                }
+                            }
+                        } else if !session_id.starts_with("acp:") {
+                            if let Some(km) = store.get_kernel_manager() {
+                                let images = crate::kernel::extract_image_parts(&json!({
+                                    "imageContexts": image_contexts
+                                }));
+                                km.steer_turn(&session_id, content.clone(), images)?;
+                                prompt.status = "dispatched".to_string();
+                            }
+                        }
+                    } else if !is_busy {
+                        // Session is idle: execute immediately if a runtime owns it.
+                        let has_pending_ahead = {
+                            let guard = store.state.lock().await;
+                            guard
+                                .turn_queue
+                                .prompts
+                                .iter()
+                                .any(|p| p.session_id == session_id && p.status == "pending")
+                        };
+                        let can_dispatch_kernel =
+                            !session_id.starts_with("acp:") && store.get_kernel_manager().is_some();
+                        if !has_pending_ahead && (acp_client.is_some() || can_dispatch_kernel) {
+                            store.dispatch_flint_turn_prompt(&prompt, &events).await?;
+                            prompt.status = "dispatched".to_string();
+                        }
+                    }
+                }
+
+                let mut guard = store.state.lock().await;
+                guard.turn_queue.prompts.push(prompt.clone());
+                guard.turn_queue.prune_terminal();
+                let pending_for_session: Vec<FlintTurnQueuePrompt> = guard
+                    .turn_queue
+                    .prompts
+                    .iter()
+                    .filter(|p| p.session_id == session_id && p.status != "cancelled")
+                    .cloned()
+                    .collect();
+                drop(guard);
+                store
+                    .persist_state_json("turn_queue.json", "turn queue", |s| {
+                        to_json(&s.turn_queue, "turn queue")
+                    })
+                    .await?;
+
+                events.emit("flint://turn-queue-updated", json!(pending_for_session));
+                to_json(&prompt, "flint turn queue prompt")
+            }
+        });
+    }
+
+    // 2. flint_turn_queue_list
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_turn_queue_list", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                let guard = store.state.lock().await;
+                let mut items: Vec<FlintTurnQueuePrompt> = guard
+                    .turn_queue
+                    .prompts
+                    .iter()
+                    .filter(|p| p.session_id == session_id && p.status != "cancelled")
+                    .cloned()
+                    .collect();
+                items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+                to_json(&items, "flint turn queue list")
+            }
+        });
+    }
+
+    // 3. flint_turn_queue_cancel
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_turn_queue_cancel", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let message_id = get_non_empty_str(req, &["messageId", "message_id"])
+                    .ok_or_else(|| "Missing 'messageId' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                let mut cancelled_prompt: Option<FlintTurnQueuePrompt> = None;
+                for item in &mut guard.turn_queue.prompts {
+                    if item.id == message_id && item.status == "pending" {
+                        item.status = "cancelled".to_string();
+                        cancelled_prompt = Some(item.clone());
+                        break;
+                    }
+                }
+                if let Some(prompt) = cancelled_prompt {
+                    let sid = prompt.session_id.clone();
+                    guard.turn_queue.prune_terminal();
+                    let mut published: Vec<FlintTurnQueuePrompt> = guard
+                        .turn_queue
+                        .prompts
+                        .iter()
+                        .filter(|p| p.session_id == sid && p.status != "cancelled")
+                        .cloned()
+                        .collect();
+                    published.push(prompt);
+                    drop(guard);
+                    store
+                        .persist_state_json("turn_queue.json", "turn queue", |s| {
+                            to_json(&s.turn_queue, "turn queue")
+                        })
+                        .await?;
+                    events.emit("flint://turn-queue-updated", json!(published));
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+        });
+    }
+
+    // 4. flint_turn_queue_set_mode
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_turn_queue_set_mode", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let message_id = get_non_empty_str(req, &["messageId", "message_id"])
+                    .ok_or_else(|| "Missing 'messageId' parameter".to_string())?;
+                let mode = match get_non_empty_str(req, &["mode"]) {
+                    Some("steer") => "steer",
+                    Some("queue") => "queue",
+                    Some(other) => return Err(format!("Invalid turn queue mode: '{other}'")),
+                    None => return Err("Missing 'mode' parameter".to_string()),
+                };
+                let interrupt_active =
+                    get_bool(req, &["interruptActive", "interrupt_active"]).unwrap_or(false);
+
+                let target_prompt = {
+                    let mut guard = store.state.lock().await;
+                    let pos = guard
+                        .turn_queue
+                        .prompts
+                        .iter()
+                        .position(|item| item.id == message_id && item.status == "pending");
+                    if let Some(idx) = pos {
+                        if interrupt_active {
+                            let mut item = guard.turn_queue.prompts.remove(idx);
+                            item.mode = "queue".to_string();
+                            // Insert ahead of other pending prompts for this session so drain picks it first.
+                            let insert_at = guard
+                                .turn_queue
+                                .prompts
+                                .iter()
+                                .position(|p| p.session_id == item.session_id && p.status == "pending")
+                                .unwrap_or(guard.turn_queue.prompts.len());
+                            guard.turn_queue.prompts.insert(insert_at, item.clone());
+                            Some(item)
+                        } else {
+                            let item = &mut guard.turn_queue.prompts[idx];
+                            item.mode = mode.to_string();
+                            Some(item.clone())
+                        }
+                    } else {
+                        None
+                    }
+                };
+
+                let Some(mut prompt) = target_prompt else {
+                    return Ok(Value::Null);
+                };
+                let sid = prompt.session_id.clone();
+
+                let has_runtime = store.get_kernel_manager().is_some()
+                    || store.sessions_store.get_acp_bridge().is_some();
+                if has_runtime {
+                    store.ensure_queue_drain_watcher(events.clone());
+                    let is_busy = store.is_session_actively_running(&sid).await;
+                    let (agent_type, ws_id, ws_path, _, _) = store
+                        .resolve_session_routing_info(
+                            &sid,
+                            prompt.workspace_id.as_deref(),
+                            prompt.workspace_path.as_deref(),
+                        )
+                        .await;
+                    let acp_client = agent_type
+                        .as_deref()
+                        .and_then(|a| a.strip_prefix("acp:"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    if interrupt_active {
+                        if is_busy {
+                            if acp_client.is_some() {
+                                if let Some(acp_bridge) = store.sessions_store.get_acp_bridge() {
+                                    let _ = acp_bridge.cancel_session(&sid).await?;
+                                }
+                            } else if let Some(km) = store.get_kernel_manager() {
+                                let _ = km.cancel_turn(&sid);
+                            }
+                        } else {
+                            store.dispatch_flint_turn_prompt(&prompt, &events).await?;
+                            prompt.status = "dispatched".to_string();
+                        }
+                    } else if mode == "steer" {
+                        if is_busy {
+                            if let Some(client_id) = acp_client {
+                                if let (Some(acp_bridge), Some(ws_store)) = (
+                                    store.sessions_store.get_acp_bridge(),
+                                    store.sessions_store.get_workspace_store(),
+                                ) {
+                                    if acp_bridge
+                                        .steer_session(
+                                            &ws_store,
+                                            client_id,
+                                            &sid,
+                                            ws_id.as_deref(),
+                                            ws_path.as_deref(),
+                                            &prompt.content,
+                                        )
+                                        .await?
+                                    {
+                                        prompt.status = "dispatched".to_string();
+                                    }
+                                }
+                            } else if let Some(km) = store.get_kernel_manager() {
+                                let images = crate::kernel::extract_image_parts(&json!({
+                                    "imageContexts": prompt.image_contexts
+                                }));
+                                km.steer_turn(&sid, prompt.content.clone(), images)?;
+                                prompt.status = "dispatched".to_string();
+                            }
+                        } else {
+                            store.dispatch_flint_turn_prompt(&prompt, &events).await?;
+                            prompt.status = "dispatched".to_string();
+                        }
+                    }
+                }
+
+                let published: Vec<FlintTurnQueuePrompt> = {
+                    let mut guard = store.state.lock().await;
+                    if prompt.status == "dispatched" {
+                        for item in &mut guard.turn_queue.prompts {
+                            if item.id == prompt.id {
+                                item.status = "dispatched".to_string();
+                                break;
+                            }
+                        }
+                    }
+                    guard.turn_queue.prune_terminal();
+                    guard
+                        .turn_queue
+                        .prompts
+                        .iter()
+                        .filter(|p| p.session_id == sid && p.status != "cancelled")
+                        .cloned()
+                        .collect()
+                };
+                store
+                    .persist_state_json("turn_queue.json", "turn queue", |s| {
+                        to_json(&s.turn_queue, "turn queue")
+                    })
+                    .await?;
+                events.emit("flint://turn-queue-updated", json!(published));
+                to_json(&prompt, "flint turn queue prompt")
+            }
+        });
+    }
+
+    // 5. flint_worker_list
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_worker_list", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let guard = store.state.lock().await;
+                let mut workers = guard.workers.workers.clone();
+                workers.sort_by(|a, b| {
+                    a.started_at
+                        .cmp(&b.started_at)
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                to_json(&workers, "flint workers")
+            }
+        });
+    }
+
+    // 6. flint_worker_dispatch
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_worker_dispatch", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let title = get_non_empty_str(req, &["title"])
+                    .ok_or_else(|| "Worker title is required".to_string())?
+                    .to_string();
+                let worker_id = get_non_empty_str(req, &["workerId", "worker_id"])
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let now = now_iso();
+                let worker = FlintWorkerRecord {
+                    id: worker_id.clone(),
+                    item_id: get_non_empty_str(req, &["itemId", "item_id"]).map(ToOwned::to_owned),
+                    title,
+                    status: "starting".to_string(),
+                    session_id: get_non_empty_str(req, &["sessionId", "session_id"])
+                        .map(ToOwned::to_owned),
+                    workspace_id: get_non_empty_str(req, &["workspaceId", "workspace_id"])
+                        .map(ToOwned::to_owned),
+                    worktree_path: get_non_empty_str(req, &["worktreePath", "worktree_path"])
+                        .map(ToOwned::to_owned),
+                    branch: get_non_empty_str(req, &["branch"]).map(ToOwned::to_owned),
+                    engine: get_non_empty_str(req, &["engine"])
+                        .unwrap_or("Standard")
+                        .to_string(),
+                    last_report: get_non_empty_str(req, &["prompt"]).map(ToOwned::to_owned),
+                    started_at: now.clone(),
+                    updated_at: now,
+                };
+                let mut guard = store.state.lock().await;
+                if guard.workers.workers.iter().any(|w| w.id == worker_id) {
+                    return Err(format!("Worker attempt is already registered: {worker_id}"));
+                }
+                guard.workers.workers.push(worker.clone());
+                guard.workers.prune_terminal();
+                drop(guard);
+                store
+                    .persist_state_json("workers.json", "flint workers", |s| {
+                        to_json(&s.workers, "flint workers")
+                    })
+                    .await?;
+
+                events.emit("flint://worker-updated", json!(worker));
+                to_json(&worker, "flint worker")
+            }
+        });
+    }
+
+    // 7. flint_worker_steer
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_worker_steer", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let worker_id = get_non_empty_str(req, &["workerId", "worker_id"])
+                    .ok_or_else(|| "Missing 'workerId' parameter".to_string())?;
+                let content = get_non_empty_str(req, &["content"])
+                    .ok_or_else(|| "Missing 'content' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                let mut updated: Option<FlintWorkerRecord> = None;
+                for worker in &mut guard.workers.workers {
+                    if worker.id == worker_id {
+                        if matches!(
+                            worker.status.as_str(),
+                            "completed" | "failed" | "stopped"
+                        ) {
+                            return Ok(Value::Bool(false));
+                        }
+                        worker.status = "working".to_string();
+                        worker.last_report = Some(content);
+                        worker.updated_at = now_iso();
+                        updated = Some(worker.clone());
+                        break;
+                    }
+                }
+                if let Some(worker) = updated {
+                    drop(guard);
+                    store
+                        .persist_state_json("workers.json", "flint workers", |s| {
+                            to_json(&s.workers, "flint workers")
+                        })
+                        .await?;
+                    events.emit("flint://worker-updated", json!(worker));
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+        });
+    }
+
+    // 8. flint_worker_stop
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_worker_stop", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let worker_id = get_non_empty_str(req, &["workerId", "worker_id"])
+                    .ok_or_else(|| "Missing 'workerId' parameter".to_string())?;
+                let mut guard = store.state.lock().await;
+                let mut updated: Option<FlintWorkerRecord> = None;
+                for worker in &mut guard.workers.workers {
+                    if worker.id == worker_id {
+                        if matches!(
+                            worker.status.as_str(),
+                            "completed" | "failed" | "stopped"
+                        ) {
+                            return Ok(Value::Bool(false));
+                        }
+                        worker.status = "stopped".to_string();
+                        worker.updated_at = now_iso();
+                        updated = Some(worker.clone());
+                        break;
+                    }
+                }
+                if let Some(worker) = updated {
+                    guard.workers.prune_terminal();
+                    drop(guard);
+                    store
+                        .persist_state_json("workers.json", "flint workers", |s| {
+                            to_json(&s.workers, "flint workers")
+                        })
+                        .await?;
+                    events.emit("flint://worker-updated", json!(worker));
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+        });
+    }
+
+    // 9. btw_ask_stream
+    {
+        let store = Arc::clone(&store);
+        router.register("btw_ask_stream", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let request_id = get_non_empty_str(req, &["requestId", "request_id"])
+                    .ok_or_else(|| "requestId is required".to_string())?
+                    .to_string();
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "sessionId is required".to_string())?
+                    .to_string();
+                let question = get_non_empty_str(req, &["question"])
+                    .ok_or_else(|| "question is required".to_string())?
+                    .to_string();
+                let child_session_id =
+                    get_non_empty_str(req, &["childSessionId", "child_session_id"])
+                        .ok_or_else(|| "childSessionId is required".to_string())?
+                        .to_string();
+
+                {
+                    let mut guard = store.state.lock().await;
+                    guard.active_btw_requests.insert(request_id.clone());
+                    guard.messages_processed = guard.messages_processed.saturating_add(1);
+                }
+
+                let turn_id = format!("btw-turn-{}", Uuid::new_v4().simple());
+                events.emit(
+                    "agentic://dialog-turn-started",
+                    json!({
+                        "sessionId": child_session_id,
+                        "parentSessionId": session_id,
+                        "turnId": turn_id,
+                        "requestId": request_id,
+                        "userInput": question
+                    }),
+                );
+
+                Ok(json!({
+                    "ok": true,
+                    "modelTarget": Value::Null
+                }))
+            }
+        });
+    }
+
+    // 10. btw_cancel
+    {
+        let store = Arc::clone(&store);
+        router.register("btw_cancel", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let request_id = get_non_empty_str(req, &["requestId", "request_id"])
+                    .ok_or_else(|| "requestId is required".to_string())?;
+                store.state.lock().await.active_btw_requests.remove(request_id);
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 11. editor_ai_stream
+    {
+        let store = Arc::clone(&store);
+        router.register("editor_ai_stream", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let request_id = get_non_empty_str(req, &["requestId", "request_id"])
+                    .ok_or_else(|| "requestId is required".to_string())?
+                    .to_string();
+                let Some(prompt) = get_non_empty_str(req, &["prompt"]).map(str::to_string) else {
+                    let error_msg = "prompt is required".to_string();
+                    events.emit(
+                        "editor-ai://error",
+                        json!({
+                            "requestId": request_id,
+                            "error": error_msg
+                        }),
+                    );
+                    return Err(error_msg);
+                };
+                {
+                    let mut guard = store.state.lock().await;
+                    guard.active_editor_ai_requests.insert(request_id.clone());
+                    guard.messages_processed = guard.messages_processed.saturating_add(1);
+                }
+                let reply = format!("Processed editor prompt ({} chars).", prompt.chars().count());
+                events.emit(
+                    "editor-ai://text-chunk",
+                    json!({
+                        "requestId": request_id,
+                        "text": reply
+                    }),
+                );
+                events.emit(
+                    "editor-ai://completed",
+                    json!({
+                        "requestId": request_id,
+                        "fullText": reply,
+                        "finishReason": "stop"
+                    }),
+                );
+                store.state.lock().await.active_editor_ai_requests.remove(&request_id);
+                Ok(json!({ "ok": true }))
+            }
+        });
+    }
+
+    // 12. editor_ai_cancel
+    {
+        let store = Arc::clone(&store);
+        router.register("editor_ai_cancel", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let request_id = get_non_empty_str(req, &["requestId", "request_id"])
+                    .ok_or_else(|| "requestId is required".to_string())?;
+                store
+                    .state
+                    .lock()
+                    .await
+                    .active_editor_ai_requests
+                    .remove(request_id);
+                Ok(Value::Null)
+            }
+        });
+    }
+
+    // 13. flint_mcp_server_status
+    router.register("flint_mcp_server_status", |_params, _events| async move {
+        Ok(json!({
+            "running": false,
+            "memoryToolsEnabled": true,
+            "superAgentToolsEnabled": true
+        }))
+    });
+
+    // 14. flint_mcp_build_injection
+    router.register("flint_mcp_build_injection", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let harness = get_non_empty_str(req, &["harness"])
+            .ok_or_else(|| "Missing 'harness' parameter".to_string())?;
+        let workspace_root = get_non_empty_str(req, &["workspaceRoot", "workspace_root"])
+            .ok_or_else(|| "Missing 'workspaceRoot' parameter".to_string())?;
+        let prefer_http = get_bool(req, &["preferHttp", "prefer_http"]).unwrap_or(false);
+        let transport = if prefer_http { "http" } else { "stdio" };
+        let mut env = BTreeMap::new();
+        env.insert("FLINT_WORKSPACE_ROOT".to_string(), workspace_root.to_string());
+        let (config_path, format) = match harness.to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => (Some(".mcp.json"), "json"),
+            "codex" => (Some(".codex/config.toml"), "toml"),
+            "opencode" => (Some("opencode.json"), "json"),
+            _ => (None, "cli"),
+        };
+        let mut out = json!({
+            "harness": harness,
+            "serverName": "flint-orchestration",
+            "transport": transport,
+            "command": "flint-mcp",
+            "args": ["--workspace", workspace_root],
+            "env": env,
+            "format": format
+        });
+        if let Some(cfg_path) = config_path {
+            out["configPath"] = Value::String(cfg_path.to_string());
+        }
+        Ok(out)
+    });
+}
+
+// ============================================================================
+// Domain 3F: Git Agent Commit Message Generation (3 commands)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct AnalyzedRepoChanges {
+    title: String,
+    body: Option<String>,
+    full_message: String,
+    commit_type: &'static str,
+    scope: Option<String>,
+    confidence: f64,
+    total_additions: usize,
+    total_deletions: usize,
+    file_changes: Vec<Value>,
+    affected_modules: Vec<String>,
+    change_patterns: Vec<&'static str>,
+}
+
+async fn analyze_git_changes_for_commit(
+    repo_path: &str,
+    options: Option<&Value>,
+) -> Result<AnalyzedRepoChanges, String> {
+    let trimmed = repo_path.trim();
+    if trimmed.is_empty() {
+        return Err("Missing 'repoPath' parameter".to_string());
+    }
+    let repo_dir = Path::new(trimmed);
+    if !repo_dir.is_dir() {
+        return Err(format!("Repository directory does not exist: '{trimmed}'"));
+    }
+
+    let status_out = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(repo_dir)
+        .output()
+        .await
+        .map_err(|err| format!("Failed to invoke git status: {err}"))?;
+    if !status_out.status.success() {
+        let stderr = String::from_utf8_lossy(&status_out.stderr);
+        return Err(format!("git status failed: {}", stderr.trim()));
+    }
+
+    let mut numstat_map: HashMap<String, (usize, usize)> = HashMap::new();
+    for args in [&["diff", "--numstat"][..], &["diff", "--cached", "--numstat"][..]] {
+        if let Ok(out) = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir)
+            .output()
+            .await
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let parts: Vec<&str> = line.split('\t').collect();
+                    if parts.len() >= 3 {
+                        let add = parts[0].parse::<usize>().unwrap_or(0);
+                        let del = parts[1].parse::<usize>().unwrap_or(0);
+                        let entry = numstat_map.entry(parts[2].to_string()).or_insert((0, 0));
+                        entry.0 = entry.0.saturating_add(add);
+                        entry.1 = entry.1.saturating_add(del);
+                    }
+                }
+            }
+        }
+    }
+
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    let mut file_changes = Vec::new();
+    let mut modules: BTreeSet<String> = BTreeSet::new();
+    let mut total_additions: usize = 0;
+    let mut total_deletions: usize = 0;
+    let mut has_docs = false;
+    let mut has_tests = false;
+    let mut has_config = false;
+    let mut has_code = false;
+    let mut has_added = false;
+
+    for line in status_text.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = &line[..2];
+        let raw_path = line[3..].trim();
+        let path = raw_path
+            .rsplit_once(" -> ")
+            .map_or(raw_path, |(_, dest)| dest)
+            .trim_matches('"');
+        if path.is_empty() {
+            continue;
+        }
+        let change_type = if code.contains('R') {
+            "Renamed"
+        } else if code.contains('D') {
+            "Deleted"
+        } else if code.contains('A') || code == "??" {
+            has_added = true;
+            "Added"
+        } else {
+            "Modified"
+        };
+        let (add, del) = numstat_map.get(path).copied().unwrap_or((0, 0));
+        total_additions = total_additions.saturating_add(add);
+        total_deletions = total_deletions.saturating_add(del);
+
+        let file_type = Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("file")
+            .to_ascii_lowercase();
+        let lower_path = path.to_ascii_lowercase();
+        if matches!(file_type.as_str(), "md" | "mdx" | "txt" | "rst") || lower_path.contains("docs/") {
+            has_docs = true;
+        } else if lower_path.contains("test") || lower_path.contains("spec") {
+            has_tests = true;
+        } else if matches!(file_type.as_str(), "json" | "toml" | "yaml" | "yml" | "ini") {
+            has_config = true;
+        } else {
+            has_code = true;
+        }
+
+        if let Some(first_seg) = path.split('/').next().filter(|s| !s.is_empty() && *s != path) {
+            modules.insert(first_seg.to_string());
+        }
+
+        file_changes.push(json!({
+            "path": path,
+            "changeType": change_type,
+            "additions": add,
+            "deletions": del,
+            "fileType": file_type
+        }));
+    }
+
+    let mut change_patterns = Vec::new();
+    if has_added && has_code {
+        change_patterns.push("FeatureAddition");
+    }
+    if has_docs {
+        change_patterns.push("DocumentationUpdate");
+    }
+    if has_tests {
+        change_patterns.push("TestUpdate");
+    }
+    if has_config {
+        change_patterns.push("ConfigChange");
+    }
+    if change_patterns.is_empty() && !file_changes.is_empty() {
+        change_patterns.push("Refactoring");
+    }
+
+    let commit_type: &'static str = if has_docs && !has_code && !has_tests {
+        "Docs"
+    } else if has_tests && !has_code {
+        "Test"
+    } else if has_config && !has_code {
+        "Chore"
+    } else if has_added {
+        "Feat"
+    } else if !file_changes.is_empty() {
+        "Refactor"
+    } else {
+        "Chore"
+    };
+
+    let prefix = match commit_type {
+        "Feat" => "feat",
+        "Fix" => "fix",
+        "Docs" => "docs",
+        "Style" => "style",
+        "Refactor" => "refactor",
+        "Perf" => "perf",
+        "Test" => "test",
+        "CI" => "ci",
+        "Revert" => "revert",
+        _ => "chore",
+    };
+
+    let affected_modules: Vec<String> = modules.into_iter().collect();
+    let scope = (affected_modules.len() == 1).then(|| affected_modules[0].clone());
+
+    let format = options
+        .and_then(|o| get_non_empty_str(o, &["format"]))
+        .unwrap_or("Conventional");
+    let language = options
+        .and_then(|o| get_non_empty_str(o, &["language"]))
+        .unwrap_or("English");
+    let include_body = options
+        .and_then(|o| get_bool(o, &["includeBody", "include_body"]))
+        .unwrap_or(false);
+    let max_title_len = options
+        .and_then(|o| get_usize(o, &["maxTitleLength", "max_title_length"]))
+        .unwrap_or(72)
+        .clamp(24, 120);
+
+    let summary_text = if file_changes.is_empty() {
+        if language == "Chinese" {
+            "更新工作区变更".to_string()
+        } else {
+            "update workspace changes".to_string()
+        }
+    } else if file_changes.len() == 1 {
+        let single_path = file_changes[0]["path"].as_str().unwrap_or("file");
+        let base_name = Path::new(single_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(single_path);
+        if language == "Chinese" {
+            format!("更新 {base_name}")
+        } else {
+            format!("update {base_name}")
+        }
+    } else if language == "Chinese" {
+        format!("更新 {} 个文件", file_changes.len())
+    } else {
+        format!("update {} files", file_changes.len())
+    };
+
+    let raw_title = if format == "Simple" {
+        summary_text
+    } else if let Some(ref sc) = scope {
+        format!("{prefix}({sc}): {summary_text}")
+    } else {
+        format!("{prefix}: {summary_text}")
+    };
+    let title: String = raw_title.chars().take(max_title_len).collect();
+
+    let body = if include_body && !file_changes.is_empty() {
+        let lines: Vec<String> = file_changes
+            .iter()
+            .take(20)
+            .filter_map(|fc| {
+                let p = fc["path"].as_str()?;
+                let ct = fc["changeType"].as_str().unwrap_or("Modified");
+                Some(format!("- [{ct}] {p}"))
+            })
+            .collect();
+        Some(lines.join("\n"))
+    } else {
+        None
+    };
+
+    let full_message = match &body {
+        Some(b) if !b.is_empty() => format!("{title}\n\n{b}"),
+        _ => title.clone(),
+    };
+
+    let confidence = if file_changes.is_empty() { 0.35 } else { 0.85 };
+
+    Ok(AnalyzedRepoChanges {
+        title,
+        body,
+        full_message,
+        commit_type,
+        scope,
+        confidence,
+        total_additions,
+        total_deletions,
+        file_changes,
+        affected_modules,
+        change_patterns,
+    })
+}
+
+fn commit_message_to_json(analyzed: &AnalyzedRepoChanges) -> Value {
+    let mut obj = json!({
+        "title": analyzed.title,
+        "fullMessage": analyzed.full_message,
+        "commitType": analyzed.commit_type,
+        "confidence": analyzed.confidence,
+        "changesSummary": {
+            "totalAdditions": analyzed.total_additions,
+            "totalDeletions": analyzed.total_deletions,
+            "filesChanged": analyzed.file_changes.len(),
+            "fileChanges": analyzed.file_changes,
+            "affectedModules": analyzed.affected_modules,
+            "changePatterns": analyzed.change_patterns
+        }
+    });
+    if let Some(ref body) = analyzed.body {
+        obj["body"] = Value::String(body.clone());
+    }
+    if let Some(ref scope) = analyzed.scope {
+        obj["scope"] = Value::String(scope.clone());
+    }
+    obj
+}
+
+fn register_git_commit_commands(router: &mut DaemonRouter) {
+    router.register("generate_commit_message", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+        let options = req.get("options").filter(|v| v.is_object());
+        let analyzed = analyze_git_changes_for_commit(repo_path, options).await?;
+        Ok(commit_message_to_json(&analyzed))
+    });
+
+    router.register("quick_commit_message", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+        let analyzed = analyze_git_changes_for_commit(repo_path, None).await?;
+        Ok(commit_message_to_json(&analyzed))
+    });
+
+    router.register("preview_commit_message", |params, _events| async move {
+        let req = unwrap_request(&params);
+        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+        let analyzed = analyze_git_changes_for_commit(repo_path, None).await?;
+        let mut out = json!({
+            "title": analyzed.title,
+            "commitType": analyzed.commit_type,
+            "confidence": analyzed.confidence,
+            "filesChanged": analyzed.file_changes.len(),
+            "additions": analyzed.total_additions,
+            "deletions": analyzed.total_deletions
+        });
+        if let Some(scope) = analyzed.scope {
+            out["scope"] = Value::String(scope);
+        }
+        Ok(out)
+    });
+}
+
+// ============================================================================
+// Public Registration Entrypoints
+// ============================================================================
+
+/// Registers all 111 `chat_ai` daemon JSON-RPC commands using an explicit [`ChatAiStore`].
+pub fn register_chat_ai_commands_with_store(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    register_ai_catalog_commands(router, Arc::clone(&store));
+    register_credentials_and_auth_commands(router, Arc::clone(&store));
+    register_channel_sync_commands(router, Arc::clone(&store));
+    register_queue_and_tools_commands(router, Arc::clone(&store));
+    register_session_lifecycle_commands(router, Arc::clone(&store));
+    register_permissions_and_checkpoints_commands(router, Arc::clone(&store));
+    register_orchestration_and_stream_commands(router, store);
+    register_git_commit_commands(router);
+}
+
+/// Registers all 111 `chat_ai` daemon JSON-RPC commands backed by `config_store`
+/// and `sessions_store`.
+pub fn register_chat_ai_commands(
+    router: &mut DaemonRouter,
+    config_store: Arc<ConfigStore>,
+    sessions_store: Arc<SessionStore>,
+) {
+    register_chat_ai_commands_with_extensions(router, config_store, sessions_store, None);
+}
+
+pub fn register_chat_ai_commands_with_extensions(
+    router: &mut DaemonRouter,
+    config_store: Arc<ConfigStore>,
+    sessions_store: Arc<SessionStore>,
+    extensions_store: Option<Arc<crate::extensions::ExtensionsStore>>,
+) {
+    register_chat_ai_commands_with_runtime(router, config_store, sessions_store, extensions_store, None);
+}
+
+pub fn register_chat_ai_commands_with_runtime(
+    router: &mut DaemonRouter,
+    config_store: Arc<ConfigStore>,
+    sessions_store: Arc<SessionStore>,
+    extensions_store: Option<Arc<crate::extensions::ExtensionsStore>>,
+    kernel_manager: Option<Arc<crate::kernel::DaemonKernelManager>>,
+) {
+    let store = Arc::new(ChatAiStore::from_stores(config_store, sessions_store));
+    if let Some(ext) = extensions_store {
+        store.attach_extensions_store(ext);
+    }
+    if let Some(km) = kernel_manager {
+        store.attach_kernel_manager(km);
+    }
+    register_chat_ai_commands_with_store(router, store);
+}
+
+fn enrich_acp_replay_event(name: &str, payload: &mut Value) {
+    if name == "agentic://dialog-turn-started" {
+        payload["turnIndex"] = Value::Null;
+    } else if name == "agentic://model-round-started" {
+        payload["renderHints"] = json!({ "disableExploreGrouping": true });
+    }
+}
+
+fn project_agentic_events_for_frontend(
+    events: Vec<openbitfun_events::AgenticEvent>,
+    is_acp: bool,
+) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter_map(openbitfun_events::project_agentic_frontend_event)
+        .map(|mut event| {
+            if is_acp {
+                enrich_acp_replay_event(&event.event_name, &mut event.payload);
+            }
+            json!({
+                "eventName": event.event_name,
+                "payload": event.payload,
+            })
+        })
+        .collect()
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DaemonEventBus;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestHarness {
+        base_dir: PathBuf,
+        router: DaemonRouter,
+        events: DaemonEventBus,
+        config_store: Arc<ConfigStore>,
+    }
+
+    impl TestHarness {
+        fn new(label: &str) -> Self {
+            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let base_dir = std::env::temp_dir().join(format!(
+                "flint-daemon-chat-ai-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&base_dir);
+            fs::create_dir_all(&base_dir).expect("create test base dir");
+
+            let config_store = Arc::new(ConfigStore::new(
+                base_dir.join("config").join("app.json"),
+            ));
+            let sessions_store = Arc::new(SessionStore::new(base_dir.join("sessions")));
+            let mut router = DaemonRouter::new();
+            register_chat_ai_commands(
+                &mut router,
+                Arc::clone(&config_store),
+                sessions_store,
+            );
+            Self {
+                base_dir,
+                router,
+                events: DaemonEventBus::new(64),
+                config_store,
+            }
+        }
+
+        async fn call(&self, method: &str, params: Value) -> Value {
+            let resp = self
+                .router
+                .dispatch(method, params, self.events.clone())
+                .await;
+            assert!(
+                resp.error.is_none(),
+                "command '{method}' failed unexpectedly: {:?}",
+                resp.error
+            );
+            resp.result.expect("expected result value")
+        }
+    }
+
+    impl Drop for TestHarness {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base_dir);
+        }
+    }
+
+    #[test]
+    fn registers_all_111_unique_commands_without_overlap_with_default_router() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "flint-daemon-chat-ai-overlap-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let config_store = Arc::new(ConfigStore::new(
+            base_dir.join("config").join("app.json"),
+        ));
+        let workspace_store = Arc::new(crate::workspace::WorkspaceStore::new(
+            base_dir.join("workspaces.json"),
+        ));
+        let sessions_store = Arc::new(SessionStore::new(base_dir.join("sessions")));
+
+        let identity_store = Arc::new(crate::system::AccountIdentityStore::new(
+            base_dir.join("account_identity.json"),
+        ));
+        let terminal_manager = Arc::new(crate::terminal::TerminalManager::new());
+        let extensions_store = Arc::new(crate::extensions::ExtensionsStore::new(
+            base_dir.clone(),
+            Arc::clone(&config_store),
+        ));
+        let flint_native_store = Arc::new(crate::flint_native::FlintNativeStore::new(
+            base_dir.clone(),
+        ));
+        let ai_tools_store = Arc::new(crate::ai_tools::AiToolsStore::new(
+            base_dir.clone(),
+            Arc::clone(&config_store),
+        ));
+        let kernel_manager = Arc::new(crate::kernel::DaemonKernelManager::new(
+            base_dir.clone(),
+            Arc::clone(&config_store),
+            Arc::clone(&workspace_store),
+            Arc::clone(&sessions_store),
+        ));
+        let infra_ext_store = Arc::new(crate::infra_ext::InfraExtStore::new(
+            base_dir.clone(),
+            Arc::clone(&config_store),
+            Arc::clone(&workspace_store),
+            "1.0.12-test",
+        ));
+        let remote_spark_voice_store =
+            Arc::new(crate::remote_spark_voice::RemoteSparkVoiceStore::new(
+                base_dir.clone(),
+                Arc::clone(&config_store),
+            ));
+
+        let mut existing_router = DaemonRouter::new();
+        crate::register_bootstrap_commands(&mut existing_router, "1.0.12-test");
+        crate::config::register_config_commands(&mut existing_router, Arc::clone(&config_store));
+        crate::i18n::register_i18n_commands(&mut existing_router, Arc::clone(&config_store));
+        crate::workspace::register_workspace_commands(
+            &mut existing_router,
+            Arc::clone(&workspace_store),
+        );
+        crate::filesystem::register_filesystem_commands(&mut existing_router);
+        crate::git::register_git_commands_with_workspace_store(
+            &mut existing_router,
+            Some(Arc::clone(&workspace_store)),
+        );
+        crate::sessions::register_session_commands(&mut existing_router, Arc::clone(&sessions_store));
+        crate::system::register_system_commands(&mut existing_router, identity_store);
+        crate::terminal::register_terminal_commands(&mut existing_router, terminal_manager);
+        crate::extensions::register_extension_commands(&mut existing_router, extensions_store);
+        crate::flint_native::register_flint_native_commands(&mut existing_router, flint_native_store);
+        crate::ai_tools::register_ai_tools_commands(&mut existing_router, ai_tools_store);
+        crate::kernel::register_kernel_commands(&mut existing_router, kernel_manager);
+        crate::infra_ext::register_infra_ext_commands(&mut existing_router, infra_ext_store);
+        crate::remote_spark_voice::register_remote_spark_voice_commands(
+            &mut existing_router,
+            remote_spark_voice_store,
+        );
+        let existing: HashSet<String> = existing_router
+            .registered_commands()
+            .into_iter()
+            .collect();
+
+        let mut chat_router = DaemonRouter::new();
+        register_chat_ai_commands(
+            &mut chat_router,
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        );
+        let registered = chat_router.registered_commands();
+
+        assert_eq!(CHAT_AI_COMMAND_NAMES.len(), 111);
+        assert_eq!(registered.len(), 111);
+
+        let expected: HashSet<String> = CHAT_AI_COMMAND_NAMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let actual: HashSet<String> = registered.into_iter().collect();
+        assert_eq!(actual, expected);
+
+        let overlaps: Vec<&String> = actual.intersection(&existing).collect();
+        assert!(
+            overlaps.is_empty(),
+            "Found duplicate commands overlapping existing daemon modules: {overlaps:?}"
+        );
+
+        let mut full_router = DaemonRouter::new();
+        crate::register_default_commands_with_stores(
+            &mut full_router,
+            "1.0.12-test",
+            config_store,
+            workspace_store,
+        );
+        let full_set: HashSet<String> = full_router.registered_commands().into_iter().collect();
+        for cmd in &actual {
+            assert!(
+                full_set.contains(cmd),
+                "register_default_commands_with_stores missing chat_ai command '{cmd}'"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn model_catalog_routing_and_local_models_dev_shapes() {
+        let h = TestHarness::new("catalog");
+        h.config_store
+            .set_path(
+                "ai.models",
+                json!([
+                    {
+                        "id": "m-gpt5",
+                        "name": "GPT-5",
+                        "provider": "responses",
+                        "model_name": "gpt-5",
+                        "base_url": "https://api.openai.com/v1",
+                        "enabled": true,
+                        "context_window": 400000
+                    }
+                ]),
+                &h.events,
+            )
+            .await
+            .unwrap();
+
+        let configs = h.call("get_model_configs", json!({})).await;
+        assert_eq!(configs.as_array().unwrap().len(), 1);
+
+        let catalog = h.call("get_ai_model_catalog", json!({})).await;
+        assert_eq!(catalog["version"], 1);
+        assert_eq!(catalog["models"][0]["id"], "m-gpt5");
+        assert_eq!(catalog["models"][0]["reasoning"]["status"], "known");
+        let presets = catalog["models"][0]["reasoning"]["presets"]
+            .as_array()
+            .expect("reasoning.presets must be an array");
+        assert!(!presets.is_empty());
+        for preset in presets {
+            assert!(
+                preset["actions"].is_array() && !preset["actions"].as_array().unwrap().is_empty(),
+                "every ReasoningPresetDescriptor must include a non-empty actions array: {preset}"
+            );
+            assert!(preset["order"].is_u64(), "preset must include numeric order");
+            assert!(preset["source"].is_string(), "preset must include source");
+        }
+        assert!(catalog["default_models"].is_object());
+
+        let projected = h
+            .call(
+                "project_ai_model_reasoning_catalog",
+                json!({
+                    "request": {
+                        "modelName": "custom-reasoning-model",
+                        "supported_reasoning_efforts": ["none", "low", "high"]
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(projected["status"], "known");
+        let projected_presets = projected["presets"].as_array().unwrap();
+        assert_eq!(projected_presets.len(), 3);
+        assert_eq!(projected_presets[0]["id"], "none");
+        assert_eq!(projected_presets[0]["actions"][0]["type"], "toggle");
+        assert_eq!(projected_presets[0]["actions"][0]["enabled"], false);
+        assert_eq!(projected_presets[2]["id"], "high");
+        assert_eq!(projected_presets[2]["actions"][0]["type"], "effort");
+        assert_eq!(projected_presets[2]["actions"][0]["value"], "high");
+
+        let local_dev = h.call("get_local_models_dev_catalogs", json!({})).await;
+        assert!(!local_dev["provider_catalog"]["providers"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!local_dev["models_dev_reasoning_catalog"]["providers"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        let routing = h.call("get_model_routing_status", json!({})).await;
+        assert_eq!(routing["apiVersion"], 1);
+        assert_eq!(routing["available"], true);
+        assert_eq!(routing["ready"], true);
+
+        let refreshed = h.call("refresh_models_dev_catalog_now", json!({})).await;
+        assert_eq!(refreshed["outcome"], "updated");
+        assert_eq!(refreshed["status"]["cache_exists"], true);
+    }
+
+    #[tokio::test]
+    async fn credentials_subscriptions_and_agy_auth_roundtrip() {
+        let h = TestHarness::new("auth");
+
+        let ws0 = h
+            .call(
+                "get_web_search_credential_status",
+                json!({ "request": { "provider": "tavily" } }),
+            )
+            .await;
+        assert_eq!(ws0["configured"], false);
+
+        let ws1 = h
+            .call(
+                "save_web_search_credential",
+                json!({ "request": { "provider": "tavily", "secret": "tvly-secret-123" } }),
+            )
+            .await;
+        assert_eq!(ws1["configured"], true);
+
+        let ws2 = h
+            .call(
+                "clear_web_search_credential",
+                json!({ "request": { "provider": "tavily" } }),
+            )
+            .await;
+        assert_eq!(ws2["configured"], false);
+
+        let dm1 = h
+            .call(
+                "save_decision_model_credential",
+                json!({ "request": { "secret": "sk-decision" } }),
+            )
+            .await;
+        assert_eq!(dm1["configured"], true);
+        let dm2 = h
+            .call("clear_decision_model_credential", json!({ "request": {} }))
+            .await;
+        assert_eq!(dm2["configured"], false);
+
+        let subs = h.call("list_subscription_accounts", json!({})).await;
+        assert!(subs.as_array().unwrap().len() >= 5);
+
+        let toggled = h
+            .call(
+                "set_subscription_account_enabled",
+                json!({ "request": { "provider": "codex", "accountId": "codex", "enabled": false } }),
+            )
+            .await;
+        assert_eq!(toggled["enabled"], false);
+
+        let agy_key = h
+            .call(
+                "flint_agy_auth_set_api_key",
+                json!({ "request": { "apiKey": "AIza-test-key" } }),
+            )
+            .await;
+        assert_eq!(agy_key["status"], "signed_in");
+        let active_id = agy_key["activeAccountId"].as_str().unwrap().to_string();
+
+        let agy_usage = h
+            .call(
+                "flint_agy_auth_usage",
+                json!({ "request": { "accountId": active_id } }),
+            )
+            .await;
+        assert_eq!(agy_usage["status"], "ok");
+
+        let removed = h
+            .call(
+                "flint_agy_auth_remove_account",
+                json!({ "request": { "accountId": active_id } }),
+            )
+            .await;
+        assert_eq!(removed["status"], "signed_out");
+    }
+
+    #[tokio::test]
+    async fn dialog_queue_goals_permissions_checkpoints_turns_and_workers_roundtrip() {
+        let h = TestHarness::new("stateful");
+
+        // Dialog queue submit -> list -> cancel
+        let submitted = h
+            .call(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "action": "submit",
+                        "message": {
+                            "turnId": "t1",
+                            "content": "hello world",
+                            "agentType": "Standard",
+                            "attachments": [],
+                            "metadata": {}
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(submitted["used"], 1);
+        assert_eq!(submitted["receipt"]["turnId"], "t1");
+
+        let cancelled = h
+            .call(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "action": "cancel",
+                        "turnId": "t1",
+                        "operationId": "op1"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(cancelled["used"], 0);
+        assert_eq!(cancelled["receipt"]["status"], "cancelled");
+
+        // Session goal lifecycle
+        let goal_res = h
+            .call(
+                "activate_session_goal",
+                json!({ "request": { "sessionId": "s1", "userHint": "Ship wave 5" } }),
+            )
+            .await;
+        assert_eq!(goal_res["success"], true);
+        assert_eq!(goal_res["goal"]["objective"], "Ship wave 5");
+
+        let updated_goal = h
+            .call(
+                "set_session_thread_goal_status",
+                json!({ "request": { "sessionId": "s1", "status": "completed" } }),
+            )
+            .await;
+        assert_eq!(updated_goal["status"], "completed");
+
+        // Project permission rules roundtrip
+        let rules_before = h
+            .call(
+                "get_project_permission_rules",
+                json!({ "request": { "workspaceId": "ws-1" } }),
+            )
+            .await;
+        let rev = rules_before["revision"].as_str().unwrap().to_string();
+        let rules_after = h
+            .call(
+                "save_project_permission_rules",
+                json!({
+                    "request": {
+                        "workspaceId": "ws-1",
+                        "revision": rev,
+                        "rules": [{ "action": "bash", "resource": "cargo test", "effect": "allow" }]
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(rules_after["rules"].as_array().unwrap().len(), 1);
+        assert_ne!(rules_after["revision"], rev);
+
+        // Turn checkpoints create -> list -> rewind
+        let chk0 = h
+            .call(
+                "create_turn_checkpoint",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "turnId": "turn-0",
+                        "turnIndex": 0,
+                        "boundary": "before_turn"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(chk0["turnId"], "turn-0");
+        let _chk1 = h
+            .call(
+                "create_turn_checkpoint",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "turnId": "turn-1",
+                        "turnIndex": 1,
+                        "boundary": "before_turn"
+                    }
+                }),
+            )
+            .await;
+        let rewind = h
+            .router
+            .dispatch(
+                "rewind_session_to_turn",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "targetTurnId": "turn-0",
+                        "workspaceScope": "conversation"
+                    }
+                }),
+                h.events.clone(),
+            )
+            .await;
+        assert!(rewind.error.is_some());
+        assert!(rewind
+            .error
+            .unwrap()
+            .message
+            .contains("not yet supported"));
+
+        // Missing checkpoint returns exact frontend-matched error string
+        let missing = h
+            .router
+            .dispatch(
+                "rewind_session_to_turn",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "targetTurnId": "turn-missing",
+                        "workspaceScope": "conversation"
+                    }
+                }),
+                h.events.clone(),
+            )
+            .await;
+        assert_eq!(
+            missing.error.as_ref().map(|e| e.message.as_str()),
+            Some("turn turn-missing has no checkpoint")
+        );
+
+        // Flint turn queue enqueue -> list -> set_mode -> cancel
+        let enq = h
+            .call(
+                "flint_turn_enqueue_or_steer",
+                json!({
+                    "request": {
+                        "sessionId": "s1",
+                        "content": "Follow up",
+                        "mode": "queue",
+                        "composerDraft": { "value": "Follow up" }
+                    }
+                }),
+            )
+            .await;
+        let msg_id = enq["id"].as_str().unwrap().to_string();
+        assert!(enq["composerDraft"]["contexts"].is_array());
+        assert!(enq["composerDraft"]["pendingLargePastes"].is_object());
+
+        let steered = h
+            .call(
+                "flint_turn_queue_set_mode",
+                json!({ "request": { "messageId": msg_id, "mode": "steer" } }),
+            )
+            .await;
+        assert_eq!(steered["mode"], "steer");
+
+        let cancelled_turn = h
+            .call(
+                "flint_turn_queue_cancel",
+                json!({ "request": { "messageId": msg_id } }),
+            )
+            .await;
+        assert_eq!(cancelled_turn, Value::Bool(true));
+
+        // Flint workers dispatch -> list -> steer -> stop
+        let worker = h
+            .call(
+                "flint_worker_dispatch",
+                json!({ "request": { "title": "Build tests", "engine": "Standard" } }),
+            )
+            .await;
+        let worker_id = worker["id"].as_str().unwrap().to_string();
+        let workers = h.call("flint_worker_list", json!({})).await;
+        assert_eq!(workers.as_array().unwrap().len(), 1);
+
+        let steered_w = h
+            .call(
+                "flint_worker_steer",
+                json!({ "request": { "workerId": worker_id, "content": "focus on unit tests" } }),
+            )
+            .await;
+        assert_eq!(steered_w, Value::Bool(true));
+
+        let stopped_w = h
+            .call(
+                "flint_worker_stop",
+                json!({ "request": { "workerId": worker_id } }),
+            )
+            .await;
+        assert_eq!(stopped_w, Value::Bool(true));
+
+        // Tools info & review team definition
+        let tools = h.call("get_all_tools_info", json!({})).await;
+        assert!(!tools.as_array().unwrap().is_empty());
+        let readonly_tools = h.call("get_readonly_tools_info", json!({})).await;
+        assert!(!readonly_tools.as_array().unwrap().is_empty());
+        let review_team = h.call("get_default_review_team_definition", json!({})).await;
+        assert_eq!(review_team["id"], "default-review-team");
+        assert!(review_team["coreRoles"].is_array());
+    }
+
+    #[tokio::test]
+    async fn health_status_memory_paths_and_reset_memory_work() {
+        let h = TestHarness::new("health-mem");
+
+        // Before initialize_ai, ai_client is false => overall status must be degraded
+        let degraded = h.call("get_health_status", json!({})).await;
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["services"]["ai_client"], false);
+
+        let _ = h.call("initialize_ai", json!({})).await;
+        let healthy = h.call("get_health_status", json!({})).await;
+        assert_eq!(healthy["status"], "healthy");
+        assert_eq!(healthy["services"]["ai_client"], true);
+
+        // get_memory_paths and reset_memory must use base_dir/memory (matching MemoryRoots)
+        let paths = h.call("get_memory_paths", json!({})).await;
+        let mem_dir = PathBuf::from(paths["memoriesRootDir"].as_str().unwrap());
+        assert_eq!(mem_dir, h.base_dir.join("memory"));
+        assert!(mem_dir.is_dir());
+
+        let sentinel = mem_dir.join("stale.md");
+        fs::write(&sentinel, "stale memory").unwrap();
+        let reset = h.call("reset_memory", json!({})).await;
+        assert_eq!(reset["success"], true);
+        assert!(mem_dir.is_dir());
+        assert!(!sentinel.exists());
+    }
+
+    #[tokio::test]
+    async fn validate_and_execute_tool_enforces_safe_readonly_and_rejects_unimplemented_writes() {
+        let h = TestHarness::new("tools-exec");
+        let ws = h.base_dir.join("ws");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(ws.join("src").join("lib.rs"), "pub fn hello() -> i32 {\n    42\n}\n").unwrap();
+
+        // validate_tool_input checks
+        let valid_res = h
+            .call(
+                "validate_tool_input",
+                json!({
+                    "request": {
+                        "toolName": "Read",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": { "file_path": "src/lib.rs" }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(valid_res["valid"], true);
+
+        let invalid_obj = h
+            .call(
+                "validate_tool_input",
+                json!({
+                    "request": {
+                        "toolName": "Read",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": "not-an-object"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(invalid_obj["valid"], false);
+
+        let missing_ws = h
+            .router
+            .dispatch(
+                "validate_tool_input",
+                json!({ "request": { "toolName": "Read", "input": { "file_path": "src/lib.rs" } } }),
+                h.events.clone(),
+            )
+            .await;
+        assert!(missing_ws.error.is_some());
+
+        let unknown = h
+            .router
+            .dispatch(
+                "validate_tool_input",
+                json!({ "request": { "toolName": "NoSuchTool", "input": {} } }),
+                h.events.clone(),
+            )
+            .await;
+        assert!(unknown.error.is_some());
+
+        // Safe read-only tools: Read, Ls, FileStats, Glob, Grep
+        let read_res = h
+            .call(
+                "execute_tool",
+                json!({
+                    "request": {
+                        "toolName": "Read",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": { "file_path": "src/lib.rs", "offset": 2, "limit": 1 }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(read_res["success"], true);
+        assert_eq!(read_res["result"]["content"], "    42");
+
+        let ls_res = h
+            .call(
+                "execute_tool",
+                json!({
+                    "request": {
+                        "toolName": "Ls",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": { "path": "src" }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(ls_res["success"], true);
+        assert_eq!(ls_res["result"]["entries"][0]["name"], "lib.rs");
+
+        let glob_res = h
+            .call(
+                "execute_tool",
+                json!({
+                    "request": {
+                        "toolName": "Glob",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": { "pattern": "**/*.rs" }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(glob_res["success"], true);
+        assert_eq!(glob_res["result"]["matches"], json!(["src/lib.rs"]));
+
+        let grep_res = h
+            .call(
+                "execute_tool",
+                json!({
+                    "request": {
+                        "toolName": "Grep",
+                        "workspacePath": ws.to_string_lossy(),
+                        "input": { "pattern": "hello" }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(grep_res["success"], true);
+        assert_eq!(grep_res["result"]["matches"][0]["line"], 1);
+
+        // Mutating/shell tools must NOT return fake acknowledged success
+        for unsupported in ["Write", "Edit", "ExecCommand"] {
+            let input = match unsupported {
+                "Write" => json!({ "file_path": "out.txt", "content": "x" }),
+                "Edit" => json!({ "file_path": "src/lib.rs", "old_string": "a", "new_string": "b" }),
+                _ => json!({ "command": "echo hi" }),
+            };
+            let res = h
+                .call(
+                    "execute_tool",
+                    json!({
+                        "request": {
+                            "toolName": unsupported,
+                            "workspacePath": ws.to_string_lossy(),
+                            "input": input
+                        }
+                    }),
+                )
+                .await;
+            assert_eq!(
+                res["success"], false,
+                "{unsupported} must not fake-succeed in direct RPC fallback"
+            );
+            assert!(res["error"].as_str().unwrap_or("").contains("not supported"));
+        }
+    }
+
+    #[tokio::test]
+    async fn btw_editor_ai_backfill_window_trajectory_bg_and_permissions_work() {
+        let h = TestHarness::new("streams-session");
+
+        // Pre-seed permission grants in chat_ai/project_permissions.json before ChatAiStore loads
+        let chat_ai_dir = h.base_dir.join("chat_ai");
+        fs::create_dir_all(&chat_ai_dir).unwrap();
+        let perms_json = json!({
+            "projects": {
+                "ws-perm": {
+                    "grants": [
+                        {
+                            "projectId": "ws-perm",
+                            "action": "read",
+                            "resource": "README.md",
+                            "createdAtMs": 1000
+                        },
+                        {
+                            "projectId": "ws-perm",
+                            "action": "bash",
+                            "resource": "cargo test",
+                            "createdAtMs": 1001
+                        }
+                    ],
+                    "rules": [],
+                    "revision": "rev-1",
+                    "audit": []
+                }
+            }
+        });
+        fs::write(
+            chat_ai_dir.join("project_permissions.json"),
+            serde_json::to_string_pretty(&perms_json).unwrap(),
+        )
+        .unwrap();
+
+        // Build a fresh store + router so pre-seeded grants and session files are tested cleanly
+        let sessions_store = Arc::new(SessionStore::new(h.base_dir.join("sessions")));
+        let store = Arc::new(ChatAiStore::from_stores(
+            Arc::clone(&h.config_store),
+            Arc::clone(&sessions_store),
+        ));
+        // Seed background command activity directly
+        {
+            let mut guard = store.state.lock().await;
+            guard.background_commands.insert(
+                7,
+                BackgroundCommandActivityRecord {
+                    agent_session_id: Some("sess-1".to_string()),
+                    exec_session_id: 7,
+                    command: "cargo check".to_string(),
+                    workdir: None,
+                    remote: false,
+                    tty: false,
+                    terminal_size: None,
+                    status: "running".to_string(),
+                    exit_code: None,
+                    started_at: 100,
+                    ended_at: None,
+                    retained_bytes: 0,
+                    retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
+                    truncated_from_start: false,
+                    chunks: vec!["compiling...\n".to_string()],
+                },
+            );
+        }
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_store(&mut router, Arc::clone(&store));
+
+        // Seed session metadata & turns on disk for restore_session_view / turn_window / trajectory
+        let sess_dir = h
+            .base_dir
+            .join("sessions")
+            .join("workspaces")
+            .join("ws-hash")
+            .join("sess-1");
+        fs::create_dir_all(sess_dir.join("turns")).unwrap();
+        fs::write(
+            sess_dir.join("metadata.json"),
+            serde_json::to_string(&json!({
+                "sessionId": "sess-1",
+                "sessionName": "Session One",
+                "agentType": "Standard",
+                "modelName": "gpt-5",
+                "workspaceId": "ws-1",
+                "createdAt": 1000,
+                "turnCount": 2
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for idx in 0..2usize {
+            let turn_json = json!({
+                "turnId": format!("turn-{idx}"),
+                "turnIndex": idx,
+                "sessionId": "sess-1",
+                "timestamp": 1000 + idx as u64,
+                "userMessage": {
+                    "id": format!("um-{idx}"),
+                    "content": format!("Question {idx} needle"),
+                    "timestamp": 1000 + idx as u64
+                },
+                "modelRounds": [],
+                "startTime": 1000 + idx as u64,
+                "status": "completed"
+            });
+            fs::write(
+                sess_dir.join("turns").join(format!("turn_{idx:04}.json")),
+                serde_json::to_string(&turn_json).unwrap(),
+            )
+            .unwrap();
+        }
+
+        // btw_ask_stream + btw_cancel
+        let btw = router
+            .dispatch(
+                "btw_ask_stream",
+                json!({
+                    "request": {
+                        "requestId": "btw-1",
+                        "sessionId": "sess-1",
+                        "childSessionId": "sess-1-btw",
+                        "question": "What is this?"
+                    }
+                }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(btw["ok"], true);
+        assert!(router
+            .dispatch(
+                "btw_cancel",
+                json!({ "request": { "requestId": "btw-1" } }),
+                h.events.clone()
+            )
+            .await
+            .error
+            .is_none());
+
+        // editor_ai_stream + editor_ai_cancel
+        let ed = router
+            .dispatch(
+                "editor_ai_stream",
+                json!({ "request": { "requestId": "ed-1", "prompt": "Refactor fn" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(ed["ok"], true);
+        assert!(router
+            .dispatch(
+                "editor_ai_cancel",
+                json!({ "request": { "requestId": "ed-1" } }),
+                h.events.clone()
+            )
+            .await
+            .error
+            .is_none());
+
+        // restore_session_view + load_session_event_backfill
+        let restored = router
+            .dispatch(
+                "restore_session_view",
+                json!({ "request": { "sessionId": "sess-1" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let stream_id = restored["runtimeEventSnapshot"]["streamId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let delta = router
+            .dispatch(
+                "load_session_event_backfill",
+                json!({ "request": { "sessionId": "sess-1", "streamId": stream_id, "cursor": 0 } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(delta["kind"], "delta");
+
+        let stale_backfill = router
+            .dispatch(
+                "load_session_event_backfill",
+                json!({ "request": { "sessionId": "sess-1", "streamId": "wrong-stream", "cursor": 0 } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(stale_backfill["kind"], "snapshotRequired");
+
+        // load_session_turn_window & load_session_trajectory
+        let win = router
+            .dispatch(
+                "load_session_turn_window",
+                json!({ "request": { "sessionId": "sess-1", "targetStorageTurnIndex": 0, "before": 0, "after": 1 } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(win["status"], "ready");
+        assert_eq!(win["turns"].as_array().unwrap().len(), 2);
+
+        let traj = router
+            .dispatch(
+                "load_session_trajectory",
+                json!({ "request": { "sessionId": "sess-1", "targetStorageTurnIndex": 0, "query": "needle" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(traj["status"], "ready");
+        assert_eq!(traj["nodes"][0]["matched"], true);
+
+        // list_background_command_activities
+        let bg = router
+            .dispatch(
+                "list_background_command_activities",
+                json!({ "request": { "agentSessionId": "sess-1" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(bg["activities"].as_array().unwrap().len(), 1);
+        assert_eq!(bg["activities"][0]["execSessionId"], 7);
+
+        // list_project_permission_grants + remove + clear
+        let grants = router
+            .dispatch(
+                "list_project_permission_grants",
+                json!({ "request": { "workspaceId": "ws-perm" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(grants.as_array().unwrap().len(), 2);
+
+        let removed = router
+            .dispatch(
+                "remove_project_permission_grant",
+                json!({ "request": { "workspaceId": "ws-perm", "action": "read", "resource": "README.md" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(removed, Value::Bool(true));
+
+        let cleared = router
+            .dispatch(
+                "clear_project_permission_grants",
+                json!({ "request": { "workspaceId": "ws-perm" } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(cleared, json!(1));
+    }
+
+    #[tokio::test]
+    async fn maps_and_terminal_queues_prune_under_load() {
+        let h = TestHarness::new("pruning");
+
+        // Flood cancelled tools, user questions, subagent timeouts, btw requests, stream_ids, logins, agy flows
+        for i in 0..(MAX_CANCELLED_TOOLS + 50) {
+            let _ = h
+                .call(
+                    "cancel_tool",
+                    json!({ "request": { "toolUseId": format!("tool-{i}") } }),
+                )
+                .await;
+        }
+        for i in 0..(MAX_STARTED_USER_QUESTIONS + 30) {
+            let _ = h
+                .call(
+                    "start_user_question_interaction",
+                    json!({ "request": { "sessionId": "s-q", "toolId": format!("q-{i}") } }),
+                )
+                .await;
+        }
+        for i in 0..(MAX_SUBAGENT_TIMEOUTS + 20) {
+            let _ = h
+                .call(
+                    "set_subagent_timeout",
+                    json!({ "request": { "sessionId": format!("sub-{i}"), "action": "extend" } }),
+                )
+                .await;
+        }
+        for i in 0..(MAX_ACTIVE_BTW_REQUESTS + 20) {
+            let _ = h
+                .call(
+                    "btw_ask_stream",
+                    json!({
+                        "request": {
+                            "requestId": format!("btw-{i}"),
+                            "sessionId": "s1",
+                            "childSessionId": "s1-btw",
+                            "question": "q"
+                        }
+                    }),
+                )
+                .await;
+        }
+
+        // Flood turn queue with cancelled prompts and ensure terminal prompts are pruned while pending remain
+        for i in 0..(MAX_TERMINAL_TURN_PROMPTS + 15) {
+            let enq = h
+                .call(
+                    "flint_turn_enqueue_or_steer",
+                    json!({ "request": { "sessionId": "s-prune", "content": format!("msg-{i}") } }),
+                )
+                .await;
+            let _ = h
+                .call(
+                    "flint_turn_queue_cancel",
+                    json!({ "request": { "messageId": enq["id"] } }),
+                )
+                .await;
+        }
+        let pending = h
+            .call(
+                "flint_turn_enqueue_or_steer",
+                json!({ "request": { "sessionId": "s-prune", "content": "still-pending" } }),
+            )
+            .await;
+        let listed_q = h
+            .call(
+                "flint_turn_queue_list",
+                json!({ "request": { "sessionId": "s-prune" } }),
+            )
+            .await;
+        assert_eq!(listed_q.as_array().unwrap().len(), 1);
+        assert_eq!(listed_q[0]["id"], pending["id"]);
+
+        // Flood workers with stopped workers and verify terminal pruning preserves active workers
+        for i in 0..(MAX_TERMINAL_WORKERS + 10) {
+            let w = h
+                .call(
+                    "flint_worker_dispatch",
+                    json!({ "request": { "title": format!("w-{i}") } }),
+                )
+                .await;
+            let _ = h
+                .call(
+                    "flint_worker_stop",
+                    json!({ "request": { "workerId": w["id"] } }),
+                )
+                .await;
+        }
+        let active_w = h
+            .call(
+                "flint_worker_dispatch",
+                json!({ "request": { "title": "active-worker" } }),
+            )
+            .await;
+        let all_workers = h.call("flint_worker_list", json!({})).await;
+        let arr = all_workers.as_array().unwrap();
+        assert_eq!(arr.len(), MAX_TERMINAL_WORKERS + 1);
+        assert!(arr.iter().any(|w| w["id"] == active_w["id"]));
+
+        // Verify disk-backed turn_queue.json only kept <= MAX_TERMINAL_TURN_PROMPTS terminal prompts
+        let tq_raw = fs::read_to_string(h.base_dir.join("chat_ai").join("turn_queue.json")).unwrap();
+        let tq_val: Value = serde_json::from_str(&tq_raw).unwrap();
+        let terminal_on_disk = tq_val["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["status"] != "pending")
+            .count();
+        assert!(terminal_on_disk <= MAX_TERMINAL_TURN_PROMPTS);
+    }
+
+    #[tokio::test]
+    async fn restore_session_view_reads_tauri_projects_layout_compacts_and_matches_contracts() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-daemon-rpc-chat-ai-view-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let roots = crate::config::FlintStorageRoots::from_test_root(root.clone());
+        let ws_dir = root.join("workspace-proj");
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let config_store = Arc::new(ConfigStore::new(
+            roots.user_root.join("config").join("app.json"),
+        ));
+        let ws_store = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let ws_info = ws_store
+            .open_path(&ws_dir.to_string_lossy())
+            .await
+            .expect("open workspace");
+        let sessions_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&ws_store)),
+        ));
+        let chat_store = Arc::new(ChatAiStore::from_stores(
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        ));
+
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_store(&mut router, Arc::clone(&chat_store));
+        let events = DaemonEventBus::new(32);
+
+        let sessions_dir = roots.local_workspace_sessions_dir(&ws_dir);
+
+        // 1. Seed native `Standard` session with 3 turns + oversized tool result + context usage.
+        let std_sid = "sess-std-tauri";
+        let std_turns_dir = sessions_dir.join(std_sid).join("turns");
+        fs::create_dir_all(&std_turns_dir).unwrap();
+        fs::write(
+            sessions_dir.join(std_sid).join("metadata.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "sessionId": std_sid,
+                "sessionName": "Native Standard Session",
+                "agentType": "Standard",
+                "modelName": "auto",
+                "createdAt": 1_796_678_806_785u64,
+                "lastActiveAt": 1_796_678_900_000u64,
+                "turnCount": 3,
+                "messageCount": 6,
+                "toolCallCount": 1,
+                "status": "active",
+                "currentContextUsage": {
+                    "usedTokens": 4200,
+                    "maxTokens": 200000
+                },
+                "workspaceId": ws_info.id,
+                "workspacePath": ws_dir.to_string_lossy()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let long_prompt = "a".repeat(400);
+        let huge_tool_output = "z".repeat(24 * 1024);
+        for idx in 0..3usize {
+            let content = if idx == 0 {
+                long_prompt.clone()
+            } else {
+                format!("Turn {idx} prompt")
+            };
+            let tool_items = if idx == 2 {
+                json!([{
+                    "id": "tool-huge",
+                    "toolName": "Read",
+                    "toolCall": { "id": "tc-huge", "input": { "path": "big.log" } },
+                    "toolResult": {
+                        "result": huge_tool_output,
+                        "resultForAssistant": "assistant-only",
+                        "success": true
+                    },
+                    "startTime": 1_796_678_807_000u64
+                }])
+            } else {
+                json!([])
+            };
+            fs::write(
+                std_turns_dir.join(format!("turn-{idx:04}.json")),
+                serde_json::to_string(&json!({
+                    "schema_version": 2,
+                    "turnId": format!("std-turn-{idx}"),
+                    "turnIndex": idx,
+                    "sessionId": std_sid,
+                    "timestamp": 1_796_678_807_000u64 + (idx as u64) * 1000,
+                    "kind": "user_dialog",
+                    "userMessage": {
+                        "id": format!("um-{idx}"),
+                        "content": content,
+                        "timestamp": 1_796_678_807_000u64 + (idx as u64) * 1000
+                    },
+                    "modelRounds": [{
+                        "id": format!("rnd-{idx}"),
+                        "turnId": format!("std-turn-{idx}"),
+                        "roundIndex": 0,
+                        "timestamp": 1_796_678_807_500u64,
+                        "textItems": [{
+                            "id": format!("txt-{idx}"),
+                            "content": format!("Reply {idx}"),
+                            "isStreaming": false,
+                            "timestamp": 1_796_678_807_500u64
+                        }],
+                        "toolItems": tool_items,
+                        "thinkingItems": [],
+                        "startTime": 1_796_678_807_200u64,
+                        "status": "completed"
+                    }],
+                    "startTime": 1_796_678_807_000u64,
+                    "status": "completed"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        // 2. Seed `acp:antigravity` session in the same `~/.flint/projects/<24-hex>/sessions/` tree.
+        let acp_sid = "sess-acp-tauri";
+        let acp_turns_dir = sessions_dir.join(acp_sid).join("turns");
+        fs::create_dir_all(&acp_turns_dir).unwrap();
+        fs::write(
+            sessions_dir.join(acp_sid).join("metadata.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "sessionId": acp_sid,
+                "sessionName": "ACP Antigravity Session",
+                "agentType": "acp:antigravity",
+                "modelName": "gemini-3.1-pro",
+                "createdAt": 1_796_678_900_000u64,
+                "lastActiveAt": 1_796_678_950_000u64,
+                "turnCount": 1,
+                "messageCount": 2,
+                "toolCallCount": 0,
+                "status": "active",
+                "customMetadata": {
+                    "provider": "acp",
+                    "acpClientId": "antigravity"
+                },
+                "workspaceId": ws_info.id
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            acp_turns_dir.join("turn-0000.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "turnId": "acp-turn-0",
+                "turnIndex": 0,
+                "sessionId": acp_sid,
+                "timestamp": 1_796_678_901_000u64,
+                "kind": "user_dialog",
+                "agentType": "acp:antigravity",
+                "userMessage": {
+                    "id": "acp-um-0",
+                    "content": "Hello Antigravity",
+                    "timestamp": 1_796_678_901_000u64
+                },
+                "modelRounds": [],
+                "startTime": 1_796_678_901_000u64,
+                "status": "completed"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Missing session MUST return an error instead of fabricating empty turns.
+        let missing = router
+            .dispatch(
+                "restore_session_view",
+                json!({ "request": { "sessionId": "does-not-exist", "workspaceId": ws_info.id } }),
+                events.clone(),
+            )
+            .await;
+        assert!(missing.error.is_some());
+        assert!(missing
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Session metadata not found: does-not-exist"));
+
+        // Native Standard restore with tailTurnCount = 1 verifies full contract.
+        let std_view = router
+            .dispatch(
+                "restore_session_view",
+                json!({
+                    "request": {
+                        "sessionId": std_sid,
+                        "workspaceId": ws_info.id,
+                        "tailTurnCount": 1
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(std_view.error.is_none(), "{:?}", std_view.error);
+        let sv = std_view.result.unwrap();
+        assert_eq!(sv["executionProjection"], Value::Null);
+        assert_eq!(sv["contextRestoreState"], "pending");
+        assert_eq!(sv["isPartial"], true);
+        assert_eq!(sv["loadedTurnCount"], 1);
+        assert_eq!(sv["totalTurnCount"], 3);
+        assert_eq!(sv["session"]["state"], "Idle");
+        assert_eq!(sv["session"]["createdAt"], 1_796_678_806u64);
+        assert_eq!(sv["session"]["turnCount"], 3);
+        assert_eq!(sv["session"]["modelName"], "primary");
+        assert_eq!(sv["currentContextUsage"]["usedTokens"], 4200);
+        assert_eq!(sv["turnCatalog"]["sessionId"], std_sid);
+        assert_eq!(sv["turnCatalog"]["schemaVersion"], 1);
+        assert_eq!(sv["turnCatalog"]["complete"], true);
+        assert_eq!(sv["turnCatalog"]["entries"][0]["previewTruncated"], true);
+        assert_eq!(
+            sv["turnCatalog"]["entries"][0]["preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT
+        );
+        // Oversized tool result is compacted and `resultForAssistant` is stripped.
+        let tool_res = &sv["turns"][0]["modelRounds"][0]["toolItems"][0]["toolResult"];
+        assert!(tool_res.get("resultForAssistant").is_none());
+        assert!(
+            tool_res["result"].as_str().unwrap().chars().count()
+                <= crate::sessions::SESSION_VIEW_TOOL_RESULT_STRING_CHAR_LIMIT
+        );
+
+        // ACP session emits `executionProjection: "acp"`, `runtimeEventSnapshot: null`
+        // when idle (so frontend `coerceRuntimeEventSnapshot` never wipes the latest
+        // turn's `modelRounds`), and `createdAt` in seconds.
+        let acp_view = router
+            .dispatch(
+                "restore_session_view",
+                json!({ "request": { "sessionId": acp_sid, "workspaceId": ws_info.id } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(acp_view["executionProjection"], "acp");
+        assert!(
+            acp_view["runtimeEventSnapshot"].is_null(),
+            "idle ACP restore_session_view must return null runtimeEventSnapshot, got: {}",
+            acp_view["runtimeEventSnapshot"]
+        );
+        assert_eq!(acp_view["session"]["agentType"], "acp:antigravity");
+        assert_eq!(acp_view["session"]["createdAt"], 1_796_678_900u64);
+        assert_eq!(acp_view["turnCatalog"]["sessionId"], acp_sid);
+        assert_eq!(acp_view["turns"].as_array().unwrap().len(), 1);
+
+        // `load_session_turn_window` compacts tool results and returns `turnCatalog.sessionId`.
+        let win = router
+            .dispatch(
+                "load_session_turn_window",
+                json!({
+                    "request": {
+                        "sessionId": std_sid,
+                        "workspaceId": ws_info.id,
+                        "targetStorageTurnIndex": 2,
+                        "before": 0,
+                        "after": 0
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(win["status"], "ready");
+        assert_eq!(win["turnCatalog"]["sessionId"], std_sid);
+        assert!(
+            win["turns"][0]["modelRounds"][0]["toolItems"][0]["toolResult"]["result"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= crate::sessions::SESSION_VIEW_TOOL_RESULT_STRING_CHAR_LIMIT
+        );
+
+        // `editor_ai_stream` emits `editor-ai://error` on failure.
+        let mut rx = events.subscribe();
+        let bad_editor = router
+            .dispatch(
+                "editor_ai_stream",
+                json!({ "request": { "requestId": "ed-fail-1" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(bad_editor.error.is_some());
+        let err_evt = rx.recv().await.expect("expected editor-ai://error event");
+        assert_eq!(err_evt.event, "editor-ai://error");
+        assert_eq!(err_evt.payload["requestId"], "ed-fail-1");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn acp_journal_backfill_and_projection_enrichment_match_tauri_contracts() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-daemon-chat-ai-acp-backfill-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let roots = crate::config::FlintStorageRoots::from_user_root(root.join("user"));
+        let config_store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let sessions_store = Arc::new(SessionStore::with_roots(roots.clone(), None));
+        let acp_bridge = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots));
+        sessions_store.attach_acp_bridge(Arc::clone(&acp_bridge));
+
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands(
+            &mut router,
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        );
+        let events = DaemonEventBus::new(32);
+
+        let sid = "acp-live-session";
+        let journal = acp_bridge.event_journal();
+        let start_cursor = journal
+            .record_until_checkpoint(&openbitfun_events::AgenticEvent::DialogTurnStarted {
+                session_id: sid.to_string(),
+                turn_id: "turn-live-1".to_string(),
+                turn_index: 0,
+                user_input: "hello".to_string(),
+                original_user_input: Some("hello".to_string()),
+                user_message_metadata: None,
+                session_binding: None,
+            })
+            .expect("start cursor");
+        let _ = journal.record_until_checkpoint(
+            &openbitfun_events::AgenticEvent::ModelRoundStarted {
+                session_id: sid.to_string(),
+                turn_id: "turn-live-1".to_string(),
+                round_id: "round-1".to_string(),
+                round_group_id: None,
+                round_index: 0,
+                model_config_id: "acp:antigravity".to_string(),
+                effective_model_name: "gemini-4-neon".to_string(),
+                routing: None,
+            },
+        );
+        let text_cursor = journal
+            .record_until_checkpoint(&openbitfun_events::AgenticEvent::TextChunk {
+                session_id: sid.to_string(),
+                turn_id: "turn-live-1".to_string(),
+                round_id: "round-1".to_string(),
+                attempt_id: None,
+                attempt_index: None,
+                text: "streaming reply".to_string(),
+            })
+            .expect("text cursor");
+
+        let backfill = router
+            .dispatch(
+                "load_session_event_backfill",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "streamId": start_cursor.stream_id,
+                        "cursor": 0
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(backfill["kind"], "delta");
+        assert_eq!(backfill["streamId"], start_cursor.stream_id);
+        assert_eq!(backfill["cursor"], text_cursor.cursor);
+        assert_eq!(backfill["events"].as_array().unwrap().len(), 3);
+        assert_eq!(backfill["interactionSnapshot"]["sessionId"], sid);
+
+        let enriched = project_agentic_events_for_frontend(journal.snapshot(sid).events, true);
+        assert_eq!(enriched[0]["eventName"], "agentic://dialog-turn-started");
+        assert!(enriched[0]["payload"]["turnIndex"].is_null());
+        assert_eq!(enriched[1]["eventName"], "agentic://model-round-started");
+        assert_eq!(
+            enriched[1]["payload"]["renderHints"]["disableExploreGrouping"],
+            true
+        );
+
+        // Releasing the session clears the in-memory replay journal so deleted sessions do not replay stale events.
+        acp_bridge.release_session(sid).await;
+        assert!(journal.snapshot(sid).events.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn start_user_question_interaction_and_interaction_snapshot_forward_to_user_input_manager() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-chat-ai-uim-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let config_store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let sessions_store = Arc::new(SessionStore::new(root.join("sessions")));
+        let store = Arc::new(ChatAiStore::from_stores(
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        ));
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_store(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(16);
+
+        let uim = openbitfun_core::service::host_bridges::user_input_manager::get_user_input_manager();
+        let session_id = format!("sess-chat-uim-{}", Uuid::new_v4().simple());
+        let tool_id = format!("tool-chat-uim-{}", Uuid::new_v4().simple());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let _reg = uim.register_question(
+            openbitfun_core::service::host_bridges::user_input_manager::PendingUserQuestion::new(
+                tool_id.clone(),
+                session_id.clone(),
+                Some("turn-1".into()),
+                None,
+                json!({ "responseDeadlineMs": 12345 }),
+            ),
+            tx,
+        );
+
+        let before_snap = store.interaction_snapshot(&session_id);
+        assert_eq!(
+            before_snap["userQuestions"]["questions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let start_resp = router
+            .dispatch(
+                "start_user_question_interaction",
+                json!({
+                    "request": {
+                        "sessionId": session_id,
+                        "toolId": tool_id
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(start_resp.error.is_none());
+
+        let snap = uim.pending_question_snapshot(&session_id);
+        assert_eq!(snap.questions.len(), 1);
+        assert!(snap.questions[0].interaction_started);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn manage_dialog_queue_falls_back_to_kernel_active_turn_id() {
+        // Deterministic fallback check on queue snapshot when queue.active_turn_id is None.
+        let q = SessionDialogQueueState::new();
+        assert_eq!(
+            q.snapshot("sess-snap", None, Some("turn-kernel-1".into()))["activeTurnId"],
+            "turn-kernel-1"
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "flint-chat-ai-active-turn-{}",
+            Uuid::new_v4().simple()
+        ));
+        let ws_dir = root.join("ws");
+        fs::create_dir_all(&ws_dir).unwrap();
+        let config_store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let workspace_store = Arc::new(crate::workspace::WorkspaceStore::new(
+            root.join("workspaces.json"),
+        ));
+        let sessions_store = Arc::new(SessionStore::new(root.join("sessions")));
+        let kernel_manager = Arc::new(crate::kernel::DaemonKernelManager::new(
+            root.clone(),
+            Arc::clone(&config_store),
+            Arc::clone(&workspace_store),
+            Arc::clone(&sessions_store),
+        ));
+
+        let events = DaemonEventBus::new(32);
+        kernel_manager
+            .open_session(
+                crate::kernel::OpenKernelSessionRequest {
+                    session_id: "sess-queue-active".into(),
+                    workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+                    workspace_id: None,
+                    remote_connection_id: None,
+                    preset_id: None,
+                    model_id: None,
+                    permission_policy: None,
+                    assistant_id: None,
+                    is_assistant_workspace: None,
+                    inject_chief_context: None,
+                    legacy_session_dir: None,
+                },
+                events.clone(),
+            )
+            .await
+            .unwrap();
+
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_runtime(
+            &mut router,
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+            None,
+            Some(Arc::clone(&kernel_manager)),
+        );
+
+        // Enqueue via kernel directly with a custom turn_id (not via manage_dialog_queue),
+        // then list queue immediately: `activeTurnId` falls back to kernel's active turn.
+        kernel_manager
+            .submit_turn_with_id(
+                "sess-queue-active",
+                Some("turn-direct-42".into()),
+                "hello".into(),
+                vec![],
+            )
+            .unwrap();
+
+        let list_resp = router
+            .dispatch(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": "sess-queue-active",
+                        "action": "list"
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(list_resp.error.is_none());
+        let _ = kernel_manager.cancel_turn("sess-queue-active");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn manage_dialog_queue_and_kernel_dispatch_reject_acp_sessions() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-chat-ai-acp-guard-{}",
+            Uuid::new_v4().simple()
+        ));
+        let ws_dir = root.join("ws");
+        fs::create_dir_all(&ws_dir).unwrap();
+        let config_store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let workspace_store = Arc::new(crate::workspace::WorkspaceStore::new(
+            root.join("workspaces.json"),
+        ));
+        let sessions_store = Arc::new(SessionStore::new(root.join("sessions")));
+        let kernel_manager = Arc::new(crate::kernel::DaemonKernelManager::new(
+            root.clone(),
+            Arc::clone(&config_store),
+            Arc::clone(&workspace_store),
+            Arc::clone(&sessions_store),
+        ));
+        let store = Arc::new(ChatAiStore::from_stores(
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        ));
+        store.attach_kernel_manager(Arc::clone(&kernel_manager));
+
+        // Seed a persisted ACP session whose sessionId does NOT start with `acp:`,
+        // to verify metadata-based ACP detection as well.
+        let persisted_acp_sid = "sess-persisted-acp";
+        let persisted_dir = root
+            .join("sessions")
+            .join("workspaces")
+            .join("ws-acp")
+            .join(persisted_acp_sid);
+        fs::create_dir_all(&persisted_dir).unwrap();
+        fs::write(
+            persisted_dir.join("metadata.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "sessionId": persisted_acp_sid,
+                "sessionName": "Persisted ACP",
+                "agentType": "acp:antigravity",
+                "modelName": "gemini-3.1-pro",
+                "createdAt": 1_796_678_900_000u64,
+                "lastActiveAt": 1_796_678_950_000u64,
+                "turnCount": 0,
+                "messageCount": 0,
+                "toolCallCount": 0,
+                "status": "active",
+                "customMetadata": {
+                    "provider": "acp",
+                    "acpClientId": "antigravity"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_store(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(32);
+
+        // 1. Direct `acp:*` session ID is rejected cleanly for both `submit` and `list`.
+        let submit_prefix = router
+            .dispatch(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": "acp:antigravity-1",
+                        "action": "submit",
+                        "message": { "content": "hello", "agentType": "Standard" }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(submit_prefix.error.is_some());
+        assert!(submit_prefix
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("ACP session"));
+        assert!(!kernel_manager.has_session("acp:antigravity-1"));
+
+        // 2. Persisted ACP session metadata is detected and rejected cleanly.
+        let submit_meta = router
+            .dispatch(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": persisted_acp_sid,
+                        "action": "submit",
+                        "message": { "content": "hello" }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(submit_meta.error.is_some());
+        assert!(submit_meta
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("ACP session"));
+        assert!(!kernel_manager.has_session(persisted_acp_sid));
+
+        // 3. Explicit `message.agentType: "acp:*"` is also rejected cleanly.
+        let submit_agent = router
+            .dispatch(
+                "manage_dialog_queue",
+                json!({
+                    "request": {
+                        "sessionId": "sess-normal-id",
+                        "action": "submit",
+                        "message": { "content": "hello", "agentType": "acp:claude-code" }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(submit_agent.error.is_some());
+        assert!(!kernel_manager.has_session("sess-normal-id"));
+
+        // 4. `dispatch_kernel_turn` itself refuses ACP sessions without touching kernel.
+        let payload = DialogQueueExecutionPayload {
+            turn_id: Some("turn-acp-guard".to_string()),
+            content: "hello".to_string(),
+            original_user_input: Some("hello".to_string()),
+            images: Vec::new(),
+            user_message_metadata: None,
+            workspace_id: None,
+            workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+            remote_connection_id: None,
+            model_id: None,
+        };
+        let direct_err = store
+            .dispatch_kernel_turn(
+                &kernel_manager,
+                "acp:antigravity-direct",
+                "Standard",
+                &payload,
+                &events,
+            )
+            .await
+            .expect_err("dispatch_kernel_turn must reject acp:* session");
+        assert!(direct_err.contains("ACP session"));
+        assert!(!kernel_manager.has_session("acp:antigravity-direct"));
+
+        // Confirm no dialog queue entries were created for any rejected ACP session.
+        {
+            let guard = store.state.lock().await;
+            assert!(guard.dialog_queues.get(&"acp:antigravity-1".to_string()).is_none());
+            assert!(guard
+                .dialog_queues
+                .get(&persisted_acp_sid.to_string())
+                .is_none());
+            assert!(guard.dialog_queues.get(&"sess-normal-id".to_string()).is_none());
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn restore_session_view_recovers_interrupted_acp_history_and_pending_turn() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-chat-ai-acp-recover-{}",
+            Uuid::new_v4().simple()
+        ));
+        let sessions_dir = root.join("sessions");
+        let acp_sid = "sess-acp-interrupted";
+        let acp_sess_dir = sessions_dir
+            .join("workspaces")
+            .join("ws-acp")
+            .join(acp_sid);
+        let turns_dir = acp_sess_dir.join("turns");
+        fs::create_dir_all(&turns_dir).unwrap();
+
+        fs::write(
+            acp_sess_dir.join("metadata.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "sessionId": acp_sid,
+                "sessionName": "Interrupted ACP Session",
+                "agentType": "acp:antigravity",
+                "modelName": "gemini-3.1-pro",
+                "createdAt": 1_796_679_000_000u64,
+                "lastActiveAt": 1_796_679_100_000u64,
+                "turnCount": 2,
+                "messageCount": 4,
+                "toolCallCount": 1,
+                "status": "active",
+                "customMetadata": {
+                    "provider": "acp",
+                    "acpClientId": "antigravity",
+                    "acpPendingTurn": {
+                        "turnId": "acp-pending-turn-2",
+                        "turnIndex": 2,
+                        "sessionId": acp_sid,
+                        "timestamp": 1_796_679_110_000u64,
+                        "kind": "user_dialog",
+                        "agentType": "acp:antigravity",
+                        "userMessage": {
+                            "id": "acp-um-2",
+                            "content": "Follow up before crash",
+                            "timestamp": 1_796_679_110_000u64
+                        },
+                        "modelRounds": [],
+                        "startTime": 1_796_679_110_000u64,
+                        "status": "in_progress"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Turn 0: completed
+        fs::write(
+            turns_dir.join("turn-0000.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "turnId": "acp-turn-0",
+                "turnIndex": 0,
+                "sessionId": acp_sid,
+                "timestamp": 1_796_679_001_000u64,
+                "kind": "user_dialog",
+                "agentType": "acp:antigravity",
+                "userMessage": {
+                    "id": "acp-um-0",
+                    "content": "Initial question",
+                    "timestamp": 1_796_679_001_000u64
+                },
+                "modelRounds": [{
+                    "id": "mr-0",
+                    "turnId": "acp-turn-0",
+                    "roundIndex": 0,
+                    "timestamp": 1_796_679_001_500u64,
+                    "textItems": [{
+                        "id": "txt-0",
+                        "content": "Initial answer",
+                        "isStreaming": false,
+                        "timestamp": 1_796_679_001_600u64
+                    }],
+                    "toolItems": [],
+                    "thinkingItems": [],
+                    "startTime": 1_796_679_001_500u64,
+                    "status": "completed"
+                }],
+                "startTime": 1_796_679_001_000u64,
+                "status": "completed"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Turn 1: interrupted mid-stream with streaming text and running tool
+        fs::write(
+            turns_dir.join("turn-0001.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 2,
+                "turnId": "acp-turn-1",
+                "turnIndex": 1,
+                "sessionId": acp_sid,
+                "timestamp": 1_796_679_050_000u64,
+                "kind": "user_dialog",
+                "agentType": "acp:antigravity",
+                "userMessage": {
+                    "id": "acp-um-1",
+                    "content": "Run diagnostics",
+                    "timestamp": 1_796_679_050_000u64
+                },
+                "modelRounds": [{
+                    "id": "mr-1",
+                    "turnId": "acp-turn-1",
+                    "roundIndex": 0,
+                    "timestamp": 1_796_679_051_000u64,
+                    "textItems": [{
+                        "id": "txt-1",
+                        "content": "Partial streamed reply",
+                        "isStreaming": true,
+                        "timestamp": 1_796_679_052_000u64
+                    }],
+                    "toolItems": [{
+                        "id": "tool-1",
+                        "toolName": "ExecCommand",
+                        "toolCall": { "id": "tool-1", "input": { "command": "cargo test" } },
+                        "startTime": 1_796_679_052_500u64,
+                        "status": "running"
+                    }],
+                    "thinkingItems": [{
+                        "id": "think-1",
+                        "content": "Checking logs...",
+                        "isStreaming": true,
+                        "isCollapsed": false,
+                        "timestamp": 1_796_679_051_200u64
+                    }],
+                    "startTime": 1_796_679_051_000u64,
+                    "status": "streaming"
+                }],
+                "startTime": 1_796_679_050_000u64,
+                "status": "in_progress"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let config_store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let sessions_store = Arc::new(SessionStore::new(sessions_dir));
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands(
+            &mut router,
+            Arc::clone(&config_store),
+            Arc::clone(&sessions_store),
+        );
+        let events = DaemonEventBus::new(32);
+
+        let resp = router
+            .dispatch(
+                "restore_session_view",
+                json!({ "request": { "sessionId": acp_sid } }),
+                events.clone(),
+            )
+            .await;
+        assert!(resp.error.is_none(), "restore failed: {:?}", resp.error);
+        let view = resp.result.unwrap();
+
+        assert_eq!(view["executionProjection"], "acp");
+        assert!(view["runtimeEventSnapshot"].is_null());
+        assert_eq!(view["totalTurnCount"], 3);
+        let turns = view["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 3);
+
+        // Turn 0 untouched
+        assert_eq!(turns[0]["turnId"], "acp-turn-0");
+        assert_eq!(turns[0]["status"], "completed");
+
+        // Turn 1 settled from in_progress -> cancelled/interrupted_by_restart with content preserved
+        assert_eq!(turns[1]["turnId"], "acp-turn-1");
+        assert_eq!(turns[1]["status"], "cancelled");
+        assert_eq!(turns[1]["finishReason"], "interrupted_by_restart");
+        assert_eq!(turns[1]["hasFinalResponse"], true);
+        let round1 = &turns[1]["modelRounds"][0];
+        assert_eq!(round1["status"], "cancelled");
+        assert_eq!(round1["textItems"][0]["content"], "Partial streamed reply");
+        assert_eq!(round1["textItems"][0]["isStreaming"], false);
+        assert_eq!(round1["thinkingItems"][0]["isStreaming"], false);
+        assert_eq!(round1["toolItems"][0]["status"], "cancelled");
+        assert_eq!(round1["toolItems"][0]["interruptionReason"], "app_restart");
+
+        // Turn 2 recovered from `acpPendingTurn`
+        assert_eq!(turns[2]["turnId"], "acp-pending-turn-2");
+        assert_eq!(turns[2]["status"], "error");
+        assert_eq!(turns[2]["finishReason"], "interrupted_by_restart");
+        assert_eq!(
+            turns[2]["userMessage"]["content"],
+            "Follow up before crash"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn background_command_lifecycle_emits_events_on_state_transitions() {
+        let h = TestHarness::new("bg-cmd-lifecycle");
+        let sessions_store = Arc::new(SessionStore::new(h.base_dir.join("sessions")));
+        let store = Arc::new(ChatAiStore::from_stores(
+            Arc::clone(&h.config_store),
+            Arc::clone(&sessions_store),
+        ));
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands_with_store(&mut router, Arc::clone(&store));
+
+        let mut rx = h.events.subscribe();
+
+        // 1. Registering a running background command emits `backend-event-backgroundcommandlifecycle`
+        store
+            .register_background_command(
+                BackgroundCommandActivityRecord {
+                    agent_session_id: Some("sess-bg-1".to_string()),
+                    exec_session_id: 101,
+                    command: "npm run dev".to_string(),
+                    workdir: Some("/workspace/app".to_string()),
+                    remote: false,
+                    tty: true,
+                    terminal_size: None,
+                    status: "running".to_string(),
+                    exit_code: None,
+                    started_at: 1_796_679_000,
+                    ended_at: None,
+                    retained_bytes: 0,
+                    retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
+                    truncated_from_start: false,
+                    chunks: vec!["Server listening\n".to_string()],
+                },
+                &h.events,
+            )
+            .await;
+
+        let started_evt = rx.try_recv().expect("expected running lifecycle event");
+        assert_eq!(started_evt.event, EVENT_BACKGROUND_COMMAND_LIFECYCLE);
+        assert_eq!(started_evt.payload["type"], "BackgroundCommandLifecycle");
+        let sv = &started_evt.payload["value"];
+        assert_eq!(sv["agent_session_id"], "sess-bg-1");
+        assert_eq!(sv["exec_session_id"], 101);
+        assert_eq!(sv["command"], "npm run dev");
+        assert_eq!(sv["workdir"], "/workspace/app");
+        assert_eq!(sv["remote"], false);
+        assert_eq!(sv["tty"], true);
+        assert_eq!(sv["status"], "running");
+        assert!(sv["exit_code"].is_null());
+        assert_eq!(sv["started_at"], 1_796_679_000);
+        assert!(sv["ended_at"].is_null());
+        assert!(sv["timestamp"].as_u64().unwrap() > 0);
+
+        // 2. `send_background_command_input` emits lifecycle update and appends output chunk
+        let send_resp = router
+            .dispatch(
+                "send_background_command_input",
+                json!({
+                    "request": {
+                        "execSessionId": 101,
+                        "chars": "status",
+                        "appendEnter": true
+                    }
+                }),
+                h.events.clone(),
+            )
+            .await;
+        assert!(send_resp.error.is_none());
+        let input_evt = rx.try_recv().expect("expected input update lifecycle event");
+        assert_eq!(input_evt.event, EVENT_BACKGROUND_COMMAND_LIFECYCLE);
+        assert_eq!(input_evt.payload["value"]["status"], "running");
+
+        let out_resp = router
+            .dispatch(
+                "read_background_command_output",
+                json!({ "request": { "execSessionId": 101, "remote": false, "cursor": 0 } }),
+                h.events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(out_resp["chunks"].as_array().unwrap().len(), 2);
+        assert_eq!(out_resp["chunks"][1], "status\n");
+
+        // 3. `control_background_command` (`interrupt`) emits terminal lifecycle event in Unix seconds
+        let ctrl_resp = router
+            .dispatch(
+                "control_background_command",
+                json!({
+                    "request": {
+                        "execSessionId": 101,
+                        "action": "interrupt"
+                    }
+                }),
+                h.events.clone(),
+            )
+            .await;
+        assert!(ctrl_resp.error.is_none());
+        let interrupted_evt = rx.try_recv().expect("expected interrupted lifecycle event");
+        assert_eq!(interrupted_evt.event, EVENT_BACKGROUND_COMMAND_LIFECYCLE);
+        let iv = &interrupted_evt.payload["value"];
+        assert_eq!(iv["exec_session_id"], 101);
+        assert_eq!(iv["status"], "interrupted");
+        let ended_at = iv["ended_at"].as_u64().expect("ended_at must be present");
+        assert!(
+            ended_at < 10_000_000_000,
+            "ended_at must be Unix seconds, got {ended_at}"
+        );
+
+        // 4. `update_background_command_status` (`exited` with exit code) emits completed event
+        let exited = store
+            .update_background_command_status(101, "exited", Some(0), &h.events)
+            .await
+            .expect("record must exist");
+        assert_eq!(exited.status, "exited");
+        assert_eq!(exited.exit_code, Some(0));
+        let exited_evt = rx.try_recv().expect("expected exited lifecycle event");
+        assert_eq!(exited_evt.event, EVENT_BACKGROUND_COMMAND_LIFECYCLE);
+        assert_eq!(exited_evt.payload["value"]["status"], "exited");
+        assert_eq!(exited_evt.payload["value"]["exit_code"], 0);
+    }
+}

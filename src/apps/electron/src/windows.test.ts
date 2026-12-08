@@ -1,0 +1,518 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { mock } from 'node:test';
+import { IPC_CHANNELS } from './protocol.ts';
+
+class MockWebContents extends EventEmitter {
+  destroyed = false;
+  sent: Array<{ channel: string; args: unknown[] }> = [];
+  windowOpenHandler: ((details: { url: string }) => { action: 'deny' }) | null = null;
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  send(channel: string, ...args: unknown[]): void {
+    this.sent.push({ channel, args });
+  }
+
+  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void {
+    this.windowOpenHandler = handler;
+  }
+}
+
+class MockBrowserWindow extends EventEmitter {
+  static instances: MockBrowserWindow[] = [];
+  options: Record<string, unknown>;
+  webContents = new MockWebContents();
+  destroyed = false;
+  visible = false;
+  focused = false;
+  alwaysOnTop = false;
+  minimized = false;
+  title = '';
+  bounds = { x: 100, y: 100, width: 440, height: 270 };
+  loadedUrls: string[] = [];
+  loadedFiles: string[] = [];
+
+  constructor(options: Record<string, unknown> = {}) {
+    super();
+    this.options = options;
+    this.title = typeof options.title === 'string' ? options.title : '';
+    if (typeof options.width === 'number') this.bounds.width = options.width;
+    if (typeof options.height === 'number') this.bounds.height = options.height;
+    MockBrowserWindow.instances.push(this);
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.webContents.destroyed = true;
+    this.emit('closed');
+  }
+
+  close(): void {
+    this.destroy();
+  }
+
+  show(): void {
+    this.visible = true;
+  }
+
+  focus(): void {
+    this.focused = true;
+  }
+
+  isVisible(): boolean {
+    return this.visible;
+  }
+
+  isFocused(): boolean {
+    return this.focused;
+  }
+
+  isMinimized(): boolean {
+    return this.minimized;
+  }
+
+  restore(): void {
+    this.minimized = false;
+  }
+
+  isAlwaysOnTop(): boolean {
+    return this.alwaysOnTop;
+  }
+
+  setAlwaysOnTop(flag: boolean): void {
+    this.alwaysOnTop = flag;
+  }
+
+  getTitle(): string {
+    return this.title;
+  }
+
+  setTitle(t: string): void {
+    this.title = t;
+  }
+
+  getBounds() {
+    return { ...this.bounds };
+  }
+
+  setContentSize(width: number, height: number): void {
+    this.bounds.width = width;
+    this.bounds.height = height;
+  }
+
+  setPosition(x: number, y: number): void {
+    this.bounds.x = x;
+    this.bounds.y = y;
+  }
+
+  async loadURL(url: string): Promise<void> {
+    this.loadedUrls.push(url);
+  }
+
+  async loadFile(filePath: string): Promise<void> {
+    this.loadedFiles.push(filePath);
+  }
+}
+
+const registeredSchemes: unknown[] = [];
+const protocolHandlers = new Map<string, (req: Request) => Promise<Response>>();
+const openedExternalUrls: string[] = [];
+
+mock.module('electron', {
+  namedExports: {
+    BrowserWindow: MockBrowserWindow,
+    net: {
+      fetch: async (url: string) => new Response(`fetched:${url}`, { status: 200 }),
+    },
+    protocol: {
+      registerSchemesAsPrivileged: (schemes: unknown[]) => {
+        registeredSchemes.push(...schemes);
+      },
+      handle: (scheme: string, handler: (req: Request) => Promise<Response>) => {
+        protocolHandlers.set(scheme, handler);
+      },
+    },
+    screen: {
+      getDisplayMatching: () => ({
+        workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+      }),
+    },
+    shell: {
+      openExternal: async (url: string) => {
+        openedExternalUrls.push(url);
+      },
+    },
+  },
+});
+
+const {
+  FlintWindowManager,
+  handleFlintAppProtocolRequest,
+  handleFlintPreviewProtocolRequest,
+  handleSparkProtocolRequest,
+  isInternalWindowUrl,
+  registerFlintAppSchemePrivileges,
+  resolveActiveWorkbenchIndexPath,
+  resolveSafeChildPath,
+  resolveSparksRootDir,
+} = await import('./windows.ts');
+
+test('registerFlintAppSchemePrivileges registers flint, spark, and flint-preview', () => {
+  registeredSchemes.length = 0;
+  registerFlintAppSchemePrivileges();
+  const names = registeredSchemes.map(s => (s as { scheme: string }).scheme);
+  assert.deepEqual(names, ['flint', 'spark', 'flint-preview']);
+});
+
+test('origin isolation: external URLs omit preload and are excluded from broadcastHostEvent', () => {
+  MockBrowserWindow.instances.length = 0;
+  const manager = new FlintWindowManager('/abs/preload.js');
+
+  assert.equal(isInternalWindowUrl('flint://app/index.html'), true);
+  assert.equal(isInternalWindowUrl('spark://my-app.localhost/?surface=pip'), true);
+  assert.equal(isInternalWindowUrl('flint-preview://sess-1/index.html'), true);
+  assert.equal(isInternalWindowUrl('http://localhost:1422/', 'http://localhost:1422'), true);
+  assert.equal(isInternalWindowUrl('https://example.com/page', 'http://localhost:1422'), false);
+  assert.equal(isInternalWindowUrl('http://127.0.0.1:9999/', 'http://localhost:1422'), false);
+
+  const internalOpts = manager.buildWindowOptions('aux-int', 'auxiliary', {
+    label: 'aux-int',
+    url: 'spark://demo.localhost/',
+  });
+  assert.equal(internalOpts.webPreferences?.preload, '/abs/preload.js');
+
+  const externalOpts = manager.buildWindowOptions('aux-ext', 'auxiliary', {
+    label: 'aux-ext',
+    url: 'https://example.com/auth',
+  });
+  assert.equal(externalOpts.webPreferences?.preload, undefined);
+
+  const mainWin = new MockBrowserWindow();
+  manager.registerMainWindow(mainWin as unknown as Electron.BrowserWindow);
+
+  manager.openAuxiliaryWindow({
+    label: 'ext-browser',
+    url: 'https://example.com/',
+  });
+  const extWin = MockBrowserWindow.instances.at(-1)!;
+  assert.equal(extWin.options.webPreferences && (extWin.options.webPreferences as { preload?: string }).preload, undefined);
+
+  manager.broadcastHostEvent({ event: 'config://changed', payload: { path: 'x' } });
+  assert.equal(
+    mainWin.webContents.sent.some(m => m.channel === IPC_CHANNELS.TRANSPORT_EVENT),
+    true,
+  );
+  assert.equal(
+    extWin.webContents.sent.some(m => m.channel === IPC_CHANNELS.TRANSPORT_EVENT),
+    false,
+  );
+
+  // Re-opening same label as internal must destroy external window instead of reusing it.
+  manager.openAuxiliaryWindow({
+    label: 'ext-browser',
+    url: 'spark://demo.localhost/',
+  });
+  assert.equal(extWin.isDestroyed(), true);
+});
+
+test('spark-pip clamps bounds and did-fail-load cleans up invisible auxiliary window', () => {
+  MockBrowserWindow.instances.length = 0;
+  const manager = new FlintWindowManager('/abs/preload.js');
+
+  manager.openAuxiliaryWindow({
+    label: 'spark-pip',
+    kind: 'spark-pip',
+    url: 'spark://timer.localhost/?surface=pip',
+    width: 50,
+    height: 2000,
+  });
+  const pipWin = MockBrowserWindow.instances.at(-1)!;
+  assert.equal(pipWin.bounds.width, 280); // clamped to PIP_MIN_WIDTH
+  assert.equal(pipWin.bounds.height, 640); // clamped to PIP_MAX_HEIGHT
+  assert.equal(pipWin.alwaysOnTop, true);
+
+  // Main-frame load failure before did-finish-load destroys window & removes from registry
+  pipWin.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'spark://timer.localhost/', true);
+  assert.equal(pipWin.isDestroyed(), true);
+  assert.equal(manager.getWindowByLabel('spark-pip'), null);
+});
+
+test('resize events are coalesced and timer is cleared on closed', async () => {
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const win = new MockBrowserWindow();
+  manager.registerMainWindow(win as unknown as Electron.BrowserWindow, false);
+
+  assert.equal(manager.isWindowDecorated(win as unknown as Electron.BrowserWindow), false);
+  manager.setWindowDecorations(win as unknown as Electron.BrowserWindow, true);
+  assert.equal(manager.isWindowDecorated(win as unknown as Electron.BrowserWindow), true);
+
+  for (let i = 0; i < 10; i += 1) {
+    win.emit('resize');
+  }
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const resizeMsgs = win.webContents.sent.filter(m => m.channel === IPC_CHANNELS.WINDOW_EVENT_RESIZED);
+  assert.equal(resizeMsgs.length, 1);
+
+  // Resize followed immediately by close must not send after destroy
+  win.emit('resize');
+  win.destroy();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const afterCloseMsgs = win.webContents.sent.filter(m => m.channel === IPC_CHANNELS.WINDOW_EVENT_RESIZED);
+  assert.equal(afterCloseMsgs.length, 1);
+});
+
+test('flint:// protocol handler blocks path traversal with 403 and serves dist assets', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-app-proto-'));
+  try {
+    const distDir = path.join(tempDir, 'dist');
+    fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+    const distIndex = path.join(distDir, 'index.html');
+    fs.writeFileSync(distIndex, '<html><body>Flint</body></html>', 'utf8');
+    fs.writeFileSync(path.join(distDir, 'assets', 'app.js'), 'console.log(1)', 'utf8');
+    fs.writeFileSync(path.join(tempDir, 'secret.txt'), 'TOP_SECRET', 'utf8');
+
+    const fetchFile = async (filePath: string) =>
+      new Response(fs.readFileSync(filePath), { status: 200 });
+
+    const okRes = await handleFlintAppProtocolRequest(
+      new Request('flint://app/assets/app.js'),
+      { distIndexPath: distIndex, fetchFile },
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(await okRes.text(), 'console.log(1)');
+
+    const spaFallback = await handleFlintAppProtocolRequest(
+      new Request('flint://app/settings/general'),
+      { distIndexPath: distIndex, fetchFile },
+    );
+    assert.equal(spaFallback.status, 200);
+    assert.match(await spaFallback.text(), /Flint/);
+
+    const missingAsset = await handleFlintAppProtocolRequest(
+      new Request('flint://app/assets/missing.js'),
+      { distIndexPath: distIndex, fetchFile },
+    );
+    assert.equal(missingAsset.status, 404);
+
+    for (const badReq of [
+      { url: 'flint://app/../secret.txt', method: 'GET' } as unknown as Request,
+      { url: 'flint://app/%2e%2e/secret.txt', method: 'GET' } as unknown as Request,
+      { url: 'flint://app/assets/../../secret.txt', method: 'GET' } as unknown as Request,
+      { url: 'flint://app/assets/..\\..\\secret.txt', method: 'GET' } as unknown as Request,
+    ]) {
+      const res = await handleFlintAppProtocolRequest(badReq, {
+        distIndexPath: distIndex,
+        fetchFile,
+      });
+      assert.equal(res.status, 403, `Expected 403 for ${badReq.url}`);
+    }
+
+    assert.equal(resolveSafeChildPath(distDir, '../secret.txt'), null);
+    assert.equal(resolveSafeChildPath(distDir, 'assets\\app.js'), null);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('spark:// protocol handler serves isolated spark HTML/assets and blocks private files & traversal with 403', async () => {
+  const sparksRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-sparks-proto-'));
+  try {
+    const appDir = path.join(sparksRoot, 'my-spark');
+    fs.mkdirSync(path.join(appDir, 'assets'), { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, 'compiled.html'),
+      '<!doctype html><html><body>Spark OK</body></html>',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(appDir, 'assets', 'icon.svg'), '<svg></svg>', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'storage.json'), '{"secret":1}', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'data.db'), 'sqlite', 'utf8');
+
+    const htmlRes = await handleSparkProtocolRequest(
+      new Request('spark://my-spark.localhost/?surface=pip'),
+      { sparksRoot },
+    );
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /Spark OK/);
+    assert.match(htmlRes.headers.get('content-security-policy') ?? '', /frame-ancestors/);
+
+    const assetRes = await handleSparkProtocolRequest(
+      new Request('spark://my-spark.localhost/assets/icon.svg'),
+      { sparksRoot },
+    );
+    assert.equal(assetRes.status, 200);
+    assert.equal(await assetRes.text(), '<svg></svg>');
+
+    for (const blockedUrl of [
+      'spark://my-spark.localhost/data.db',
+      'spark://my-spark.localhost/storage.json',
+      'spark://my-spark.localhost/assets/../storage.json',
+      'spark://my-spark.localhost/assets/%2e%2e/data.db',
+    ]) {
+      const res = await handleSparkProtocolRequest(new Request(blockedUrl), { sparksRoot });
+      assert.equal(res.status, 403, `Expected 403 for ${blockedUrl}`);
+    }
+
+    const postRes = await handleSparkProtocolRequest(
+      new Request('spark://my-spark.localhost/', { method: 'POST' }),
+      { sparksRoot },
+    );
+    assert.equal(postRes.status, 405);
+  } finally {
+    fs.rmSync(sparksRoot, { recursive: true, force: true });
+  }
+});
+
+test('flint-preview:// protocol handler proxies daemon resources and blocks path traversal with 403', async () => {
+  const calls: Array<{ cmd: string; params?: Record<string, unknown> }> = [];
+  const daemonInvoke = async <T>(cmd: string, params?: Record<string, unknown>): Promise<T> => {
+    calls.push({ cmd, params });
+    return {
+      ok: true,
+      resource: {
+        metadata: { mimeType: 'text/html' },
+        dataBase64: Buffer.from('<h1>Preview</h1>', 'utf8').toString('base64'),
+      },
+    } as T;
+  };
+
+  const okRes = await handleFlintPreviewProtocolRequest(
+    new Request('flint-preview://sess-abc/docs/index.html?previewToken=tok123'),
+    { daemonInvoke },
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(await okRes.text(), '<h1>Preview</h1>');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'html_preview_read_resource');
+
+  for (const badReq of [
+    { url: 'flint-preview://sess-abc/../../etc/passwd', method: 'GET' } as unknown as Request,
+    { url: 'flint-preview://sess-abc/%2e%2e/secret.txt', method: 'GET' } as unknown as Request,
+    { url: 'flint-preview://sess-abc/..\\secret.txt', method: 'GET' } as unknown as Request,
+  ]) {
+    const res = await handleFlintPreviewProtocolRequest(badReq, { daemonInvoke });
+    assert.equal(res.status, 403, `Expected 403 for ${badReq.url}`);
+  }
+});
+
+test('resolveSparksRootDir prefers data/sparks and falls back to legacy sparks when only legacy exists', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-sparks-root-'));
+  try {
+    const env = { FLINT_DATA_DIR: tempRoot } as NodeJS.ProcessEnv;
+    // Neither exists -> canonical data/sparks
+    assert.equal(resolveSparksRootDir(env), path.join(tempRoot, 'data', 'sparks'));
+
+    // Only legacy exists -> falls back to legacy sparks
+    fs.mkdirSync(path.join(tempRoot, 'sparks'), { recursive: true });
+    assert.equal(resolveSparksRootDir(env), path.join(tempRoot, 'sparks'));
+
+    // Both exist -> canonical data/sparks wins
+    fs.mkdirSync(path.join(tempRoot, 'data', 'sparks'), { recursive: true });
+    assert.equal(resolveSparksRootDir(env), path.join(tempRoot, 'data', 'sparks'));
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('resolveActiveWorkbenchIndexPath serves confirmed revision when allowWorkbenchRevision is enabled', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-workbench-'));
+  try {
+    const env = { FLINT_DATA_DIR: tempRoot } as NodeJS.ProcessEnv;
+    assert.equal(resolveActiveWorkbenchIndexPath(env), null);
+
+    const revDir = path.join(tempRoot, 'data', 'frontend-workbench', 'revisions', 'rev-42');
+    fs.mkdirSync(revDir, { recursive: true });
+    fs.writeFileSync(path.join(revDir, 'index.html'), '<html>Workbench Rev 42</html>', 'utf8');
+    fs.writeFileSync(
+      path.join(tempRoot, 'data', 'frontend-workbench', 'state.json'),
+      JSON.stringify({ schemaVersion: 2, activeRevision: 'rev-42' }),
+      'utf8',
+    );
+
+    const resolved = resolveActiveWorkbenchIndexPath(env);
+    assert.equal(resolved, path.join(revDir, 'index.html'));
+
+    const res = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'), {
+      allowWorkbenchRevision: true,
+      env,
+      fetchFile: async filePath => new Response(fs.readFileSync(filePath), { status: 200 }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), '<html>Workbench Rev 42</html>');
+
+    // Stale bundled-* snapshots from another shell/version must NOT override Electron's own dist.
+    const bundledDir = path.join(tempRoot, 'data', 'frontend-workbench', 'revisions', 'bundled-deadbeef');
+    fs.mkdirSync(bundledDir, { recursive: true });
+    fs.writeFileSync(path.join(bundledDir, 'index.html'), '<html>Stale Bundled</html>', 'utf8');
+    fs.writeFileSync(
+      path.join(tempRoot, 'data', 'frontend-workbench', 'state.json'),
+      JSON.stringify({ schemaVersion: 2, bundledRevision: 'bundled-deadbeef', activeRevision: 'bundled-deadbeef' }),
+      'utf8',
+    );
+    assert.equal(resolveActiveWorkbenchIndexPath(env), null);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('will-navigate blocks non-internal URLs in internal windows and opens http/https/mailto externally', () => {
+  MockBrowserWindow.instances.length = 0;
+  openedExternalUrls.length = 0;
+  const manager = new FlintWindowManager('/abs/preload.js');
+
+  const mainWin = new MockBrowserWindow();
+  manager.registerMainWindow(mainWin as unknown as Electron.BrowserWindow);
+
+  const emitWillNavigate = (win: MockBrowserWindow, url: string): boolean => {
+    let prevented = false;
+    win.webContents.emit(
+      'will-navigate',
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      url,
+    );
+    return prevented;
+  };
+
+  // Internal URLs remain allowed without opening external browser
+  assert.equal(emitWillNavigate(mainWin, 'flint://app/settings'), false);
+  assert.equal(emitWillNavigate(mainWin, 'spark://demo.localhost/'), false);
+  assert.deepEqual(openedExternalUrls, []);
+
+  // External http/https/mailto are prevented in-app and routed to shell.openExternal
+  assert.equal(emitWillNavigate(mainWin, 'https://example.com/docs'), true);
+  assert.equal(emitWillNavigate(mainWin, 'http://example.com/blog'), true);
+  assert.equal(emitWillNavigate(mainWin, 'mailto:support@example.com'), true);
+  assert.deepEqual(openedExternalUrls, [
+    'https://example.com/docs',
+    'http://example.com/blog',
+    'mailto:support@example.com',
+  ]);
+
+  // Dangerous non-http protocols are blocked without calling shell.openExternal
+  assert.equal(emitWillNavigate(mainWin, 'file:///etc/passwd'), true);
+  assert.equal(emitWillNavigate(mainWin, 'javascript:alert(1)'), true);
+  assert.equal(openedExternalUrls.length, 3);
+
+  // External auxiliary windows can navigate freely without triggering the internal guard
+  manager.openAuxiliaryWindow({
+    label: 'ext-oauth',
+    url: 'https://example.com/login',
+  });
+  const extWin = MockBrowserWindow.instances.at(-1)!;
+  assert.equal(emitWillNavigate(extWin, 'https://idp.example.com/callback'), false);
+  assert.equal(openedExternalUrls.length, 3);
+});
