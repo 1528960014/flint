@@ -1960,7 +1960,7 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
         .iter()
         .any(|t| t.name == "super_agent_list_sessions"));
     let tools_with_sessions = self::tools().with_super_agent(Arc::new(
-        SuperAgentMcpBackend::from_coordinator(coord).with_assistant_session_lister(Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord.clone()).with_assistant_session_lister(Arc::new(
             |req| {
                 Ok(flint_super_agent::ListAssistantSessionsResponse {
                     assistant_id: req.assistant_id,
@@ -1989,4 +1989,44 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
     );
     assert_eq!(listed["sessions"][0]["sessionId"], json!("sess-relay-42"));
     assert_eq!(listed["sessions"][0]["title"], json!("更新中转站"));
+
+    // Verify dispatch request normalizer runs before coordinator dispatch_mission.
+    let git = flint_host_paths::create_command("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run git init");
+    assert!(git.status.success());
+    let resolved_project_dir = dir.path().to_string_lossy().to_string();
+    let resolved_project_dir_for_hook = resolved_project_dir.clone();
+    let tools_with_normalizer = self::tools().with_super_agent(Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord)
+        .with_dispatch_request_normalizer(Arc::new(move |mut req| {
+            req.lead_assistant_id = "canonical-assistant-id".to_string();
+            req.workspace_path = Some(resolved_project_dir_for_hook.clone());
+            Ok(req)
+        })),
+    ));
+    let normalized = call(
+        &tools_with_normalizer,
+        "super_agent_dispatch",
+        json!({
+            "callerTier": "assistant",
+            "leadAssistantId": "小魔",
+            "projectWorkspaceId": "ws-proj-1",
+            "title": "Normalized dispatch",
+            "kind": "squad",
+            "templateIds": ["researcher"],
+            "summary": "Verify MCP dispatch normalizer",
+            "doneMeans": "Mission records canonical assistant and project path"
+        }),
+    );
+    assert_eq!(
+        normalized["mission"]["leadAssistantId"],
+        json!("canonical-assistant-id")
+    );
+    assert_eq!(
+        normalized["mission"]["workspacePath"],
+        json!(resolved_project_dir)
+    );
 }

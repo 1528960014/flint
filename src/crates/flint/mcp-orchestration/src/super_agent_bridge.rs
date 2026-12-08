@@ -22,6 +22,8 @@ type CoordinatorFactory = Arc<dyn Fn() -> Result<SuperAgentCoordinator, String> 
 pub type AssistantWorkspaceResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 pub type AssistantSessionLister =
     Arc<dyn Fn(ListAssistantSessionsRequest) -> Result<ListAssistantSessionsResponse, String> + Send + Sync>;
+pub type DispatchRequestNormalizer =
+    Arc<dyn Fn(DispatchMissionRequest) -> Result<DispatchMissionRequest, String> + Send + Sync>;
 pub type StateChangedHook = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
 pub type WorkerStopHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
@@ -36,6 +38,7 @@ pub struct SuperAgentMcpBackend {
     on_workers_stopped: Option<WorkerStopHook>,
     resolve_assistant_workspace: Option<AssistantWorkspaceResolver>,
     list_assistant_sessions: Option<AssistantSessionLister>,
+    normalize_dispatch_request: Option<DispatchRequestNormalizer>,
     on_state_changed: Option<StateChangedHook>,
 }
 
@@ -47,6 +50,7 @@ impl SuperAgentMcpBackend {
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
+            normalize_dispatch_request: None,
             on_state_changed: None,
         }
     }
@@ -58,6 +62,7 @@ impl SuperAgentMcpBackend {
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
+            normalize_dispatch_request: None,
             on_state_changed: None,
         }
     }
@@ -82,6 +87,14 @@ impl SuperAgentMcpBackend {
 
     pub fn with_assistant_session_lister(mut self, lister: AssistantSessionLister) -> Self {
         self.list_assistant_sessions = Some(lister);
+        self
+    }
+
+    pub fn with_dispatch_request_normalizer(
+        mut self,
+        normalizer: DispatchRequestNormalizer,
+    ) -> Self {
+        self.normalize_dispatch_request = Some(normalizer);
         self
     }
 
@@ -182,9 +195,12 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
     }
 
     fn super_agent_dispatch(&self, arguments: Value) -> Result<Value, McpToolError> {
-        let request: DispatchMissionRequest = serde_json::from_value(arguments).map_err(|e| {
+        let mut request: DispatchMissionRequest = serde_json::from_value(arguments).map_err(|e| {
             McpToolError::invalid_params(format!("Invalid dispatch arguments: {e}"))
         })?;
+        if let Some(normalize) = &self.normalize_dispatch_request {
+            request = normalize(request).map_err(McpToolError::invalid_params)?;
+        }
         let coord = self.coordinator()?;
         let result = coord.dispatch_mission(request).map_err(|e| {
             let msg = e.to_string();

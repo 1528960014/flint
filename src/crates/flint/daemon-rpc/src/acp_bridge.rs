@@ -958,7 +958,10 @@ impl DaemonAcpBridge {
             )
             .await?
         else {
-            return Ok(String::new());
+            return Err(format!(
+                "ACP session '{}' did not admit delegated turn '{}' (session busy or duplicate turn)",
+                request.session_id, request.turn_id
+            ));
         };
 
         if pending_history_seed.is_some() {

@@ -193,19 +193,70 @@ fn normalize_unix_secs(ts: u64) -> u64 {
     }
 }
 
-fn is_acp_session_metadata(session_id: &str, metadata: &SessionMetadata) -> bool {
-    session_id.starts_with("acp:")
-        || metadata.agent_type.starts_with("acp:")
-        || metadata
+pub(crate) fn is_acp_session_id_prefix(session_id: &str) -> bool {
+    session_id.starts_with("acp:") || session_id.starts_with("acp_")
+}
+
+pub(crate) fn infer_acp_client_id_from_session_id(session_id: &str) -> Option<&str> {
+    if let Some(rest) = session_id.strip_prefix("acp_") {
+        let client = rest.split('_').next().map(str::trim).unwrap_or("");
+        return (!client.is_empty()).then_some(client);
+    }
+    if let Some(rest) = session_id.strip_prefix("acp:") {
+        let client = rest.split(':').next().map(str::trim).unwrap_or("");
+        return (!client.is_empty()).then_some(client);
+    }
+    None
+}
+
+pub(crate) fn extract_acp_client_id_from_metadata(
+    session_id: &str,
+    metadata: &SessionMetadata,
+) -> Option<String> {
+    if let Some(client) = metadata
+        .agent_type
+        .strip_prefix("acp:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(client.to_string());
+    }
+    if let Some(client) = metadata
+        .custom_metadata
+        .as_ref()
+        .and_then(|v| v.get("acpClientId").or_else(|| v.get("acp_client_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(client.to_string());
+    }
+    if is_acp_session_metadata(session_id, metadata) {
+        if let Some(client) = infer_acp_client_id_from_session_id(session_id) {
+            return Some(client.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn is_acp_session_metadata(session_id: &str, metadata: &SessionMetadata) -> bool {
+    let custom_provider = |key: &str| {
+        metadata
             .custom_metadata
             .as_ref()
-            .and_then(|v| v.get("provider"))
+            .and_then(|v| v.get(key))
             .and_then(Value::as_str)
-            == Some("acp")
+            .is_some_and(|s| s.eq_ignore_ascii_case("acp"))
+    };
+    is_acp_session_id_prefix(session_id)
+        || metadata.agent_type.starts_with("acp:")
+        || custom_provider("provider")
+        || custom_provider("sessionProvider")
+        || custom_provider("session_provider")
         || metadata
             .custom_metadata
             .as_ref()
-            .and_then(|v| v.get("acpClientId"))
+            .and_then(|v| v.get("acpClientId").or_else(|| v.get("acp_client_id")))
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
 }
@@ -2034,8 +2085,14 @@ impl ChatAiStore {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
+            let resolved_agent_type =
+                if let Some(acp_client) = extract_acp_client_id_from_metadata(session_id, &meta) {
+                    format!("acp:{acp_client}")
+                } else {
+                    meta.agent_type
+                };
             return (
-                Some(meta.agent_type),
+                Some(resolved_agent_type),
                 meta.workspace_id.or_else(|| hint_ws_id.map(ToOwned::to_owned)),
                 exec_path
                     .or(meta.workspace_path)
@@ -2045,8 +2102,10 @@ impl ChatAiStore {
                 (!meta.model_name.trim().is_empty()).then_some(meta.model_name),
             );
         }
+        let fallback_agent_type =
+            infer_acp_client_id_from_session_id(session_id).map(|client| format!("acp:{client}"));
         (
-            None,
+            fallback_agent_type,
             hint_ws_id.map(ToOwned::to_owned),
             hint_ws_path.map(ToOwned::to_owned),
             None,
@@ -2055,7 +2114,7 @@ impl ChatAiStore {
     }
 
     async fn is_acp_session(&self, session_id: &str, req: &Value) -> bool {
-        if session_id.starts_with("acp:") {
+        if is_acp_session_id_prefix(session_id) {
             return true;
         }
         if get_non_empty_str(req, &["agentType", "agent_type"])
@@ -7326,7 +7385,7 @@ fn register_orchestration_and_stream_commands(
                                     prompt.status = "dispatched".to_string();
                                 }
                             }
-                        } else if !session_id.starts_with("acp:") {
+                        } else if !is_acp_session_id_prefix(&session_id) {
                             if let Some(km) = store.get_kernel_manager() {
                                 let images = crate::kernel::extract_image_parts(&json!({
                                     "imageContexts": image_contexts
@@ -7346,7 +7405,8 @@ fn register_orchestration_and_stream_commands(
                                 .any(|p| p.session_id == session_id && p.status == "pending")
                         };
                         let can_dispatch_kernel =
-                            !session_id.starts_with("acp:") && store.get_kernel_manager().is_some();
+                            !is_acp_session_id_prefix(&session_id)
+                                && store.get_kernel_manager().is_some();
                         if !has_pending_ahead && (acp_client.is_some() || can_dispatch_kernel) {
                             store.dispatch_flint_turn_prompt(&prompt, &events).await?;
                             prompt.status = "dispatched".to_string();
@@ -10483,5 +10543,52 @@ mod tests {
         assert_eq!(exited_evt.event, EVENT_BACKGROUND_COMMAND_LIFECYCLE);
         assert_eq!(exited_evt.payload["value"]["status"], "exited");
         assert_eq!(exited_evt.payload["value"]["exit_code"], 0);
+    }
+
+    #[test]
+    fn acp_session_detection_supports_underscore_prefix_and_session_provider_metadata() {
+        assert!(is_acp_session_id_prefix("acp_antigravity_ddfb1051-aa42-40bd"));
+        assert!(is_acp_session_id_prefix("acp:omp:session-1"));
+        assert!(!is_acp_session_id_prefix("a7c89ca7-e951-4433-b1ac-a1a814ee4506"));
+
+        assert_eq!(
+            infer_acp_client_id_from_session_id("acp_antigravity_ddfb1051-aa42-40bd"),
+            Some("antigravity")
+        );
+        assert_eq!(
+            infer_acp_client_id_from_session_id("acp:freehand:abc"),
+            Some("freehand")
+        );
+        assert_eq!(
+            infer_acp_client_id_from_session_id("a7c89ca7-e951-4433-b1ac-a1a814ee4506"),
+            None
+        );
+
+        let meta: SessionMetadata = serde_json::from_value(json!({
+            "sessionId": "acp_antigravity_ddfb1051",
+            "sessionName": "ACP Session",
+            "agentType": "Standard",
+            "modelName": "gemini-2.5",
+            "customMetadata": { "sessionProvider": "acp" }
+        }))
+        .unwrap();
+        assert!(is_acp_session_metadata(&meta.session_id, &meta));
+        assert_eq!(
+            extract_acp_client_id_from_metadata(&meta.session_id, &meta).as_deref(),
+            Some("antigravity")
+        );
+
+        let standard_meta: SessionMetadata = serde_json::from_value(json!({
+            "sessionId": "a7c89ca7-e951-4433-b1ac-a1a814ee4506",
+            "sessionName": "Standard Session",
+            "agentType": "Standard",
+            "modelName": "gpt-6"
+        }))
+        .unwrap();
+        assert!(!is_acp_session_metadata(&standard_meta.session_id, &standard_meta));
+        assert_eq!(
+            extract_acp_client_id_from_metadata(&standard_meta.session_id, &standard_meta),
+            None
+        );
     }
 }

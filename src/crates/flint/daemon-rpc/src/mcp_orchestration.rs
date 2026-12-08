@@ -2303,6 +2303,7 @@ impl DaemonMcpOrchestrationServer {
 
         let flint_native_for_coord = Arc::clone(&self.adapter.flint_native);
         let workspaces_for_resolver = Arc::clone(&self.adapter.workspaces);
+        let workspaces_for_dispatch = Arc::clone(&self.adapter.workspaces);
         let adapter_for_sessions = self.adapter.clone();
         let adapter_for_stop = self.adapter.clone();
         let adapter_for_events = self.adapter.clone();
@@ -2399,6 +2400,28 @@ impl DaemonMcpOrchestrationServer {
                     .map_err(|err| err.message)?
                 },
             ))
+            .with_dispatch_request_normalizer(Arc::new(move |mut request| {
+                let workspaces = Arc::clone(&workspaces_for_dispatch);
+                block_on_daemon(async move {
+                    let caller_tier = request
+                        .caller_tier
+                        .unwrap_or(flint_super_agent::AgentTier::Assistant);
+                    request.lead_assistant_id = crate::flint_native::resolve_lead_assistant_for_dispatch(
+                        &workspaces,
+                        &request.lead_assistant_id,
+                        caller_tier,
+                    )
+                    .await?;
+                    request.workspace_path = crate::flint_native::resolve_project_workspace_path(
+                        &workspaces,
+                        request.workspace_path.take(),
+                        request.project_workspace_id.as_deref(),
+                    )
+                    .await;
+                    Ok(request)
+                })
+                .map_err(|err| err.message)?
+            }))
             .with_worker_stop_hook(Arc::new(move |worker_ids| {
                 let adapter = adapter_for_stop.clone();
                 if let Some(handle) = adapter.runtime_handle() {

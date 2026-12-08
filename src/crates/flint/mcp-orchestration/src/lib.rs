@@ -36,7 +36,7 @@ mod tests;
 pub use memory2_bridge::{Memory2McpBackend, MemoryRootsSource};
 #[cfg(feature = "flint-memory2")]
 pub use super_agent_bridge::{
-    AssistantWorkspaceResolver, SuperAgentMcpBackend, WorkerStopHook,
+    AssistantWorkspaceResolver, DispatchRequestNormalizer, SuperAgentMcpBackend, WorkerStopHook,
 };
 
 pub use acp_injection::{
