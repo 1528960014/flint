@@ -12,11 +12,12 @@ use crate::config::{
 use crate::workspace::{WorkspaceInfoDto, WorkspaceStore};
 use crate::{DaemonEventBus, DaemonRouter};
 use base64::Engine as _;
+use dashmap::DashMap;
 use openbitfun_acp::client::{
     antigravity_auth::{SignInRequest, Snapshot},
-    AcpAvailableCommand, AcpClientPermissionResponse, AcpClientRequirementProbe,
-    AcpClientStreamEvent, AcpEventCursor, AcpEventProjectionSnapshot, AcpExtraHttpMcpServer,
-    AcpFlowSessionBinding, AcpProjectionJournal, AcpSessionConfigValue,
+    AcpAvailableCommand, AcpClientPermissionMode, AcpClientPermissionResponse,
+    AcpClientRequirementProbe, AcpClientStreamEvent, AcpEventCursor, AcpEventProjectionSnapshot,
+    AcpExtraHttpMcpServer, AcpFlowSessionBinding, AcpProjectionJournal, AcpSessionConfigValue,
     AcpSessionLaunchOverrides, AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse,
     ImageContent, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
@@ -138,6 +139,35 @@ impl AcpProjectionJournal for DaemonAcpJournalAdapter {
     }
 }
 
+pub fn map_daemon_permission_mode_to_acp(
+    mode: Option<crate::kernel::DaemonPermissionMode>,
+) -> Option<AcpClientPermissionMode> {
+    mode.map(|value| match value {
+        crate::kernel::DaemonPermissionMode::Ask
+        | crate::kernel::DaemonPermissionMode::ReadOnly => AcpClientPermissionMode::Ask,
+        crate::kernel::DaemonPermissionMode::AutoApprove
+        | crate::kernel::DaemonPermissionMode::FullAccess => AcpClientPermissionMode::AllowOnce,
+    })
+}
+
+async fn read_persisted_acp_permission_mode(
+    roots: &FlintStorageRoots,
+    scope: &AcpWorkspaceScope,
+    session_id: &str,
+) -> Option<AcpClientPermissionMode> {
+    let sessions_dir = if scope.is_remote {
+        scope.session_storage_path.clone()
+    } else {
+        roots.local_workspace_sessions_dir(&scope.owning_workspace_path)
+    };
+    let state_path = sessions_dir.join(session_id).join("state.json");
+    let raw = tokio::fs::read_to_string(&state_path).await.ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let raw_mode = value.pointer("/config/permission_mode")?.as_str()?;
+    let parsed = crate::kernel::DaemonPermissionMode::parse(raw_mode)?;
+    map_daemon_permission_mode_to_acp(Some(parsed))
+}
+
 /// Lazy bridge holding the real `openbitfun_acp::AcpClientService`.
 ///
 /// Initialization is deferred until the first ACP or Antigravity RPC call so
@@ -147,6 +177,7 @@ pub struct DaemonAcpBridge {
     event_journal: Arc<SessionEventJournal>,
     event_bus: Arc<StdRwLock<Option<DaemonEventBus>>>,
     emitter_installed: OnceCell<()>,
+    session_permission_modes: Arc<DashMap<String, AcpClientPermissionMode>>,
     roots: FlintStorageRoots,
 }
 
@@ -167,8 +198,46 @@ impl DaemonAcpBridge {
             event_journal: Arc::new(SessionEventJournal::new()),
             event_bus: Arc::new(StdRwLock::new(None)),
             emitter_installed: OnceCell::new(),
+            session_permission_modes: Arc::new(DashMap::new()),
             roots,
         }
+    }
+
+    /// Synchronizes an OpenBitFun session's ACP permission mode immediately if
+    /// `AcpClientService` is running, and caches it for replay upon lazy init.
+    pub fn set_session_permission_mode(
+        &self,
+        session_id: &str,
+        mode: Option<AcpClientPermissionMode>,
+    ) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        match mode {
+            Some(permission_mode) => {
+                self.session_permission_modes
+                    .insert(sid.to_string(), permission_mode);
+            }
+            None => {
+                self.session_permission_modes.remove(sid);
+            }
+        }
+        if let Some(service) = self.service.get() {
+            service.set_session_permission_mode(sid, mode);
+        }
+    }
+
+    /// Returns the cached ACP permission mode override for `session_id`, if any.
+    pub fn cached_session_permission_mode(
+        &self,
+        session_id: &str,
+    ) -> Option<AcpClientPermissionMode> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return None;
+        }
+        self.session_permission_modes.get(sid).map(|e| *e.value())
     }
 
     /// Attaches the live `DaemonEventBus` so global backend events (e.g.
@@ -210,6 +279,9 @@ impl DaemonAcpBridge {
                 );
                 let service = AcpClientService::new(config_service, path_manager)
                     .map_err(|e| format!("Failed to initialize ACP client service: {e}"))?;
+                for entry in self.session_permission_modes.iter() {
+                    service.set_session_permission_mode(entry.key(), Some(*entry.value()));
+                }
                 service
                     .configure_execution_journal(Arc::new(DaemonAcpJournalAdapter(Arc::clone(
                         &self.event_journal,
@@ -804,6 +876,20 @@ impl DaemonAcpBridge {
 
         if let Some(overrides) = merged_overrides {
             service.register_session_launch_overrides(&request.session_id, overrides);
+        }
+
+        if self.cached_session_permission_mode(&request.session_id).is_none() {
+            if let Some(scope) = scope.as_ref() {
+                if let Some(persisted_mode) = read_persisted_acp_permission_mode(
+                    &self.roots,
+                    scope,
+                    &request.session_id,
+                )
+                .await
+                {
+                    self.set_session_permission_mode(&request.session_id, Some(persisted_mode));
+                }
+            }
         }
 
         let _ = service
@@ -2818,6 +2904,17 @@ fn register_acp_session_and_turn_commands(
                 if let Some(scope) = scope.as_ref() {
                     if let Some(overrides) = scope.launch_overrides() {
                         service.register_session_launch_overrides_default(&session_id, overrides);
+                    }
+                    if bridge.cached_session_permission_mode(&session_id).is_none() {
+                        if let Some(persisted_mode) = read_persisted_acp_permission_mode(
+                            &bridge.roots,
+                            scope,
+                            &session_id,
+                        )
+                        .await
+                        {
+                            bridge.set_session_permission_mode(&session_id, Some(persisted_mode));
+                        }
                     }
                 }
 

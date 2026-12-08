@@ -139,8 +139,42 @@ fn maybe_spawn_parent_pid_watchdog(
     ))
 }
 
-#[tokio::main]
-async fn main() {
+/// Aligns `openbitfun-core::PathManager` environment overrides with Flint's
+/// authoritative storage roots (`%APPDATA%\flint` and `%USERPROFILE%\.flint`,
+/// or explicit `FLINT_DATA_DIR` / `FLINT_HOME_DIR` sandbox overrides) BEFORE
+/// spawning the Tokio multi-thread runtime.
+///
+/// Without this, any `flint-daemon` binary compiled without compile-time
+/// `OPENBITFUN_DATA_NAMESPACE=flint` falls back to `openbitfun` inside
+/// `openbitfun-core::PathManager` / `openbitfun-acp::AcpClientService`, causing
+/// Antigravity accounts and ACP configs to miss `%APPDATA%\flint`.
+fn align_openbitfun_storage_env() {
+    let roots = flint_daemon_rpc::config::FlintStorageRoots::from_env();
+    if std::env::var_os("OPENBITFUN_USER_ROOT")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
+        std::env::set_var("OPENBITFUN_USER_ROOT", &roots.user_root);
+    }
+    if std::env::var_os("OPENBITFUN_HOME")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
+        std::env::set_var("OPENBITFUN_HOME", &roots.product_home_dir);
+    }
+}
+
+fn main() {
+    // Must execute single-threaded before Tokio worker threads spawn.
+    align_openbitfun_storage_env();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build Tokio runtime for flint-daemon");
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     let mut router = DaemonRouter::new();
     register_default_commands(&mut router, env!("CARGO_PKG_VERSION"));
     let router = Arc::new(router);

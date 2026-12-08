@@ -399,6 +399,7 @@ pub fn register_all_commands_with_roots(
 
     openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
     kernel_manager.attach_extensions_store(Arc::clone(&extensions_store));
+    kernel_manager.attach_acp_bridge(Arc::clone(&acp_bridge));
 
     register_bootstrap_commands(router, app_version);
     config::register_config_commands(router, Arc::clone(&config_store));

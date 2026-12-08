@@ -2885,6 +2885,7 @@ pub struct DaemonKernelManager {
     event_journal: Arc<openbitfun_agent_runtime::session_event_journal::SessionEventJournal>,
     event_bus: Arc<StdMutex<Option<DaemonEventBus>>>,
     extensions_store: StdMutex<Option<Arc<crate::extensions::ExtensionsStore>>>,
+    acp_bridge: StdMutex<Option<Arc<crate::acp_bridge::DaemonAcpBridge>>>,
     checkpoint_service: StdMutex<Arc<TurnCheckpointService>>,
     orchestration_hook: StdMutex<Option<(Vec<OrchestrationToolDef>, OrchestrationToolInvoker)>>,
     prompt_suggestion_hook: StdMutex<Option<PromptSuggestionHook>>,
@@ -2987,6 +2988,7 @@ impl DaemonKernelManager {
             event_journal,
             event_bus,
             extensions_store: StdMutex::new(None),
+            acp_bridge: StdMutex::new(None),
             checkpoint_service: StdMutex::new(checkpoint_service),
             orchestration_hook: StdMutex::new(None),
             prompt_suggestion_hook: StdMutex::new(None),
@@ -3346,6 +3348,144 @@ impl DaemonKernelManager {
     pub fn attach_extensions_store(&self, extensions: Arc<crate::extensions::ExtensionsStore>) {
         if let Ok(mut slot) = self.extensions_store.lock() {
             *slot = Some(extensions);
+        }
+    }
+
+    pub fn attach_acp_bridge(&self, bridge: Arc<crate::acp_bridge::DaemonAcpBridge>) {
+        if let Ok(mut slot) = self.acp_bridge.lock() {
+            *slot = Some(bridge);
+        }
+    }
+
+    fn sync_acp_session_permission_mode(
+        &self,
+        session_id: &str,
+        mode: Option<DaemonPermissionMode>,
+    ) {
+        let maybe_bridge = self.acp_bridge.lock().ok().and_then(|slot| slot.clone());
+        if let Some(bridge) = maybe_bridge {
+            bridge.set_session_permission_mode(
+                session_id,
+                crate::acp_bridge::map_daemon_permission_mode_to_acp(mode),
+            );
+        }
+    }
+
+    async fn read_persisted_session_permission_mode(
+        &self,
+        session_id: &str,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        remote_connection_id: Option<&str>,
+        remote_ssh_host: Option<&str>,
+    ) -> Option<DaemonPermissionMode> {
+        let state_path = self
+            .session_store
+            .resolve_session_state_json_path(
+                session_id,
+                workspace_id,
+                workspace_path,
+                remote_connection_id,
+                remote_ssh_host,
+            )
+            .await?;
+        let raw = tokio::fs::read_to_string(&state_path).await.ok()?;
+        let value: Value = serde_json::from_str(&raw).ok()?;
+        let raw_mode = value.pointer("/config/permission_mode")?.as_str()?;
+        DaemonPermissionMode::parse(raw_mode)
+    }
+
+    async fn persist_session_permission_mode(
+        &self,
+        session_id: &str,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        remote_connection_id: Option<&str>,
+        remote_ssh_host: Option<&str>,
+        mode: Option<DaemonPermissionMode>,
+    ) -> Result<(), String> {
+        let Some(state_path) = self
+            .session_store
+            .resolve_session_state_json_path(
+                session_id,
+                workspace_id,
+                workspace_path,
+                remote_connection_id,
+                remote_ssh_host,
+            )
+            .await
+        else {
+            return Ok(());
+        };
+
+        let mut root = match tokio::fs::read_to_string(&state_path).await {
+            Ok(raw) => serde_json::from_str::<Value>(&raw)
+                .unwrap_or_else(|_| json!({ "schema_version": 1, "config": {} })),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if mode.is_none() {
+                    return Ok(());
+                }
+                json!({ "schema_version": 1, "config": {} })
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Failed to read session state for permission mode update: {err}"
+                ));
+            }
+        };
+
+        if !root.is_object() {
+            root = json!({ "schema_version": 1, "config": {} });
+        }
+        let root_obj = root.as_object_mut().expect("root is object");
+        let config_entry = root_obj
+            .entry("config".to_string())
+            .or_insert_with(|| json!({}));
+        if !config_entry.is_object() {
+            *config_entry = json!({});
+        }
+        let config_obj = config_entry.as_object_mut().expect("config is object");
+        match mode {
+            Some(value) => {
+                config_obj.insert("permission_mode".to_string(), json!(value.as_str()));
+            }
+            None => {
+                config_obj.remove("permission_mode");
+            }
+        }
+
+        if let Some(parent) = state_path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|err| format!("Failed to create session state dir: {err}"))?;
+        }
+        let encoded = serde_json::to_vec_pretty(&root)
+            .map_err(|err| format!("Failed to encode session state: {err}"))?;
+        let tmp_path = state_path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+        tokio::fs::write(&tmp_path, encoded)
+            .await
+            .map_err(|err| format!("Failed to write temp session state: {err}"))?;
+        if let Err(err) = tokio::fs::rename(&tmp_path, &state_path).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(format!("Failed to commit session state: {err}"));
+        }
+        Ok(())
+    }
+
+    async fn default_permission_policy_from_config(&self) -> Option<BashPermissionPolicy> {
+        let root = self.config_store.get_all().await;
+        let preset = root
+            .pointer("/tool_permissions/policy/preset")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        match preset.to_ascii_lowercase().as_str() {
+            "full_access" | "full-access" | "allow" | "auto_allow" | "auto-allow" => {
+                Some(BashPermissionPolicy::AutoApprove)
+            }
+            "auto_approve" | "auto-approve" | "auto" | "smart" => Some(BashPermissionPolicy::Smart),
+            "ask" | "always_ask" | "always-ask" => Some(BashPermissionPolicy::AlwaysAsk),
+            _ => None,
         }
     }
 
@@ -3867,6 +4007,8 @@ impl DaemonKernelManager {
                 self.permission_broker
                     .set_session_mode(&session_id, Some(mode));
             }
+        } else if let Some(default_policy) = self.default_permission_policy_from_config().await {
+            cfg.permission_policy = default_policy;
         }
         let (resolved_assistant_id, resolved_is_assistant, resolved_inject_chief) =
             if req.assistant_id.is_none()
@@ -5818,6 +5960,22 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     ),
                 };
                 mgr.permission_broker.set_session_mode(session_id, mode);
+                mgr.sync_acp_session_permission_mode(session_id, mode);
+
+                let workspace_id = value_str(req, &["workspaceId", "workspace_id"]);
+                let workspace_path = value_str(req, &["workspacePath", "workspace_path"]);
+                let remote_connection_id =
+                    value_str(req, &["remoteConnectionId", "remote_connection_id"]);
+                let remote_ssh_host = value_str(req, &["remoteSshHost", "remote_ssh_host"]);
+                mgr.persist_session_permission_mode(
+                    session_id,
+                    workspace_id,
+                    workspace_path,
+                    remote_connection_id,
+                    remote_ssh_host,
+                    mode,
+                )
+                .await?;
 
                 let turn_id = value_str(req, &["turnId", "turn_id"]);
                 if let Some(tid) = turn_id {
@@ -5849,6 +6007,8 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 };
                 mgr.permission_broker
                     .set_active_turn_mode(session_id, turn_id, mode);
+                let effective_acp = mode.or_else(|| mgr.permission_broker.session_mode(session_id));
+                mgr.sync_acp_session_permission_mode(session_id, effective_acp);
                 to_json_value(SessionPermissionModeResponse {
                     mode: mgr.permission_broker.session_mode(session_id),
                     turn_mode: mgr.permission_broker.active_turn_mode(session_id, turn_id),
@@ -5867,6 +6027,34 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
                 let turn_id = value_str(req, &["turnId", "turn_id"]);
+                let workspace_id = value_str(req, &["workspaceId", "workspace_id"]);
+                let workspace_path = value_str(req, &["workspacePath", "workspace_path"]);
+                let remote_connection_id =
+                    value_str(req, &["remoteConnectionId", "remote_connection_id"]);
+                let remote_ssh_host = value_str(req, &["remoteSshHost", "remote_ssh_host"]);
+
+                let effective_mode = match mgr.permission_broker.session_mode(session_id) {
+                    Some(mode) => Some(mode),
+                    None => {
+                        let persisted = mgr
+                            .read_persisted_session_permission_mode(
+                                session_id,
+                                workspace_id,
+                                workspace_path,
+                                remote_connection_id,
+                                remote_ssh_host,
+                            )
+                            .await;
+                        if let Some(mode) = persisted {
+                            mgr.permission_broker.set_session_mode(session_id, Some(mode));
+                        }
+                        persisted
+                    }
+                };
+                if let Some(mode) = effective_mode {
+                    mgr.sync_acp_session_permission_mode(session_id, Some(mode));
+                }
+
                 to_json_value(mgr.permission_mode_response(session_id, turn_id))
             }
         });
@@ -8121,6 +8309,123 @@ mod tests {
         let structured = output.structured_result.unwrap();
         assert_eq!(structured["invoked"], "super_agent_dispatch");
         assert_eq!(structured["hasWorkdir"], true);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn permission_mode_syncs_to_acp_bridge_and_persists_state_json() {
+        let base = make_temp_base("acp-perm-sync");
+        let workdir = base.join("ws");
+        fs::create_dir_all(&workdir).unwrap();
+        let roots = crate::config::FlintStorageRoots::from_test_root(base.clone());
+        let config_store = Arc::new(ConfigStore::new(base.join("config").join("app.json")));
+        let workspace_store = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+        let session_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspace_store)),
+        ));
+        let acp_bridge = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots));
+        let manager = Arc::new(DaemonKernelManager::new(
+            base.clone(),
+            config_store,
+            workspace_store,
+            session_store,
+        ));
+        manager.attach_acp_bridge(Arc::clone(&acp_bridge));
+
+        let mut router = DaemonRouter::new();
+        register_kernel_commands(&mut router, Arc::clone(&manager));
+        let events = DaemonEventBus::new(16);
+
+        let sid = "acp_freehand_perm_sync_1";
+        let ws_path_str = workdir.to_string_lossy().into_owned();
+
+        // 1. Selecting `auto_approve` syncs `AllowOnce` to `DaemonAcpBridge` and persists `state.json`.
+        let updated = router
+            .dispatch(
+                "update_session_permission_mode",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "mode": "auto_approve",
+                        "workspacePath": ws_path_str,
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("update_session_permission_mode auto_approve result");
+        assert_eq!(updated["mode"], "auto_approve");
+        assert_eq!(
+            acp_bridge.cached_session_permission_mode(sid),
+            Some(openbitfun_acp::client::AcpClientPermissionMode::AllowOnce)
+        );
+
+        // 2. Switching to `ask` maps to `AcpClientPermissionMode::Ask`.
+        let ask_resp = router
+            .dispatch(
+                "update_session_permission_mode",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "mode": "ask",
+                        "workspacePath": ws_path_str,
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("update_session_permission_mode ask result");
+        assert_eq!(ask_resp["mode"], "ask");
+        assert_eq!(
+            acp_bridge.cached_session_permission_mode(sid),
+            Some(openbitfun_acp::client::AcpClientPermissionMode::Ask)
+        );
+
+        // 3. Re-setting `full_access`, then simulating a daemon restart (clearing in-memory caches)
+        //    verifies `get_session_permission_mode` reloads `state.json` and re-syncs ACP.
+        let full_resp = router
+            .dispatch(
+                "update_session_permission_mode",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "mode": "full_access",
+                        "workspacePath": ws_path_str,
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("update_session_permission_mode full_access result");
+        assert_eq!(full_resp["mode"], "full_access");
+        manager.permission_broker.set_session_mode(sid, None);
+        acp_bridge.set_session_permission_mode(sid, None);
+        assert_eq!(acp_bridge.cached_session_permission_mode(sid), None);
+
+        let reloaded = router
+            .dispatch(
+                "get_session_permission_mode",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "workspacePath": ws_path_str,
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("get_session_permission_mode result");
+        assert_eq!(reloaded["mode"], "full_access");
+        assert_eq!(
+            acp_bridge.cached_session_permission_mode(sid),
+            Some(openbitfun_acp::client::AcpClientPermissionMode::AllowOnce)
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

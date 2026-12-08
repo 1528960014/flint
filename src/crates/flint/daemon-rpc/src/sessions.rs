@@ -1852,6 +1852,49 @@ impl SessionStore {
         Ok(sessions_root)
     }
 
+    /// Resolves `<sessions_dir>/<session_id>/state.json` matching Tauri Desktop's
+    /// `SessionStorageLayout::state_path(session_id)` without requiring the
+    /// directory to pre-exist.
+    pub(crate) async fn resolve_session_state_json_path(
+        &self,
+        session_id: &str,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        remote_connection_id: Option<&str>,
+        remote_ssh_host: Option<&str>,
+    ) -> Option<PathBuf> {
+        let sid = session_id.trim();
+        if sid.is_empty() || validate_session_id(sid).is_err() {
+            return None;
+        }
+        let scope = SessionScope {
+            workspace_id: workspace_id
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            workspace_path: workspace_path
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            project_workspace_id: None,
+            project_workspace_path: None,
+            remote_connection_id: remote_connection_id
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            remote_ssh_host: remote_ssh_host
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+        };
+        if scope.is_empty() {
+            return None;
+        }
+        let scope = self.enrich_scope(scope).await;
+        let resolved = self.resolve_sessions_dir_async(&scope, false).await.ok()?;
+        Some(resolved.dir.join(sid).join("state.json"))
+    }
+
     /// Loads authoritative session metadata and all visible turns (with staged revert
     /// boundary filtering and corrupt-turn resilience) for `chat_ai.rs` view/window/trajectory
     /// commands. Returns `Ok(None)` when `metadata.json` does not exist on disk.
