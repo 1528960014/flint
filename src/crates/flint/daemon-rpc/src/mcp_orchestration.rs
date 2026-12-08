@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock, Weak};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::extract::State as AxumState;
@@ -56,7 +57,7 @@ use serde_json::{json, Value};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::{mpsc, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -75,6 +76,9 @@ pub const WORKER_UPDATED_EVENT: &str = "flint://worker-updated";
 const MAX_BG_JOB_TAIL_LINES: usize = 120;
 const DEFAULT_BG_JOB_TAIL_LINES: usize = 80;
 const MAX_BG_JOB_LINE_CHARS: usize = 4_000;
+const BG_JOB_LIVE_EMIT_THROTTLE: Duration = Duration::from_millis(500);
+const BG_JOB_WAKEUP_TAIL_LINES: usize = 25;
+const BG_JOB_WAKEUP_ORIGIN: &str = "flint_bg_job";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -430,6 +434,21 @@ enum BackgroundJobStatus {
     Cancelled,
 }
 
+impl BackgroundJobStatus {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonBackgroundJobView {
@@ -467,22 +486,26 @@ struct DaemonBackgroundJobDetail {
 struct LiveBackgroundJob {
     view: DaemonBackgroundJobView,
     tail: VecDeque<String>,
+    pid: Option<u32>,
+    cancel_requested: bool,
+    started_instant: Instant,
     cancel_token: CancellationToken,
 }
 
 impl LiveBackgroundJob {
     fn append_line(&mut self, raw: &str) {
         let trimmed = truncate_chars(raw.trim_end_matches(&['\r', '\n'][..]), MAX_BG_JOB_LINE_CHARS);
+        let clean = strip_ansi_codes(&trimmed);
         self.view.line_count = self.view.line_count.saturating_add(1);
         self.view.updated_at = Utc::now().to_rfc3339();
-        let clean = trimmed.trim();
-        if !clean.is_empty() {
-            self.view.last_output_line = Some(truncate_chars(clean, 240));
+        let clean_trimmed = clean.trim();
+        if !clean_trimmed.is_empty() {
+            self.view.last_output_line = Some(truncate_chars(clean_trimmed, 240));
         }
         if self.tail.len() >= MAX_BG_JOB_TAIL_LINES {
             self.tail.pop_front();
         }
-        self.tail.push_back(trimmed);
+        self.tail.push_back(clean);
     }
 
     fn tail_slice(&self, max_lines: usize) -> Vec<String> {
@@ -1426,18 +1449,146 @@ fn read_tail_lines_from_file(path: &Path, max_lines: usize) -> Vec<String> {
     lines[start..].to_vec()
 }
 
+fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_bg_elapsed(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    let hours = secs / 3600;
+    let mins = (secs % 3600) / 60;
+    let rem = secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m {rem:02}s")
+    } else if mins > 0 {
+        format!("{mins}m {rem:02}s")
+    } else {
+        format!("{rem}s")
+    }
+}
+
+fn build_bg_wakeup_display_summary(job: &DaemonBackgroundJobView, elapsed: Duration) -> String {
+    let duration = format_bg_elapsed(elapsed);
+    match job.status {
+        BackgroundJobStatus::Completed => {
+            format!("后台任务已完成：{}（{}）", job.title, duration)
+        }
+        BackgroundJobStatus::Failed => {
+            let exit = job
+                .exit_code
+                .map(|c| format!("exit {c}"))
+                .unwrap_or_else(|| "失败".to_string());
+            format!("后台任务执行失败：{}（{}，{}）", job.title, exit, duration)
+        }
+        BackgroundJobStatus::Cancelled => format!("后台任务已停止：{}", job.title),
+        BackgroundJobStatus::Running => format!("后台任务更新：{}", job.title),
+    }
+}
+
+fn build_bg_wakeup_prompt(
+    job: &DaemonBackgroundJobView,
+    tail_lines: &[String],
+    elapsed: Duration,
+) -> String {
+    let header = match job.status {
+        BackgroundJobStatus::Completed => "[Flint Background Job Completed]",
+        BackgroundJobStatus::Failed => "[Flint Background Job Failed]",
+        BackgroundJobStatus::Cancelled => "[Flint Background Job Cancelled]",
+        BackgroundJobStatus::Running => "[Flint Background Job Update]",
+    };
+    let exit_str = job
+        .exit_code
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let mut out = format!(
+        "{header}\n\
+         Title: {title}\n\
+         Job ID: {id}\n\
+         Status: {status} (exit code: {exit_str}, duration: {duration})\n\
+         Log file: {log_path}\n",
+        title = job.title,
+        id = job.id,
+        status = job.status.as_str(),
+        duration = format_bg_elapsed(elapsed),
+        log_path = job.log_path,
+    );
+    if !tail_lines.is_empty() {
+        out.push_str("\nRecent output (tail):\n```\n");
+        for line in tail_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str("```\n");
+    }
+    if let Some(prompt) = job
+        .on_complete_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str("\nFollow-up instruction:\n");
+        out.push_str(prompt);
+        out.push('\n');
+    }
+    out.push_str(
+        "\nHandle this background job completion naturally for the user (report the outcome concisely, and carry out the follow-up instruction if any). Do not echo the bracketed header verbatim.",
+    );
+    out
+}
+
+async fn kill_bg_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        kill.stdin(Stdio::null());
+        kill.stdout(Stdio::null());
+        kill.stderr(Stdio::null());
+        kill.creation_flags(CREATE_NO_WINDOW);
+        let _ = kill.status().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut kill = Command::new("kill");
+        kill.args(["-TERM", &pid.to_string()]);
+        kill.stdin(Stdio::null());
+        kill.stdout(Stdio::null());
+        kill.stderr(Stdio::null());
+        let _ = kill.status().await;
+    }
+}
+
 fn build_shell_command(command: &str, cwd: &Path) -> Command {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("cmd.exe");
-        c.args(["/C", command]);
+        let mut c = Command::new("powershell.exe");
+        let utf8_wrapped = format!(
+            "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
+        );
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
         c.creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = Command::new("sh");
-        c.args(["-c", command]);
+        c.args(["-lc", command]);
         c
     };
     cmd.current_dir(cwd)
@@ -1448,10 +1599,9 @@ fn build_shell_command(command: &str, cwd: &Path) -> Command {
     cmd
 }
 
-async fn pump_bg_job_stream<R: tokio::io::AsyncBufRead + Unpin>(
+async fn forward_bg_job_stream<R: tokio::io::AsyncBufRead + Unpin>(
     reader: Option<R>,
-    live: Arc<TokioMutex<LiveBackgroundJob>>,
-    log_file: Arc<TokioMutex<Option<tokio::fs::File>>>,
+    tx: mpsc::UnboundedSender<String>,
 ) {
     let Some(mut reader) = reader else {
         return;
@@ -1462,10 +1612,9 @@ async fn pump_bg_job_stream<R: tokio::io::AsyncBufRead + Unpin>(
         match reader.read_line(&mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                if let Some(file) = log_file.lock().await.as_mut() {
-                    let _ = file.write_all(line.as_bytes()).await;
+                if tx.send(std::mem::take(&mut line)).is_err() {
+                    break;
                 }
-                live.lock().await.append_line(&line);
             }
         }
     }
@@ -1541,13 +1690,17 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             let mut child = build_shell_command(&view.command, &cwd_path)
                 .spawn()
                 .map_err(|err| McpToolError::internal(format!("spawn background job: {err}")))?;
+            let pid = child.id();
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
             let cancel_token = CancellationToken::new();
             let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
                 view: view.clone(),
-                tail: VecDeque::new(),
+                tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
+                pid,
+                cancel_requested: false,
+                started_instant: Instant::now(),
                 cancel_token: cancel_token.clone(),
             }));
 
@@ -1569,28 +1722,63 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                 let live = Arc::clone(&live);
                 let job_id = job_id.clone();
                 async move {
-                    let log_file = Arc::new(TokioMutex::new(
-                        OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&log_path)
-                            .await
-                            .ok(),
-                    ));
-
-                    let out_task = tokio::spawn(pump_bg_job_stream(
+                    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+                    let out_task = tokio::spawn(forward_bg_job_stream(
                         stdout.map(BufReader::new),
-                        Arc::clone(&live),
-                        Arc::clone(&log_file),
+                        line_tx.clone(),
                     ));
-                    let err_task = tokio::spawn(pump_bg_job_stream(
+                    let err_task = tokio::spawn(forward_bg_job_stream(
                         stderr.map(BufReader::new),
-                        Arc::clone(&live),
-                        Arc::clone(&log_file),
+                        line_tx.clone(),
                     ));
+                    drop(line_tx);
+
+                    let drain_task = {
+                        let adapter = adapter.clone();
+                        let jobs_dir = jobs_dir.clone();
+                        let log_path = log_path.clone();
+                        let live = Arc::clone(&live);
+                        tokio::spawn(async move {
+                            let mut log_file = OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&log_path)
+                                .await
+                                .ok();
+                            let mut last_emit = Instant::now() - BG_JOB_LIVE_EMIT_THROTTLE;
+                            while let Some(line) = line_rx.recv().await {
+                                if let Some(file) = log_file.as_mut() {
+                                    let _ = file.write_all(line.as_bytes()).await;
+                                }
+                                let snapshot = {
+                                    let mut guard = live.lock().await;
+                                    guard.append_line(&line);
+                                    if last_emit.elapsed() >= BG_JOB_LIVE_EMIT_THROTTLE {
+                                        last_emit = Instant::now();
+                                        Some(guard.view.clone())
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(snapshot) = snapshot {
+                                    persist_bg_job_view(&jobs_dir, &snapshot);
+                                    adapter.emit_event(
+                                        BG_JOB_UPDATED_EVENT,
+                                        serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+                                    );
+                                }
+                            }
+                            if let Some(mut file) = log_file {
+                                let _ = file.flush().await;
+                            }
+                        })
+                    };
 
                     let (status, exit_code) = tokio::select! {
                         _ = cancel_token.cancelled() => {
+                            if let Some(pid) = pid {
+                                kill_bg_process_tree(pid).await;
+                            }
                             let _ = child.kill().await;
                             let _ = child.wait().await;
                             (BackgroundJobStatus::Cancelled, None)
@@ -1612,18 +1800,35 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
 
                     let _ = out_task.await;
                     let _ = err_task.await;
-                    if let Some(file) = log_file.lock().await.as_mut() {
-                        let _ = file.flush().await;
-                    }
+                    let _ = drain_task.await;
 
-                    let final_view = {
+                    let (final_view, tail_for_wakeup, elapsed, should_wake) = {
                         let mut guard = live.lock().await;
                         let finished = Utc::now().to_rfc3339();
-                        guard.view.status = status;
-                        guard.view.exit_code = exit_code;
+                        guard.pid = None;
+                        let final_status = if guard.cancel_requested {
+                            BackgroundJobStatus::Cancelled
+                        } else {
+                            status
+                        };
+                        guard.view.status = final_status;
+                        guard.view.exit_code = if final_status == BackgroundJobStatus::Cancelled {
+                            None
+                        } else {
+                            exit_code
+                        };
                         guard.view.updated_at = finished.clone();
                         guard.view.finished_at = Some(finished);
-                        guard.view.clone()
+                        let should_wake = !guard.cancel_requested
+                            && final_status != BackgroundJobStatus::Cancelled
+                            && guard.view.wake_on_complete
+                            && !guard.view.session_id.is_empty();
+                        (
+                            guard.view.clone(),
+                            guard.tail_slice(BG_JOB_WAKEUP_TAIL_LINES),
+                            guard.started_instant.elapsed(),
+                            should_wake,
+                        )
                     };
                     persist_bg_job_view(&jobs_dir, &final_view);
                     adapter.emit_event(
@@ -1631,6 +1836,38 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                         serde_json::to_value(&final_view).unwrap_or(Value::Null),
                     );
                     adapter.live_bg_jobs.lock().await.remove(&job_id);
+
+                    if should_wake {
+                        let wakeup_prompt =
+                            build_bg_wakeup_prompt(&final_view, &tail_for_wakeup, elapsed);
+                        let display_summary =
+                            build_bg_wakeup_display_summary(&final_view, elapsed);
+                        let mut params = json!({
+                            "sessionId": final_view.session_id,
+                            "content": wakeup_prompt,
+                            "mode": "queue",
+                            "origin": BG_JOB_WAKEUP_ORIGIN,
+                            "composerDraft": {
+                                "value": display_summary,
+                                "contexts": [],
+                                "pendingLargePastes": {},
+                            },
+                        });
+                        if !final_view.workspace_path.trim().is_empty() {
+                            params["workspacePath"] = json!(final_view.workspace_path);
+                        }
+                        if let Err(error) = adapter
+                            .try_dispatch_command("flint_turn_enqueue_or_steer", params)
+                            .await
+                        {
+                            log::warn!(
+                                "Daemon background job {} wakeup delivery failed for session {}: {}",
+                                final_view.id,
+                                final_view.session_id,
+                                error
+                            );
+                        }
+                    }
                 }
             };
 
@@ -1743,15 +1980,20 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
 
         let view = block_on_daemon(async move {
             if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
-                let updated = {
+                let (pid, updated) = {
                     let mut guard = live.lock().await;
+                    guard.cancel_requested = true;
                     guard.cancel_token.cancel();
+                    let pid = guard.pid;
                     let now = Utc::now().to_rfc3339();
                     guard.view.status = BackgroundJobStatus::Cancelled;
                     guard.view.updated_at = now.clone();
                     guard.view.finished_at = Some(now);
-                    guard.view.clone()
+                    (pid, guard.view.clone())
                 };
+                if let Some(pid) = pid {
+                    kill_bg_process_tree(pid).await;
+                }
                 persist_bg_job_view(&jobs_dir, &updated);
                 adapter.emit_event(
                     BG_JOB_UPDATED_EVENT,
@@ -2407,7 +2649,15 @@ impl DaemonMcpOrchestrationServer {
             .map(|(_, job)| job)
             .collect();
         for job in live_jobs {
-            job.lock().await.cancel_token.cancel();
+            let pid = {
+                let mut guard = job.lock().await;
+                guard.cancel_requested = true;
+                guard.cancel_token.cancel();
+                guard.pid
+            };
+            if let Some(pid) = pid {
+                kill_bg_process_tree(pid).await;
+            }
         }
         if let Ok(mut guard) = self.endpoint.lock() {
             *guard = None;
@@ -2620,6 +2870,268 @@ pub fn register_mcp_orchestration_commands(
                 let injection = server.build_injection_for_request(parsed)?;
                 serde_json::to_value(injection)
                     .map_err(|err| format!("Failed to serialize MCP injection: {err}"))
+            }
+        });
+    }
+
+    // Live-aware detached background job RPCs (override static disk-only fallbacks
+    // in `flint_native.rs` so the UI receives live tailLines, real process-tree
+    // cancellation, and live `flint://bg-job-updated` pushes).
+    {
+        let adapter = server.adapter.clone();
+        router.register("flint_bg_job_list", move |params, _events| {
+            let adapter = adapter.clone();
+            async move {
+                let req = unwrap_request(&params);
+                let session_filter = req
+                    .get("sessionId")
+                    .or_else(|| req.get("session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let workspace_filter = req
+                    .get("workspacePath")
+                    .or_else(|| req.get("workspace_path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let include_dismissed = req
+                    .get("includeDismissed")
+                    .or_else(|| req.get("include_dismissed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+                let mut by_id = tokio::task::spawn_blocking(move || {
+                    let mut map: HashMap<String, DaemonBackgroundJobView> = HashMap::new();
+                    if let Ok(entries) = std::fs::read_dir(&jobs_dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                                continue;
+                            }
+                            if let Ok(raw) = std::fs::read_to_string(&path) {
+                                if let Ok(job) =
+                                    serde_json::from_str::<DaemonBackgroundJobView>(&raw)
+                                {
+                                    map.insert(job.id.clone(), job);
+                                }
+                            }
+                        }
+                    }
+                    map
+                })
+                .await
+                .map_err(|err| format!("bg job list task failed: {err}"))?;
+
+                let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> =
+                    adapter.live_bg_jobs.lock().await.values().cloned().collect();
+                for live in live_entries {
+                    let guard = live.lock().await;
+                    by_id.insert(guard.view.id.clone(), guard.view.clone());
+                }
+
+                let mut jobs: Vec<DaemonBackgroundJobView> = by_id
+                    .into_values()
+                    .filter(|job| include_dismissed || !job.dismissed)
+                    .filter(|job| match session_filter.as_deref() {
+                        Some(sid) => job.session_id == sid,
+                        None => true,
+                    })
+                    .filter(|job| match workspace_filter.as_deref() {
+                        Some(ws) => job.workspace_path.eq_ignore_ascii_case(ws),
+                        None => true,
+                    })
+                    .collect();
+                jobs.sort_by(|a, b| {
+                    b.status
+                        .is_active()
+                        .cmp(&a.status.is_active())
+                        .then_with(|| b.started_at.cmp(&a.started_at))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                serde_json::to_value(&jobs)
+                    .map_err(|err| format!("Failed to serialize bg job list: {err}"))
+            }
+        });
+    }
+
+    {
+        let adapter = server.adapter.clone();
+        router.register("flint_bg_job_read", move |params, _events| {
+            let adapter = adapter.clone();
+            async move {
+                let req = unwrap_request(&params);
+                let job_id = req
+                    .get("jobId")
+                    .or_else(|| req.get("job_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Missing 'jobId' parameter".to_string())?
+                    .to_string();
+                let tail_limit = req
+                    .get("tailLines")
+                    .or_else(|| req.get("tail_lines"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(DEFAULT_BG_JOB_TAIL_LINES)
+                    .clamp(1, MAX_BG_JOB_TAIL_LINES);
+
+                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+                    let guard = live.lock().await;
+                    let detail = DaemonBackgroundJobDetail {
+                        job: guard.view.clone(),
+                        tail_lines: guard.tail_slice(tail_limit),
+                    };
+                    return serde_json::to_value(&detail)
+                        .map_err(|err| format!("Failed to serialize live bg job detail: {err}"));
+                }
+
+                let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+                let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
+                tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                    if !meta_path.is_file() {
+                        return Ok(Value::Null);
+                    }
+                    let raw = std::fs::read_to_string(&meta_path)
+                        .map_err(|err| format!("Failed to read job '{job_id}': {err}"))?;
+                    let job: DaemonBackgroundJobView = serde_json::from_str(&raw)
+                        .map_err(|err| format!("Invalid job JSON for '{job_id}': {err}"))?;
+                    let tail_lines =
+                        read_tail_lines_from_file(Path::new(&job.log_path), tail_limit);
+                    let detail = DaemonBackgroundJobDetail { job, tail_lines };
+                    serde_json::to_value(&detail)
+                        .map_err(|err| format!("Failed to serialize bg job detail: {err}"))
+                })
+                .await
+                .map_err(|err| format!("bg job read task failed: {err}"))?
+            }
+        });
+    }
+
+    {
+        let adapter = server.adapter.clone();
+        router.register("flint_bg_job_cancel", move |params, events| {
+            let adapter = adapter.clone();
+            async move {
+                let req = unwrap_request(&params);
+                let Some(job_id) = req
+                    .get("jobId")
+                    .or_else(|| req.get("job_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    return Ok(Value::Null);
+                };
+                let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+                    let (pid, updated) = {
+                        let mut guard = live.lock().await;
+                        guard.cancel_requested = true;
+                        guard.cancel_token.cancel();
+                        let pid = guard.pid;
+                        let now = Utc::now().to_rfc3339();
+                        guard.view.status = BackgroundJobStatus::Cancelled;
+                        guard.view.updated_at = now.clone();
+                        guard.view.finished_at = Some(now);
+                        (pid, guard.view.clone())
+                    };
+                    if let Some(pid) = pid {
+                        kill_bg_process_tree(pid).await;
+                    }
+                    persist_bg_job_view(&jobs_dir, &updated);
+                    let val = serde_json::to_value(&updated).unwrap_or(Value::Null);
+                    events.emit(BG_JOB_UPDATED_EVENT, val.clone());
+                    return Ok(val);
+                }
+
+                let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
+                let updated = tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
+                    if !meta_path.is_file() {
+                        return None;
+                    }
+                    let raw = std::fs::read_to_string(&meta_path).ok()?;
+                    let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
+                    let now = Utc::now().to_rfc3339();
+                    job.status = BackgroundJobStatus::Cancelled;
+                    job.updated_at = now.clone();
+                    if job.finished_at.is_none() {
+                        job.finished_at = Some(now);
+                    }
+                    persist_bg_job_view(&jobs_dir, &job);
+                    Some(job)
+                })
+                .await
+                .map_err(|err| format!("bg job cancel task failed: {err}"))?;
+                match updated {
+                    Some(job) => {
+                        let val = serde_json::to_value(&job).unwrap_or(Value::Null);
+                        events.emit(BG_JOB_UPDATED_EVENT, val.clone());
+                        Ok(val)
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+        });
+    }
+
+    {
+        let adapter = server.adapter.clone();
+        router.register("flint_bg_job_dismiss", move |params, events| {
+            let adapter = adapter.clone();
+            async move {
+                let req = unwrap_request(&params);
+                let Some(job_id) = req
+                    .get("jobId")
+                    .or_else(|| req.get("job_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    return Ok(Value::Null);
+                };
+                let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+                    let updated = {
+                        let mut guard = live.lock().await;
+                        guard.view.dismissed = true;
+                        guard.view.updated_at = Utc::now().to_rfc3339();
+                        guard.view.clone()
+                    };
+                    persist_bg_job_view(&jobs_dir, &updated);
+                    let val = serde_json::to_value(&updated).unwrap_or(Value::Null);
+                    events.emit(BG_JOB_UPDATED_EVENT, val.clone());
+                    return Ok(val);
+                }
+
+                let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
+                let updated = tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
+                    if !meta_path.is_file() {
+                        return None;
+                    }
+                    let raw = std::fs::read_to_string(&meta_path).ok()?;
+                    let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
+                    job.dismissed = true;
+                    job.updated_at = Utc::now().to_rfc3339();
+                    persist_bg_job_view(&jobs_dir, &job);
+                    Some(job)
+                })
+                .await
+                .map_err(|err| format!("bg job dismiss task failed: {err}"))?;
+                match updated {
+                    Some(job) => {
+                        let val = serde_json::to_value(&job).unwrap_or(Value::Null);
+                        events.emit(BG_JOB_UPDATED_EVENT, val.clone());
+                        Ok(val)
+                    }
+                    None => Ok(Value::Null),
+                }
             }
         });
     }

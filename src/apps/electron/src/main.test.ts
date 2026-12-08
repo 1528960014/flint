@@ -206,7 +206,7 @@ test('startup bootstrap loads appearance & locale, detects Win11 acrylic, encode
     assert.equal(cfg.appearance.id, 'flint-obsidian');
     assert.equal(cfg.appearance.bgPrimary, '#171614');
     assert.equal(cfg.showStartupWindowControls, true);
-    assert.equal(cfg.nativeSidebarMaterial, true);
+    assert.equal(cfg.nativeSidebarMaterial, false);
 
     const arg = encodeBootstrapArg(cfg);
     assert.deepEqual(decodeBootstrapArg(['--other', arg]), cfg);
@@ -214,6 +214,22 @@ test('startup bootstrap loads appearance & locale, detects Win11 acrylic, encode
     assert.equal(
       isNativeSidebarMaterialAvailable({ platform: 'win32', release: '10.0.19045', env: {} }),
       false,
+    );
+    assert.equal(
+      isNativeSidebarMaterialAvailable({
+        platform: 'win32',
+        release: '10.0.22621',
+        env: {},
+      }),
+      false,
+    );
+    assert.equal(
+      isNativeSidebarMaterialAvailable({
+        platform: 'win32',
+        release: '10.0.22621',
+        env: { OPENBITFUN_NATIVE_WINDOW_MATERIAL: '1' },
+      }),
+      true,
     );
     assert.equal(
       isNativeSidebarMaterialAvailable({

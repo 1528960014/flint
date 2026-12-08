@@ -84,27 +84,27 @@ export interface PrismPreferences {
   workbenchEnhancer: boolean;
 }
 
-const STORAGE_KEY = 'flint.appearance.prism.prefs.v1';
+const STORAGE_KEY = 'flint.appearance.prism.prefs.v2';
 const AURA_ATTR = 'data-flint-prism-aura';
 const ACCENT_ATTR = 'data-flint-prism-accent';
 const WALLPAPER_ATTR = 'data-flint-prism-wallpaper';
 const REDUCED_BLUR_ATTR = 'data-flint-prism-reduced-blur';
 
 export const DEFAULT_PRISM_PREFERENCES: Readonly<PrismPreferences> = Object.freeze({
-  ambientAura: true,
+  ambientAura: false,
   accentTone: 'follow',
-  reducedBlur: false,
-  contextVial: true,
-  effortCrystal: true,
-  periodicPicker: '2d',
-  mascot: true,
+  reducedBlur: true,
+  contextVial: false,
+  effortCrystal: false,
+  periodicPicker: 'off',
+  mascot: false,
   habitatMode: 'auto',
   wallpaperEnabled: false,
   wallpaperOpacity: 0.42,
   wallpaperBlur: 2,
   wallpaperScrim: 0.46,
-  homeStudio: true,
-  workbenchEnhancer: true,
+  homeStudio: false,
+  workbenchEnhancer: false,
 });
 
 function isPrismAccentTone(value: unknown): value is PrismAccentTone {

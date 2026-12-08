@@ -7,6 +7,11 @@ describe('getTurnCompletionNotice', () => {
       status: 'completed',
       finishReason: 'complete',
     } as any)).toBeNull();
+    expect(getTurnCompletionNotice({
+      status: 'completed',
+      finishReason: 'completed',
+      hasFinalResponse: true,
+    } as any)).toBeNull();
   });
 
   it.each([true, false, undefined])('does not warn on user steering (final response: %s)', (hasFinalResponse) => {

@@ -36,7 +36,7 @@ function formatDuration(startedAt: string, finishedAt: string | null | undefined
 }
 
 const AUTO_DISMISS_COMPLETED_MS = 3500;
-const AUTO_DISMISS_FAILED_MS = 6000;
+const AUTO_DISMISS_FAILED_MS = 15000;
 
 export const BackgroundJobStrip: React.FC<BackgroundJobStripProps> = ({ sessionId }) => {
   const { t } = useI18n('flow-chat');

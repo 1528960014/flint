@@ -206,6 +206,13 @@ export function isNativeSidebarMaterialAvailable(options?: {
     return true;
   }
   if (platform === 'win32') {
+    // Windows Electron live Acrylic (`backgroundMaterial: 'acrylic'` + transparent
+    // surface) forces full-window DWM recomposition on every animation/scroll frame,
+    // causing noticeable UI sluggishness and high GPU/renderer CPU usage. Default to
+    // the fast opaque window path on Windows unless explicitly opted in.
+    if (env.OPENBITFUN_NATIVE_WINDOW_MATERIAL !== '1') {
+      return false;
+    }
     return parseWindowsBuildNumber(options?.release) >= WINDOWS_SYSTEM_BACKDROP_MIN_BUILD;
   }
   return false;

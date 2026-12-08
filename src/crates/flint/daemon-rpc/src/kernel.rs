@@ -1754,11 +1754,16 @@ impl EventSinkPort for DaemonEventBridge {
                         );
                     }
                     _ => {
+                        let finish_reason = match status.as_str() {
+                            "completed" => "complete",
+                            "stopped_max_turns" => "max_rounds",
+                            other => other,
+                        };
                         let mut payload = json!({
                             "sessionId": effective_sid,
                             "turnId": turn_id,
                             "success": true,
-                            "finishReason": status,
+                            "finishReason": finish_reason,
                             "hasFinalResponse": !summary.is_empty(),
                             "durationMs": turn_duration_ms,
                         });
@@ -6601,6 +6606,7 @@ mod tests {
         );
         assert_eq!(received[15].payload["settledTurnId"], Value::Null);
         assert_eq!(received[18].payload["success"], true);
+        assert_eq!(received[18].payload["finishReason"], "complete");
         assert_eq!(received[19].payload["newState"], "Idle");
         assert_eq!(received[20].payload["settledTurnId"], "turn-1");
     }
@@ -7441,6 +7447,7 @@ mod tests {
         assert_eq!(events[4].0, "agentic://dialog-turn-completed");
         assert_eq!(events[4].1["sessionId"], "flowchat-session-canonical");
         assert_eq!(events[4].1["turnId"], "dialog_custom_turn_1");
+        assert_eq!(events[4].1["finishReason"], "complete");
         assert_eq!(events[4].1["finalText"], "ok");
         assert_eq!(events[5].0, "agentic://session-state-changed");
         assert_eq!(events[5].1["newState"], "Idle");

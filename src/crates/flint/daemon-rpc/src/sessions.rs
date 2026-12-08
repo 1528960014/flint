@@ -33,8 +33,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 const SESSION_STORAGE_SCHEMA_VERSION: u32 = 2;
@@ -60,6 +60,43 @@ const LINEAGE_CUSTOM_METADATA_KEYS: &[&str] = &[
 ];
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+struct CachedMetadataEntry {
+    modified: Option<SystemTime>,
+    len: u64,
+    metadata: SessionMetadata,
+}
+
+#[derive(Clone)]
+struct CachedBucketEntry {
+    cached_at: Instant,
+    dir_modified: Option<SystemTime>,
+    index_modified: Option<SystemTime>,
+    index_len: u64,
+    sessions: Vec<SessionMetadata>,
+}
+
+const SESSION_BUCKET_CACHE_TTL: Duration = Duration::from_secs(2);
+const SESSION_METADATA_CACHE_MAX_ENTRIES: usize = 8192;
+
+static SESSION_METADATA_CACHE: LazyLock<StdMutex<HashMap<PathBuf, CachedMetadataEntry>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+static SESSION_BUCKET_CACHE: LazyLock<StdMutex<HashMap<PathBuf, CachedBucketEntry>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn invalidate_bucket_cache(bucket_dir: &Path) {
+    if let Ok(mut guard) = SESSION_BUCKET_CACHE.lock() {
+        guard.remove(bucket_dir);
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+    fs::metadata(path)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()))
+}
 
 /// Resolves the default sessions root directory (`<FLINT_DATA_DIR>/sessions`).
 pub fn resolve_sessions_root_dir() -> PathBuf {
@@ -3664,11 +3701,55 @@ fn read_session_metadata_file(
     session_id: &str,
 ) -> Result<Option<SessionMetadata>, String> {
     let path = session_metadata_path(bucket_dir, session_id);
+    let file_meta = match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => {
+            if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
+                cache.remove(&path);
+            }
+            return Ok(None);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
+                cache.remove(&path);
+            }
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(format!(
+                "Failed to inspect session metadata '{}': {err}",
+                path.display()
+            ));
+        }
+    };
+    let modified = file_meta.modified().ok();
+    let len = file_meta.len();
+    if let Ok(cache) = SESSION_METADATA_CACHE.lock() {
+        if let Some(hit) = cache.get(&path) {
+            if hit.modified == modified && hit.len == len {
+                return Ok(Some(hit.metadata.clone()));
+            }
+        }
+    }
+
     match fs::read_to_string(&path) {
         Ok(content) => {
             let mut stored: StoredSessionMetadataFile = serde_json::from_str(&content)
                 .map_err(|err| format!("Failed to parse session metadata '{}': {err}", path.display()))?;
             stored.metadata.normalize_read_compatibility();
+            if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
+                if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(
+                    path,
+                    CachedMetadataEntry {
+                        modified,
+                        len,
+                        metadata: stored.metadata.clone(),
+                    },
+                );
+            }
             Ok(Some(stored.metadata))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -3692,11 +3773,30 @@ fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Resu
     clean.extra.remove("schemaVersion");
     let envelope = StoredSessionMetadataFile {
         schema_version: SESSION_STORAGE_SCHEMA_VERSION,
-        metadata: clean,
+        metadata: clean.clone(),
     };
     let value = serde_json::to_value(&envelope)
         .map_err(|err| format!("Failed to serialize session metadata: {err}"))?;
-    atomic_write_json(&session_metadata_path(bucket_dir, &metadata.session_id), &value)
+    let meta_path = session_metadata_path(bucket_dir, &metadata.session_id);
+    atomic_write_json(&meta_path, &value)?;
+    if let Some((modified, len)) = file_stamp(&meta_path) {
+        clean.normalize_read_compatibility();
+        if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
+            if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(
+                meta_path,
+                CachedMetadataEntry {
+                    modified,
+                    len,
+                    metadata: clean,
+                },
+            );
+        }
+    }
+    invalidate_bucket_cache(bucket_dir);
+    Ok(())
 }
 
 fn read_all_session_metadata_from_dirs(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, String> {
@@ -3731,23 +3831,101 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
     if !bucket_dir.is_dir() {
         return Ok(Vec::new());
     }
-    let mut by_id: HashMap<String, SessionMetadata> = HashMap::new();
-    // Validate `index.json` entries against actual `<session_id>/metadata.json` existence
-    // on disk so deleted ghost sessions never appear in sidebar listings.
+
+    let dir_modified = fs::metadata(bucket_dir).ok().and_then(|m| m.modified().ok());
+    let index_path = bucket_dir.join("index.json");
+    let (index_modified, index_len) = file_stamp(&index_path).unwrap_or((None, 0));
+
+    if let Ok(cache) = SESSION_BUCKET_CACHE.lock() {
+        if let Some(hit) = cache.get(bucket_dir) {
+            if hit.cached_at.elapsed() < SESSION_BUCKET_CACHE_TTL
+                && hit.dir_modified == dir_modified
+                && hit.index_modified == index_modified
+                && hit.index_len == index_len
+            {
+                return Ok(hit.sessions.clone());
+            }
+        }
+    }
+
+    let entries = fs::read_dir(bucket_dir).map_err(|err| {
+        format!(
+            "Failed to read sessions directory '{}': {err}",
+            bucket_dir.display()
+        )
+    })?;
+    let mut dir_names: HashSet<String> = HashSet::new();
+    for entry in entries.flatten() {
+        if !matches!(entry.file_type(), Ok(t) if t.is_dir()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if validate_session_id(&name).is_ok() {
+            dir_names.insert(name);
+        }
+    }
+
+    let mut by_id: HashMap<String, SessionMetadata> = HashMap::with_capacity(dir_names.len());
+    // Fast path: reuse fresh `index.json` entries whose on-disk `<session_id>/metadata.json`
+    // exists and has not been modified after `index.json`, avoiding O(N) file reads & JSON
+    // parsing on every sidebar refresh / workspace switch.
     for meta in read_index_sessions(bucket_dir) {
-        if !meta.session_id.is_empty()
-            && validate_session_id(&meta.session_id).is_ok()
-            && session_metadata_path(bucket_dir, &meta.session_id).is_file()
-        {
+        if meta.session_id.is_empty() || !dir_names.contains(&meta.session_id) {
+            continue;
+        }
+        let meta_path = session_metadata_path(bucket_dir, &meta.session_id);
+        let Some((meta_modified, meta_len)) = file_stamp(&meta_path) else {
+            continue;
+        };
+        let index_covers_file = match (index_modified, meta_modified) {
+            (Some(idx_t), Some(file_t)) => file_t <= idx_t,
+            _ => false,
+        };
+        if index_covers_file {
+            if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
+                if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(
+                    meta_path,
+                    CachedMetadataEntry {
+                        modified: meta_modified,
+                        len: meta_len,
+                        metadata: meta.clone(),
+                    },
+                );
+            }
             by_id.insert(meta.session_id.clone(), meta);
         }
     }
-    for meta in read_all_session_metadata_from_dirs(bucket_dir)? {
-        if !meta.session_id.is_empty() {
-            by_id.insert(meta.session_id.clone(), meta);
+
+    for name in &dir_names {
+        if by_id.contains_key(name) {
+            continue;
+        }
+        if let Ok(Some(meta)) = read_session_metadata_file(bucket_dir, name) {
+            if !meta.session_id.is_empty() {
+                by_id.insert(meta.session_id.clone(), meta);
+            }
         }
     }
-    Ok(by_id.into_values().collect())
+
+    let result: Vec<SessionMetadata> = by_id.into_values().collect();
+    if let Ok(mut cache) = SESSION_BUCKET_CACHE.lock() {
+        cache.insert(
+            bucket_dir.to_path_buf(),
+            CachedBucketEntry {
+                cached_at: Instant::now(),
+                dir_modified,
+                index_modified,
+                index_len,
+                sessions: result.clone(),
+            },
+        );
+    }
+    Ok(result)
 }
 
 fn rebuild_and_write_index(bucket_dir: &Path, updated_at: u64) -> Result<(), String> {
@@ -3770,7 +3948,9 @@ fn rebuild_and_write_index(bucket_dir: &Path, updated_at: u64) -> Result<(), Str
     };
     let value = serde_json::to_value(&index)
         .map_err(|err| format!("Failed to serialize session index: {err}"))?;
-    atomic_write_json(&bucket_dir.join("index.json"), &value)
+    atomic_write_json(&bucket_dir.join("index.json"), &value)?;
+    invalidate_bucket_cache(bucket_dir);
+    Ok(())
 }
 
 fn write_session_turn(bucket_dir: &Path, turn: &DialogTurnData) -> Result<(), String> {

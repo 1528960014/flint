@@ -141,9 +141,9 @@ describe('Prism ambient aura and accent tone preferences', () => {
 
     applyPrismPreferencesToRoot();
     expect(getPrismPreferences()).toEqual(DEFAULT_PRISM_PREFERENCES);
-    expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('on');
+    expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('off');
     expect(document.documentElement.getAttribute('data-flint-prism-accent')).toBe('follow');
-    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('on');
   });
 
   it('persists ambient aura, accent tone, and reduced blur changes and notifies subscribers', () => {
@@ -152,37 +152,37 @@ describe('Prism ambient aura and accent tone preferences', () => {
       calls += 1;
     });
 
-    setPrismAmbientAura(false);
+    setPrismAmbientAura(true);
     setPrismAccentTone('iris');
-    setPrismReducedBlur(true);
+    setPrismReducedBlur(false);
 
     expect(calls).toBe(3);
-    expect(getPrismPreferences()).toMatchObject({ ambientAura: false, accentTone: 'iris', reducedBlur: true });
-    expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('off');
+    expect(getPrismPreferences()).toMatchObject({ ambientAura: true, accentTone: 'iris', reducedBlur: false });
+    expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('on');
     expect(document.documentElement.getAttribute('data-flint-prism-accent')).toBe('iris');
-    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('on');
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
 
-    const stored = JSON.parse(window.localStorage.getItem('flint.appearance.prism.prefs.v1') ?? '{}');
-    expect(stored).toMatchObject({ ambientAura: false, accentTone: 'iris', reducedBlur: true });
+    const stored = JSON.parse(window.localStorage.getItem('flint.appearance.prism.prefs.v2') ?? '{}');
+    expect(stored).toMatchObject({ ambientAura: true, accentTone: 'iris', reducedBlur: false });
 
     unsubscribe();
   });
 
-  it('defaults reducedBlur to false when reading legacy stored preferences', () => {
+  it('defaults reducedBlur to true when reading legacy stored preferences', () => {
     const legacyPayload = JSON.stringify({
       ambientAura: false,
       accentTone: 'amber',
       mascot: false,
     });
-    window.localStorage.setItem('flint.appearance.prism.prefs.v1', legacyPayload);
-    window.dispatchEvent(new StorageEvent('storage', { key: 'flint.appearance.prism.prefs.v1' }));
+    window.localStorage.setItem('flint.appearance.prism.prefs.v2', legacyPayload);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'flint.appearance.prism.prefs.v2' }));
 
     expect(getPrismPreferences()).toMatchObject({
       ambientAura: false,
       accentTone: 'amber',
       mascot: false,
-      reducedBlur: false,
+      reducedBlur: true,
     });
-    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('on');
   });
 });

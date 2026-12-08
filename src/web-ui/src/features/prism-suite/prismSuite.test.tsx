@@ -70,8 +70,26 @@ describe('Prism Optical Suite gating & widgets', () => {
     expect(renderToStaticMarkup(<PrismMascotRig />)).toBe('');
   });
 
-  it('activates Prism widgets only when a flint-prism-* theme is selected', () => {
+  it('activates Prism widgets only when a flint-prism-* theme is selected and opted in', () => {
     setRootTheme('flint-prism-obsidian', 'dark');
+    const defaultHtml = renderToStaticMarkup(<SuiteProbe />);
+    expect(defaultHtml).toContain('data-prism-theme="true"');
+    expect(defaultHtml).toContain('data-vial="false"');
+    expect(defaultHtml).toContain('data-effort="false"');
+    expect(defaultHtml).toContain('data-periodic="off"');
+    expect(defaultHtml).toContain('data-mascot="false"');
+    expect(defaultHtml).toContain('data-wallpaper="false"');
+    expect(defaultHtml).toContain('data-studio="false"');
+    expect(defaultHtml).toContain('data-ch15="false"');
+
+    updatePrismPreferences({
+      contextVial: true,
+      effortCrystal: true,
+      periodicPicker: '2d',
+      mascot: true,
+      homeStudio: true,
+      workbenchEnhancer: true,
+    });
     const html = renderToStaticMarkup(<SuiteProbe />);
     expect(html).toContain('data-prism-theme="true"');
     expect(html).toContain('data-vial="true"');
@@ -91,6 +109,14 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('renders Context Vial, Effort Crystal Slider, 2D/3D Periodic Picker, Mascot Rig, and Home Studio', () => {
     setRootTheme('flint-prism-obsidian', 'dark');
+    updatePrismPreferences({
+      contextVial: true,
+      effortCrystal: true,
+      periodicPicker: '2d',
+      mascot: true,
+      homeStudio: true,
+      workbenchEnhancer: true,
+    });
 
     const vialHtml = renderToStaticMarkup(<PrismContextVialGlyph percentage={64} />);
     expect(vialHtml).toContain('data-testid="prism-context-vial"');
@@ -247,6 +273,7 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('renders PrismEffortSlider as a compact segmented pill with click & keyboard selection', async () => {
     setRootTheme('flint-prism-crystal', 'light');
+    updatePrismPreferences({ effortCrystal: true });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -293,6 +320,7 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('PrismWorkbenchEnhancer avoids tearing down injected code bars on keyboard turn jumps', async () => {
     setRootTheme('flint-prism-crystal', 'light');
+    updatePrismPreferences({ workbenchEnhancer: true });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
     const host = document.createElement('div');
@@ -339,6 +367,7 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('PrismWorkbenchEnhancer skips full-pane rescans on streaming text mutations and incrementally enhances new code blocks and turns', async () => {
     setRootTheme('flint-prism-warm', 'dark');
+    updatePrismPreferences({ workbenchEnhancer: true });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
 
@@ -426,6 +455,7 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('PrismRippleBackdrop does not schedule an idle polling interval when active', async () => {
     setRootTheme('flint-prism-crystal', 'light');
+    updatePrismPreferences({ homeStudio: true, reducedBlur: false });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
@@ -452,6 +482,7 @@ describe('Prism Optical Suite gating & widgets', () => {
     expect(resolvePrismRippleFrameIntervalMs(true)).toBeCloseTo(PRISM_RIPPLE_REDUCED_BLUR_FRAME_INTERVAL_MS, 2);
 
     setRootTheme('flint-prism-warm', 'dark');
+    updatePrismPreferences({ homeStudio: true, ambientAura: true, reducedBlur: false });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
     const glowDraw = vi.fn();
@@ -576,6 +607,7 @@ describe('Prism Optical Suite gating & widgets', () => {
 
   it('PrismMascotRig supports click-to-cycle, right-click auto reset, and preference sync for corner habitat props', async () => {
     setRootTheme('flint-prism-obsidian', 'dark');
+    updatePrismPreferences({ mascot: true });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
     let previewMode = 'auto';
