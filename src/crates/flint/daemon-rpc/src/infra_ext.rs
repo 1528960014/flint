@@ -1006,13 +1006,439 @@ impl AcpLiveCoordinator {
     }
 }
 
+const DEFAULT_APP_UPDATE_REPO: &str = "YunMengXue42/flint";
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+
+#[derive(Debug, Clone, Default)]
+struct InstalledReleaseMetadata {
+    release_tag: Option<String>,
+    git_head: Option<String>,
+    frontend_revision: Option<String>,
+    install_mode: Option<String>,
+}
+
+fn resolve_electron_install_dir(daemon_exe_dir: &Path) -> PathBuf {
+    let is_bin_dir = daemon_exe_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"));
+    if is_bin_dir {
+        if let Some(parent) = daemon_exe_dir.parent() {
+            let is_resources_dir = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("resources"));
+            if is_resources_dir {
+                if let Some(app_root) = parent.parent() {
+                    return app_root.to_path_buf();
+                }
+            }
+        }
+    }
+    daemon_exe_dir.to_path_buf()
+}
+
+fn read_json_file_best_effort(path: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
+fn non_empty_json_str(value: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(s) = value
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn detect_installed_release_metadata(
+    install_dir: &Path,
+    app_version: &str,
+) -> InstalledReleaseMetadata {
+    let mut meta = InstalledReleaseMetadata::default();
+
+    // 1. Check active-runtime.json (used by Electron unpacked-direct / launcher layouts)
+    let runtime_candidates = [
+        install_dir.join("active-runtime.json"),
+        install_dir
+            .parent()
+            .map(|p| p.join("active-runtime.json"))
+            .unwrap_or_default(),
+    ];
+    for candidate in runtime_candidates {
+        if candidate.as_os_str().is_empty() || !candidate.is_file() {
+            continue;
+        }
+        if let Some(json) = read_json_file_best_effort(&candidate) {
+            if meta.release_tag.is_none() {
+                meta.release_tag = non_empty_json_str(&json, &["releaseTag", "release_tag"]);
+            }
+            if meta.install_mode.is_none() {
+                meta.install_mode = non_empty_json_str(&json, &["installMode", "install_mode"]);
+            }
+            break;
+        }
+    }
+
+    // 2. Check flint-product-guard.json if present
+    let guard_path = install_dir.join("flint-product-guard.json");
+    if guard_path.is_file() {
+        if let Some(json) = read_json_file_best_effort(&guard_path) {
+            if meta.release_tag.is_none() {
+                meta.release_tag = non_empty_json_str(&json, &["releaseTag", "release_tag"]);
+            }
+            if meta.git_head.is_none() {
+                meta.git_head =
+                    non_empty_json_str(&json, &["sourceRevision", "source_revision", "gitHead"]);
+            }
+            if meta.frontend_revision.is_none() {
+                meta.frontend_revision =
+                    non_empty_json_str(&json, &["frontendRevision", "frontend_revision"]);
+            }
+        }
+    }
+
+    // 3. Check Electron/web-ui version.json for gitCommit
+    let version_candidates = [
+        install_dir.join("resources").join("web-ui").join("dist").join("version.json"),
+        install_dir.join("frontend").join("dist").join("version.json"),
+        install_dir.join("version.json"),
+    ];
+    for candidate in version_candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        if let Some(json) = read_json_file_best_effort(&candidate) {
+            if meta.git_head.is_none() {
+                meta.git_head = non_empty_json_str(&json, &["gitCommit", "git_commit", "gitHead"]);
+            }
+            break;
+        }
+    }
+
+    if meta.release_tag.is_none() {
+        meta.release_tag = Some(format!("v{}", app_version.trim_start_matches(['v', 'V'])));
+    }
+    meta
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubReleaseAssetDto {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubReleaseDto {
+    tag_name: String,
+    name: Option<String>,
+    body: Option<String>,
+    html_url: String,
+    published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAssetDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteReleaseInfoDto {
+    tag_name: String,
+    name: String,
+    body: String,
+    html_url: String,
+    published_at: Option<String>,
+    prerelease: bool,
+    asset_name: String,
+    asset_url: String,
+    asset_size: u64,
+    checksums_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdatePrereleaseToken {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for UpdatePrereleaseToken {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for UpdatePrereleaseToken {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedUpdateReleaseTag {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<UpdatePrereleaseToken>,
+}
+
+impl ParsedUpdateReleaseTag {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let without_prefix = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let without_build = without_prefix.split('+').next()?.trim();
+        let (core, pre_opt) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+        let mut core_parts = core.split('.');
+        let major = core_parts.next()?.parse::<u64>().ok()?;
+        let minor = core_parts.next()?.parse::<u64>().ok()?;
+        let patch = core_parts.next()?.parse::<u64>().ok()?;
+        if core_parts.next().is_some() {
+            return None;
+        }
+        let prerelease = match pre_opt {
+            Some(pre) if !pre.is_empty() => pre
+                .split(['.', '-'])
+                .filter(|part| !part.is_empty())
+                .map(|part| match part.parse::<u64>() {
+                    Ok(num) => UpdatePrereleaseToken::Numeric(num),
+                    Err(_) => UpdatePrereleaseToken::AlphaNumeric(part.to_ascii_lowercase()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some(Self {
+            major,
+            minor,
+            patch,
+            prerelease,
+        })
+    }
+}
+
+impl Ord for ParsedUpdateReleaseTag {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.prerelease.cmp(&other.prerelease),
+            })
+    }
+}
+
+impl PartialOrd for ParsedUpdateReleaseTag {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn is_remote_release_newer(installed_release_tag: Option<&str>, remote_tag: &str) -> bool {
+    let remote_tag = remote_tag.trim();
+    if remote_tag.is_empty() {
+        return false;
+    }
+    match installed_release_tag.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(installed) => {
+            if installed == remote_tag {
+                return false;
+            }
+            match (
+                ParsedUpdateReleaseTag::parse(installed),
+                ParsedUpdateReleaseTag::parse(remote_tag),
+            ) {
+                (Some(installed_ver), Some(remote_ver)) => remote_ver > installed_ver,
+                _ => true,
+            }
+        }
+        None => true,
+    }
+}
+
+fn score_electron_release_asset(asset_name: &str, target_os: &str, target_arch: &str) -> Option<u8> {
+    let lower = asset_name.to_ascii_lowercase();
+    if lower == "sha256sums.txt" || lower.ends_with(".sha256") || lower.ends_with(".blockmap") {
+        return None;
+    }
+    let is_electron = lower.contains("electron");
+    let matches_arch = match target_arch {
+        "aarch64" | "arm64" => lower.contains("arm64") || lower.contains("aarch64"),
+        _ => lower.contains("x64") || lower.contains("x86_64") || lower.contains("amd64"),
+    };
+    match target_os {
+        "windows" => {
+            if is_electron && lower.contains("win") && lower.ends_with(".exe") {
+                if lower.contains("setup") {
+                    Some(if matches_arch { 100 } else { 95 })
+                } else if lower.contains("portable") {
+                    Some(if matches_arch { 90 } else { 85 })
+                } else {
+                    Some(80)
+                }
+            } else if is_electron && lower.contains("win") && lower.ends_with(".zip") {
+                Some(75)
+            } else if lower.contains("win") && (lower.ends_with(".exe") || lower.ends_with(".zip"))
+            {
+                Some(50)
+            } else {
+                None
+            }
+        }
+        "macos" => {
+            if is_electron && lower.ends_with(".dmg") {
+                Some(if matches_arch { 100 } else { 90 })
+            } else if (lower.contains("mac") || lower.contains("darwin"))
+                && (lower.ends_with(".dmg") || lower.ends_with(".zip"))
+            {
+                Some(if matches_arch { 70 } else { 60 })
+            } else {
+                None
+            }
+        }
+        "linux" => {
+            if is_electron && lower.ends_with(".appimage") {
+                Some(if matches_arch { 100 } else { 90 })
+            } else if lower.contains("linux")
+                && (lower.ends_with(".appimage") || lower.ends_with(".tar.gz"))
+            {
+                Some(if matches_arch { 70 } else { 60 })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn select_electron_platform_release(
+    releases: Vec<GitHubReleaseDto>,
+    target_os: &str,
+    target_arch: &str,
+) -> Option<RemoteReleaseInfoDto> {
+    for rel in releases {
+        if rel.draft {
+            continue;
+        }
+        let best_asset = rel
+            .assets
+            .iter()
+            .filter_map(|asset| {
+                score_electron_release_asset(&asset.name, target_os, target_arch)
+                    .map(|score| (score, asset))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, asset)| asset);
+        let Some(asset) = best_asset else {
+            continue;
+        };
+        let checksums_url = rel
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+            .map(|a| a.browser_download_url.clone());
+
+        return Some(RemoteReleaseInfoDto {
+            tag_name: rel.tag_name.clone(),
+            name: rel
+                .name
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| rel.tag_name.clone()),
+            body: rel.body.unwrap_or_default(),
+            html_url: rel.html_url,
+            published_at: rel.published_at,
+            prerelease: rel.prerelease,
+            asset_name: asset.name.clone(),
+            asset_url: asset.browser_download_url.clone(),
+            asset_size: asset.size,
+            checksums_url,
+        });
+    }
+    None
+}
+
+async fn fetch_latest_github_release(
+    api_base: &str,
+    repo: &str,
+    app_version: &str,
+) -> Result<Option<RemoteReleaseInfoDto>, String> {
+    flint_host_paths::ensure_ring_crypto_provider();
+    let url = format!(
+        "{}/repos/{}/releases?per_page=15",
+        api_base.trim_end_matches('/'),
+        repo.trim()
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client for update check: {e}"))?;
+    let mut req = client
+        .get(&url)
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("Flint-Updater/{app_version}"),
+        )
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            req = req.bearer_auth(trimmed);
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query GitHub Releases ({repo}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub Releases API returned HTTP {} for {}",
+            resp.status(),
+            repo
+        ));
+    }
+    let releases: Vec<GitHubReleaseDto> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub Releases payload: {e}"))?;
+    Ok(select_electron_platform_release(
+        releases,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppUpdateRuntimeState {
     current_version: String,
+    installed_release_tag: Option<String>,
+    installed_git_head: Option<String>,
+    installed_frontend_revision: Option<String>,
+    install_mode: Option<String>,
     install_dir: String,
     can_self_update: bool,
     repo: String,
+    api_base: String,
     staged: Option<Value>,
     latest_release: Option<Value>,
     update_available: bool,
@@ -1027,11 +1453,27 @@ struct AppUpdateRuntimeState {
 
 impl AppUpdateRuntimeState {
     fn new(app_version: &str, install_dir: String) -> Self {
+        let installed = detect_installed_release_metadata(Path::new(&install_dir), app_version);
+        let repo = std::env::var("FLINT_UPDATE_REPO")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_APP_UPDATE_REPO.to_string());
+        let api_base = std::env::var("FLINT_UPDATE_API_BASE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_GITHUB_API_BASE.to_string());
         Self {
             current_version: app_version.to_string(),
+            installed_release_tag: installed.release_tag,
+            installed_git_head: installed.git_head,
+            installed_frontend_revision: installed.frontend_revision,
+            install_mode: installed.install_mode,
             install_dir,
             can_self_update: false,
-            repo: "Flint-AI/flint".to_string(),
+            repo,
+            api_base,
             staged: None,
             latest_release: None,
             update_available: false,
@@ -1048,9 +1490,9 @@ impl AppUpdateRuntimeState {
     fn to_status_json(&self) -> Value {
         serde_json::json!({
             "currentVersion": self.current_version,
-            "installedReleaseTag": format!("v{}", self.current_version),
-            "installedGitHead": Value::Null,
-            "installedFrontendRevision": Value::Null,
+            "installedReleaseTag": self.installed_release_tag,
+            "installedGitHead": self.installed_git_head,
+            "installedFrontendRevision": self.installed_frontend_revision,
             "installDir": self.install_dir,
             "canSelfUpdate": self.can_self_update,
             "repo": self.repo,
@@ -1222,7 +1664,7 @@ impl InfraExtStore {
         };
         let install_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|p| p.parent().map(resolve_electron_install_dir))
             .map(strip_windows_verbatim)
             .unwrap_or_else(|| strip_windows_verbatim(base_dir.clone()));
 
@@ -8707,8 +9149,27 @@ fn register_config_system_preview_control_commands(
         router.register("app_update_check", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
+                let (api_base, repo, current_version, installed_tag) = {
+                    let guard = store.app_update.lock().await;
+                    (
+                        guard.api_base.clone(),
+                        guard.repo.clone(),
+                        guard.current_version.clone(),
+                        guard.installed_release_tag.clone(),
+                    )
+                };
+                let latest =
+                    fetch_latest_github_release(&api_base, &repo, &current_version).await?;
                 let mut guard = store.app_update.lock().await;
                 guard.last_checked_at_utc = Some(now_iso_utc());
+                if let Some(release) = latest {
+                    guard.update_available =
+                        is_remote_release_newer(installed_tag.as_deref(), &release.tag_name);
+                    guard.latest_release = serde_json::to_value(&release).ok();
+                } else {
+                    guard.update_available = false;
+                    guard.latest_release = None;
+                }
                 Ok(guard.to_status_json())
             }
         });
@@ -8723,16 +9184,19 @@ fn register_config_system_preview_control_commands(
                 let req = unwrap_request(&params);
                 let release_tag = param_str(req, &["releaseTag", "release_tag"]).map(str::to_string);
                 let mut guard = store.app_update.lock().await;
-                guard.download_phase = "idle".to_string();
-                guard.download_release_tag = release_tag.clone();
-                guard.download_error = Some(
-                    "Self-update download is managed by the desktop host installer".to_string(),
-                );
+                let msg = if guard.install_mode.as_deref() == Some("unpacked-direct") {
+                    "In-place self-update is disabled for unpacked-direct Electron installs; open the GitHub Release page or run the upgrade script to update safely.".to_string()
+                } else {
+                    "Self-update download is not supported for this Electron host yet; open the GitHub Release page to download and upgrade.".to_string()
+                };
+                guard.download_phase = "error".to_string();
+                guard.download_release_tag = release_tag;
+                guard.download_error = Some(msg.clone());
                 let status = guard.to_status_json();
                 let progress = status["download"].clone();
                 drop(guard);
                 events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                Ok(status)
+                Err(msg)
             }
         });
     }
@@ -8743,13 +9207,30 @@ fn register_config_system_preview_control_commands(
         router.register("app_update_apply_and_restart", move |_params, events| {
             let store = Arc::clone(&store);
             async move {
-                let has_staged = store.app_update.lock().await.staged.is_some();
-                if !has_staged {
-                    return Err("No staged update is ready to apply".to_string());
+                let guard = store.app_update.lock().await;
+                if !guard.can_self_update {
+                    return Err(
+                        "In-place self-update apply is not enabled for this Electron installation; open the GitHub Release page to upgrade safely."
+                            .to_string(),
+                    );
                 }
+                let Some(staged) = guard.staged.clone() else {
+                    return Err("No staged update is ready to apply".to_string());
+                };
+                let release_url = guard
+                    .latest_release
+                    .as_ref()
+                    .and_then(|v| v.get("htmlUrl"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                drop(guard);
                 events.emit(
                     "host://app-update-apply",
-                    serde_json::json!({ "requestedAt": now_iso_utc() }),
+                    serde_json::json!({
+                        "requestedAt": now_iso_utc(),
+                        "staged": staged,
+                        "releaseUrl": release_url,
+                    }),
                 );
                 Ok(Value::Null)
             }
@@ -10579,7 +11060,7 @@ mod tests {
 
     #[tokio::test]
     async fn config_export_import_diagnostics_update_sleep_and_control_work() {
-        let (base, _store, router, events) = build_test_harness("cfg-ctrl");
+        let (base, store, router, events) = build_test_harness("cfg-ctrl");
 
         // Import -> Export -> Validate
         let import_res = router
@@ -10627,14 +11108,128 @@ mod tests {
         assert!(!bundle_text.contains("sk-secret"));
         assert!(bundle_text.contains("[REDACTED]"));
 
-        // App update status + check
+        // App update status + real HTTP GitHub Releases check against a local mock server
+        let mock_releases_payload = serde_json::json!([
+            {
+                "tag_name": "v1.0.12-preview.20261209-2",
+                "name": "Flint v1.0.12-preview.20261209-2",
+                "body": "Electron release notes",
+                "html_url": "https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-2",
+                "published_at": "2026-12-09T03:00:00Z",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {
+                        "name": "Flint-Electron-win-x64-1.0.12-setup.exe",
+                        "browser_download_url": "https://github.com/YunMengXue42/flint/releases/download/v1.0.12-preview.20261209-2/Flint-Electron-win-x64-1.0.12-setup.exe",
+                        "size": 150000000
+                    },
+                    {
+                        "name": "Flint-Electron-mac-arm64-1.0.12.dmg",
+                        "browser_download_url": "https://github.com/YunMengXue42/flint/releases/download/v1.0.12-preview.20261209-2/Flint-Electron-mac-arm64-1.0.12.dmg",
+                        "size": 155000000
+                    },
+                    {
+                        "name": "Flint-Electron-linux-x64-1.0.12.AppImage",
+                        "browser_download_url": "https://github.com/YunMengXue42/flint/releases/download/v1.0.12-preview.20261209-2/Flint-Electron-linux-x64-1.0.12.AppImage",
+                        "size": 140000000
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/YunMengXue42/flint/releases/download/v1.0.12-preview.20261209-2/SHA256SUMS.txt",
+                        "size": 512
+                    }
+                ]
+            }
+        ]);
+        let mock_app = axum::Router::new().route(
+            "/repos/YunMengXue42/flint/releases",
+            axum::routing::get({
+                let payload = mock_releases_payload.clone();
+                move || {
+                    let payload = payload.clone();
+                    async move { axum::Json(payload) }
+                }
+            }),
+        );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = mock_listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_app).await;
+        });
+        {
+            let mut upd_guard = store.app_update.lock().await;
+            upd_guard.api_base = format!("http://{mock_addr}");
+            upd_guard.installed_release_tag = Some("v1.0.12-preview.20261209-1".to_string());
+        }
+
         let upd = router
             .dispatch("app_update_check", serde_json::json!({}), events.clone())
             .await
             .result
             .unwrap();
+        mock_server.abort();
         assert_eq!(upd["currentVersion"], "1.0.12-test");
+        assert_eq!(upd["repo"], "YunMengXue42/flint");
+        assert_eq!(upd["updateAvailable"], true);
+        assert_eq!(
+            upd["latestRelease"]["tagName"],
+            "v1.0.12-preview.20261209-2"
+        );
+        assert!(upd["latestRelease"]["checksumsUrl"].is_string());
         assert!(upd["lastCheckedAtUtc"].is_string());
+
+        // Download must reject explicitly when canSelfUpdate is false (never falsely succeed)
+        let dl_resp = router
+            .dispatch(
+                "app_update_download",
+                serde_json::json!({ "request": { "releaseTag": "v1.0.12-preview.20261209-2" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(dl_resp.error.is_some());
+
+        // Unit checks for install dir resolution, metadata detection, and release comparison
+        assert_eq!(
+            resolve_electron_install_dir(Path::new("/opt/flint/electron-app/resources/bin")),
+            PathBuf::from("/opt/flint/electron-app")
+        );
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261209-1"),
+            "v1.0.12-preview.20261209-2"
+        ));
+        assert!(is_remote_release_newer(
+            Some("v1.0.12-preview.20261209-1"),
+            "v1.0.12"
+        ));
+        assert!(!is_remote_release_newer(
+            Some("v1.0.12-preview.20261209-1"),
+            "v1.0.12-preview.20261209-1"
+        ));
+        let unpacked_root = base.join("unpacked-layout");
+        let electron_root = unpacked_root.join("electron-app");
+        fs::create_dir_all(electron_root.join("resources").join("web-ui").join("dist")).unwrap();
+        fs::write(
+            unpacked_root.join("active-runtime.json"),
+            r#"{"releaseTag":"v1.0.12-preview.20261209-1","installMode":"unpacked-direct"}"#,
+        )
+        .unwrap();
+        fs::write(
+            electron_root
+                .join("resources")
+                .join("web-ui")
+                .join("dist")
+                .join("version.json"),
+            r#"{"gitCommit":"70b7a36"}"#,
+        )
+        .unwrap();
+        let detected = detect_installed_release_metadata(&electron_root, "1.0.12");
+        assert_eq!(
+            detected.release_tag.as_deref(),
+            Some("v1.0.12-preview.20261209-1")
+        );
+        assert_eq!(detected.install_mode.as_deref(), Some("unpacked-direct"));
+        assert_eq!(detected.git_head.as_deref(), Some("70b7a36"));
 
         // Prevent sleep roundtrip
         assert!(router

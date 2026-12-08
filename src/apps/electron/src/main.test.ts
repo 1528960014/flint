@@ -42,6 +42,7 @@ const {
   computeResizeBounds,
   createElectronSessionLogPaths,
   extractDaemonErrorInfo,
+  extractSafeUpdateReleaseUrl,
   formatElectronLogLine,
   isExpectedQuietInvokeError,
   mapInBatches,
@@ -516,4 +517,23 @@ test('session log paths include webview, electron, and daemon files and format l
     formatElectronLogLine('electron', 'info', '[startup] app_ready (+42ms)', '2026-12-09T00:00:00.000Z'),
     '[2026-12-09T00:00:00.000Z][INFO][electron] [startup] app_ready (+42ms)\n',
   );
+});
+
+test('extractSafeUpdateReleaseUrl only accepts https GitHub release URLs', () => {
+  assert.equal(
+    extractSafeUpdateReleaseUrl({
+      releaseUrl: 'https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-2',
+    }),
+    'https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-2',
+  );
+  assert.equal(
+    extractSafeUpdateReleaseUrl({ releaseUrl: 'http://github.com/YunMengXue42/flint/releases' }),
+    null,
+  );
+  assert.equal(
+    extractSafeUpdateReleaseUrl({ releaseUrl: 'https://evil.example.com/flint.exe' }),
+    null,
+  );
+  assert.equal(extractSafeUpdateReleaseUrl({ releaseUrl: 'javascript:alert(1)' }), null);
+  assert.equal(extractSafeUpdateReleaseUrl(null), null);
 });
