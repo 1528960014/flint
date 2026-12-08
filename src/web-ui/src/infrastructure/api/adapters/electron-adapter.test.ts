@@ -383,4 +383,18 @@ describe('ElectronTransportAdapter', () => {
     unsubB();
     expect(mockB.unlistenSpy).toHaveBeenCalledWith('flint://shared-name');
   });
+
+  it('suppresses degraded warnings and shutdown invoke errors once quitting is signalled', async () => {
+    const { bridge, invokeSpy, listeners } = createMockBridge();
+    const adapter = new ElectronTransportAdapter(bridge);
+    await adapter.connect();
+    await adapter.waitForListenerRegistrations();
+
+    listeners.get('flint://daemon-status')?.({ state: 'stopped', quitting: true });
+    invokeSpy.mockRejectedValueOnce(new Error("flint-daemon is shutting down while invoking 'mark_openbitfun_control_surface_unready'."));
+
+    await expect(adapter.request('mark_openbitfun_control_surface_unready')).rejects.toThrow(
+      'flint-daemon is shutting down',
+    );
+  });
 });

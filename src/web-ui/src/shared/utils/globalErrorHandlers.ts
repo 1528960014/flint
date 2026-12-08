@@ -71,6 +71,16 @@ function firstStackLine(stack: unknown): string {
   return lines[1] ?? lines[0] ?? '';
 }
 
+const BENIGN_BROWSER_ERROR_PATTERNS: readonly RegExp[] = [
+  /^ResizeObserver loop completed with undelivered notifications\.?$/i,
+  /^ResizeObserver loop limit exceeded\.?$/i,
+];
+
+export function isBenignBrowserWindowError(message: string): boolean {
+  const trimmed = message.trim();
+  return BENIGN_BROWSER_ERROR_PATTERNS.some(pattern => pattern.test(trimmed));
+}
+
 function isCriticalResourceElement(target: unknown): boolean {
   if (!target || typeof target !== 'object') return false;
   const tagName = String((target as { tagName?: unknown }).tagName ?? '').toUpperCase();
@@ -168,6 +178,9 @@ export function installGlobalErrorHandlers(options: GlobalErrorHandlerOptions): 
     if ('message' in event && (event instanceof ErrorEvent || typeof (event as ErrorEvent).message === 'string')) {
       const errorEvent = event as ErrorEvent;
       const msg = errorEvent.message || (errorEvent.error instanceof Error ? errorEvent.error.message : '') || 'window error';
+      if (isBenignBrowserWindowError(msg) && !checkRootEmpty()) {
+        return;
+      }
       const serialized = serializeUnknownError(errorEvent.error);
       const reactExtra = isMinifiedReactErrorMessage(msg)
         ? buildReactCrashLogPayload(errorEvent.error instanceof Error ? errorEvent.error : new Error(msg))
