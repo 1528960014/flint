@@ -36,10 +36,13 @@ mock.module('electron', {
 });
 
 const {
+  attachMainWindowReveal,
   buildSaveDialogOptions,
   computeMoveBounds,
   computeResizeBounds,
+  createElectronSessionLogPaths,
   extractDaemonErrorInfo,
+  formatElectronLogLine,
   isExpectedQuietInvokeError,
   mapInBatches,
   parseDesktopCardChangedPayload,
@@ -403,4 +406,114 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('attachMainWindowReveal shows on ready-to-show once and falls back if ready-to-show stalls', async () => {
+  const { EventEmitter } = await import('node:events');
+
+  const createMockWin = () => {
+    const emitter = new EventEmitter();
+    let visible = false;
+    let showCount = 0;
+    let maximizeCount = 0;
+    let destroyed = false;
+    return {
+      emitter,
+      get showCount() {
+        return showCount;
+      },
+      get maximizeCount() {
+        return maximizeCount;
+      },
+      once: (event: 'ready-to-show' | 'closed', listener: () => void) => emitter.once(event, listener),
+      isDestroyed: () => destroyed,
+      isVisible: () => visible,
+      maximize: () => {
+        maximizeCount += 1;
+      },
+      show: () => {
+        visible = true;
+        showCount += 1;
+      },
+      destroy: () => {
+        destroyed = true;
+        emitter.emit('closed');
+      },
+    };
+  };
+
+  // Case 1: ready-to-show fires before fallback timer
+  const win1 = createMockWin();
+  const triggers1: string[] = [];
+  attachMainWindowReveal(win1, {
+    maximized: true,
+    fallbackMs: 40,
+    onRevealed: trigger => triggers1.push(trigger),
+  });
+  win1.emitter.emit('ready-to-show');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(win1.showCount, 1);
+  assert.equal(win1.maximizeCount, 1);
+  assert.deepEqual(triggers1, ['ready-to-show']);
+
+  // Case 2: ready-to-show never fires -> fallback timer reveals window
+  const win2 = createMockWin();
+  const triggers2: string[] = [];
+  attachMainWindowReveal(win2, {
+    fallbackMs: 25,
+    onRevealed: trigger => triggers2.push(trigger),
+  });
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal(win2.showCount, 1);
+  assert.deepEqual(triggers2, ['fallback-timer']);
+
+  // Case 3: hidden sandbox window stays hidden
+  const win3 = createMockWin();
+  attachMainWindowReveal(win3, { hidden: true, fallbackMs: 15 });
+  win3.emitter.emit('ready-to-show');
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(win3.showCount, 0);
+});
+
+test('loadStartupBootstrapState parses host side effects from disk in a single read', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const { loadStartupBootstrapState } = await import('./startupBootstrap.ts');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-bootstrap-state-'));
+  try {
+    const configPath = path.join(tmpDir, 'app.json');
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        app: { language: 'zh-CN', prevent_sleep: true },
+        system: { launch_at_login: true },
+        appearance: { selection: 'flint-prism-warm' },
+      }),
+      'utf8',
+    );
+    const state = loadStartupBootstrapState({ configPath, shouldUseDarkColors: true });
+    assert.equal(state.payload.locale, 'zh-CN');
+    assert.equal(state.payload.appearance.id, 'flint-prism-warm');
+    assert.deepEqual(state.sideEffects, {
+      preventSleep: true,
+      launchAtLogin: true,
+      locale: 'zh-CN',
+      loadedFromDisk: true,
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('session log paths include webview, electron, and daemon files and format lines consistently', () => {
+  const paths = createElectronSessionLogPaths({
+    env: { FLINT_SESSION_LOG_DIR: path.resolve('tmp-flint-logs') },
+  });
+  assert.equal(path.basename(paths.webview), 'webview.log');
+  assert.equal(path.basename(paths.electron), 'electron.log');
+  assert.equal(path.basename(paths.daemon), 'daemon.log');
+  assert.equal(
+    formatElectronLogLine('electron', 'info', '[startup] app_ready (+42ms)', '2026-12-09T00:00:00.000Z'),
+    '[2026-12-09T00:00:00.000Z][INFO][electron] [startup] app_ready (+42ms)\n',
+  );
 });

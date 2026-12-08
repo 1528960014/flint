@@ -29,6 +29,66 @@ export const FLINT_APP_SCHEME = 'flint';
 export const FLINT_APP_ORIGIN = `${FLINT_APP_SCHEME}://app`;
 export const SPARK_SCHEME = 'spark';
 export const FLINT_PREVIEW_SCHEME = 'flint-preview';
+export const AUXILIARY_WINDOW_SHOW_FALLBACK_MS = 1_500;
+
+export interface AuxiliaryRevealWindowLike {
+  once(event: 'ready-to-show' | 'closed', listener: () => void): unknown;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  show(): void;
+  focus(): void;
+}
+
+/**
+ * Reveals an auxiliary BrowserWindow on `ready-to-show` with a bounded fallback
+ * timer so delayed Chromium compositing never leaves auxiliary windows invisible.
+ */
+export function attachAuxiliaryWindowReveal(
+  win: AuxiliaryRevealWindowLike,
+  options?: {
+    beforeShow?: () => void;
+    focus?: boolean;
+    fallbackMs?: number;
+  },
+): () => void {
+  let revealed = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearFallbackTimer = (): void => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const reveal = (): void => {
+    if (revealed) return;
+    revealed = true;
+    clearFallbackTimer();
+    if (win.isDestroyed()) return;
+    options?.beforeShow?.();
+    if (!win.isVisible()) {
+      win.show();
+    }
+    if (options?.focus !== false) {
+      win.focus();
+    }
+  };
+
+  win.once('ready-to-show', reveal);
+  win.once('closed', () => {
+    revealed = true;
+    clearFallbackTimer();
+  });
+
+  const fallbackMs = options?.fallbackMs ?? AUXILIARY_WINDOW_SHOW_FALLBACK_MS;
+  if (fallbackMs > 0) {
+    fallbackTimer = setTimeout(reveal, fallbackMs);
+    fallbackTimer.unref?.();
+  }
+
+  return clearFallbackTimer;
+}
 
 let flintProtocolsRegistered = false;
 
@@ -1159,16 +1219,19 @@ export class FlintWindowManager {
       },
     );
 
-    win.once('ready-to-show', () => {
-      if (win.isDestroyed()) return;
-      if (options.corner) {
-        positionWindowAtCorner(win, options.corner);
-      } else if (kind === 'spark-pip' && options.x === undefined && options.y === undefined) {
-        positionWindowAtCorner(win, 'br');
-      }
-      win.show();
-      if (options.focus !== false) {
-        win.focus();
+    const cancelAuxiliaryReveal = attachAuxiliaryWindowReveal(win, {
+      focus: options.focus,
+      beforeShow: () => {
+        if (options.corner) {
+          positionWindowAtCorner(win, options.corner);
+        } else if (kind === 'spark-pip' && options.x === undefined && options.y === undefined) {
+          positionWindowAtCorner(win, 'br');
+        }
+      },
+    });
+    win.webContents.once('did-fail-load', (_event, errorCode, _desc, _url, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3 && !initialLoadCompleted) {
+        cancelAuxiliaryReveal();
       }
     });
 

@@ -151,6 +151,8 @@ function registerSharedElectronEventListener(
 
 export class ElectronTransportAdapter implements ITransportAdapter {
   private connected = false;
+  private shuttingDown = false;
+  private lastLoggedDegradedState: string | null = null;
   private listenerRegistrationPromises = new Set<Promise<void>>();
   private eventSubscriptions = new Set<ElectronEventSubscription>();
   private readonly explicitBridge?: FlintDesktopHostBridge;
@@ -177,16 +179,28 @@ export class ElectronTransportAdapter implements ITransportAdapter {
     this.resolveBridge();
     this.connected = true;
     if (!this.daemonStatusUnlisten) {
-      this.daemonStatusUnlisten = this.listen<{ state?: string }>(
+      this.daemonStatusUnlisten = this.listen<{ state?: string; quitting?: boolean }>(
         'flint://daemon-status',
         payload => {
           const state = payload?.state;
+          if (payload?.quitting) {
+            this.shuttingDown = true;
+            this.connected = false;
+            return;
+          }
           if (state === 'disconnected' || state === 'stopped' || state === 'recovering') {
             this.connected = false;
-            log.warn('Flint daemon connection state degraded', { state });
+            if (!this.shuttingDown && this.lastLoggedDegradedState !== state) {
+              this.lastLoggedDegradedState = state;
+              log.warn('Flint daemon connection state degraded', { state });
+            }
           } else if (state === 'ready') {
+            this.shuttingDown = false;
             this.connected = true;
-            log.info('Flint daemon connection recovered');
+            if (this.lastLoggedDegradedState !== null) {
+              this.lastLoggedDegradedState = null;
+              log.info('Flint daemon connection recovered');
+            }
           }
         },
       );
@@ -226,7 +240,11 @@ export class ElectronTransportAdapter implements ITransportAdapter {
       if (timing) {
         timing.transportDurationMs = elapsedMs(transportStartedAt);
       }
-      if (!isExpectedTauriRequestError(action, params, error)) {
+      const errMessage = error instanceof Error ? error.message : String(error ?? '');
+      const isExpectedShutdownError =
+        this.shuttingDown &&
+        /flint-daemon is (?:shutting down|not running)|flint-daemon stdin is closed/i.test(errMessage);
+      if (!isExpectedShutdownError && !isExpectedTauriRequestError(action, params, error)) {
         log.error('Request failed', { action, error: sanitizeErrorForLog(error) });
       }
       throw error;

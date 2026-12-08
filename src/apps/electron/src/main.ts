@@ -41,8 +41,9 @@ import {
 import { createFlintTray, type FlintTrayController } from './tray.ts';
 import {
   encodeBootstrapArg,
-  loadStartupBootstrapConfig,
+  loadStartupBootstrapState,
   syncLegacyThemesDirectory,
+  type StartupHostSideEffects,
 } from './startupBootstrap.ts';
 import {
   DESKTOP_CARD_WINDOW_PREFIX,
@@ -62,6 +63,74 @@ const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'
 const SMOKE_TEST_TIMEOUT_MS = 20_000;
 const FS_READ_DIR_STAT_BATCH_SIZE = 64;
 const DRAG_TICK_MS = 16;
+export const MAIN_WINDOW_SHOW_FALLBACK_MS = 1_500;
+const TRAY_STARTUP_FALLBACK_MS = 5_000;
+const electronProcessStartMs = Date.now();
+
+export interface RevealableWindowLike {
+  once(event: 'ready-to-show' | 'closed', listener: () => void): unknown;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  maximize(): void;
+  show(): void;
+}
+
+/**
+ * Reveals the main BrowserWindow as soon as Chromium emits `ready-to-show`,
+ * with a bounded native fallback timer so a delayed or missed `ready-to-show`
+ * never leaves the window hidden until the renderer's 10s startup watchdog fires.
+ */
+export function attachMainWindowReveal(
+  win: RevealableWindowLike,
+  options?: {
+    maximized?: boolean;
+    hidden?: boolean;
+    fallbackMs?: number;
+    onRevealed?: (trigger: 'ready-to-show' | 'fallback-timer') => void;
+  },
+): () => void {
+  if (options?.hidden) {
+    return () => {};
+  }
+
+  let revealed = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearFallbackTimer = (): void => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const reveal = (trigger: 'ready-to-show' | 'fallback-timer'): void => {
+    if (revealed) return;
+    revealed = true;
+    clearFallbackTimer();
+    if (win.isDestroyed()) return;
+    if (options?.maximized) {
+      win.maximize();
+    }
+    if (!win.isVisible()) {
+      win.show();
+    }
+    options?.onRevealed?.(trigger);
+  };
+
+  win.once('ready-to-show', () => reveal('ready-to-show'));
+  win.once('closed', () => {
+    revealed = true;
+    clearFallbackTimer();
+  });
+
+  const fallbackMs = options?.fallbackMs ?? MAIN_WINDOW_SHOW_FALLBACK_MS;
+  if (fallbackMs > 0) {
+    fallbackTimer = setTimeout(() => reveal('fallback-timer'), fallbackMs);
+    fallbackTimer.unref?.();
+  }
+
+  return clearFallbackTimer;
+}
 
 const VALID_RESIZE_DIRECTIONS = new Set<WindowResizeDirection>([
   'North',
@@ -744,12 +813,21 @@ const daemonClient = new FlintDaemonClient({
   maxRestartAttempts: 5,
   restartBaseDelayMs: 500,
   onStateChange: (state, detail, attempt) => {
+    if (state === 'ready') {
+      recordElectronStartupMilestone('daemon_ready');
+    } else {
+      appendElectronMainLogLine(
+        state === 'disconnected' ? 'warn' : 'info',
+        `daemon state=${state}${detail ? ` detail=${detail}` : ''}${attempt ? ` attempt=${attempt}` : ''}${isQuitting ? ' quitting=true' : ''}`,
+      );
+    }
     windowManager.broadcastHostEvent({
       event: 'flint://daemon-status',
       payload: {
         state,
         detail: detail ?? null,
         attempt: attempt ?? 0,
+        quitting: isQuitting,
       },
     });
   },
@@ -758,6 +836,10 @@ const daemonClient = new FlintDaemonClient({
     windowManager.broadcastHostEvent(envelope);
   },
   onLog: (level, message) => {
+    appendDaemonLogLine(level, message);
+    if (!message.startsWith('[flint-daemon]')) {
+      appendElectronMainLogLine(level, message);
+    }
     if (level === 'error') {
       console.error(message);
     } else if (level === 'warn') {
@@ -1264,12 +1346,23 @@ function registerIpcHandlers(): void {
           return { ok: true, value: intercepted.value };
         }
         const daemonArgs = asPlainRecord(args) ?? undefined;
+        if (isQuitting && !daemonClient.isRunning()) {
+          return {
+            ok: false,
+            error: `flint-daemon is shutting down while invoking '${command}'.`,
+            code: 'app_quitting',
+          };
+        }
         const value = await daemonClient.invoke(command, daemonArgs);
         return { ok: true, value };
       } catch (error) {
         const info = extractDaemonErrorInfo(error);
-        if (!isExpectedQuietInvokeError(command, args, info.error, info.code, info.data)) {
+        if (
+          !isQuitting &&
+          !isExpectedQuietInvokeError(command, args, info.error, info.code, info.data)
+        ) {
           console.warn(`[flint:invoke] ${command} failed: ${info.error}`);
+          appendElectronMainLogLine('warn', `[flint:invoke] ${command} failed: ${info.error}`);
         }
         return {
           ok: false,
@@ -1672,42 +1765,109 @@ function registerIpcHandlers(): void {
   });
 }
 
-let sessionWebviewLogPath: string | null = null;
+export interface ElectronSessionLogPaths {
+  dir: string;
+  webview: string;
+  electron: string;
+  daemon: string;
+}
+
+let sessionLogPaths: ElectronSessionLogPaths | null = null;
+
+export function formatElectronLogLine(
+  source: 'webview' | 'electron' | 'daemon',
+  level: string,
+  message: string,
+  timestampIso: string = new Date().toISOString(),
+): string {
+  return `[${timestampIso}][${level.toUpperCase()}][${source}] ${message}\n`;
+}
+
+export function createElectronSessionLogPaths(
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    now?: Date;
+  },
+): ElectronSessionLogPaths {
+  const env = options?.env ?? process.env;
+  const now = options?.now ?? new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}T${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const dir =
+    env.FLINT_SESSION_LOG_DIR?.trim() ||
+    path.join(resolveFlintDataDir(env), 'logs', `electron-${stamp}`);
+  return {
+    dir,
+    webview: path.join(dir, 'webview.log'),
+    electron: path.join(dir, 'electron.log'),
+    daemon: path.join(dir, 'daemon.log'),
+  };
+}
 
 function initElectronSessionLogFile(): void {
-  if (sessionWebviewLogPath) return;
+  if (sessionLogPaths) return;
   try {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}T${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const sessionLogDir =
-      process.env.FLINT_SESSION_LOG_DIR?.trim() ||
-      path.join(resolveFlintDataDir(), 'logs', `electron-${stamp}`);
-    fsSync.mkdirSync(sessionLogDir, { recursive: true });
-    process.env.FLINT_SESSION_LOG_DIR = sessionLogDir;
-    sessionWebviewLogPath = path.join(sessionLogDir, 'webview.log');
+    const paths = createElectronSessionLogPaths();
+    fsSync.mkdirSync(paths.dir, { recursive: true });
+    process.env.FLINT_SESSION_LOG_DIR = paths.dir;
+    sessionLogPaths = paths;
+    recordElectronStartupMilestone('session_log_initialized', {
+      pid: process.pid,
+      platform: process.platform,
+    });
   } catch {
-    sessionWebviewLogPath = null;
+    sessionLogPaths = null;
   }
 }
 
-function appendRendererLogLine(level: string, message: string): void {
-  if (!sessionWebviewLogPath) return;
-  const line = `[${new Date().toISOString()}][${level.toUpperCase()}][webview] ${message}\n`;
-  fsSync.appendFile(sessionWebviewLogPath, line, () => {
+function appendLogFile(
+  filePath: string | undefined,
+  source: 'webview' | 'electron' | 'daemon',
+  level: string,
+  message: string,
+): void {
+  if (!filePath) return;
+  const line = formatElectronLogLine(source, level, message);
+  fsSync.appendFile(filePath, line, () => {
     // Best-effort log persistence; never block or throw into Electron main.
   });
 }
 
-function createMainWindow(options?: { smokeMode?: boolean }): BrowserWindow {
+function appendRendererLogLine(level: string, message: string): void {
+  appendLogFile(sessionLogPaths?.webview, 'webview', level, message);
+}
+
+function appendElectronMainLogLine(level: string, message: string): void {
+  appendLogFile(sessionLogPaths?.electron, 'electron', level, message);
+}
+
+function appendDaemonLogLine(level: string, message: string): void {
+  appendLogFile(sessionLogPaths?.daemon, 'daemon', level, message);
+}
+
+function recordElectronStartupMilestone(
+  phase: string,
+  detail?: Record<string, unknown>,
+): void {
+  const elapsedMs = Math.max(0, Date.now() - electronProcessStartMs);
+  const suffix = detail ? ` ${JSON.stringify(detail)}` : '';
+  appendElectronMainLogLine('info', `[startup] ${phase} (+${elapsedMs}ms)${suffix}`);
+}
+
+function createMainWindow(options?: {
+  smokeMode?: boolean;
+  bootstrapState?: ReturnType<typeof loadStartupBootstrapState>;
+}): BrowserWindow {
   const smokeMode = options?.smokeMode ?? false;
   const isMac = process.platform === 'darwin';
   const isWindows = process.platform === 'win32';
   const persisted = smokeMode ? { width: 1200, height: 800 } : loadPersistedWindowBounds();
   const appIconPath = resolveAppIconPath();
-  const bootstrap = loadStartupBootstrapConfig({
-    shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
-  });
+  const bootstrap =
+    options?.bootstrapState?.payload ??
+    loadStartupBootstrapState({
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+    }).payload;
   currentAppLocale = bootstrap.locale;
 
   const buildMainWindowOptions = (
@@ -1783,12 +1943,15 @@ function createMainWindow(options?: { smokeMode?: boolean }): BrowserWindow {
       });
     });
 
-    win.once('ready-to-show', () => {
-      if (isHiddenSandboxWindow) return;
-      if (persisted.maximized) {
-        win.maximize();
-      }
-      win.show();
+    attachMainWindowReveal(win, {
+      maximized: persisted.maximized,
+      hidden: isHiddenSandboxWindow,
+      onRevealed: trigger => {
+        recordElectronStartupMilestone('main_window_shown', {
+          trigger,
+          maximized: Boolean(persisted.maximized),
+        });
+      },
     });
   }
 
@@ -2108,39 +2271,55 @@ async function runSmokeTest(): Promise<void> {
   }
 }
 
-async function syncStartupConfigSideEffects(): Promise<void> {
-  if (!daemonClient.isRunning()) return;
-  try {
-    const preventSleep = await daemonClient.invoke<unknown>('get_config', {
-      request: { path: 'app.prevent_sleep', skipRetryOnNotFound: true },
-    });
-    if (typeof preventSleep === 'boolean') {
-      setPreventSleepActive(preventSleep);
+async function syncStartupConfigSideEffects(
+  initialSideEffects?: StartupHostSideEffects,
+): Promise<void> {
+  if (initialSideEffects?.loadedFromDisk) {
+    if (typeof initialSideEffects.preventSleep === 'boolean') {
+      setPreventSleepActive(initialSideEffects.preventSleep);
     }
-  } catch {
-    // Default false when not configured.
-  }
-  try {
-    const launchAtLogin = await daemonClient.invoke<unknown>('get_config', {
-      request: { path: 'system.launch_at_login', skipRetryOnNotFound: true },
-    });
-    if (typeof launchAtLogin === 'boolean') {
-      setLaunchAtLoginEnabled(launchAtLogin);
+    if (typeof initialSideEffects.launchAtLogin === 'boolean') {
+      setLaunchAtLoginEnabled(initialSideEffects.launchAtLogin);
     }
-  } catch {
-    // Default false when not configured.
-  }
-  try {
-    const language = await daemonClient.invoke<unknown>('get_config', {
-      request: { path: 'app.language', skipRetryOnNotFound: true },
-    });
-    if (typeof language === 'string' && language.trim()) {
-      currentAppLocale = language.trim();
+    if (typeof initialSideEffects.locale === 'string' && initialSideEffects.locale.trim()) {
+      currentAppLocale = initialSideEffects.locale.trim();
       trayController?.setLocale(currentAppLocale);
     }
-  } catch {
-    // Keep bootstrap locale when not configured.
+    return;
   }
+
+  if (!daemonClient.isRunning()) return;
+
+  await Promise.allSettled([
+    daemonClient
+      .invoke<unknown>('get_config', {
+        request: { path: 'app.prevent_sleep', skipRetryOnNotFound: true },
+      })
+      .then(preventSleep => {
+        if (typeof preventSleep === 'boolean') {
+          setPreventSleepActive(preventSleep);
+        }
+      }),
+    daemonClient
+      .invoke<unknown>('get_config', {
+        request: { path: 'system.launch_at_login', skipRetryOnNotFound: true },
+      })
+      .then(launchAtLogin => {
+        if (typeof launchAtLogin === 'boolean') {
+          setLaunchAtLoginEnabled(launchAtLogin);
+        }
+      }),
+    daemonClient
+      .invoke<unknown>('get_config', {
+        request: { path: 'app.language', skipRetryOnNotFound: true },
+      })
+      .then(language => {
+        if (typeof language === 'string' && language.trim()) {
+          currentAppLocale = language.trim();
+          trayController?.setLocale(currentAppLocale);
+        }
+      }),
+  ]);
 }
 
 function cleanupNonDaemonProcessResources(): void {
@@ -2158,6 +2337,18 @@ async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<voi
   if (shutdownCleanupPromise) {
     return shutdownCleanupPromise;
   }
+  appendElectronMainLogLine('info', 'Shutting down Electron host and flint-daemon');
+  // Notify live renderer windows before stopping flint-daemon so unload hooks
+  // treat subsequent shutdown rejections as expected teardown rather than errors.
+  windowManager.broadcastHostEvent({
+    event: 'flint://daemon-status',
+    payload: {
+      state: 'stopped',
+      detail: 'app_quitting',
+      attempt: 0,
+      quitting: true,
+    },
+  });
   cleanupNonDaemonProcessResources();
   const pending = daemonClient.stopAndWait(graceMs).finally(() => {
     if (shutdownCleanupPromise === pending) {
@@ -2172,6 +2363,7 @@ function bootstrapElectronMain(): void {
   app.setName('Flint');
   // Keep Chromium caches/LocalStorage isolated inside %APPDATA%/flint/electron-userdata
   // so they never clutter Flint's shared config/data root (%APPDATA%/flint).
+  let pendingLegacyThemesAppDataRoot: string | null = null;
   if (sandboxUserDataDir) {
     // Set both before app.ready so Chromium's profile, cache, and local storage stay isolated.
     app.setPath('userData', sandboxUserDataDir);
@@ -2179,12 +2371,11 @@ function bootstrapElectronMain(): void {
   } else {
     const appDataRoot = app.getPath('appData');
     app.setPath('userData', path.join(appDataRoot, 'flint', 'electron-userdata'));
-    syncLegacyThemesDirectory(appDataRoot);
+    pendingLegacyThemesAppDataRoot = appDataRoot;
   }
   if (process.platform === 'win32') {
     app.setAppUserModelId('dev.yunmeng.flint');
   }
-  initElectronSessionLogFile();
 
   registerFlintAppSchemePrivileges();
 
@@ -2199,6 +2390,7 @@ function bootstrapElectronMain(): void {
   process.once('SIGTERM', onTerminationSignal);
 
   if (isSmokeTestMode) {
+    initElectronSessionLogFile();
     void app.whenReady().then(() => {
       void runSmokeTest();
     });
@@ -2210,6 +2402,10 @@ function bootstrapElectronMain(): void {
     return;
   }
 
+  // Initialize session logs only after acquiring the single-instance lock so
+  // secondary launches that immediately exit do not leave empty electron-* dirs.
+  initElectronSessionLogFile();
+
   app.on('second-instance', () => {
     const target = resolveMainWindowTarget();
     if (target) {
@@ -2220,6 +2416,7 @@ function bootstrapElectronMain(): void {
   });
 
   void app.whenReady().then(() => {
+    recordElectronStartupMilestone('app_ready');
     registerFlintAppProtocolHandler({
       daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
       allowWorkbenchRevision: true,
@@ -2227,9 +2424,35 @@ function bootstrapElectronMain(): void {
     registerIpcHandlers();
     applyMacosApplicationMenu('system');
     daemonClient.start();
-    void syncStartupConfigSideEffects();
-    mainWindow = createMainWindow();
-    ensureTrayInitialized();
+    recordElectronStartupMilestone('daemon_spawned', {
+      binaryResolved: Boolean(resolvedDaemonBinaryPath),
+    });
+    const bootstrapState = loadStartupBootstrapState({
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+    });
+    mainWindow = createMainWindow({ bootstrapState });
+    recordElectronStartupMilestone('main_window_created', {
+      nativeSidebarMaterial: bootstrapState.payload.nativeSidebarMaterial,
+      appearanceId: bootstrapState.payload.appearance.id,
+    });
+    void syncStartupConfigSideEffects(bootstrapState.sideEffects);
+
+    // Keep legacy theme migration and tray creation off the critical path to first paint.
+    // The renderer triggers `initialize_tray_after_startup` after the shell becomes interactive,
+    // and close-to-tray initializes the tray on demand; this timer is only a safety net.
+    if (pendingLegacyThemesAppDataRoot) {
+      const legacyRoot = pendingLegacyThemesAppDataRoot;
+      const legacySyncTimer = setTimeout(() => {
+        syncLegacyThemesDirectory(legacyRoot);
+      }, 0);
+      legacySyncTimer.unref?.();
+    }
+    const trayFallbackTimer = setTimeout(() => {
+      if (!isQuitting && !isSmokeTestMode) {
+        ensureTrayInitialized();
+      }
+    }, TRAY_STARTUP_FALLBACK_MS);
+    trayFallbackTimer.unref?.();
 
     app.on('activate', () => {
       const target = resolveMainWindowTarget();

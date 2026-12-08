@@ -199,6 +199,8 @@ export class FlintDaemonClient {
   private pending = new Map<string, PendingRequest>();
   private activeCleanup: (() => void) | null = null;
   private connectionState: DaemonConnectionState = 'stopped';
+  private lastStateDetail: string | undefined = undefined;
+  private lastStateAttempt: number | undefined = undefined;
   private stopping = false;
   private shutdownPromise: Promise<void> | null = null;
   private restartAttempts = 0;
@@ -228,10 +230,16 @@ export class FlintDaemonClient {
     detail?: string,
     attempt?: number,
   ): void {
-    if (this.connectionState === next && detail === undefined) {
+    if (
+      this.connectionState === next &&
+      this.lastStateDetail === detail &&
+      this.lastStateAttempt === attempt
+    ) {
       return;
     }
     this.connectionState = next;
+    this.lastStateDetail = detail;
+    this.lastStateAttempt = attempt;
     this.options.onStateChange?.(next, detail, attempt);
   }
 

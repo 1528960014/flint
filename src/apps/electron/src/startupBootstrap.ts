@@ -218,13 +218,25 @@ export function isNativeSidebarMaterialAvailable(options?: {
   return false;
 }
 
-export function loadStartupBootstrapConfig(options?: {
+export interface StartupHostSideEffects {
+  preventSleep: boolean | null;
+  launchAtLogin: boolean | null;
+  locale: string | null;
+  loadedFromDisk: boolean;
+}
+
+export interface StartupBootstrapState {
+  payload: StartupBootstrapPayload;
+  sideEffects: StartupHostSideEffects;
+}
+
+export function loadStartupBootstrapState(options?: {
   configPath?: string;
   shouldUseDarkColors?: boolean;
   platform?: NodeJS.Platform;
   release?: string;
   env?: NodeJS.ProcessEnv;
-}): StartupBootstrapPayload {
+}): StartupBootstrapState {
   const env = options?.env ?? process.env;
   const platform = options?.platform ?? process.platform;
   const defaultLight = getBuiltinStartupAppearance(DEFAULT_LIGHT_APPEARANCE_ID)!;
@@ -243,15 +255,30 @@ export function loadStartupBootstrapConfig(options?: {
   let appearance: StartupAppearanceEntry = options?.shouldUseDarkColors
     ? defaultDark
     : defaultLight;
+  let preventSleep: boolean | null = null;
+  let launchAtLogin: boolean | null = null;
+  let savedLocaleSideEffect: string | null = null;
+  let loadedFromDisk = false;
 
   try {
     if (fs.existsSync(configPath)) {
       const raw = fs.readFileSync(configPath, 'utf8');
       const parsed = JSON.parse(raw) as Record<string, unknown> | null;
       if (parsed && typeof parsed === 'object') {
+        loadedFromDisk = true;
         const appSection = parsed.app as Record<string, unknown> | undefined;
+        const systemSection = parsed.system as Record<string, unknown> | undefined;
         const i18nSection = parsed.i18n as Record<string, unknown> | undefined;
         const appearanceSection = parsed.appearance as Record<string, unknown> | undefined;
+
+        if (typeof appSection?.prevent_sleep === 'boolean') {
+          preventSleep = appSection.prevent_sleep;
+        }
+        if (typeof systemSection?.launch_at_login === 'boolean') {
+          launchAtLogin = systemSection.launch_at_login;
+        } else if (typeof appSection?.launch_at_login === 'boolean') {
+          launchAtLogin = appSection.launch_at_login;
+        }
 
         const savedLocale =
           (typeof appSection?.language === 'string' && appSection.language.trim()) ||
@@ -260,6 +287,7 @@ export function loadStartupBootstrapConfig(options?: {
           null;
         if (savedLocale) {
           locale = savedLocale;
+          savedLocaleSideEffect = savedLocale;
         }
 
         const rawSelection =
@@ -288,12 +316,30 @@ export function loadStartupBootstrapConfig(options?: {
   }
 
   return {
-    appearance,
-    appearanceSelection: selectionId,
-    locale,
-    showStartupWindowControls: platform !== 'darwin',
-    nativeSidebarMaterial,
+    payload: {
+      appearance,
+      appearanceSelection: selectionId,
+      locale,
+      showStartupWindowControls: platform !== 'darwin',
+      nativeSidebarMaterial,
+    },
+    sideEffects: {
+      preventSleep,
+      launchAtLogin,
+      locale: savedLocaleSideEffect,
+      loadedFromDisk,
+    },
   };
+}
+
+export function loadStartupBootstrapConfig(options?: {
+  configPath?: string;
+  shouldUseDarkColors?: boolean;
+  platform?: NodeJS.Platform;
+  release?: string;
+  env?: NodeJS.ProcessEnv;
+}): StartupBootstrapPayload {
+  return loadStartupBootstrapState(options).payload;
 }
 
 export function encodeBootstrapArg(payload: StartupBootstrapPayload): string {

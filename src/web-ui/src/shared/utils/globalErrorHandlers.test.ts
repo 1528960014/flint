@@ -160,4 +160,31 @@ describe('installGlobalErrorHandlers', () => {
       }),
     );
   });
+
+  it('ignores benign ResizeObserver loop notifications when root is mounted', () => {
+    const logger = { error: vi.fn(), warn: vi.fn() };
+
+    cleanup = installGlobalErrorHandlers({
+      logger,
+      allowReinstall: true,
+      isRootEmpty: () => false,
+    });
+
+    window.dispatchEvent(new ErrorEvent('error', {
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+      filename: 'flint://app/index.html',
+      lineno: 0,
+      colno: 0,
+      error: null,
+    }));
+    window.dispatchEvent(new ErrorEvent('error', {
+      message: 'ResizeObserver loop limit exceeded',
+      filename: 'flint://app/index.html',
+      lineno: 0,
+      colno: 0,
+      error: null,
+    }));
+
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });

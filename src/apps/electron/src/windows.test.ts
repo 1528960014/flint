@@ -516,3 +516,28 @@ test('will-navigate blocks non-internal URLs in internal windows and opens http/
   assert.equal(emitWillNavigate(extWin, 'https://idp.example.com/callback'), false);
   assert.equal(openedExternalUrls.length, 3);
 });
+
+test('attachAuxiliaryWindowReveal falls back when ready-to-show stalls and cancels on close', async () => {
+  const { attachAuxiliaryWindowReveal } = await import('./windows.ts');
+  const win = new MockBrowserWindow();
+  let beforeShowCalls = 0;
+  attachAuxiliaryWindowReveal(win as unknown as Electron.BrowserWindow, {
+    fallbackMs: 25,
+    beforeShow: () => {
+      beforeShowCalls += 1;
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal(win.visible, true);
+  assert.equal(win.focused, true);
+  assert.equal(beforeShowCalls, 1);
+
+  // Closing before reveal must cancel fallback timer without showing
+  const closedWin = new MockBrowserWindow();
+  attachAuxiliaryWindowReveal(closedWin as unknown as Electron.BrowserWindow, {
+    fallbackMs: 25,
+  });
+  closedWin.destroy();
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal(closedWin.visible, false);
+});
