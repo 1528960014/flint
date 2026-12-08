@@ -823,6 +823,25 @@ impl ConfigStore {
         Ok(out)
     }
 
+    async fn sync_global_config_manager(&self) {
+        if !openbitfun_core::service::config::GlobalConfigManager::is_initialized() {
+            return;
+        }
+        let matches_global_path = openbitfun_core::infrastructure::PathManager::new()
+            .ok()
+            .is_some_and(|pm| pm.app_config_file() == self.path);
+        if !matches_global_path {
+            return;
+        }
+        if let Err(err) = openbitfun_core::service::config::reload_global_config().await {
+            log::warn!(
+                "Failed to synchronize GlobalConfigManager after ConfigStore update (path='{}'): {}",
+                self.path.display(),
+                err
+            );
+        }
+    }
+
     pub async fn set_path(
         &self,
         path: &str,
@@ -849,6 +868,7 @@ impl ConfigStore {
             guard.load_state = ConfigLoadState::Loaded;
         }
         drop(_io_guard);
+        self.sync_global_config_manager().await;
 
         events.emit(
             "config://changed",
@@ -905,6 +925,7 @@ impl ConfigStore {
             guard.load_state = ConfigLoadState::Loaded;
         }
         drop(_io_guard);
+        self.sync_global_config_manager().await;
 
         events.emit(
             "config://changed",
@@ -933,6 +954,8 @@ impl ConfigStore {
             guard.data = reloaded.clone();
             guard.load_state = reloaded_state;
         }
+        drop(_io_guard);
+        self.sync_global_config_manager().await;
         Ok(reloaded)
     }
 }

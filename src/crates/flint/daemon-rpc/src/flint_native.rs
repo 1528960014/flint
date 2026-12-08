@@ -2228,7 +2228,45 @@ async fn resolve_delegation_session(
     Ok((fresh_id(), false))
 }
 
-async fn resolve_lead_assistant_for_dispatch(
+/// Resolves which ACP harness (or built-in `flint-kernel` when `None`) should
+/// execute a delegated turn. When reusing an existing historical session, the
+/// session's own recorded engine takes precedence over the assistant's current
+/// default harness so engine switches never misroute historical conversations.
+pub(crate) fn resolve_delegation_acp_client_id(
+    session_id: &str,
+    reused_meta: Option<&crate::sessions::SessionMetadata>,
+    assistant_ws: Option<&crate::workspace::WorkspaceInfoDto>,
+    delegation_engine: Option<&str>,
+) -> Option<String> {
+    if let Some(meta) = reused_meta {
+        if let Some(acp_client) =
+            crate::chat_ai::extract_acp_client_id_from_metadata(session_id, meta)
+        {
+            return Some(acp_client);
+        }
+        if !crate::chat_ai::is_acp_session_metadata(session_id, meta)
+            && !meta.agent_type.trim().is_empty()
+        {
+            return None;
+        }
+    } else if let Some(acp_client) = crate::chat_ai::infer_acp_client_id_from_session_id(session_id)
+    {
+        return Some(acp_client.to_string());
+    }
+
+    assistant_ws
+        .and_then(crate::acp_bridge::DaemonAcpBridge::external_acp_harness_id)
+        .map(ToString::to_string)
+        .or_else(|| {
+            delegation_engine
+                .and_then(|e| e.strip_prefix("acp:"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+}
+
+pub(crate) async fn resolve_lead_assistant_for_dispatch(
     workspaces: &crate::workspace::WorkspaceStore,
     raw_lead: &str,
     caller_tier: AgentTier,
@@ -2257,7 +2295,7 @@ async fn resolve_lead_assistant_for_dispatch(
     Ok(trimmed.to_string())
 }
 
-async fn resolve_project_workspace_path(
+pub(crate) async fn resolve_project_workspace_path(
     workspaces: &crate::workspace::WorkspaceStore,
     workspace_path: Option<String>,
     project_workspace_id: Option<&str>,
@@ -2956,19 +2994,34 @@ fn spawn_daemon_delegation(
         }
 
         let prompt = mandate.execution_prompt();
-        let acp_client_id = assistant_ws
-            .as_ref()
-            .and_then(crate::acp_bridge::DaemonAcpBridge::external_acp_harness_id)
-            .map(ToString::to_string)
-            .or_else(|| {
-                delegation
-                    .engine
-                    .as_deref()
-                    .and_then(|e| e.strip_prefix("acp:"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            });
+        let reused_meta = if reused_session {
+            let scope = crate::sessions::SessionScope {
+                workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
+                workspace_path: assistant_ws
+                    .as_ref()
+                    .map(|ws| ws.root_path.clone())
+                    .or_else(|| target_dir.clone()),
+                project_workspace_id: delegation.project_workspace_id.clone(),
+                project_workspace_path: workspace_path.clone(),
+                remote_connection_id: None,
+                remote_ssh_host: None,
+            };
+            rt.sessions
+                .load_session_for_view(scope, &session_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|(meta, _)| meta)
+        } else {
+            None
+        };
+
+        let acp_client_id = resolve_delegation_acp_client_id(
+            &session_id,
+            reused_meta.as_ref(),
+            assistant_ws.as_ref(),
+            delegation.engine.as_deref(),
+        );
 
         let turn_res: Result<String, String> = if let Some(client_id) = acp_client_id {
             if is_delegation_cancelled_or_terminal(
@@ -3028,20 +3081,7 @@ fn spawn_daemon_delegation(
                     resolved_legacy_dir = Some(dir.to_string_lossy().into_owned());
                 }
                 if resolved_model_id.is_none() {
-                    let scope = crate::sessions::SessionScope {
-                        workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
-                        workspace_path: assistant_ws
-                            .as_ref()
-                            .map(|ws| ws.root_path.clone())
-                            .or_else(|| target_dir.clone()),
-                        project_workspace_id: delegation.project_workspace_id.clone(),
-                        project_workspace_path: workspace_path.clone(),
-                        remote_connection_id: None,
-                        remote_ssh_host: None,
-                    };
-                    if let Ok(Some((meta, _))) =
-                        rt.sessions.load_session_for_view(scope, &session_id).await
-                    {
+                    if let Some(meta) = reused_meta.as_ref() {
                         let persisted = meta.model_name.trim();
                         if !persisted.is_empty() && !persisted.eq_ignore_ascii_case("primary") {
                             resolved_model_id = Some(persisted.to_string());
@@ -10875,5 +10915,73 @@ mod tests {
         assert!(saw_worker_updated, "expected flint://worker-updated event");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_delegation_acp_client_id_honors_reused_session_engine_over_assistant_default() {
+        let acp_assistant: crate::workspace::WorkspaceInfoDto = serde_json::from_value(json!({
+            "id": "ws-ast",
+            "name": "Assistant",
+            "rootPath": "/tmp/ast",
+            "workspaceType": "assistant",
+            "workspaceKind": "assistant",
+            "assistantId": "ast-1",
+            "harnessType": "antigravity",
+            "openedAt": "2026-12-09T00:00:00Z",
+            "lastAccessed": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap();
+
+        // Reusing a historical Standard session must stay on flint-kernel even if
+        // the assistant's current default harness was switched to antigravity.
+        let standard_meta: crate::sessions::SessionMetadata = serde_json::from_value(json!({
+            "sessionId": "a7c89ca7-e951-4433-b1ac-a1a814ee4506",
+            "sessionName": "SEO History",
+            "agentType": "Standard",
+            "modelName": "gpt-6"
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_delegation_acp_client_id(
+                &standard_meta.session_id,
+                Some(&standard_meta),
+                Some(&acp_assistant),
+                Some("acp:antigravity"),
+            ),
+            None
+        );
+
+        // Reusing a historical ACP session must route to its own ACP client even
+        // if the assistant has no ACP default harness configured.
+        let omp_meta: crate::sessions::SessionMetadata = serde_json::from_value(json!({
+            "sessionId": "acp_omp_998877",
+            "sessionName": "OMP History",
+            "agentType": "acp:omp",
+            "modelName": "claude",
+            "customMetadata": { "sessionProvider": "acp" }
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_delegation_acp_client_id(
+                &omp_meta.session_id,
+                Some(&omp_meta),
+                None,
+                None,
+            )
+            .as_deref(),
+            Some("omp")
+        );
+
+        // Brand-new session falls back to the assistant's configured ACP harness.
+        assert_eq!(
+            resolve_delegation_acp_client_id(
+                "fresh-session-id",
+                None,
+                Some(&acp_assistant),
+                None,
+            )
+            .as_deref(),
+            Some("antigravity")
+        );
     }
 }
