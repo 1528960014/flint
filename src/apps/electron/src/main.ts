@@ -328,6 +328,31 @@ export function parseDesktopCardChangedPayload(
   return { cardId, deleted, card };
 }
 
+export function extractSafeUpdateReleaseUrl(payload: unknown): string | null {
+  const rec = asPlainRecord(payload);
+  if (!rec) return null;
+  const raw =
+    typeof rec.releaseUrl === 'string'
+      ? rec.releaseUrl
+      : typeof rec.htmlUrl === 'string'
+        ? rec.htmlUrl
+        : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'github.com'
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 // ─── Internal Helpers ─────────────────────────────────────────────────────────
 
 function isPreventSleepActive(): boolean {
@@ -731,6 +756,17 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
     }
     case 'config://changed': {
       handleConfigChanged(envelope.payload);
+      break;
+    }
+    case 'host://app-update-apply': {
+      const releaseUrl = extractSafeUpdateReleaseUrl(envelope.payload);
+      if (releaseUrl) {
+        void shell.openExternal(releaseUrl);
+      } else {
+        console.warn(
+          '[flint:update] Received host://app-update-apply without an automated Electron updater; skipping in-place replacement to protect the active installation.',
+        );
+      }
       break;
     }
     default:

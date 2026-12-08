@@ -40,6 +40,7 @@ const {
   computeMoveBounds,
   computeResizeBounds,
   extractDaemonErrorInfo,
+  extractSafeUpdateReleaseUrl,
   isExpectedQuietInvokeError,
   mapInBatches,
   parseDesktopCardChangedPayload,
@@ -403,4 +404,23 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('extractSafeUpdateReleaseUrl only accepts https GitHub release URLs', () => {
+  assert.equal(
+    extractSafeUpdateReleaseUrl({
+      releaseUrl: 'https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-2',
+    }),
+    'https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-2',
+  );
+  assert.equal(
+    extractSafeUpdateReleaseUrl({ releaseUrl: 'http://github.com/YunMengXue42/flint/releases' }),
+    null,
+  );
+  assert.equal(
+    extractSafeUpdateReleaseUrl({ releaseUrl: 'https://evil.example.com/flint.exe' }),
+    null,
+  );
+  assert.equal(extractSafeUpdateReleaseUrl({ releaseUrl: 'javascript:alert(1)' }), null);
+  assert.equal(extractSafeUpdateReleaseUrl(null), null);
 });

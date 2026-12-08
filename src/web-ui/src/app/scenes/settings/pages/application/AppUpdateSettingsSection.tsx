@@ -140,6 +140,13 @@ export const AppUpdateSettingsSection: React.FC = () => {
     try {
       const next = await appUpdateAPI.downloadUpdate(status?.latestRelease?.tagName);
       setStatus(next);
+      if (next.download?.error) {
+        setMessage({
+          type: 'error',
+          text: t('updates.messages.downloadFailed', { detail: next.download.error }),
+        });
+        return;
+      }
       setMessage({ type: 'success', text: t('updates.messages.downloadComplete') });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
