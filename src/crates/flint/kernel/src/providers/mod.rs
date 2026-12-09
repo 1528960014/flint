@@ -213,6 +213,15 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
+fn apply_catalog_request(ctx: &SendContext<'_>, body: &mut Value) -> Result<(), ProviderError> {
+    if let Some(policy) = &ctx.cfg.catalog_request {
+        policy
+            .apply(body, ctx.cfg.reasoning_effort.as_deref())
+            .map_err(ProviderError::RequestEncoding)?;
+    }
+    Ok(())
+}
+
 /// High-level failed model call after retry layers conclude.
 #[derive(Debug, Clone)]
 pub struct ModelError {
@@ -507,13 +516,15 @@ pub fn resolve_endpoint_url(
     {
         return req_url.to_string();
     }
-    let trimmed = api_base.trim().trim_end_matches('/');
-    if trimmed.ends_with(suffix) {
-        trimmed.to_string()
-    } else if suffix == "/v1/messages" && trimmed.ends_with("/v1") {
-        format!("{trimmed}/messages")
+    let base = api_base.trim();
+    let (path, query) = base.split_at(base.find(['?', '#']).unwrap_or(base.len()));
+    let path = path.trim_end_matches('/');
+    if path.to_ascii_lowercase().ends_with(suffix) {
+        format!("{path}{query}")
+    } else if suffix == "/v1/messages" && path.ends_with("/v1") {
+        format!("{path}/messages{query}")
     } else {
-        format!("{trimmed}{suffix}")
+        format!("{path}{suffix}{query}")
     }
 }
 

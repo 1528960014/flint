@@ -301,6 +301,39 @@ async fn rejected_tier_is_the_only_wire_change_and_is_remembered_per_session_rou
 }
 
 #[tokio::test]
+async fn rejected_catalog_field_is_not_reapplied_on_retry_or_next_turn() {
+    let kind = ProviderKind::OpenAiChat;
+    for status in [400, 422] {
+        let mock = Mock::start(vec![
+            Reply::json(
+                status,
+                json!({"error":{"param":"reasoning_effort","code":"unsupported_parameter"}}),
+            ),
+            ok(kind),
+            ok(kind),
+        ])
+        .await;
+        let mut cfg = config(kind, &mock);
+        cfg.catalog_request = Some(crate::config::CatalogRequestPolicy::new(|body, effort| {
+            body["reasoning_effort"] = json!(effort.unwrap_or("medium"));
+            Ok(())
+        }));
+        cfg.reasoning_effort = Some("max".into());
+        let (mut session, _) = session(cfg);
+        call(&mut session).await.unwrap();
+        session.config.reasoning_effort = Some("low".into());
+        call(&mut session).await.unwrap();
+        let bodies = mock.bodies();
+        let mut stripped = bodies[0].clone();
+        assert_eq!(
+            stripped.as_object_mut().unwrap().remove("reasoning_effort"),
+            Some(json!("max"))
+        );
+        assert_eq!(bodies[1..], [stripped.clone(), stripped]);
+    }
+}
+
+#[tokio::test]
 async fn anthropic_effort_uses_supported_adaptive_values_only() {
     let kind = ProviderKind::Anthropic;
     for (model, effort, expected) in [

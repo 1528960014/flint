@@ -35,7 +35,6 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const MODELS_DEV_BUNDLE_REVISION: &str = "flint-bundle-2026.1";
 pub const EVENT_BACKGROUND_COMMAND_LIFECYCLE: &str = "backend-event-backgroundcommandlifecycle";
 const DIALOG_QUEUE_CAPACITY: usize = 64;
 const DEFAULT_RETAINED_LIMIT_BYTES: usize = 262_144;
@@ -692,548 +691,6 @@ async fn probe_tcp_endpoint(host: String, port: u16, timeout_ms: u64) -> Result<
     })
     .await
     .map_err(|err| format!("Probe task panicked: {err}"))?
-}
-
-fn infer_reasoning_capabilities(model_id: &str) -> (Vec<String>, Option<String>, bool) {
-    let lower = model_id.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return (Vec::new(), None, false);
-    }
-    if lower.contains("o1")
-        || lower.contains("o3")
-        || lower.contains("o4")
-        || lower.contains("gpt-5")
-    {
-        return (
-            vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ],
-            Some("omit".to_string()),
-            true,
-        );
-    }
-    if lower.contains("claude-3-7")
-        || lower.contains("claude-3.7")
-        || lower.contains("claude-sonnet-4")
-        || lower.contains("claude-opus-4")
-        || lower.contains("claude-4")
-    {
-        return (
-            vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ],
-            Some("thinking_disabled".to_string()),
-            true,
-        );
-    }
-    if lower.contains("gemini-2.5") || lower.contains("gemini-3") {
-        return (
-            vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ],
-            Some("thinking_budget_zero".to_string()),
-            true,
-        );
-    }
-    if lower.contains("deepseek-r1")
-        || lower.contains("deepseek-reasoner")
-        || lower.contains("qwq")
-        || lower.contains("kimi-k2")
-        || lower.contains("glm-4.5")
-        || lower.contains("glm-5")
-        || lower.contains("minimax-m1")
-    {
-        return (
-            vec!["medium".to_string(), "high".to_string()],
-            Some("omit".to_string()),
-            true,
-        );
-    }
-    (Vec::new(), None, false)
-}
-
-fn reasoning_effort_label(effort: &str) -> &str {
-    match effort {
-        "off" | "none" => "Off",
-        "minimal" => "Minimal",
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra High",
-        "max" => "Max",
-        "auto" => "Auto",
-        "adaptive" => "Adaptive",
-        other => other,
-    }
-}
-
-fn build_reasoning_preset_descriptor(
-    effort: &str,
-    order: usize,
-    source: &str,
-) -> Value {
-    let norm = effort.trim().to_ascii_lowercase();
-    let label = reasoning_effort_label(&norm);
-    if matches!(norm.as_str(), "off" | "none") {
-        json!({
-            "id": norm,
-            "label": label,
-            "order": order,
-            "actions": [{ "type": "toggle", "enabled": false }],
-            "source": source,
-        })
-    } else if matches!(norm.as_str(), "auto" | "adaptive") {
-        json!({
-            "id": norm,
-            "label": label,
-            "order": order,
-            "actions": [{ "type": "toggle", "enabled": true }],
-            "source": source,
-        })
-    } else {
-        json!({
-            "id": norm,
-            "label": label,
-            "order": order,
-            "actions": [{ "type": "effort", "value": norm }],
-            "source": source,
-            "effective_effort": norm,
-        })
-    }
-}
-
-fn build_reasoning_projection(
-    model_name: &str,
-    mode_override: Option<&str>,
-    configured_efforts: Option<&[String]>,
-    reasoning_cfg: Option<&Value>,
-) -> Value {
-    // 1. Honor explicit authored presets in `reasoning.presets` when present.
-    if let Some(raw_presets) = reasoning_cfg
-        .and_then(|r| r.get("presets"))
-        .and_then(Value::as_array)
-    {
-        let mut presets = Vec::new();
-        for (idx, item) in raw_presets.iter().enumerate() {
-            let Some(obj) = item.as_object() else {
-                continue;
-            };
-            if obj.get("disabled").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            let Some(id) = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let label = obj
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| reasoning_effort_label(id));
-            let order = obj
-                .get("order")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(idx);
-            let actions = obj
-                .get("actions")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_else(|| {
-                    let norm = id.to_ascii_lowercase();
-                    if matches!(norm.as_str(), "off" | "none") {
-                        vec![json!({ "type": "toggle", "enabled": false })]
-                    } else if matches!(norm.as_str(), "auto" | "adaptive") {
-                        vec![json!({ "type": "toggle", "enabled": true })]
-                    } else {
-                        vec![json!({ "type": "effort", "value": norm })]
-                    }
-                });
-            presets.push(json!({
-                "id": id,
-                "label": label,
-                "order": order,
-                "actions": actions,
-                "source": "model_config",
-            }));
-        }
-        if !presets.is_empty() {
-            let default_preset = reasoning_cfg
-                .and_then(|r| get_non_empty_str(r, &["default_preset", "defaultPreset"]))
-                .map(ToOwned::to_owned)
-                .or_else(|| {
-                    presets
-                        .first()
-                        .and_then(|p| p.get("id"))
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                });
-            let mut out = json!({
-                "status": "known",
-                "presets": presets,
-                "unavailable_presets": []
-            });
-            if let Some(dp) = default_preset {
-                out["default_preset"] = Value::String(dp);
-            }
-            return out;
-        }
-    }
-
-    // 2. Otherwise use explicit `supported_reasoning_efforts` (or fall back to inferred efforts).
-    let (efforts, default_enabled, source) = match configured_efforts {
-        Some(list) if !list.is_empty() => (list.to_vec(), true, "model_config"),
-        _ => {
-            let (inferred, _, enabled) = infer_reasoning_capabilities(model_name);
-            (inferred, enabled, "adapter_fallback")
-        }
-    };
-    if efforts.is_empty() {
-        return json!({
-            "status": "unsupported",
-            "presets": [],
-            "unavailable_presets": []
-        });
-    }
-    let presets: Vec<Value> = efforts
-        .iter()
-        .enumerate()
-        .map(|(idx, effort)| build_reasoning_preset_descriptor(effort, idx, source))
-        .collect();
-    let configured_default = reasoning_cfg
-        .and_then(|r| get_non_empty_str(r, &["default_preset", "defaultPreset"]));
-    let default_preset = if let Some(dp) = configured_default {
-        dp
-    } else if mode_override == Some("off") {
-        efforts
-            .iter()
-            .find(|e| matches!(e.to_ascii_lowercase().as_str(), "off" | "none"))
-            .map(String::as_str)
-            .unwrap_or("off")
-    } else if default_enabled && efforts.iter().any(|e| e.eq_ignore_ascii_case("medium")) {
-        "medium"
-    } else {
-        efforts
-            .iter()
-            .find(|e| !matches!(e.to_ascii_lowercase().as_str(), "off" | "none"))
-            .or_else(|| efforts.first())
-            .map(String::as_str)
-            .unwrap_or("medium")
-    };
-    json!({
-        "status": "known",
-        "default_preset": default_preset,
-        "presets": presets,
-        "unavailable_presets": []
-    })
-}
-
-fn builtin_provider_catalog() -> Value {
-    let providers = json!([
-        {
-            "id": "openai",
-            "display_order": 1,
-            "name": "OpenAI",
-            "description": "OpenAI GPT & o-series models",
-            "help_url": "https://platform.openai.com/api-keys",
-            "requires_api_key": true,
-            "catalog_provider_ids": ["openai"],
-            "endpoints": [
-                {
-                    "id": "openai-responses",
-                    "base_url": "https://api.openai.com/v1",
-                    "api_format": "responses",
-                    "label": "OpenAI Responses API",
-                    "is_default": true,
-                    "trusted_for_auto_detection": true,
-                    "catalog_provider_ids": ["openai"]
-                },
-                {
-                    "id": "openai-chat",
-                    "base_url": "https://api.openai.com/v1",
-                    "api_format": "openai",
-                    "label": "OpenAI Chat Completions",
-                    "is_default": false,
-                    "trusted_for_auto_detection": true,
-                    "catalog_provider_ids": ["openai"]
-                }
-            ],
-            "models": [
-                {
-                    "id": "gpt-5",
-                    "display_name": "GPT-5",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "gpt-5",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 400000, "output": 128000 }
-                },
-                {
-                    "id": "gpt-4.1",
-                    "display_name": "GPT-4.1",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "gpt-4.1",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": false,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 1047576, "output": 32768 }
-                },
-                {
-                    "id": "o3",
-                    "display_name": "o3",
-                    "recommended": false,
-                    "source": "openbitfun",
-                    "family": "o3",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 200000, "output": 100000 }
-                }
-            ]
-        },
-        {
-            "id": "anthropic",
-            "display_order": 2,
-            "name": "Anthropic",
-            "description": "Claude models via Anthropic Messages API",
-            "help_url": "https://console.anthropic.com/settings/keys",
-            "requires_api_key": true,
-            "catalog_provider_ids": ["anthropic"],
-            "endpoints": [
-                {
-                    "id": "anthropic-messages",
-                    "base_url": "https://api.anthropic.com",
-                    "api_format": "anthropic",
-                    "label": "Anthropic Messages API",
-                    "is_default": true,
-                    "trusted_for_auto_detection": true,
-                    "catalog_provider_ids": ["anthropic"]
-                }
-            ],
-            "models": [
-                {
-                    "id": "claude-sonnet-4-5",
-                    "display_name": "Claude Sonnet 4.5",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "claude-4",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 200000, "output": 64000 }
-                },
-                {
-                    "id": "claude-opus-4-1",
-                    "display_name": "Claude Opus 4.1",
-                    "recommended": false,
-                    "source": "openbitfun",
-                    "family": "claude-4",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 200000, "output": 32000 }
-                }
-            ]
-        },
-        {
-            "id": "gemini",
-            "display_order": 3,
-            "name": "Google Gemini",
-            "description": "Gemini models via native Gemini API",
-            "help_url": "https://aistudio.google.com/apikey",
-            "requires_api_key": true,
-            "catalog_provider_ids": ["google"],
-            "endpoints": [
-                {
-                    "id": "gemini-native",
-                    "base_url": "https://generativelanguage.googleapis.com/v1beta",
-                    "api_format": "gemini",
-                    "label": "Gemini Native API",
-                    "is_default": true,
-                    "trusted_for_auto_detection": true,
-                    "catalog_provider_ids": ["google"]
-                }
-            ],
-            "models": [
-                {
-                    "id": "gemini-2.5-pro",
-                    "display_name": "Gemini 2.5 Pro",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "gemini-2.5",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image", "audio", "video"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 1048576, "output": 65536 }
-                },
-                {
-                    "id": "gemini-2.5-flash",
-                    "display_name": "Gemini 2.5 Flash",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "gemini-2.5",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": true,
-                        "structured_output": true,
-                        "input_modalities": ["text", "image", "audio"],
-                        "output_modalities": ["text"]
-                    },
-                    "limits": { "context": 1048576, "output": 65536 }
-                }
-            ]
-        },
-        {
-            "id": "deepseek",
-            "display_order": 4,
-            "name": "DeepSeek",
-            "description": "DeepSeek Chat and Reasoner models",
-            "help_url": "https://platform.deepseek.com/api_keys",
-            "requires_api_key": true,
-            "catalog_provider_ids": ["deepseek"],
-            "endpoints": [
-                {
-                    "id": "deepseek-chat",
-                    "base_url": "https://api.deepseek.com/v1",
-                    "api_format": "openai",
-                    "label": "DeepSeek OpenAI-Compatible API",
-                    "is_default": true,
-                    "trusted_for_auto_detection": true,
-                    "catalog_provider_ids": ["deepseek"]
-                }
-            ],
-            "models": [
-                {
-                    "id": "deepseek-chat",
-                    "display_name": "DeepSeek Chat",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "deepseek",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": false,
-                        "attachment": false,
-                        "structured_output": true
-                    },
-                    "limits": { "context": 128000, "output": 8192 }
-                },
-                {
-                    "id": "deepseek-reasoner",
-                    "display_name": "DeepSeek Reasoner",
-                    "recommended": true,
-                    "source": "openbitfun",
-                    "family": "deepseek-r1",
-                    "capabilities": {
-                        "chat": true,
-                        "tool_call": true,
-                        "reasoning": true,
-                        "attachment": false,
-                        "structured_output": true
-                    },
-                    "limits": { "context": 128000, "output": 65536 }
-                }
-            ]
-        }
-    ]);
-    json!({
-        "revision": MODELS_DEV_BUNDLE_REVISION,
-        "source": "bundle",
-        "providers": providers
-    })
-}
-
-fn builtin_reasoning_catalog() -> Value {
-    json!({
-        "revision": MODELS_DEV_BUNDLE_REVISION,
-        "source": "bundle",
-        "providers": [
-            {
-                "id": "openai",
-                "name": "OpenAI",
-                "models": [
-                    { "id": "gpt-5", "display_name": "GPT-5" },
-                    { "id": "o3", "display_name": "o3" },
-                    { "id": "o4-mini", "display_name": "o4-mini" }
-                ]
-            },
-            {
-                "id": "anthropic",
-                "name": "Anthropic",
-                "models": [
-                    { "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5" },
-                    { "id": "claude-opus-4-1", "display_name": "Claude Opus 4.1" }
-                ]
-            },
-            {
-                "id": "google",
-                "name": "Google Gemini",
-                "models": [
-                    { "id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro" },
-                    { "id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash" }
-                ]
-            },
-            {
-                "id": "deepseek",
-                "name": "DeepSeek",
-                "models": [
-                    { "id": "deepseek-reasoner", "display_name": "DeepSeek Reasoner" }
-                ]
-            }
-        ]
-    })
 }
 
 // ============================================================================
@@ -1920,7 +1377,6 @@ struct ChatAiRuntimeState {
     sessions_created: u64,
     messages_processed: u64,
     tools_executed: u64,
-    models_dev_cache_updated_at_ms: Option<u64>,
     credentials: CredentialsFile,
     subscriptions: SubscriptionsFile,
     subscription_logins: BoundedLruMap<String, SubscriptionLoginSessionRecord>,
@@ -1992,20 +1448,12 @@ impl ChatAiStore {
         let mut workers: FlintWorkersFile = read_json_or_default(&data_dir.join("workers.json"));
         workers.prune_terminal();
 
-        let models_dev_cache_path = base_dir.join("models_dev").join("catalog.json");
-        let models_dev_cache_updated_at_ms = fs::metadata(&models_dev_cache_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64);
-
         let runtime = ChatAiRuntimeState {
             ai_initialized: false,
             client_refresh_epoch: 0,
             sessions_created: 0,
             messages_processed: 0,
             tools_executed: 0,
-            models_dev_cache_updated_at_ms,
             credentials,
             subscriptions,
             subscription_logins: BoundedLruMap::new(MAX_SUBSCRIPTION_LOGINS),
@@ -2693,14 +2141,6 @@ impl ChatAiStore {
         self.base_dir.join("chat_ai")
     }
 
-    fn models_dev_dir(&self) -> PathBuf {
-        self.base_dir.join("models_dev")
-    }
-
-    fn models_dev_cache_path(&self) -> PathBuf {
-        self.models_dev_dir().join("catalog.json")
-    }
-
     fn memories_root_dir(&self) -> PathBuf {
         self.base_dir.join("memory")
     }
@@ -2730,9 +2170,12 @@ fn extract_models_array(config_root: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn build_catalog_entry_from_config(raw: &Value) -> Option<Value> {
+async fn build_catalog_entry_from_config(
+    raw: &Value,
+    providers: &HashMap<String, crate::kernel::ParsedProviderDefaults>,
+) -> Option<Value> {
     let id = get_non_empty_str(raw, &["id"])?.to_string();
-    let model_name = get_non_empty_str(raw, &["model_name", "modelName"])
+    let model_name = get_non_empty_str(raw, &["model_name", "modelName", "model"])
         .unwrap_or(&id)
         .to_string();
     let name = get_non_empty_str(raw, &["name"])
@@ -2758,43 +2201,15 @@ fn build_catalog_entry_from_config(raw: &Value) -> Option<Value> {
         .filter(|caps: &Vec<String>| !caps.is_empty())
         .unwrap_or_else(|| vec!["text_chat".to_string()]);
 
-    let reasoning_cfg = raw.get("reasoning");
-    let reasoning_mode = reasoning_cfg.and_then(|r| get_str(r, &["mode"]));
-    let (inferred_efforts, inferred_off_strategy, _) = infer_reasoning_capabilities(&model_name);
-    let explicit_efforts: Option<Vec<String>> = raw
-        .get("supported_reasoning_efforts")
-        .or_else(|| raw.get("supportedReasoningEfforts"))
-        .or_else(|| {
-            reasoning_cfg.and_then(|r| {
-                r.get("supported_reasoning_efforts")
-                    .or_else(|| r.get("supportedReasoningEfforts"))
-            })
-        })
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .filter(|v: &Vec<String>| !v.is_empty());
-    let supported_reasoning_efforts: Vec<String> = explicit_efforts
-        .clone()
-        .unwrap_or(inferred_efforts);
-    let reasoning_off_strategy = get_non_empty_str(
-        raw,
-        &["reasoning_off_strategy", "reasoningOffStrategy"],
-    )
-    .map(ToOwned::to_owned)
-    .or(inferred_off_strategy);
-    let reasoning = build_reasoning_projection(
-        &model_name,
-        reasoning_mode,
-        explicit_efforts.as_deref(),
-        reasoning_cfg,
-    );
+    let route = crate::kernel::DaemonModelCatalog::model_route(raw, providers);
+    let (wire, endpoint) = route
+        .as_ref()
+        .map(|(kind, url)| (kind.as_str(), url.as_str()))
+        .unwrap_or((&provider, &base_url));
+    let model = crate::model_reasoning::config(raw, wire, &model_name, endpoint);
+    let reasoning = json!(openbitfun_core::project_local_model_reasoning(&model).await);
+    let supported_reasoning_efforts = model.supported_reasoning_efforts;
+    let reasoning_off_strategy = model.reasoning_off_strategy;
 
     let mut obj = Map::new();
     obj.insert("id".to_string(), Value::String(id));
@@ -2808,7 +2223,7 @@ fn build_catalog_entry_from_config(raw: &Value) -> Option<Value> {
     obj.insert("enabled".to_string(), Value::Bool(enabled));
     obj.insert("capabilities".to_string(), json!(capabilities));
     obj.insert("reasoning".to_string(), reasoning);
-    if !supported_reasoning_efforts.is_empty() {
+    if let Some(supported_reasoning_efforts) = supported_reasoning_efforts {
         obj.insert(
             "supported_reasoning_efforts".to_string(),
             json!(supported_reasoning_efforts),
@@ -2821,48 +2236,6 @@ fn build_catalog_entry_from_config(raw: &Value) -> Option<Value> {
         );
     }
     Some(Value::Object(obj))
-}
-
-fn build_models_dev_status(store: &ChatAiStore, cache_updated_at_ms: Option<u64>) -> Value {
-    let cache_path = store.models_dev_cache_path();
-    let cache_exists = cache_path.is_file();
-    let provider_catalog = builtin_provider_catalog();
-    let reasoning_catalog = builtin_reasoning_catalog();
-    let provider_count = provider_catalog["providers"]
-        .as_array()
-        .map_or(0, Vec::len);
-    let reasoning_model_count: usize = reasoning_catalog["providers"]
-        .as_array()
-        .map_or(0, |providers| {
-            providers
-                .iter()
-                .filter_map(|p| p["models"].as_array().map(Vec::len))
-                .sum()
-        });
-    let mut obj = Map::new();
-    obj.insert(
-        "active_source".to_string(),
-        Value::String(if cache_exists { "cache" } else { "bundle" }.to_string()),
-    );
-    obj.insert(
-        "revision".to_string(),
-        Value::String(MODELS_DEV_BUNDLE_REVISION.to_string()),
-    );
-    obj.insert(
-        "cache_path".to_string(),
-        Value::String(cache_path.to_string_lossy().into_owned()),
-    );
-    obj.insert("cache_exists".to_string(), Value::Bool(cache_exists));
-    if let Some(updated) = cache_updated_at_ms {
-        obj.insert("cache_updated_at_ms".to_string(), json!(updated));
-    }
-    obj.insert("provider_count".to_string(), json!(provider_count));
-    obj.insert(
-        "reasoning_model_count".to_string(),
-        json!(reasoning_model_count),
-    );
-    obj.insert("refresh_in_progress".to_string(), Value::Bool(false));
-    Value::Object(obj)
 }
 
 fn default_base_url_for_provider(provider: &str) -> &'static str {
@@ -2895,10 +2268,11 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
             let store = Arc::clone(&store);
             async move {
                 let root = store.config_store.get_all().await;
-                let models: Vec<Value> = extract_models_array(&root)
-                    .iter()
-                    .filter_map(build_catalog_entry_from_config)
-                    .collect();
+                let mut models = Vec::new();
+                let providers = crate::kernel::DaemonModelCatalog::parse_providers(&root["ai"]);
+                for raw in extract_models_array(&root) {
+                    if let Some(entry) = build_catalog_entry_from_config(&raw, &providers).await { models.push(entry); }
+                }
                 let defaults = root
                     .get("ai")
                     .and_then(|ai| ai.get("default_models"))
@@ -2927,107 +2301,55 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         });
     }
 
-    router.register("get_local_models_dev_catalogs", |_params, _events| async move {
-        Ok(json!({
-            "provider_catalog": builtin_provider_catalog(),
-            "models_dev_reasoning_catalog": builtin_reasoning_catalog(),
-        }))
-    });
-
-    router.register("project_ai_model_reasoning_catalog", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let model_name = get_str(req, &["modelName", "model_name", "modelId", "model_id"])
-            .unwrap_or("");
-        let reasoning_cfg = req.get("reasoning");
-        let mode_override = reasoning_cfg.and_then(|r| get_str(r, &["mode"]));
-        let explicit_efforts: Option<Vec<String>> = req
-            .get("supported_reasoning_efforts")
-            .or_else(|| req.get("supportedReasoningEfforts"))
-            .or_else(|| {
-                reasoning_cfg.and_then(|r| {
-                    r.get("supported_reasoning_efforts")
-                        .or_else(|| r.get("supportedReasoningEfforts"))
-                })
-            })
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .filter(|v: &Vec<String>| !v.is_empty());
-        Ok(build_reasoning_projection(
-            model_name,
-            mode_override,
-            explicit_efforts.as_deref(),
-            reasoning_cfg,
+    router.register("get_local_models_dev_catalogs", |_, _| async {
+        Ok(json!(
+            openbitfun_core::get_local_models_dev_catalogs().await?
         ))
     });
-
-    {
-        let store = Arc::clone(&store);
-        router.register("get_models_dev_catalog_status", move |_params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let updated = store.state.lock().await.models_dev_cache_updated_at_ms;
-                Ok(build_models_dev_status(&store, updated))
-            }
-        });
-    }
-
-    {
-        let store = Arc::clone(&store);
-        router.register("refresh_models_dev_catalog_now", move |_params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let now = now_unix_ms();
-                let payload = json!({
-                    "revision": MODELS_DEV_BUNDLE_REVISION,
-                    "updated_at_ms": now,
-                    "provider_catalog": builtin_provider_catalog(),
-                    "models_dev_reasoning_catalog": builtin_reasoning_catalog(),
-                });
-                let cache_path = store.models_dev_cache_path();
-                write_json_blocking(cache_path, payload.clone(), "models.dev catalog").await?;
-                let mut guard = store.state.lock().await;
-                let had_prev = guard.models_dev_cache_updated_at_ms.is_some();
-                guard.models_dev_cache_updated_at_ms = Some(now);
-                drop(guard);
-
-                let status = build_models_dev_status(&store, Some(now));
-                let sha = fnv1a_64_hex(&payload.to_string());
-                events.emit(
-                    "ai://model-catalog-updated",
-                    json!({
-                        "sourceVersion": MODELS_DEV_BUNDLE_REVISION,
-                        "sha256": sha,
-                    }),
-                );
-                Ok(json!({
-                    "outcome": if had_prev { "unchanged" } else { "updated" },
-                    "status": status,
-                }))
-            }
-        });
-    }
-
-    {
-        let store = Arc::clone(&store);
-        router.register("reveal_models_dev_cache_directory", move |_params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let dir = store.models_dev_dir();
-                tokio::task::spawn_blocking(move || fs::create_dir_all(&dir))
-                    .await
-                    .map_err(|err| format!("Failed to join models.dev cache dir task: {err}"))?
-                    .map_err(|err| format!("Failed to prepare models.dev cache directory: {err}"))?;
-                Ok(Value::Null)
-            }
-        });
-    }
+    router.register(
+        "project_ai_model_reasoning_catalog",
+        |params, _| async move {
+            let req = unwrap_request(&params);
+            let model = crate::model_reasoning::config(
+                req,
+                get_str(req, &["provider"]).unwrap_or("openai"),
+                get_str(req, &["modelName", "model_name", "modelId", "model_id"]).unwrap_or(""),
+                get_str(req, &["baseUrl", "base_url"]).unwrap_or(""),
+            );
+            Ok(json!(
+                openbitfun_core::project_local_model_reasoning(&model).await
+            ))
+        },
+    );
+    router.register("get_models_dev_catalog_status", |_, _| async {
+        Ok(json!(
+            openbitfun_core::get_models_dev_catalog_status().await
+        ))
+    });
+    router.register("refresh_models_dev_catalog_now", |_, events| async move {
+        let result = openbitfun_core::refresh_models_dev_catalog_now().await?;
+        if result.outcome == openbitfun_core_types::ModelsDevRefreshStatus::Updated {
+            events.emit(
+                "ai://model-catalog-updated",
+                json!({"sourceVersion": result.status.revision, "sha256": result.status.revision}),
+            );
+        }
+        Ok(json!(result))
+    });
+    router.register("reveal_models_dev_cache_directory", |_, _| async {
+        let path = PathBuf::from(
+            openbitfun_core::get_models_dev_catalog_status()
+                .await
+                .cache_path,
+        );
+        let dir = path
+            .parent()
+            .ok_or_else(|| "Missing cache directory".to_string())?;
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Value::Null)
+    });
 
     {
         let store = Arc::clone(&store);
@@ -3233,22 +2555,34 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         }
     });
 
-    router.register("probe_model_reasoning_capabilities", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let model_id = get_non_empty_str(req, &["model_id", "modelId"])
-            .ok_or_else(|| "Missing 'model_id' parameter".to_string())?;
-        let (efforts, off_strategy, default_enabled) = infer_reasoning_capabilities(model_id);
-        let mut out = json!({
-            "model_id": model_id,
-            "supported_reasoning_efforts": efforts,
-            "default_thinking_enabled": default_enabled,
-            "detected_via": "catalog_heuristic"
+    {
+        let store = Arc::clone(&store);
+        router.register("probe_model_reasoning_capabilities", move |params, _| {
+            let store = Arc::clone(&store);
+            async move {
+                let request = serde_json::from_value(unwrap_request(&params).clone())
+                    .map_err(|e| format!("Invalid probe request: {e}"))?;
+                let proxy = store
+                    .config_store
+                    .get_path(Some("ai.proxy"))
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        serde_json::from_value::<
+                                openbitfun_core::service::config::types::ProxyConfig,
+                            >(v)
+                            .ok()
+                    })
+                    .filter(|p| p.enabled);
+                Ok(json!(
+                    openbitfun_core::infrastructure::ai::probe_model_reasoning_capabilities(
+                        request, proxy
+                    )
+                    .await
+                ))
+            }
         });
-        if let Some(strategy) = off_strategy {
-            out["reasoning_off_strategy"] = Value::String(strategy);
-        }
-        Ok(out)
-    });
+    }
 
     {
         let store = Arc::clone(&store);
@@ -8866,7 +8200,7 @@ mod tests {
         assert_eq!(projected["status"], "known");
         let projected_presets = projected["presets"].as_array().unwrap();
         assert_eq!(projected_presets.len(), 3);
-        assert_eq!(projected_presets[0]["id"], "none");
+        assert_eq!(projected_presets[0]["id"], "off");
         assert_eq!(projected_presets[0]["actions"][0]["type"], "toggle");
         assert_eq!(projected_presets[0]["actions"][0]["enabled"], false);
         assert_eq!(projected_presets[2]["id"], "high");
@@ -8888,9 +8222,9 @@ mod tests {
         assert_eq!(routing["available"], true);
         assert_eq!(routing["ready"], true);
 
-        let refreshed = h.call("refresh_models_dev_catalog_now", json!({})).await;
-        assert_eq!(refreshed["outcome"], "updated");
-        assert_eq!(refreshed["status"]["cache_exists"], true);
+        // Manual refresh is network IO. Exercise the usable local snapshot offline.
+        let status = h.call("get_models_dev_catalog_status", json!({})).await;
+        assert!(status["reasoning_model_count"].as_u64().unwrap() > 0);
     }
 
     #[tokio::test]

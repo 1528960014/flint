@@ -145,23 +145,6 @@ fn env_var_non_empty(name: &str) -> Option<String> {
 // 1. DaemonModelCatalog (ModelCatalogPort backed by ConfigStore + env fallback)
 // ============================================================================
 
-/// Maps Flint/OpenBitFun provider names onto `flint-kernel`'s four native wire protocols.
-pub fn map_provider_kind(provider: &str) -> Option<ProviderKind> {
-    let norm = provider.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "response" | "responses" | "openai-responses" | "openai_responses" => {
-            Some(ProviderKind::OpenAiResponses)
-        }
-        "anthropic" | "claude" => Some(ProviderKind::Anthropic),
-        "gemini" | "gemini-native" | "gemini_native" | "google" => Some(ProviderKind::GeminiNative),
-        "openai" | "openai-chat" | "openai_chat" | "chat" | "chat-completions" | "openrouter"
-        | "nvidia" | "deepseek" | "kimi" | "moonshot" | "glm" | "zhipu" | "minimax" | "qwen" => {
-            Some(ProviderKind::OpenAiChat)
-        }
-        _ => ProviderKind::parse_flexible(&norm),
-    }
-}
-
 /// Live `flint_kernel::ModelCatalogPort` backed by `ConfigStore` (`ai.models`,
 /// `ai.default_models`, `ai.providers`, `ai.proxy`) with environment variable key fallbacks.
 pub struct DaemonModelCatalog {
@@ -176,7 +159,7 @@ struct ParsedProxy {
 }
 
 #[derive(Debug, Clone)]
-struct ParsedProviderDefaults {
+pub(crate) struct ParsedProviderDefaults {
     provider_kind: Option<ProviderKind>,
     api_base: Option<String>,
     api_key: Option<String>,
@@ -201,6 +184,7 @@ struct ParsedModel {
     context_window: Option<u64>,
     max_output_tokens: Option<u32>,
     default_reasoning_effort: Option<String>,
+    catalog_request: flint_kernel::config::CatalogRequestPolicy,
     supported_reasoning_efforts: Option<Vec<String>>,
     reasoning_explicitly_disabled: bool,
     provider_label: String,
@@ -276,7 +260,7 @@ impl DaemonModelCatalog {
             .collect()
     }
 
-    fn parse_providers(ai: &Value) -> HashMap<String, ParsedProviderDefaults> {
+    pub(crate) fn parse_providers(ai: &Value) -> HashMap<String, ParsedProviderDefaults> {
         let mut map = HashMap::new();
         let Some(providers) = ai.get("providers") else {
             return map;
@@ -288,7 +272,8 @@ impl DaemonModelCatalog {
                 return;
             }
             let wire = value_str(entry, &["provider", "protocol", "wire", "kind"]).unwrap_or(&key);
-            let provider_kind = map_provider_kind(wire).or_else(|| map_provider_kind(&norm_key));
+            let provider_kind = ProviderKind::from_catalog_provider(wire)
+                .or_else(|| ProviderKind::from_catalog_provider(&norm_key));
             let defaults = ParsedProviderDefaults {
                 provider_kind,
                 api_base: value_str(entry, &["base_url", "baseUrl", "api_base", "apiBase"])
@@ -318,7 +303,41 @@ impl DaemonModelCatalog {
         map
     }
 
-    fn parse_models(
+    pub(crate) fn model_route(
+        item: &Value,
+        providers: &HashMap<String, ParsedProviderDefaults>,
+    ) -> Option<(ProviderKind, String)> {
+        let raw = value_str(item, &["provider", "protocol", "wire"]).unwrap_or("openai");
+        let defaults = providers.get(&raw.to_ascii_lowercase());
+        let provider = value_str(item, &["protocol", "wire"])
+            .and_then(ProviderKind::from_catalog_provider)
+            .or_else(|| defaults.and_then(|p| p.provider_kind))
+            .or_else(|| ProviderKind::from_catalog_provider(raw))?;
+        let base = value_str(item, &["base_url", "baseUrl", "api_base", "apiBase"])
+            .map(str::to_owned)
+            .or_else(|| defaults.and_then(|p| p.api_base.clone()))
+            .unwrap_or_else(|| provider.default_api_base().into());
+        let endpoint = value_str(item, &["request_url", "requestUrl"]).unwrap_or(&base);
+        Some((provider.for_endpoint(endpoint), base))
+    }
+
+    /// A provider/model selector inherits the same route, catalog and validation as
+    /// a saved model. Only resolve explicitly configured provider keys here.
+    async fn parse_explicit(
+        requested: &str,
+        providers: &HashMap<String, ParsedProviderDefaults>,
+    ) -> Option<ParsedModel> {
+        let (provider, name) = requested.split_once('/')?;
+        let provider = provider.trim().to_ascii_lowercase();
+        if name.trim().is_empty() || !providers.contains_key(&provider) {
+            return None;
+        }
+        let model =
+            json!({"models":[{"id":requested,"provider":provider,"model_name":name.trim()}]});
+        Self::parse_models(&model, providers).await.pop()
+    }
+
+    async fn parse_models(
         ai: &Value,
         providers: &HashMap<String, ParsedProviderDefaults>,
     ) -> Vec<ParsedModel> {
@@ -338,9 +357,7 @@ impl DaemonModelCatalog {
 
             let provider_raw = value_str(item, &["provider", "protocol", "wire"]).unwrap_or("");
             let provider_defaults = providers.get(&provider_raw.to_ascii_lowercase());
-            let Some(provider) = map_provider_kind(provider_raw)
-                .or_else(|| provider_defaults.and_then(|p| p.provider_kind))
-            else {
+            let Some((provider, base_url)) = Self::model_route(item, providers) else {
                 continue;
             };
 
@@ -351,19 +368,13 @@ impl DaemonModelCatalog {
             if model_name.is_empty() {
                 continue;
             }
-            let id = value_str(item, &["id"])
-                .unwrap_or(&model_name)
-                .to_string();
+            let id = value_str(item, &["id"]).unwrap_or(&model_name).to_string();
             let name = value_str(item, &["name"])
                 .unwrap_or(&model_name)
                 .to_string();
 
-            let base_url = value_str(item, &["base_url", "baseUrl", "api_base", "apiBase"])
-                .map(ToString::to_string)
-                .or_else(|| provider_defaults.and_then(|p| p.api_base.clone()))
-                .unwrap_or_else(|| provider.default_api_base().to_string());
-
-            let request_url = value_str(item, &["request_url", "requestUrl"]).map(ToString::to_string);
+            let request_url =
+                value_str(item, &["request_url", "requestUrl"]).map(ToString::to_string);
             let api_key = value_str(item, &["api_key", "apiKey"])
                 .map(ToString::to_string)
                 .or_else(|| provider_defaults.and_then(|p| p.api_key.clone()));
@@ -393,48 +404,19 @@ impl DaemonModelCatalog {
             .filter(|&t| t > 0)
             .and_then(|t| u32::try_from(t).ok());
 
-            let default_reasoning_effort = item
-                .get("reasoning")
-                .and_then(|r| value_str(r, &["default_preset", "defaultPreset"]))
-                .or_else(|| {
-                    value_str(
-                        item,
-                        &["default_reasoning_effort", "defaultReasoningEffort"],
-                    )
-                })
-                .map(|s| s.to_ascii_lowercase());
-
-            let reasoning_explicitly_disabled = item
-                .get("reasoning")
-                .and_then(|r| value_bool(r, &["enabled", "supported"]))
-                .is_some_and(|enabled| !enabled)
-                || value_bool(item, &["supports_reasoning", "supportsReasoning"])
-                    .is_some_and(|supported| !supported);
-
-            let supported_reasoning_efforts = item
-                .get("supported_reasoning_efforts")
-                .or_else(|| item.get("supportedReasoningEfforts"))
-                .or_else(|| {
-                    item.get("reasoning").and_then(|r| {
-                        r.get("supported_presets")
-                            .or_else(|| r.get("supportedPresets"))
-                            .or_else(|| r.get("supported_efforts"))
-                            .or_else(|| r.get("supportedEfforts"))
-                            .or_else(|| r.get("presets"))
-                    })
-                })
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|entry| {
-                            entry
-                                .as_str()
-                                .or_else(|| value_str(entry, &["id", "preset", "value"]))
-                        })
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|list| !list.is_empty());
+            let catalog_model =
+                crate::model_reasoning::config(item, provider.as_str(), &model_name, &base_url);
+            let projection = openbitfun_core::project_local_model_reasoning(&catalog_model).await;
+            let default_reasoning_effort = projection.default_preset.clone();
+            let supported_reasoning_efforts =
+                Some(projection.presets.iter().map(|p| p.id.clone()).collect());
+            let reasoning_explicitly_disabled =
+                projection.status == openbitfun_core_types::ReasoningCapabilityStatus::Unsupported;
+            let options = openbitfun_core::catalog_request_options(&catalog_model, projection);
+            let catalog_request =
+                flint_kernel::config::CatalogRequestPolicy::new(move |body, id| {
+                    options.apply(body, id).map_err(|e| e.to_string())
+                });
 
             let provider_label = item
                 .get("metadata")
@@ -457,6 +439,7 @@ impl DaemonModelCatalog {
                 context_window,
                 max_output_tokens,
                 default_reasoning_effort,
+                catalog_request,
                 supported_reasoning_efforts,
                 reasoning_explicitly_disabled,
                 provider_label,
@@ -515,6 +498,7 @@ impl DaemonModelCatalog {
             context_window: model.context_window,
             max_output_tokens: model.max_output_tokens,
             default_reasoning_effort: model.default_reasoning_effort.clone(),
+            catalog_request: Some(model.catalog_request.clone()),
         }
     }
 
@@ -527,7 +511,7 @@ impl DaemonModelCatalog {
         }
         let ai = self.load_ai_section().await;
         let providers = Self::parse_providers(&ai);
-        let models = Self::parse_models(&ai, &providers);
+        let models = Self::parse_models(&ai, &providers).await;
 
         let find_direct = |needle: &str| {
             models.iter().find(|m| {
@@ -553,6 +537,13 @@ impl DaemonModelCatalog {
                 .or_else(|| models.first())
         });
 
+        let explicit;
+        let found = if found.is_none() {
+            explicit = Self::parse_explicit(requested, &providers).await;
+            explicit.as_ref()
+        } else {
+            found
+        };
         match found {
             Some(model) => ModelReasoningSupport {
                 explicitly_disabled: model.reasoning_explicitly_disabled,
@@ -569,6 +560,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
         let ai = self.load_ai_section().await;
         let providers = Self::parse_providers(&ai);
         Self::parse_models(&ai, &providers)
+            .await
             .into_iter()
             .map(|m| ModelCatalogEntry {
                 id: m.id,
@@ -576,9 +568,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
                 provider_label: Some(m.provider_label.clone()),
                 description: Some(format!("{} / {}", m.provider_label, m.model_name)),
                 context_window: m.context_window,
-                supported_reasoning_efforts: m
-                    .supported_reasoning_efforts
-                    .filter(|list| !list.is_empty()),
+                supported_reasoning_efforts: m.supported_reasoning_efforts,
             })
             .collect()
     }
@@ -586,7 +576,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
     async fn default_model_id(&self) -> Option<String> {
         let ai = self.load_ai_section().await;
         let providers = Self::parse_providers(&ai);
-        let models = Self::parse_models(&ai, &providers);
+        let models = Self::parse_models(&ai, &providers).await;
 
         if let Some(primary_id) = Self::resolve_default_slot(&ai, "primary") {
             if let Some(found) = models
@@ -606,7 +596,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
         }
         let ai = self.load_ai_section().await;
         let providers = Self::parse_providers(&ai);
-        let models = Self::parse_models(&ai, &providers);
+        let models = Self::parse_models(&ai, &providers).await;
         let proxy = Self::parse_proxy(&ai);
 
         // 1. Direct match by id, model_name, name, or `provider/model_name`.
@@ -645,41 +635,9 @@ impl ModelCatalogPort for DaemonModelCatalog {
         }
 
         // 3. Explicit `<provider>/<model>` selector backed by `ai.providers.<provider>`.
-        let (prov_key, model_part) = requested.split_once('/')?;
-        let prov_norm = prov_key.trim().to_ascii_lowercase();
-        let model_clean = model_part.trim();
-        if model_clean.is_empty() {
-            return None;
-        }
-        let p_defaults = providers.get(&prov_norm)?;
-        let provider = p_defaults
-            .provider_kind
-            .or_else(|| map_provider_kind(&prov_norm))?;
-        let api_base = p_defaults
-            .api_base
-            .clone()
-            .unwrap_or_else(|| provider.default_api_base().to_string());
-        let api_key = Self::resolve_api_key_for_provider(
-            p_defaults.api_key.as_deref(),
-            p_defaults.api_key_env.as_deref(),
-            provider,
-        );
-        Some(ResolvedModelConfig {
-            id: requested.to_string(),
-            model_name: model_clean.to_string(),
-            provider,
-            api_base,
-            request_url: None,
-            api_key,
-            custom_headers: p_defaults.custom_headers.clone(),
-            skip_ssl_verify: p_defaults.skip_ssl_verify,
-            proxy_url: proxy.url,
-            proxy_username: proxy.username,
-            proxy_password: proxy.password,
-            context_window: None,
-            max_output_tokens: None,
-            default_reasoning_effort: None,
-        })
+        Self::parse_explicit(requested, &providers)
+            .await
+            .map(|m| Self::to_resolved(&m, &proxy))
     }
 }
 
@@ -3957,20 +3915,9 @@ impl DaemonKernelManager {
     }
 
     fn apply_resolved_model(cfg: &mut KernelConfig, resolved: ResolvedModelConfig) {
-        cfg.metadata.insert("catalog_model_id".into(), resolved.id.clone());
-        cfg.model = resolved.model_name;
-        cfg.provider = resolved.provider;
-        cfg.api_base = resolved.api_base;
-        cfg.request_url = resolved.request_url;
-        cfg.api_key = resolved.api_key;
-        cfg.custom_headers = resolved.custom_headers;
-        cfg.skip_ssl_verify = resolved.skip_ssl_verify;
-        cfg.proxy_url = resolved.proxy_url;
-        cfg.proxy_username = resolved.proxy_username;
-        cfg.proxy_password = resolved.proxy_password;
-        cfg.context_window = resolved.context_window;
-        cfg.max_output_tokens = resolved.max_output_tokens;
-        cfg.reasoning_effort = resolved.default_reasoning_effort;
+        cfg.metadata
+            .insert("catalog_model_id".into(), resolved.id.clone());
+        resolved.apply_to(cfg);
     }
 
     /// Resolves `requested_model` directly from `DaemonModelCatalog`, falling back to
@@ -4092,8 +4039,11 @@ impl DaemonKernelManager {
                 let resolved_id = resolved.id.clone();
                 let provider = resolved.provider;
                 let model_name = resolved.model_name.clone();
-                Self::apply_resolved_model(guard.config_mut(), resolved);
                 guard.switch_model(provider, model_name);
+                Self::apply_resolved_model(guard.config_mut(), resolved);
+                if let Some(sel) = self.session_model_selections.get(&session_id) {
+                    guard.config_mut().reasoning_effort = sel.reasoning_preset.clone();
+                }
                 active_model_id_for_check = Some(resolved_id.clone());
                 if let Some(prev) = fell_back_from {
                     self.emit_session_model_fallback_applied(
@@ -5188,11 +5138,9 @@ impl DaemonKernelManager {
                 let mut guard = sess.lock().await;
                 let provider = resolved.provider;
                 let model_name = resolved.model_name.clone();
-                Self::apply_resolved_model(guard.config_mut(), resolved);
-                if persist_reasoning_arg.is_some() {
-                    guard.config_mut().reasoning_effort = normalized_reasoning;
-                }
                 guard.switch_model(provider, model_name);
+                Self::apply_resolved_model(guard.config_mut(), resolved);
+                guard.config_mut().reasoning_effort = next_state.reasoning_preset.clone();
             } else if persist_reasoning_arg.is_some() {
                 let mut guard = sess.lock().await;
                 guard.config_mut().reasoning_effort = normalized_reasoning;
@@ -6566,12 +6514,21 @@ mod tests {
         assert!(catalog.resolve_model("nonexistent-model").await.is_none());
 
         assert_eq!(
-            map_provider_kind("responses"),
+            ProviderKind::from_catalog_provider("responses"),
             Some(ProviderKind::OpenAiResponses)
         );
-        assert_eq!(map_provider_kind("claude"), Some(ProviderKind::Anthropic));
-        assert_eq!(map_provider_kind("google"), Some(ProviderKind::GeminiNative));
-        assert_eq!(map_provider_kind("openai"), Some(ProviderKind::OpenAiChat));
+        assert_eq!(
+            ProviderKind::from_catalog_provider("claude"),
+            Some(ProviderKind::Anthropic)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("google"),
+            Some(ProviderKind::GeminiNative)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("openai"),
+            Some(ProviderKind::OpenAiChat)
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -8969,8 +8926,210 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    // ModelSelector -> update_session_model -> live Standard session -> local HTTP.
+    // Capture actual serialized bodies, never a trace or a mutable config struct.
     #[tokio::test]
-    async fn open_session_applies_explicit_reasoning_effort_and_service_tier_with_empty_auto_presets() {
+    async fn standard_session_effort_reaches_http_and_auto_restores_model_defaults() {
+        use axum::{routing::post, Json, Router};
+        let base = make_temp_base("standard-wire");
+        let (store, manager) = build_test_manager(&base);
+        let events = DaemonEventBus::new(64);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&captured);
+        let app = Router::new().fallback(post(move |Json(body): Json<Value>| {
+            let reply = if body.get("input").is_some() {
+                json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]})
+            } else if body.get("contents").is_some() {
+                json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]})
+            } else if body.get("system").is_some() {
+                json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"})
+            } else {
+                json!({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})
+            };
+            seen.lock().unwrap().push(body);
+            async move { Json(reply) }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut router = DaemonRouter::new();
+        register_kernel_commands(&mut router, Arc::clone(&manager));
+
+        let cases = [
+            (
+                "openai-chat",
+                "gpt-6.2-astra-2",
+                "/reasoning_effort",
+                json!({"reasoning_effort":"medium"}),
+                json!("low"),
+                json!("max"),
+                json!("medium"),
+            ),
+            (
+                "gateway",
+                "gpt-6-astra-cf",
+                "/reasoning/effort",
+                json!({"reasoning":{"summary":null}}),
+                json!("low"),
+                json!("max"),
+                json!("high"),
+            ),
+            (
+                "anthropic",
+                "claude-3-7-sonnet-local",
+                "/thinking/budget_tokens",
+                json!({"thinking":{"type":"enabled","budget_tokens":1400}}),
+                json!(1024),
+                json!(8191),
+                json!(1400),
+            ),
+            (
+                "gemini-native",
+                "gemini-2.5-flash-local",
+                "/generationConfig/thinkingConfig/thinkingBudget",
+                json!({"generationConfig":{"thinkingConfig":{"thinkingBudget":256}}}),
+                json!(512),
+                json!(8192),
+                json!(256),
+            ),
+            (
+                "anthropic",
+                "claude-3-7-sonnet-uncapped",
+                "/thinking/budget_tokens",
+                json!({}),
+                json!(1024),
+                json!(63999),
+                Value::Null,
+            ),
+            (
+                "gemini_native",
+                "gemini-2.5-flash-uncapped",
+                "/generationConfig/thinkingConfig/thinkingBudget",
+                json!({}),
+                json!(512),
+                json!(24576),
+                Value::Null,
+            ),
+            (
+                "nvidia",
+                "unlisted-chat-route",
+                "/reasoning_effort",
+                json!({}),
+                json!("low"),
+                json!("max"),
+                Value::Null,
+            ),
+        ];
+        let models: Vec<_> = cases.iter().enumerate().map(|(i,(provider,name,_,extra,..))| {
+            let mut model = json!({"id":format!("model-{i}"),"provider":provider,"model_name":name,
+                "base_url":endpoint,"api_key":"local-only","max_tokens":8192,
+                "reasoning":{"catalog":{"source":"auto"},"presets":[]},
+                "custom_request_body":extra.to_string(),"custom_request_body_mode":"merge"});
+            if *provider == "gateway" {
+                model["request_url"] = json!(format!("{endpoint}/deployments/test/responses?api-version=test"));
+                model["reasoning"]["default_preset"] = json!("high");
+            }
+            if name.ends_with("-uncapped") {
+                model.as_object_mut().unwrap().remove("max_tokens");
+                if *provider == "anthropic" { model["context_window"] = json!(500_000); }
+            }
+            model
+        }).collect();
+        let ai = json!({"models":models,"providers":{"gateway":{"protocol":"openrouter","base_url":endpoint,"api_key":"local-only"}},
+            "default_models":{"primary":"model-0"}});
+        store.set_path("ai", ai.clone(), &events).await.unwrap();
+        let sid = "standard-wire";
+        let mut rx = events.subscribe();
+        // Same session throughout: exercise both cold and hot model selection.
+        for (i, (_, model, path, _, low, max, auto)) in cases.iter().enumerate() {
+            let model_id = format!("model-{i}");
+            for (step, (id, expected)) in [
+                (Value::Null, auto),
+                (json!("low"), low),
+                (json!("MAX"), max),
+                (Value::Null, auto),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let update = router
+                    .dispatch(
+                        "update_session_model",
+                        json!({"request":{
+                            "sessionId":sid,"modelName":model_id,"reasoningPreset":id
+                        }}),
+                        events.clone(),
+                    )
+                    .await;
+                assert!(update.error.is_none(), "{:?}", update.error);
+                let turn_id = format!("turn-{i}-{step}");
+                let start = router
+                    .dispatch(
+                        "start_dialog_turn",
+                        json!({"request":{
+                            "sessionId":sid,"workspacePath":base,"modelId":model_id,
+                            "turnId":turn_id,"agentType":"Standard","userInput":"Wire check"
+                        }}),
+                        events.clone(),
+                    )
+                    .await;
+                assert!(start.error.is_none(), "{:?}", start.error);
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let event = rx.recv().await.unwrap();
+                        if event.payload["turnId"] == turn_id {
+                            assert_ne!(
+                                event.event, "agentic://dialog-turn-failed",
+                                "{}",
+                                event.payload
+                            );
+                            if event.event == "agentic://dialog-turn-completed" {
+                                assert_eq!(event.payload["finishReason"], "complete");
+                                break;
+                            }
+                        }
+                    }
+                })
+                .await
+                .expect("Standard turn did not complete");
+                let bodies = captured.lock().unwrap();
+                assert_eq!(bodies.len(), i * 4 + step + 1, "one HTTP request per turn");
+                let body = bodies.last().unwrap();
+                if expected.is_null() {
+                    assert!(
+                        body.pointer(path).is_none(),
+                        "{model}: Auto must omit {path}"
+                    );
+                } else {
+                    assert_eq!(body.pointer(path), Some(expected), "{model}: {id}");
+                }
+                if *model == "gpt-6-astra-cf" {
+                    assert_eq!(body.pointer("/reasoning/summary"), Some(&Value::Null));
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+                if *model == "claude-3-7-sonnet-uncapped" {
+                    assert_eq!(body["max_tokens"], 64000);
+                }
+                if *model == "gemini-2.5-flash-uncapped" {
+                    assert!(body.pointer("/generationConfig/maxOutputTokens").is_none());
+                }
+                if body.get("contents").is_none() {
+                    assert_eq!(body["model"], json!(model));
+                }
+            }
+        }
+        assert_eq!(
+            store.get_all().await["ai"],
+            ai,
+            "session controls must not rewrite model defaults"
+        );
+        server.abort();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn open_session_applies_explicit_reasoning_effort_and_service_tier_with_empty_auto_presets(
+    ) {
         let base = make_temp_base("open-reasoning-tier");
         let workdir = base.join("ws");
         fs::create_dir_all(&workdir).unwrap();

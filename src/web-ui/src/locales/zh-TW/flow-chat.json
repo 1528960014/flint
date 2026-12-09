@@ -3751,6 +3751,7 @@
     "xhighDesc": "最大推理深度（較慢）"
   },
   "reasoningSelector": {
+    "inferred": "智慧辨識",
     "crystalTitle": "水晶滑桿把手",
     "crystalDescription": "使用水晶把手，並在套用等級後保持模型設定中的滑桿展開。",
     "confirmHint": "按 Enter 套用",

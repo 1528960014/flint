@@ -62,6 +62,7 @@ import {
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
+  getModelSelectorAnchor,
   getModelSelectorDropdownLayout,
   type ModelSelectorDropdownExpandSide,
 } from './modelSelectorDropdownPosition';
@@ -361,8 +362,6 @@ const FREEHAND_SUPPORTED_PROVIDERS = new Set([
   'google',
 ]);
 
-const DEFAULT_FREEHAND_REASONING_EFFORTS = ['off', 'low', 'medium', 'high', 'xhigh'];
-
 const isFreehandSelectableModel = (model: AIModelConfig): boolean => {
   const provider = model.provider?.trim().toLowerCase();
   return Boolean(
@@ -424,10 +423,8 @@ const parseFreehandSnapshotModel = (
 const resolveFreehandSupportedReasoningEfforts = (
   localModel: AIModelConfig | undefined,
 ): string[] | undefined => {
-  if (!localModel) return undefined;
-  return localModel.supported_reasoning_efforts?.length
-    ? localModel.supported_reasoning_efforts
-    : DEFAULT_FREEHAND_REASONING_EFFORTS;
+  // A stale ACP snapshot is not evidence for additional Freehand effort IDs.
+  return localModel?.supported_reasoning_efforts;
 };
 
 const syncAcpContextUsageToStore = (
@@ -1721,7 +1718,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       // ACP may have a separate mode control; align with the model trigger.
       const anchor = triggerRef.current ?? dropdownRef.current;
       if (!anchor || !portalDropdownRef.current) return;
-      const anchorRect = anchor.getBoundingClientRect();
+      const anchorRect = getModelSelectorAnchor(anchor);
       const dropdown = portalDropdownRef.current;
       const dropdownRect = dropdown.getBoundingClientRect();
       // max-height can make the rendered box shorter than its contents. Keep
@@ -1768,6 +1765,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     updatePosition();
 
     const resizeObserver = new ResizeObserver(updatePosition);
+    const composer = triggerRef.current?.closest('.openbitfun-chat-input__box');
+    if (composer) resizeObserver.observe(composer);
     if (portalDropdownRef.current) {
       resizeObserver.observe(portalDropdownRef.current);
     }

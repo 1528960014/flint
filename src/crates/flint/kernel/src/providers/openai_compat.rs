@@ -138,6 +138,10 @@ pub(super) async fn post(
     items_key: &'static str,
     affinity_header: Option<&'static str>,
 ) -> Result<reqwest::Response, ProviderError> {
+    super::apply_catalog_request(ctx, &mut body)?;
+    if let Some(object) = body.as_object_mut() {
+        strip_remembered(object, ctx);
+    }
     let client = http.client(ctx.cfg, url)?;
     loop {
         if ctx.cancel.is_cancelled() {

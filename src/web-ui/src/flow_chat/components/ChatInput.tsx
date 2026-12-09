@@ -336,6 +336,7 @@ import {
   ChatInputAttachmentSlot,
 } from './composer/ChatInputAttachmentSlot';
 import { useChatInputAttachmentIntake } from './composer/useChatInputAttachmentIntake';
+import { ComposerEffortSurface } from './composer/ComposerEffortSurface';
 import {
   ChatInputEndToolbar,
   ChatInputStartToolbar,
@@ -5931,7 +5932,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             flintAcpQueue={canUseFlintQueue && isAcpInputSession}
             onRestoreToComposer={restoreQueuedMessageToComposer}
           />
-          <div ref={externalFileDropTargetRef} className="openbitfun-chat-input__box" data-openbitfun-component="chat-input" data-openbitfun-part="box">
+          <ComposerEffortSurface ref={externalFileDropTargetRef} className="openbitfun-chat-input__box" data-openbitfun-component="chat-input" data-openbitfun-part="box">
             <ChatInputVoiceNotice dictation={voiceDictation} />
             {presentation !== 'conversation' && (
               <PrismMascotRig busy={Boolean(derivedState?.isProcessing || caps.transferInFlight)} />
@@ -6189,7 +6190,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </ChatComposerEndActions>
               )}
             </ChatComposer>
-          </div>
+          </ComposerEffortSurface>
         </div>
       </div>
       {effectiveTargetSession && canUseThreadGoal ? (

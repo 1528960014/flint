@@ -173,6 +173,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
               valueLabel={label}
               title={t('reasoningSelector.title')}
               disabled={locked || !expanded}
+              sourceLabel={allowDefaultReset && presets.every(p => p.source === 'adapter_fallback') ? t('reasoningSelector.inferred') : undefined}
               crystal={effortCrystalActive}
               confirmHint={!effortCrystalActive ? t('reasoningSelector.confirmHint') : undefined}
               sliderRef={sliderRef}

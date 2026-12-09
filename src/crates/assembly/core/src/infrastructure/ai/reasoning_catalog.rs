@@ -364,13 +364,47 @@ pub(crate) fn project_model_reasoning_catalog(
     model: &AIModelConfig,
     models_dev: Option<&ModelsDevCatalog>,
 ) -> ReasoningCatalogProjection {
+    use crate::service::config::types::{ModelCapability, ModelCategory};
+    let non_chat = matches!(
+        model.category,
+        ModelCategory::Embedding
+            | ModelCategory::ImageGeneration
+            | ModelCategory::SpeechRecognition
+    ) || (!model.capabilities.is_empty()
+        && model.capabilities.iter().all(|c| {
+            matches!(
+                c,
+                ModelCapability::Embedding
+                    | ModelCapability::ImageGeneration
+                    | ModelCapability::SpeechRecognition
+            )
+        }));
+    if non_chat {
+        return project_reasoning_catalog_with_supported_efforts(
+            &model.provider,
+            &model.model_name,
+            &model.base_url,
+            0,
+            None,
+            None,
+            None,
+            Some(&[]),
+        );
+    }
+    let provider = model.provider.trim().to_ascii_lowercase();
+    let endpoint = model
+        .request_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&model.base_url);
+    let provider = openbitfun_ai_adapters::models_dev::catalog_protocol(&provider, endpoint);
     let trusted_binding = models_dev.and_then(|catalog| {
-        trusted_models_dev_binding(&model.provider, &model.base_url, &model.model_name, catalog)
+        trusted_models_dev_binding(provider, endpoint, &model.model_name, catalog)
     });
     project_reasoning_catalog_with_supported_efforts(
-        &model.provider,
+        provider,
         &model.model_name,
-        &model.base_url,
+        endpoint,
         model.max_tokens.unwrap_or_else(|| {
             crate::service::config::types::automatic_max_output_tokens(
                 model

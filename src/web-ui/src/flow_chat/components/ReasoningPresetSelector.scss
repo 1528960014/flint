@@ -36,6 +36,31 @@
     padding-inline: var(--openbitfun-space-1);
   }
 
+  &__meter {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 2px;
+    gap: 1px;
+    align-items: end;
+    block-size: 10px;
+    flex: none;
+
+    > i {
+      block-size: 4px;
+      border-radius: var(--openbitfun-radius-pill);
+      background-color: var(--openbitfun-color-border-default);
+      @for $n from 1 through 7 { &:nth-child(#{$n}) { block-size: 3px + $n; } }
+      &[data-lit='true'] { background-color: var(--effort-tone); }
+    }
+
+    @media (forced-colors: active) {
+      > i { forced-color-adjust: none; background-color: GrayText; }
+      > i[data-lit='true'] { background-color: Highlight; }
+    }
+  }
+
+  &[data-openbitfun-presentation='label'] &__trigger { gap: var(--openbitfun-space-1); }
+
   &__trigger-label {
     font-size: var(--openbitfun-type-flow-control-font-size);
     font-weight: var(--openbitfun-type-body-sm-font-weight);

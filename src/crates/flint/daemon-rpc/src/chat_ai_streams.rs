@@ -252,19 +252,9 @@ pub(crate) fn build_kernel_config_from_resolved(
     max_output_tokens_override: Option<u32>,
 ) -> KernelConfig {
     let mut cfg = KernelConfig::default();
-    cfg.provider = resolved.provider;
-    cfg.model = resolved.model_name.clone();
-    cfg.api_base = resolved.api_base.clone();
-    cfg.request_url = resolved.request_url.clone();
-    cfg.api_key = resolved.api_key.clone();
-    cfg.custom_headers = resolved.custom_headers.clone();
-    cfg.skip_ssl_verify = resolved.skip_ssl_verify;
-    cfg.proxy_url = resolved.proxy_url.clone();
-    cfg.proxy_username = resolved.proxy_username.clone();
-    cfg.proxy_password = resolved.proxy_password.clone();
-    cfg.context_window = resolved.context_window;
-    cfg.max_output_tokens = max_output_tokens_override.or(resolved.max_output_tokens);
-    cfg.reasoning_effort = reasoning_override.or_else(|| resolved.default_reasoning_effort.clone());
+    resolved.apply_to(&mut cfg);
+    cfg.max_output_tokens = max_output_tokens_override.or(cfg.max_output_tokens);
+    cfg.reasoning_effort = reasoning_override.or(cfg.reasoning_effort);
     cfg.workdir = workdir;
     cfg.compaction.enabled = false;
     cfg

@@ -1048,6 +1048,25 @@ describe('ModelSelector ACP mode picker', () => {
     expect(container.querySelector('[data-testid="chat-acp-mode-selector-btn"]')).toBeNull();
   });
 
+  it('does not invent Freehand tiers when neither ACP nor the local model declares them', async () => {
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'workspace-1', workspacePath: '/tmp/project', config: { agentType: 'acp:freehand' },
+    });
+    vi.mocked(configManager.getConfigs).mockResolvedValue({
+      'ai.models': [{ id: 'local', model_name: 'custom-chat', name: 'Custom', provider: 'openai', enabled: true }],
+      'ai.default_models': {},
+    } as never);
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue({
+      currentModelId: 'local', availableModels: [{ id: 'local', name: 'custom-chat' }], configOptions: [],
+    } as never);
+    await act(async () => {
+      root.render(<ModelSelector currentMode="acp:freehand" sessionId="acp-session" reasoningTriggerPresentation="label" />);
+    });
+    await click('chat-model-selector-btn');
+    expect(document.body.querySelector('[data-testid="chat-model-selector-settings-reasoning"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-model-selector-btn"]')?.textContent).toContain('custom-chat');
+  });
+
   it('groups Freehand models by channel and displays concrete model names', async () => {
     flowChatStoreMocks.sessions.set('acp-session', {
       workspaceId: 'workspace-1',

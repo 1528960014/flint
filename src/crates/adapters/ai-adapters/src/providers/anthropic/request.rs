@@ -103,7 +103,7 @@ fn apply_anthropic_adaptive_reasoning(
     });
 }
 
-fn compile_reasoning_action(
+pub(crate) fn compile_reasoning_action(
     preset: &ReasoningPresetDescriptor,
     action: &ReasoningPresetAction,
     request_body: &mut serde_json::Value,

@@ -95,19 +95,7 @@ async fn resolve_child_config(
 
     if let (Some(sel), Some(cat)) = (selector, model_catalog) {
         if let Some(resolved) = cat.resolve_model(sel).await {
-            child.model = resolved.model_name;
-            child.provider = resolved.provider;
-            child.api_base = resolved.api_base;
-            child.request_url = resolved.request_url;
-            child.api_key = resolved.api_key;
-            child.custom_headers = resolved.custom_headers;
-            child.skip_ssl_verify = resolved.skip_ssl_verify;
-            child.proxy_url = resolved.proxy_url;
-            child.proxy_username = resolved.proxy_username;
-            child.proxy_password = resolved.proxy_password;
-            child.context_window = resolved.context_window;
-            child.max_output_tokens = resolved.max_output_tokens;
-            child.reasoning_effort = resolved.default_reasoning_effort;
+            resolved.apply_to(&mut child);
         }
     }
     child

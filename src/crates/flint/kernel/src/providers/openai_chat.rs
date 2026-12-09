@@ -749,8 +749,12 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
         };
         body.insert(key.to_string(), json!(max_out));
     }
-    for (k, v) in vendor_effort_fields(ctx.cfg.reasoning_effort.as_deref(), &host, &slug) {
-        body.insert(k, v);
+    if ctx.cfg.catalog_request.is_none() {
+        body.extend(vendor_effort_fields(
+            ctx.cfg.reasoning_effort.as_deref(),
+            &host,
+            &slug,
+        ));
     }
     if let Some(tier) = ctx.cfg.service_tier.as_deref().filter(|s| !s.is_empty()) {
         body.insert("service_tier".to_string(), json!(tier));
@@ -760,7 +764,6 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
             body.insert(k.clone(), v.clone());
         }
     }
-    super::openai_compat::strip_remembered(&mut body, ctx);
     Value::Object(body)
 }
 

@@ -32,7 +32,7 @@ export function buildReasoningPresetsFromEfforts(
     id: level === 'none' ? 'off' : level,
     label: level === 'none' ? 'Off' : level,
     order: index,
-    source: 'adapter_fallback' as const,
+    source: 'model_config' as const,
     effective_effort: level,
     actions: level === 'none'
       ? [{ type: 'toggle' as const, enabled: false }]
@@ -45,44 +45,16 @@ export function resolveModelReasoningProjection(
   catalogProjection: ReasoningCatalogProjection | null | undefined,
   catalogSupportedEfforts?: readonly string[],
 ): ReasoningCatalogProjection | null {
-  const configuredEfforts = normalizeSupportedReasoningEfforts(
-    modelConfig?.supported_reasoning_efforts ?? catalogSupportedEfforts,
-  );
-  if (configuredEfforts !== undefined) {
-    if (configuredEfforts.length === 0) {
-      return { status: 'unsupported', presets: [] };
-    }
-    const existingPresets = catalogProjection?.status === 'known'
-      ? (catalogProjection.presets ?? [])
-      : [];
-    const presets = configuredEfforts.map((level, index) => {
-      const targetSemantic = level === 'none' ? 'off' : level;
-      const matched = existingPresets.find(preset => presetSemanticKey(preset) === targetSemantic);
-      if (matched) {
-        return { ...matched, order: index };
-      }
-      return {
-        id: level === 'none' ? 'off' : level,
-        label: level === 'none' ? 'Off' : level,
-        order: index,
-        source: 'adapter_fallback' as const,
-        effective_effort: level,
-        actions: level === 'none'
-          ? [{ type: 'toggle' as const, enabled: false }]
-          : [{ type: 'effort' as const, value: level }],
-      };
-    });
-    const defaultPreset = catalogProjection?.default_preset
-      && presets.some(preset => preset.id === catalogProjection.default_preset)
-      ? catalogProjection.default_preset
-      : undefined;
-    return {
-      status: 'known',
-      default_preset: defaultPreset,
-      presets,
-    };
-  }
-  return catalogProjection ?? null;
+  const efforts = modelConfig?.supported_reasoning_efforts ?? catalogSupportedEfforts;
+  if (efforts?.length === 0) return { status: 'unsupported', presets: [] };
+  // The executing host has already applied exclusions, authored overrides and
+  // protocol limits. Rebuilding this list can resurrect a disabled preset or
+  // replace a budget/patch ID with an effort the host will reject.
+  if (catalogProjection) return catalogProjection;
+  // Older hosts may publish only the probed list.
+  if (!efforts) return null;
+  const presets = buildReasoningPresetsFromEfforts(efforts);
+  return { status: presets.length ? 'known' : 'unsupported', presets };
 }
 
 function semanticKey(value: string): ReasoningPresetSemanticKey | undefined {

@@ -1,0 +1,66 @@
+// Accent only the chrome. The editor keeps its theme's normal text and surface.
+.openbitfun-effort-surface__light { display: none; }
+
+.openbitfun-chat-input__box[data-effort] {
+  --effort-x: var(--effort-origin);
+  &:dir(rtl) { --effort-x: calc(100% - var(--effort-origin)); }
+  .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
+    border-color: color-mix(in srgb, var(--effort-tone) 60%, var(--openbitfun-color-border-default));
+    box-shadow: var(--openbitfun-shadow-sm), 0 0 12px color-mix(in srgb, var(--effort-tone) 12%, transparent);
+  }
+
+  // Decorative layer over the surface; never becomes a hit target or clips menus.
+  > .openbitfun-effort-surface__light {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: var(--openbitfun-radius-lg);
+    pointer-events: none;
+    background: radial-gradient(ellipse at var(--effort-x) 100%, color-mix(in srgb, var(--effort-tone) 13%, transparent), transparent 72%);
+
+    &::before, &::after {
+      content: '';
+      position: absolute;
+      inset-inline: 2%;
+      inset-block-end: 0;
+      height: 2px;
+      border-radius: inherit;
+      background: linear-gradient(90deg, transparent, var(--effort-tone), transparent);
+    }
+    &::after { opacity: 0; }
+  }
+
+  &[data-effort-dragging] .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
+    transition: none;
+  }
+  &[data-effort-dragging] > .openbitfun-effort-surface__light {
+    background: radial-gradient(ellipse at var(--effort-x) 100%, color-mix(in srgb, var(--effort-tone) 23%, transparent), transparent 70%);
+  }
+
+  .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] {
+    box-shadow: 0 0 0 1px var(--effort-tone), 0 0 9px color-mix(in srgb, var(--effort-tone) 24%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-effort-pulse] > .openbitfun-effort-surface__light::after {
+      height: 100%;
+      background: linear-gradient(106deg, transparent 34%, color-mix(in srgb, var(--effort-tone) 17%, transparent) 50%, transparent 66%);
+      animation: flint-effort-sweep-a 480ms ease-out;
+    }
+    &[data-effort-pulse='b'] > .openbitfun-effort-surface__light::after { animation-name: flint-effort-sweep-b; }
+  }
+
+  @media (forced-colors: active) {
+    > .openbitfun-effort-surface__light { display: none; }
+    .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] { border-color: Highlight; }
+    &[data-effort-dragging] { outline: 2px solid Highlight; }
+  }
+}
+@each $phase in a, b {
+  @keyframes flint-effort-sweep-#{$phase} {
+    from { transform: translateX(-70%); opacity: 0; }
+    30% { opacity: 1; }
+    to { transform: translateX(70%); opacity: 0; }
+  }
+}

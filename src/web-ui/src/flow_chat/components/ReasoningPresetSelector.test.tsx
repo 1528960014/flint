@@ -136,7 +136,7 @@ describe('ReasoningPresetSelector', () => {
     ))).toBe(true);
   });
 
-  it('uses the automatic icon and named manual levels in the trigger', async () => {
+  it('uses an accessible label and one lit meter stop for Auto', async () => {
     const projection = {
       status: 'known' as const,
       default_preset: 'medium',
@@ -162,7 +162,9 @@ describe('ReasoningPresetSelector', () => {
     );
     expect(trigger?.textContent).toBe('');
     expect(trigger?.getAttribute('aria-label')).toBe('Thinking: auto (Medium)');
-    expect(trigger?.querySelector('[data-openbitfun-name="reasoning-auto"]')).not.toBeNull();
+    const meter = trigger?.querySelector('.openbitfun-reasoning-preset-selector__meter');
+    expect(meter?.getAttribute('aria-hidden')).toBe('true');
+    expect(meter?.querySelectorAll('[data-lit="true"]')).toHaveLength(1);
 
     for (const [presetId, label] of [
       ['low', 'Low'],

@@ -205,6 +205,39 @@ fn model_budget_fallback_and_calibrated_prefix_delta() {
 }
 
 #[tokio::test]
+async fn catalog_without_low_compacts_with_default_and_keeps_foreground_override() {
+    let (_dir, mut s, _, requests) = session("short checkpoint").await;
+    s.config.catalog_request = Some(crate::config::CatalogRequestPolicy::new(|body, id| {
+        body["reasoning_effort"] = match id {
+            None => json!("medium"),
+            Some("deep") => json!("high"),
+            Some(id) => return Err(format!("Unsupported reasoning preset: {id}")),
+        };
+        Ok(())
+    }));
+    s.config.reasoning_effort = Some("deep".into());
+    seed(&mut s);
+    assert!(s.compact_now(None, "manual").await.unwrap().1);
+    assert!(matches!(
+        s.submit_turn("continue", vec![]).await,
+        KernelTurnOutcome::Completed(_)
+    ));
+    s.config.reasoning_effort = None;
+    assert!(matches!(
+        s.submit_turn("auto", vec![]).await,
+        KernelTurnOutcome::Completed(_)
+    ));
+    let calls = requests.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|body| &body["reasoning_effort"])
+            .collect::<Vec<_>>(),
+        [&json!("medium"), &json!("high"), &json!("medium")]
+    );
+}
+
+#[tokio::test]
 async fn automatic_triggers_before_foreground_and_manual_summary_chunks_fit() {
     let (_dir, mut s, events, requests) = session("short checkpoint").await;
     s.config.context_window = Some(2400);

@@ -26,12 +26,13 @@ describe('ReasoningEffortSlider', () => {
     Object.defineProperties(event, {
       pointerId: { value: id }, pointerType: { value: pointerType }, isPrimary: { value: id === 1 },
     });
-    act(() => { rail().dispatchEvent(event); });
+    act(() => { rail().dispatchEvent(event); vi.advanceTimersToNextFrame(); });
   };
   const key = (key: string) => act(() => {
     rail().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   });
   beforeEach(() => {
+    vi.useFakeTimers();
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
     onSelect.mockReset();
@@ -48,6 +49,7 @@ describe('ReasoningEffortSlider', () => {
     act(() => root.unmount());
     host.remove();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it.each(['mouse', 'touch'])('snaps %s preview and commits only on release, including outside the rail', kind => {
@@ -64,6 +66,7 @@ describe('ReasoningEffortSlider', () => {
     pointer('pointerup', 400, 1, kind);
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('preset:max');
     expect(rail().releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(rail().getBoundingClientRect).toHaveBeenCalledTimes(1);
   });
 
   it.each(['pointercancel', 'lostpointercapture', 'Escape'])('discards the draft on %s', reason => {

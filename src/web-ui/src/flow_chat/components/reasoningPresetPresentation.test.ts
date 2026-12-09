@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ReasoningPresetDescriptor } from '@/infrastructure/config/types';
 import {
   presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices,
-  resolveReasoningPresetChoice,
+  resolveModelReasoningProjection, resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
 
 const preset = (value: string, order = 0): ReasoningPresetDescriptor => ({
@@ -18,6 +18,16 @@ describe('reasoning preset presentation', () => {
     expect(reasoningAutomaticValue([on, preset('none')], true)).toBe('on');
     expect(reasoningAutomaticValue([on, preset('low'), preset('high')], true)).toBeNull();
     expect(reasoningAutomaticValue([preset('low'), preset('high')], false)).toBeUndefined();
+  });
+
+  it('uses the host projection without rebuilding non-chat, authored or disabled options', () => {
+    const config = { supported_reasoning_efforts: ['low', 'high'] };
+    const known = { status: 'known' as const, default_preset: 'careful', presets: [preset('low'), preset('careful')] };
+    const unsupported = { status: 'unsupported' as const, presets: [] };
+    expect(resolveModelReasoningProjection(config, known)).toBe(known);
+    expect(resolveModelReasoningProjection(config, unsupported)).toBe(unsupported);
+    expect(resolveModelReasoningProjection({ supported_reasoning_efforts: [] }, known)).toEqual(unsupported);
+    expect(resolveModelReasoningProjection(config, undefined)?.presets?.map(p => p.id)).toEqual(['low', 'high']);
   });
 
   it('groups only adapter-confirmed aliases and keeps a legacy selection readable', () => {

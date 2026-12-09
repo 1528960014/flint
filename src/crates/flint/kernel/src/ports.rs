@@ -443,6 +443,32 @@ pub struct ResolvedModelConfig {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub default_reasoning_effort: Option<String>,
+    pub catalog_request: Option<crate::config::CatalogRequestPolicy>,
+}
+
+impl ResolvedModelConfig {
+    /// Install one resolved route as a unit. A catalog policy owns model/static
+    /// defaults; reasoning_effort then represents only a session override.
+    pub fn apply_to(&self, cfg: &mut crate::config::KernelConfig) {
+        cfg.model.clone_from(&self.model_name);
+        cfg.provider = self.provider;
+        cfg.api_base.clone_from(&self.api_base);
+        cfg.request_url.clone_from(&self.request_url);
+        cfg.api_key.clone_from(&self.api_key);
+        cfg.custom_headers.clone_from(&self.custom_headers);
+        cfg.skip_ssl_verify = self.skip_ssl_verify;
+        cfg.proxy_url.clone_from(&self.proxy_url);
+        cfg.proxy_username.clone_from(&self.proxy_username);
+        cfg.proxy_password.clone_from(&self.proxy_password);
+        cfg.context_window = self.context_window;
+        cfg.max_output_tokens = self.max_output_tokens;
+        cfg.catalog_request.clone_from(&self.catalog_request);
+        cfg.reasoning_effort = if self.catalog_request.is_none() {
+            self.default_reasoning_effort.clone()
+        } else {
+            None
+        };
+    }
 }
 
 #[async_trait]

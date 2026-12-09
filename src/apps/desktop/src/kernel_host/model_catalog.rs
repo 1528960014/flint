@@ -35,21 +35,29 @@ impl ModelCatalogPort for DesktopModelCatalog {
         let Some(global) = self.load_global().await else {
             return Vec::new();
         };
-        global
+        let mut entries = Vec::new();
+        for model in global
             .ai
             .models
             .iter()
             .filter(|m| m.enabled && !m.model_name.trim().is_empty())
-            .filter_map(ai_model_to_entry)
-            .collect()
+        {
+            if let Some(entry) = ai_model_to_entry(model).await {
+                entries.push(entry);
+            }
+        }
+        entries
     }
 
     async fn default_model_id(&self) -> Option<String> {
         let global = self.load_global().await?;
         if let Some(primary_id) = global.ai.resolve_model_selection("primary") {
-            if let Some(primary) = global.ai.models.iter().find(|m| {
-                m.id == primary_id && m.enabled && map_provider_kind(&m.provider).is_some()
-            }) {
+            if let Some(primary) = global
+                .ai
+                .models
+                .iter()
+                .find(|m| m.id == primary_id && m.enabled && kernel_provider(m).is_some())
+            {
                 return Some(primary.id.clone());
             }
         }
@@ -57,11 +65,7 @@ impl ModelCatalogPort for DesktopModelCatalog {
             .ai
             .models
             .iter()
-            .find(|m| {
-                m.enabled
-                    && !m.model_name.trim().is_empty()
-                    && map_provider_kind(&m.provider).is_some()
-            })
+            .find(|m| m.enabled && !m.model_name.trim().is_empty() && kernel_provider(m).is_some())
             .map(|m| m.id.clone())
     }
 
@@ -88,25 +92,21 @@ impl ModelCatalogPort for DesktopModelCatalog {
                     .iter()
                     .find(|m| m.enabled && m.id == resolved_id)
             })?;
-        ai_model_to_resolved(found, &global.ai.proxy)
+        ai_model_to_resolved(found, &global.ai.proxy).await
     }
 }
 
-pub fn map_provider_kind(provider: &str) -> Option<ProviderKind> {
-    let norm = provider.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "response" | "responses" | "openai-responses" => Some(ProviderKind::OpenAiResponses),
-        "anthropic" | "claude" => Some(ProviderKind::Anthropic),
-        "gemini" | "gemini-native" | "google" => Some(ProviderKind::GeminiNative),
-        "openai" | "openai-chat" | "chat" | "openrouter" | "nvidia" => {
-            Some(ProviderKind::OpenAiChat)
-        }
-        _ => ProviderKind::parse_flexible(&norm),
-    }
+fn kernel_provider(model: &AIModelConfig) -> Option<ProviderKind> {
+    let endpoint = model
+        .request_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or(&model.base_url);
+    Some(ProviderKind::from_catalog_provider(&model.provider)?.for_endpoint(endpoint))
 }
 
-fn ai_model_to_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry> {
-    let kind = map_provider_kind(&model.provider)?;
+async fn ai_model_to_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry> {
+    let kind = kernel_provider(model)?;
     let display_name = if model.model_name.trim().is_empty() {
         model.name.trim().to_string()
     } else {
@@ -131,27 +131,27 @@ fn ai_model_to_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry> {
         provider_label: Some(provider_label.clone()),
         description: Some(format!("{provider_label} / {display_name}")),
         context_window: model.context_window.filter(|&w| w > 0).map(u64::from),
-        supported_reasoning_efforts: model.supported_reasoning_efforts.clone(),
+        supported_reasoning_efforts: Some(
+            openbitfun_core::project_local_model_reasoning(model)
+                .await
+                .presets
+                .into_iter()
+                .map(|p| p.id)
+                .collect(),
+        ),
     })
 }
 
-fn ai_model_to_resolved(
+async fn ai_model_to_resolved(
     model: &AIModelConfig,
     proxy: &ProxyConfig,
 ) -> Option<ResolvedModelConfig> {
-    let provider = map_provider_kind(&model.provider)?;
+    let provider = kernel_provider(model)?;
     let api_key = (!model.api_key.trim().is_empty()).then(|| model.api_key.clone());
     let custom_headers: HashMap<String, String> = model.custom_headers.clone().unwrap_or_default();
-    let default_effort = model
-        .reasoning
-        .as_ref()
-        .and_then(|r| serde_json::to_value(r).ok())
-        .and_then(|v| {
-            v.get("default_preset")
-                .or_else(|| v.get("defaultPreset"))
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_ascii_lowercase())
-        });
+    let projection = openbitfun_core::project_local_model_reasoning(model).await;
+    let default_effort = projection.default_preset.clone();
+    let options = openbitfun_core::catalog_request_options(model, projection);
     let (proxy_url, proxy_username, proxy_password) =
         if proxy.enabled && !proxy.url.trim().is_empty() {
             (
@@ -183,6 +183,9 @@ fn ai_model_to_resolved(
         context_window: model.context_window.filter(|&w| w > 0).map(u64::from),
         max_output_tokens: model.max_tokens.filter(|&t| t > 0),
         default_reasoning_effort: default_effort,
+        catalog_request: Some(flint_kernel::config::CatalogRequestPolicy::new(
+            move |body, id| options.apply(body, id).map_err(|e| e.to_string()),
+        )),
     })
 }
 
@@ -192,10 +195,25 @@ mod tests {
 
     #[test]
     fn maps_all_four_wire_protocols_including_gemini_native() {
-        assert_eq!(map_provider_kind("responses"), Some(ProviderKind::OpenAiResponses));
-        assert_eq!(map_provider_kind("anthropic"), Some(ProviderKind::Anthropic));
-        assert_eq!(map_provider_kind("openai"), Some(ProviderKind::OpenAiChat));
-        assert_eq!(map_provider_kind("gemini"), Some(ProviderKind::GeminiNative));
-        assert_eq!(map_provider_kind("google"), Some(ProviderKind::GeminiNative));
+        assert_eq!(
+            ProviderKind::from_catalog_provider("responses"),
+            Some(ProviderKind::OpenAiResponses)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("anthropic"),
+            Some(ProviderKind::Anthropic)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("openai"),
+            Some(ProviderKind::OpenAiChat)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("gemini"),
+            Some(ProviderKind::GeminiNative)
+        );
+        assert_eq!(
+            ProviderKind::from_catalog_provider("google"),
+            Some(ProviderKind::GeminiNative)
+        );
     }
 }

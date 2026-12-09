@@ -32,6 +32,7 @@ pub mod i18n;
 pub mod infra_ext;
 pub mod kernel;
 pub mod mcp_orchestration;
+mod model_reasoning;
 pub mod relay_bridge;
 pub mod remote_spark_voice;
 pub mod search_bridge;

@@ -1,5 +1,7 @@
 //! models.dev parsing, provider/model matching, and reasoning preset projection.
 
+mod inference;
+
 use openbitfun_core_types::{
     ModelsDevCatalogSource, ModelsDevReasoningCatalog, ModelsDevReasoningModel,
     ModelsDevReasoningProvider, ProviderCatalogModelCapabilities, ProviderCatalogModelLimits,
@@ -596,6 +598,10 @@ pub fn project_reasoning_catalog_with_supported_efforts(
     trusted_auto_binding: Option<(&str, &str)>,
     supported_reasoning_efforts: Option<&[String]>,
 ) -> ReasoningCatalogProjection {
+    let slug = inference::slug(model_id);
+    if inference::non_chat(&slug) || supported_reasoning_efforts.is_some_and(<[String]>::is_empty) {
+        return project_from_supported_efforts(model_id, None, &[]);
+    }
     if let Some(supported_efforts) = supported_reasoning_efforts {
         return project_from_supported_efforts(model_id, configured, supported_efforts);
     }
@@ -613,8 +619,21 @@ pub fn project_reasoning_catalog_with_supported_efforts(
                     catalog.model(source_provider, source_model)?,
                 ));
             }
-            let source_provider = auto_provider_id(provider, base_url)?;
-            Some((source_provider, catalog.model(source_provider, model_id)?))
+            let official = auto_provider_id(provider, base_url);
+            if let Some(p) = official {
+                if let Some(model) = catalog
+                    .model(p, model_id)
+                    .or_else(|| catalog.model(p, &slug))
+                {
+                    return Some((p, model));
+                }
+            }
+            // Subscription endpoints have their own model tables.
+            if adapter_fallback_provider_id(provider, base_url).is_some() {
+                return None;
+            }
+            let p = inference::source_provider(provider, base_url, &slug)?;
+            Some((p, catalog.model(p, &slug)?))
         }),
         ReasoningCatalogBinding::ModelsDev {
             provider: source_provider,
@@ -624,6 +643,9 @@ pub fn project_reasoning_catalog_with_supported_efforts(
             .map(|source_model| (source_provider.as_str(), source_model)),
     };
 
+    if source_match.is_some_and(|(_, model)| !model.supports_text_generation()) {
+        return project_from_supported_efforts(model_id, None, &[]);
+    }
     let mut descriptors = BTreeMap::<String, ReasoningPresetDescriptor>::new();
     let mut unavailable_descriptors = BTreeMap::<String, ReasoningPresetDescriptor>::new();
     let mut has_unmapped_reasoning = false;
@@ -740,7 +762,9 @@ pub fn project_reasoning_catalog_with_supported_efforts(
     // An explicit models.dev binding may point at an arbitrary gateway and
     // must not grant adapter-inferred capability.
     let allows_adapter_fallback = matches!(binding, ReasoningCatalogBinding::Auto)
-        && source_match.is_none_or(|(_, model)| model.reasoning)
+        && !inference::non_chat(&slug)
+        && source_match
+            .is_none_or(|(_, model)| model.reasoning && model.supports_text_generation())
         && source_match.is_none_or(|(_, model)| model.reasoning_options.is_none());
     if allows_adapter_fallback {
         let support = adapter_reasoning_support(provider, base_url, model_id, provider);
@@ -763,7 +787,9 @@ pub fn project_reasoning_catalog_with_supported_efforts(
     // presets are applied only after an explicit user selection. More precise
     // model- or provider-specific presets continue to win above.
     if allows_adapter_fallback && descriptors.is_empty() {
-        for descriptor in generic_reasoning_descriptors(provider, model_id) {
+        for descriptor in
+            inference::descriptors(provider, &slug, base_url, effective_max_output_tokens)
+        {
             descriptors.insert(descriptor.id.clone(), descriptor);
         }
     }
@@ -827,7 +853,7 @@ pub fn project_reasoning_catalog_with_supported_efforts(
     });
     let status = if !presets.is_empty() {
         ReasoningCapabilityStatus::Known
-    } else if matches!(binding, ReasoningCatalogBinding::Disabled) {
+    } else if matches!(binding, ReasoningCatalogBinding::Disabled) || inference::non_chat(&slug) {
         ReasoningCapabilityStatus::Unsupported
     } else if has_unmapped_reasoning {
         ReasoningCapabilityStatus::Unknown
@@ -981,6 +1007,23 @@ fn project_reasoning_catalog(
     )
 }
 
+/// Normalize transport aliases, not model or account identities.
+pub fn catalog_protocol<'a>(provider: &'a str, endpoint: &str) -> &'a str {
+    match provider {
+        "openai-responses" | "openai_responses" | "response" | "responses" => "responses",
+        "anthropic" | "claude" => "anthropic",
+        "gemini-native" | "gemini_native" | "google" | "gemini" => "gemini",
+        p if inference::chat_protocol(p) => {
+            if is_responses_endpoint(endpoint) {
+                "responses"
+            } else {
+                "openai"
+            }
+        }
+        other => other,
+    }
+}
+
 fn auto_provider_id(provider: &str, base_url: &str) -> Option<&'static str> {
     let provider = provider.trim().to_ascii_lowercase();
     let endpoint = reqwest::Url::parse(base_url.trim()).ok()?;
@@ -988,7 +1031,7 @@ fn auto_provider_id(provider: &str, base_url: &str) -> Option<&'static str> {
         return None;
     }
     let host = endpoint.host_str()?.trim_end_matches('.');
-    match (provider.as_str(), host) {
+    match (catalog_protocol(&provider, base_url), host) {
         ("response" | "responses" | "openai", "api.openai.com") => Some("openai"),
         ("anthropic", "api.anthropic.com") => Some("anthropic"),
         ("gemini" | "google", "generativelanguage.googleapis.com") => Some("google"),
@@ -1115,16 +1158,10 @@ fn adapter_fallback_descriptors(
                     model_id.as_str(),
                 )
             }
-            // These exact models are covered by the adapter's manual-thinking
-            // request tests or built-in model list. `ManualOnly` is otherwise
-            // the unknown/default classification, so it must never become a
-            // family-wide fallback. Budget choices are derived from max_tokens
-            // at request time, so the catalog exposes only a safe on/off mode.
             ReasoningRule::Claude(AnthropicThinkingCapability::ManualOnly)
-                if matches!(model_id.as_str(), "claude-sonnet-4-5" | "claude-haiku-4-5")
-                    && support.toggle =>
+                if inference::manual_claude(&model_id) =>
             {
-                toggle_descriptors(source, provider, model_id.as_str())
+                inference::descriptors(provider, &model_id, base_url, effective_max_output_tokens)
             }
             ReasoningRule::Claude(AnthropicThinkingCapability::ManualEffort)
                 if support.effort || support.budget_tokens =>
@@ -1310,33 +1347,6 @@ fn adapter_fallback_descriptors(
     }
 }
 
-fn generic_reasoning_descriptors(provider: &str, model_id: &str) -> Vec<ReasoningPresetDescriptor> {
-    let provider = provider.trim().to_ascii_lowercase();
-    if !matches!(
-        provider.as_str(),
-        "openai" | "response" | "responses" | "anthropic" | "gemini" | "google"
-    ) {
-        return Vec::new();
-    }
-
-    let model_id = model_id.trim().to_ascii_lowercase();
-    let source = ReasoningPresetSource::AdapterFallback;
-    let execution_provider = crate::providers::shared::GENERIC_REASONING_PROVIDER_ID;
-    let mut descriptors = toggle_descriptors(source, execution_provider, &model_id);
-    descriptors.extend(effort_descriptors(
-        &[
-            Some("low".into()),
-            Some("medium".into()),
-            Some("high".into()),
-        ],
-        false,
-        source,
-        execution_provider,
-        &model_id,
-    ));
-    descriptors
-}
-
 fn adapter_fallback_provider_id(provider: &str, base_url: &str) -> Option<&'static str> {
     if let Some(provider_id) = auto_provider_id(provider, base_url) {
         return Some(provider_id);
@@ -1348,7 +1358,7 @@ fn adapter_fallback_provider_id(provider: &str, base_url: &str) -> Option<&'stat
         return None;
     }
     let host = endpoint.host_str()?.trim_end_matches('.');
-    match (provider.as_str(), host) {
+    match (catalog_protocol(&provider, base_url), host) {
         ("response" | "responses", "chatgpt.com") if is_codex_chatgpt_path(endpoint.path()) => {
             Some("openai")
         }
@@ -1371,10 +1381,9 @@ fn reasoning_display_effort(
     }
     let provider = provider.trim().to_ascii_lowercase();
     if !matches!(
-        provider.as_str(),
-        "openai" | "anthropic" | "deepseek" | "zhipuai" | "siliconflow" | "dashscope"
-    ) || (provider == "openai" && is_responses_endpoint(base_url))
-    {
+        catalog_protocol(&provider, base_url),
+        "openai" | "anthropic"
+    ) {
         return None;
     }
     let execution_model = preset.execution_model.as_deref()?;
@@ -1881,7 +1890,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high"]
+            ["off", "low", "medium", "high", "max"]
         );
         assert!(compatible_gateway.presets.iter().all(|preset| {
             preset.execution_provider.as_deref() == Some(GENERIC_REASONING_PROVIDER_ID)
@@ -1961,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn tested_manual_anthropic_model_uses_conservative_toggle_fallback() {
+    fn manual_anthropic_model_uses_distinct_bounded_budgets() {
         let projection = project_reasoning_catalog(
             "anthropic",
             "claude-haiku-4-5",
@@ -1971,13 +1980,24 @@ mod tests {
         );
 
         assert_eq!(projection.status, ReasoningCapabilityStatus::Known);
+        let budgets: Vec<_> = projection
+            .presets
+            .iter()
+            .map(|p| match p.actions.as_slice() {
+                [ReasoningPresetAction::BudgetTokens { value }] => *value,
+                other => panic!("expected manual budget, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(budgets[0], 1024);
+        assert!(budgets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(*budgets.last().unwrap() < 32000);
         assert_eq!(
             projection
                 .presets
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on"]
+            ["low", "medium", "high", "max"]
         );
         assert!(projection
             .presets
@@ -2159,7 +2179,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high"]
+            ["low", "medium", "high", "max"]
         );
         assert!(projection.presets.iter().all(|preset| {
             preset.source == ReasoningPresetSource::AdapterFallback
@@ -2189,7 +2209,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_catalog_uses_only_generic_defaults_on_untrusted_endpoints() {
+    fn lookalike_endpoints_never_confer_official_or_subscription_identity() {
         for (provider, model, base_url) in [
             (
                 "responses",
@@ -2240,23 +2260,19 @@ mod tests {
             let projection =
                 project_reasoning_catalog(provider, model, base_url, None, Some(&catalog()));
             assert_eq!(projection.status, ReasoningCapabilityStatus::Known);
-            assert_eq!(
-                projection
-                    .presets
-                    .iter()
-                    .map(|preset| preset.id.as_str())
-                    .collect::<Vec<_>>(),
-                ["off", "on", "low", "medium", "high"],
-                "auto catalog must use generic controls for {base_url}"
+            let neutral_gateway = project_reasoning_catalog(
+                provider,
+                model,
+                "https://gateway.example/v1",
+                None,
+                Some(&catalog()),
             );
-            assert!(projection.presets.iter().all(|preset| {
-                preset.source == ReasoningPresetSource::AdapterFallback
-                    && preset.execution_provider.as_deref() == Some(GENERIC_REASONING_PROVIDER_ID)
-            }));
-            assert!(projection
-                .presets
-                .iter()
-                .all(is_protocol_generic_reasoning_preset));
+            assert_eq!(
+                projection, neutral_gateway,
+                "look-alike URL must confer no extra capability: {base_url}"
+            );
+            assert!(super::auto_provider_id(provider, base_url).is_none());
+            assert!(super::adapter_fallback_provider_id(provider, base_url).is_none());
         }
     }
 
@@ -2277,7 +2293,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high"]
+            ["low", "medium", "high", "max"]
         );
         assert!(projection.presets.iter().all(|preset| {
             preset.execution_provider.as_deref() == Some(GENERIC_REASONING_PROVIDER_ID)
@@ -2430,7 +2446,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high", "custom"]
+            ["low", "medium", "high", "max", "custom"]
         );
     }
 
@@ -2451,7 +2467,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high"]
+            ["low", "high", "max"]
         );
     }
 
@@ -2551,7 +2567,7 @@ mod tests {
                 .iter()
                 .map(|preset| preset.id.as_str())
                 .collect::<Vec<_>>(),
-            ["off", "on", "low", "medium", "high"]
+            ["off", "low", "medium", "high", "max"]
         );
         assert!(generic
             .presets

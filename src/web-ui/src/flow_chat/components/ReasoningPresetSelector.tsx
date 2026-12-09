@@ -1,15 +1,16 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Card, Icon, OverflowText, Portal, Tooltip } from '@openbitfun/ui';
+import { Card, OverflowText, Portal, Tooltip } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import type { ReasoningCatalogProjection } from '@/infrastructure/config/types';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
+import { getModelSelectorAnchor, getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
 import {
   presetDisplayLabel, reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue,
   resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
+import { effortColor, useComposerEffort } from './composer/ComposerEffortSurface';
 import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import './ReasoningPresetSelector.scss';
 
@@ -40,7 +41,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
   const menuRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({ position: 'fixed', visibility: 'hidden' });
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({ position: 'fixed', opacity: 0 });
   const [resolvedPlacement, setResolvedPlacement] = useState(dropdownPlacement);
 
   const presets = useMemo(
@@ -48,6 +49,15 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
   );
   const choices = reasoningSliderChoices(presets, allowDefaultReset, t);
   const selected = resolveReasoningPresetChoice(presets.find(preset => preset.id === selectedPreset), presets);
+  const feedback = useComposerEffort();
+  const owner = useRef(Symbol());
+  const stop = Math.max(0, choices.findIndex(choice => choice.value === reasoningSliderValue(selected)));
+  const fraction = choices.length > 1 ? stop / (choices.length - 1) : 0;
+  const visible = choices.length > 0;
+  useLayoutEffect(() => {
+    feedback?.select(owner.current, visible ? fraction : null);
+    return () => feedback?.select(owner.current, null);
+  }, [feedback, visible, fraction]);
   const statusLabel = reasoningSelectionLabel(selected, t);
   const showLabel = triggerPresentation === 'label' || Boolean(selected);
   const defaultPreset = resolveReasoningPresetChoice(presets.find(preset => preset.id === projection?.default_preset), presets);
@@ -69,7 +79,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
       if (!triggerRef.current || !menu) return;
       // Opening transforms scale the painted rect, not the final layout box.
       const layout = getModelSelectorDropdownLayout(
-        triggerRef.current.getBoundingClientRect(), { width: menu.offsetWidth, height: menu.scrollHeight },
+        getModelSelectorAnchor(triggerRef.current), { width: menu.offsetWidth, height: menu.scrollHeight },
         dropdownPlacement, { width: window.innerWidth, height: window.innerHeight },
       );
       setMenuStyle({
@@ -80,7 +90,11 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
     };
     updatePosition();
     const observer = new ResizeObserver(updatePosition);
-    if (triggerRef.current) observer.observe(triggerRef.current);
+    if (triggerRef.current) {
+      observer.observe(triggerRef.current);
+      const composer = triggerRef.current.closest('.openbitfun-chat-input__box');
+      if (composer) observer.observe(composer);
+    }
     if (menuRef.current) observer.observe(menuRef.current);
     window.addEventListener('scroll', updatePosition, true);
     window.addEventListener('resize', updatePosition);
@@ -146,10 +160,11 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
             }
           }}
         >
-          {showLabel ? (
+          <span aria-hidden="true" className="openbitfun-reasoning-preset-selector__meter" style={{ '--effort-tone': effortColor(fraction) } as React.CSSProperties}>
+            {choices.slice(0, 7).map((choice, i) => <i key={choice.value} data-lit={i <= Math.round(fraction * (Math.min(7, choices.length) - 1))} />)}
+          </span>
+          {showLabel && (
             <OverflowText className="openbitfun-reasoning-preset-selector__trigger-label">{statusLabel}</OverflowText>
-          ) : (
-            <Icon name="reasoning-auto" size="xs" />
           )}
         </button>
       </Tooltip>
@@ -190,6 +205,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
                 valueLabel={statusLabel}
                 title={t('reasoningSelector.title')}
                 disabled={locked || !open}
+                sourceLabel={allowDefaultReset && presets.every(p => p.source === 'adapter_fallback') ? t('reasoningSelector.inferred') : undefined}
                 crystal={effortCrystalActive}
                 sliderRef={sliderRef}
                 onSelect={value => { void select(value); }}

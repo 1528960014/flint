@@ -3751,6 +3751,7 @@
     "xhighDesc": "Maximum reasoning depth (slower)"
   },
   "reasoningSelector": {
+    "inferred": "Inferred",
     "crystalTitle": "Crystal effort handle",
     "crystalDescription": "Use a crystal handle and keep the model settings slider open after applying a level.",
     "confirmHint": "Enter to apply",

@@ -3,6 +3,8 @@
 .openbitfun-effort-slider {
   box-sizing: border-box;
   container: effort-slider / inline-size;
+  --effort-accent: var(--effort-preview-tone, var(--effort-selected-tone));
+  --effort-progress: var(--effort-position, var(--effort-fill));
   min-inline-size: 0;
   inline-size: 100%;
   padding: var(--openbitfun-space-2);
@@ -18,6 +20,15 @@
     text-align: start;
     font-size: var(--openbitfun-type-label-md-font-size);
     font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  &__source {
+    margin-inline-end: auto;
+    padding-inline: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-body-sm-font-weight);
+    white-space: nowrap;
   }
 
   &__value {
@@ -64,10 +75,10 @@
 
   &__fill {
     display: block;
-    inline-size: var(--effort-fill);
+    inline-size: var(--effort-progress);
     height: 100%;
     border-radius: inherit;
-    background: var(--openbitfun-color-accent-default);
+    background: var(--effort-accent);
   }
 
   &__tick {
@@ -79,18 +90,19 @@
     background: var(--openbitfun-color-content-muted);
     pointer-events: none;
 
-    &[data-filled='true'] { background: var(--openbitfun-color-accent-default); }
+    &[data-filled='true'] { background: var(--effort-node); }
+    &[data-current] { outline: 2px solid var(--effort-node); outline-offset: 2px; }
   }
 
   &__handle {
     box-sizing: border-box;
     display: block;
     position: absolute;
-    inset-inline-start: var(--effort-fill);
+    inset-inline-start: var(--effort-progress);
     width: 15px;
     height: 15px;
     translate: -50% -50%;
-    border: 3px solid var(--openbitfun-color-accent-default);
+    border: 3px solid var(--effort-accent);
     border-radius: 50%;
     background: var(--openbitfun-color-surface-panel);
     box-shadow: var(--openbitfun-shadow-sm);
@@ -101,7 +113,7 @@
   &[data-crystal] &__handle {
     border-radius: var(--openbitfun-radius-sm);
     rotate: 45deg;
-    background: linear-gradient(135deg, var(--openbitfun-color-surface-panel), var(--openbitfun-color-accent-default));
+    background: linear-gradient(135deg, var(--openbitfun-color-surface-panel), var(--effort-accent));
   }
 
   &__labels button {
@@ -149,7 +161,8 @@
   @media (prefers-reduced-motion: no-preference) {
     &__fill { transition: inline-size 100ms ease-out; }
     &__handle { transition: inset-inline-start 100ms ease-out; }
-    &__rail:active :is(&__fill, &__handle) { transition: none; }
+    &[data-dragging] :is(.openbitfun-effort-slider__fill, .openbitfun-effort-slider__handle) { transition: none; }
+    &[data-dragging] &__handle { box-shadow: 0 0 8px var(--effort-accent); }
   }
 
   @media (forced-colors: active) {
@@ -158,6 +171,7 @@
     &__fill, &__tick[data-filled='true'] { background: Highlight; }
     &__handle, &[data-crystal] &__handle { border-color: Highlight; background: Canvas; }
     &__value { border: 1px solid CanvasText; }
+    &__tick[data-current] { outline-color: Highlight; }
     &__rail:focus-visible { outline-color: Highlight; }
   }
 }
