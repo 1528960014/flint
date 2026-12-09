@@ -37,27 +37,57 @@
   }
 
   &__meter {
+    position: relative;
     display: inline-grid;
     grid-auto-flow: column;
-    grid-auto-columns: 2px;
-    gap: 1px;
-    align-items: end;
-    block-size: 10px;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: center;
+    justify-items: center;
+    box-sizing: border-box;
     flex: none;
+    inline-size: 18px;
+    block-size: 10px;
+    padding-inline: 3px;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--openbitfun-color-border-default);
+    box-shadow: inset 0 1px 2px var(--openbitfun-color-overlay-scrim);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      inline-size: max(7px, var(--meter-fill));
+      border-radius: inherit;
+      background-image: linear-gradient(color-mix(in srgb, var(--openbitfun-color-content-on-dark) 48%, transparent),
+        transparent 56%), var(--effort-spectrum);
+      background-size: 100% 100%, 240% 100%;
+      @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+        animation: flint-effort-current 6s ease-in-out infinite alternate;
+      }
+    }
 
     > i {
-      block-size: 4px;
-      border-radius: var(--openbitfun-radius-pill);
-      background-color: var(--openbitfun-color-border-default);
-      @for $n from 1 through 7 { &:nth-child(#{$n}) { block-size: 3px + $n; } }
-      &[data-lit='true'] { background-color: var(--effort-tone); }
+      position: relative;
+      inline-size: 2px;
+      max-inline-size: 100%;
+      block-size: 3px;
+      border-radius: 9999px;
+      background: var(--openbitfun-color-content-muted);
+      &[data-lit='true'] { background: var(--openbitfun-color-content-on-dark); }
     }
 
     @media (forced-colors: active) {
-      > i { forced-color-adjust: none; background-color: GrayText; }
-      > i[data-lit='true'] { background-color: Highlight; }
+      forced-color-adjust: none;
+      background: Canvas;
+      outline: 1px solid GrayText;
+      &::before { background: Highlight; }
+      > i { background: GrayText; }
+      > i[data-lit='true'] { background: HighlightText; }
     }
   }
+  &[data-openbitfun-presentation='label'] &__meter { inline-size: 26px; block-size: 12px; }
 
   &[data-openbitfun-presentation='label'] &__trigger { gap: var(--openbitfun-space-1); }
 

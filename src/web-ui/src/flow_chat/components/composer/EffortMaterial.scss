@@ -1,0 +1,46 @@
+// One material for the portal rail, meter and composer. Resolve from the active
+// theme in each host rather than sampling the OS theme or passing colors in JS.
+[data-effort-band] {
+  --effort-a: var(--openbitfun-color-identity-project-cyan);
+  --effort-b: var(--openbitfun-color-identity-project-blue);
+  --effort-c: color-mix(in oklab, var(--effort-a) 70%, var(--openbitfun-color-content-on-dark));
+  --effort-d: var(--effort-a);
+  --effort-energy: .48;
+  --effort-spectrum: repeating-linear-gradient(104deg,
+    var(--effort-a) 0%, var(--effort-b) 11%, var(--effort-c) 22%, var(--effort-d) 33%, var(--effort-a) 42%);
+
+  &[data-effort-band='low'] {
+    --effort-c: var(--openbitfun-color-identity-project-cyan);
+    --effort-d: var(--openbitfun-color-identity-project-green);
+    --effort-energy: .57;
+  }
+
+  &[data-effort-band='medium'] {
+    --effort-b: var(--openbitfun-color-identity-project-blue);
+    --effort-c: var(--openbitfun-color-identity-project-purple);
+    --effort-d: color-mix(in oklab, var(--effort-c) 64%, var(--openbitfun-color-content-on-dark));
+    --effort-energy: .73;
+  }
+
+  &[data-effort-band='high'] {
+    --effort-a: var(--openbitfun-color-identity-project-blue);
+    --effort-b: var(--openbitfun-color-identity-project-purple);
+    --effort-c: var(--openbitfun-color-identity-project-pink);
+    --effort-d: color-mix(in oklch, var(--effort-c) 65%, var(--effort-b));
+    --effort-energy: .85;
+  }
+
+  &:is([data-effort-band='xhigh'], [data-effort-band='max']) {
+    --effort-b: var(--openbitfun-color-identity-project-purple);
+    --effort-c: var(--openbitfun-color-identity-project-pink);
+    --effort-d: var(--openbitfun-color-identity-project-yellow);
+    --effort-energy: .94;
+  }
+
+  &[data-effort-band='max'] { --effort-energy: 1; }
+}
+
+@keyframes flint-effort-current {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}

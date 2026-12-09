@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReasoningPresetDescriptor } from '@/infrastructure/config/types';
 import {
-  presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices,
+  presetDisplayLabel, reasoningAutomaticValue, reasoningEffortPaint, reasoningPresetChoices, reasoningSliderChoices,
   resolveModelReasoningProjection, resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
 
@@ -18,6 +18,19 @@ describe('reasoning preset presentation', () => {
     expect(reasoningAutomaticValue([on, preset('none')], true)).toBe('on');
     expect(reasoningAutomaticValue([on, preset('low'), preset('high')], true)).toBeNull();
     expect(reasoningAutomaticValue([preset('low'), preset('high')], false)).toBeUndefined();
+  });
+
+  it('paints by advertised meaning, not label or relative rank, and interpolates pointer position', () => {
+    const choices = reasoningSliderChoices([
+      { ...preset('careful'), effective_effort: 'medium' },
+      { ...preset('fast'), effective_effort: 'low', order: 1 },
+    ], true, key => key);
+    expect(reasoningEffortPaint(choices, 0)).toEqual({ position: 0, band: 'auto' });
+    expect(reasoningEffortPaint(choices, 1.25)).toEqual({ position: .625, band: 'medium' });
+    expect(reasoningEffortPaint(choices, 2)).toEqual({ position: 1, band: 'low' });
+    // Opaque provider IDs affect only presentation order, never the payload.
+    expect(reasoningEffortPaint([{ value: 'one' }, { value: 'two' }], 1).band).toBe('max');
+    expect(choices.map(choice => choice.presetId)).toEqual([null, 'careful', 'fast']);
   });
 
   it('uses the host projection without rebuilding non-chat, authored or disabled options', () => {

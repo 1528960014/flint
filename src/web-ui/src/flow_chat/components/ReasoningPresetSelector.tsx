@@ -7,10 +7,10 @@ import type { ReasoningCatalogProjection } from '@/infrastructure/config/types';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
 import { getModelSelectorAnchor, getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
 import {
-  presetDisplayLabel, reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue,
+  presetDisplayLabel, reasoningEffortPaint, reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue,
   resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
-import { effortColor, useComposerEffort } from './composer/ComposerEffortSurface';
+import { useComposerEffort } from './composer/ComposerEffortSurface';
 import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import './ReasoningPresetSelector.scss';
 
@@ -52,12 +52,12 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
   const feedback = useComposerEffort();
   const owner = useRef(Symbol());
   const stop = Math.max(0, choices.findIndex(choice => choice.value === reasoningSliderValue(selected)));
-  const fraction = choices.length > 1 ? stop / (choices.length - 1) : 0;
+  const { position: fraction, band } = reasoningEffortPaint(choices, stop);
   const visible = choices.length > 0;
   useLayoutEffect(() => {
-    feedback?.select(owner.current, visible ? fraction : null);
+    feedback?.select(owner.current, visible ? { position: fraction, band } : null);
     return () => feedback?.select(owner.current, null);
-  }, [feedback, visible, fraction]);
+  }, [feedback, visible, fraction, band]);
   const statusLabel = reasoningSelectionLabel(selected, t);
   const showLabel = triggerPresentation === 'label' || Boolean(selected);
   const defaultPreset = resolveReasoningPresetChoice(presets.find(preset => preset.id === projection?.default_preset), presets);
@@ -160,7 +160,8 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
             }
           }}
         >
-          <span aria-hidden="true" className="openbitfun-reasoning-preset-selector__meter" style={{ '--effort-tone': effortColor(fraction) } as React.CSSProperties}>
+          <span aria-hidden="true" className="openbitfun-reasoning-preset-selector__meter" data-effort-band={band}
+            style={{ '--meter-fill': `${fraction * 100}%` } as React.CSSProperties}>
             {choices.slice(0, 7).map((choice, i) => <i key={choice.value} data-lit={i <= Math.round(fraction * (Math.min(7, choices.length) - 1))} />)}
           </span>
           {showLabel && (

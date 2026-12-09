@@ -57,6 +57,7 @@ describe('ReasoningEffortSlider', () => {
     expect(rail().setPointerCapture).toHaveBeenCalledWith(1);
     pointer('pointermove', 147, 1, kind);
     expect(value()).toBe('Medium');
+    expect(rail().parentElement?.hasAttribute('data-sweep')).toBe(false);
     expect(host.querySelector('.openbitfun-effort-slider__value')?.textContent).toBe('Medium');
     pointer('pointerup', 290, 2, kind);
     expect(onSelect).not.toHaveBeenCalled();
@@ -66,6 +67,7 @@ describe('ReasoningEffortSlider', () => {
     pointer('pointerup', 400, 1, kind);
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('preset:max');
     expect(rail().releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(rail().parentElement?.dataset.sweep).toBe('a');
     expect(rail().getBoundingClientRect).toHaveBeenCalledTimes(1);
   });
 
@@ -76,6 +78,7 @@ describe('ReasoningEffortSlider', () => {
     else pointer(reason, 190);
     pointer('pointerup', 190);
     expect(value()).toBe('Auto');
+    expect(rail().parentElement?.hasAttribute('data-sweep')).toBe(false);
     expect(onSelect).not.toHaveBeenCalled();
   });
 

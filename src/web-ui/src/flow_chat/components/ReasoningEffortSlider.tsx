@@ -1,10 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { OverflowText } from '@openbitfun/ui';
-import { effortColor, useComposerEffort } from './composer/ComposerEffortSurface';
+import { reasoningEffortPaint, type EffortStop } from './reasoningPresetPresentation';
+import { useComposerEffort } from './composer/ComposerEffortSurface';
 import './ReasoningEffortSlider.scss';
 
 interface Props {
-  options: readonly { value: string; label: string }[];
+  options: readonly (EffortStop & { label: string })[];
   value: string;
   valueLabel: string;
   title: string;
@@ -34,6 +35,7 @@ export function ReasoningEffortSlider({
   const [preview, setPreview] = useState<string | null>(null);
   const index = options.findIndex(option => option.value === (preview ?? value));
   const last = options.length - 1;
+  const paint = reasoningEffortPaint(options, index);
   const label = options[index]?.label ?? valueLabel;
   const optionKeys = JSON.stringify(options.map(option => option.value));
 
@@ -41,7 +43,7 @@ export function ReasoningEffortSlider({
     cancelAnimationFrame(frame.current);
     frame.current = 0;
     surface.current?.style.removeProperty('--effort-position');
-    surface.current?.style.removeProperty('--effort-preview-tone');
+
     surface.current?.removeAttribute('data-dragging');
     feedback?.preview(owner.current, null);
   }
@@ -70,6 +72,9 @@ export function ReasoningEffortSlider({
   function choose(next: number) {
     cancel();
     if (!disabled && options[next]) {
+      // Alternate names so a second release can restart an unfinished sweep.
+      const node = surface.current;
+      if (node) node.dataset.sweep = node.dataset.sweep === 'a' ? 'b' : 'a';
       feedback?.settle();
       onSelect(options[next].value);
     }
@@ -84,7 +89,7 @@ export function ReasoningEffortSlider({
 
   function drag(event: PointerEvent<HTMLDivElement>) {
     position.current = stopAt(event);
-    feedback?.preview(owner.current, last > 0 ? position.current / last : 0, true);
+    feedback?.preview(owner.current, reasoningEffortPaint(options, position.current), true);
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -92,7 +97,7 @@ export function ReasoningEffortSlider({
       const fraction = last > 0 ? x / last : 0;
       surface.current?.setAttribute('data-dragging', '');
       surface.current?.style.setProperty('--effort-position', `${fraction * 100}%`);
-      surface.current?.style.setProperty('--effort-preview-tone', effortColor(fraction));
+
       setPreview(options[Math.round(x)].value);
     });
   }
@@ -124,7 +129,7 @@ export function ReasoningEffortSlider({
     next = Math.max(0, Math.min(last, next));
     if (confirmHint) {
       setPreview(options[next].value);
-      feedback?.preview(owner.current, last > 0 ? next / last : 0);
+      feedback?.preview(owner.current, reasoningEffortPaint(options, next));
     }
     else if (index !== next) choose(next);
   }
@@ -137,7 +142,8 @@ export function ReasoningEffortSlider({
       data-testid={crystal ? 'prism-effort-slider' : 'reasoning-effort-slider'}
       data-crystal={crystal ? String(options[index]?.value === 'auto') : undefined}
       data-disabled={disabled || undefined}
-      style={{ '--effort-count': options.length, '--effort-selected-tone': effortColor(last > 0 ? Math.max(0, index) / last : 0), '--effort-fill': `${last > 0 && index >= 0 ? index / last * 100 : 0}%` } as CSSProperties}
+      data-effort-band={paint.band}
+      style={{ '--effort-count': options.length, '--effort-fill': `${paint.position * 100}%` } as CSSProperties}
     >
       <div className="openbitfun-effort-slider__header" data-openbitfun-component="reasoning-preset-selector" data-openbitfun-part="header">
         <span id={titleId}>{title}</span>
@@ -179,10 +185,10 @@ export function ReasoningEffortSlider({
         onLostPointerCapture={event => { if (pointer.current === event.pointerId) cancel(); }}
       >
         <span className="openbitfun-effort-slider__track" aria-hidden="true">
-          <span className="openbitfun-effort-slider__fill" />
+          {index >= 0 && <span className="openbitfun-effort-slider__fill" />}
         </span>
         {options.map((option, i) => (
-          <span key={option.value} className="openbitfun-effort-slider__tick" aria-hidden="true" data-filled={i <= index} data-current={i === index || undefined} style={{ '--effort-node': effortColor(last > 0 ? i / last : 0) } as CSSProperties} />
+          <span key={option.value} className="openbitfun-effort-slider__tick" aria-hidden="true" data-filled={i <= index} data-current={i === index || undefined} />
         ))}
         {index >= 0 && <span className="openbitfun-effort-slider__handle-lane" aria-hidden="true"><span className="openbitfun-effort-slider__handle" /></span>}
       </div>

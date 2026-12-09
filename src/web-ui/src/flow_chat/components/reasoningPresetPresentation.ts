@@ -164,6 +164,34 @@ export function resolveReasoningPresetChoice(
   return preset && (reasoningPresetChoices(presets).find(candidate => equivalenceKey(candidate) === equivalenceKey(preset)) ?? preset);
 }
 
+const effortBands = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export interface EffortStop {
+  value: string;
+  meaning?: ReasoningPresetSemanticKey;
+}
+export interface EffortPaint {
+  position: number;
+  band: typeof effortBands[number];
+}
+
+/** Named levels keep their material even in sparse catalogs (e.g. High without
+ * Max). For opaque provider presets, use their ordered place on this rail. */
+export function reasoningEffortPaint(
+  options: readonly EffortStop[], stop: number,
+): EffortPaint {
+  const last = options.length - 1;
+  const bounded = Math.max(0, Math.min(stop, last));
+  const position = last > 0 ? bounded / last : 0;
+  const option = options[Math.round(bounded)];
+  const meaning = option?.meaning;
+  switch (meaning) {
+    case 'off': case 'on': case 'adaptive': case 'auto': return { position, band: 'auto' };
+    case 'minimal': case 'low': return { position, band: 'low' };
+    case 'medium': case 'high': case 'xhigh': case 'max': return { position, band: meaning };
+    default: return { position, band: effortBands[Math.round(position * (effortBands.length - 1))] };
+  }
+}
+
 /** Presentation keys are never sent to the provider. In particular, Auto may
  * mean a null reset, an explicit enable/adaptive ID, or no choice at all. */
 export function reasoningSliderChoices(presets: ReasoningPresetDescriptor[], allowDefaultReset: boolean, t: Translate) {
@@ -171,9 +199,9 @@ export function reasoningSliderChoices(presets: ReasoningPresetDescriptor[], all
   if (!ordered.length) return [];
   const automatic = reasoningAutomaticValue(ordered, allowDefaultReset);
   return [
-    ...(automatic === undefined ? [] : [{ value: 'auto', presetId: automatic, label: t('reasoningSelector.auto') }]),
+    ...(automatic === undefined ? [] : [{ value: 'auto', meaning: 'auto' as const, presetId: automatic, label: t('reasoningSelector.auto') }]),
     ...ordered.filter(preset => !isAutomaticReasoningPreset(preset)).map(preset => ({
-      value: `preset:${preset.id}`, presetId: preset.id, label: presetDisplayLabel(preset, t),
+      value: `preset:${preset.id}`, meaning: presetSemanticKey(preset), presetId: preset.id, label: presetDisplayLabel(preset, t),
     })),
   ];
 }

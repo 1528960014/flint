@@ -1,16 +1,12 @@
 import React, { createContext, forwardRef, useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef } from 'react';
+import type { EffortPaint } from '../reasoningPresetPresentation';
+import './EffortMaterial.scss';
 import './ComposerEffortSurface.scss';
 
-const colors = ['accent-default', 'status-info-content', 'status-success-content', 'status-warning-content', 'status-danger-content'];
-export function effortColor(position: number) {
-  const x = Math.min(1, Math.max(0, position)) * (colors.length - 1);
-  const i = Math.floor(x);
-  return `color-mix(in oklab, var(--openbitfun-color-${colors[i]}) ${((1 - (x - i)) * 100).toFixed(1)}%, var(--openbitfun-color-${colors[Math.ceil(x)]}))`;
-}
 
 interface EffortFeedback {
-  select: (owner: symbol, position: number | null) => void;
-  preview: (owner: symbol, position: number | null, dragging?: boolean) => void;
+  select: (owner: symbol, paint: EffortPaint | null) => void;
+  preview: (owner: symbol, paint: EffortPaint | null, dragging?: boolean) => void;
   settle: () => void;
 }
 
@@ -24,8 +20,8 @@ export const ComposerEffortSurface = forwardRef<HTMLDivElement, React.HTMLAttrib
     const root = useRef<HTMLDivElement>(null);
     useImperativeHandle(forwardedRef, () => root.current!);
     const state = useRef({
-      selectedBy: null as symbol | null, selected: null as number | null,
-      gesture: null as symbol | null, preview: null as number | null, dragging: false,
+      selectedBy: null as symbol | null, selected: null as EffortPaint | null,
+      gesture: null as symbol | null, preview: null as EffortPaint | null, dragging: false,
       frame: 0, timer: 0, beat: false,
     });
     const feedback = useMemo<EffortFeedback>(() => {
@@ -40,11 +36,11 @@ export const ComposerEffortSurface = forwardRef<HTMLDivElement, React.HTMLAttrib
           node.toggleAttribute('data-effort', p !== null);
           node.toggleAttribute('data-effort-dragging', s.dragging);
           if (p === null) {
-            node.style.removeProperty('--effort-tone');
+            delete node.dataset.effortBand;
             node.style.removeProperty('--effort-origin');
           } else {
-            node.style.setProperty('--effort-tone', effortColor(p));
-            node.style.setProperty('--effort-origin', `${p * 100}%`);
+            node.dataset.effortBand = p.band;
+            node.style.setProperty('--effort-origin', `${p.position * 100}%`);
           }
         });
       };

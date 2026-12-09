@@ -19,12 +19,13 @@ const query = new URLSearchParams(location.search);
 const theme = query.get('theme') ?? 'flint-paper';
 const lang = query.get('lang') === 'en' ? 'en-US' : 'zh-CN';
 const expanded = query.has('expanded');
+const levels = query.has('seven') ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'max'];
 const model = 'Standard · Local chat';
 const fixture = Object.assign(window, { effortWrites: [] as (string | null)[], editorRenders: 0 });
 i18nAPI.getCurrentLanguage = async () => lang;
 const reasoningCatalog: ExternalModelSelection['reasoningCatalog'] = {
   version: 1, default_models: {}, models: [{ id: model, reasoning: { status: 'known',
-    presets: (['low', 'medium', 'high', 'max'] as const).map((id, order) => ({
+    presets: levels.map((id, order) => ({
       id, order, label: id, source: 'adapter_fallback', actions: [{ type: 'effort', value: id }],
     })),
   } }],
@@ -47,7 +48,7 @@ function Fixture() {
         <div className="openbitfun-chat-input__actions-right">
           <div className="openbitfun-chat-input__model-action"><ModelSelector currentMode="Standard" externalSelection={selection}
             reasoningTriggerPresentation="label" dropdownPlacement={expanded ? 'bottom' : 'top'} /></div>
-          <span className="openbitfun-chat-input__send-action"><ChatComposerActionButton
+          <span className="openbitfun-chat-input__send-action" data-openbitfun-action="send"><ChatComposerActionButton
             className="openbitfun-chat-input__send-button" aria-label={lang === 'en-US' ? 'Send' : '发送'}
             icon={<Icon name="arrow-up" size="lg" />} variant="primary" /></span>
         </div>

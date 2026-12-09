@@ -1,66 +1,110 @@
-// Accent only the chrome. The editor keeps its theme's normal text and surface.
+// Cut out the center before painting any moving light. Even the release pulse
+// is confined to the rim; neither text nor the editor's hit targets are tinted.
+@mixin effort-rim($width) {
+  box-sizing: border-box;
+  padding: $width;
+  mask: linear-gradient(currentColor 0 0) content-box, linear-gradient(currentColor 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
 .openbitfun-effort-surface__light { display: none; }
 
 .openbitfun-chat-input__box[data-effort] {
   --effort-x: var(--effort-origin);
+  --effort-brightness: var(--effort-energy);
   &:dir(rtl) { --effort-x: calc(100% - var(--effort-origin)); }
+  &[data-effort-dragging] { --effort-brightness: min(1, var(--effort-energy) + .22); }
+
   .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
-    border-color: color-mix(in srgb, var(--effort-tone) 60%, var(--openbitfun-color-border-default));
-    box-shadow: var(--openbitfun-shadow-sm), 0 0 12px color-mix(in srgb, var(--effort-tone) 12%, transparent);
-  }
-
-  // Decorative layer over the surface; never becomes a hit target or clips menus.
-  > .openbitfun-effort-surface__light {
-    display: block;
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-    border-radius: var(--openbitfun-radius-lg);
-    pointer-events: none;
-    background: radial-gradient(ellipse at var(--effort-x) 100%, color-mix(in srgb, var(--effort-tone) 13%, transparent), transparent 72%);
-
-    &::before, &::after {
-      content: '';
-      position: absolute;
-      inset-inline: 2%;
-      inset-block-end: 0;
-      height: 2px;
-      border-radius: inherit;
-      background: linear-gradient(90deg, transparent, var(--effort-tone), transparent);
-    }
-    &::after { opacity: 0; }
-  }
-
-  &[data-effort-dragging] .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
+    // Keep the theme's opaque writing surface, native focus and layout.
+    border-color: color-mix(in oklab, var(--effort-b) 32%, var(--openbitfun-color-border-default));
     transition: none;
   }
-  &[data-effort-dragging] > .openbitfun-effort-surface__light {
-    background: radial-gradient(ellipse at var(--effort-x) 100%, color-mix(in srgb, var(--effort-tone) 23%, transparent), transparent 70%);
+
+  > .openbitfun-effort-surface__light {
+    @include effort-rim(2px);
+    display: block;
+    position: absolute;
+    inset: -1px;
+    container-type: size;
+    overflow: hidden;
+    border-radius: calc(var(--openbitfun-control-composer-surface-radius) + 1px);
+    background-image: var(--effort-spectrum);
+    background-size: 240% 100%;
+    opacity: var(--effort-brightness);
   }
 
-  .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] {
-    box-shadow: 0 0 0 1px var(--effort-tone), 0 0 9px color-mix(in srgb, var(--effort-tone) 24%, transparent);
+  // Reflection is below the box, not a wash over the draft. The hotspot
+  // follows the pointer continuously between stops (also in RTL).
+  &::after {
+    content: '';
+    position: absolute;
+    inset-inline: 3%;
+    inset-block-start: 100%;
+    height: 7px;
+    border-radius: 50%;
+    pointer-events: none;
+    background-image: radial-gradient(ellipse at var(--effort-x) 0%, var(--effort-c), transparent 57%),
+      var(--effort-spectrum);
+    background-size: 100% 100%, 240% 100%;
+    filter: blur(5px);
+    opacity: calc(.42 * var(--effort-brightness));
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    &[data-effort-pulse] > .openbitfun-effort-surface__light::after {
-      height: 100%;
-      background: linear-gradient(106deg, transparent 34%, color-mix(in srgb, var(--effort-tone) 17%, transparent) 50%, transparent 66%);
-      animation: flint-effort-sweep-a 480ms ease-out;
+  &:is([data-effort-band='xhigh'], [data-effort-band='max'])
+    [data-openbitfun-action='send'] .openbitfun-chat-input__send-button:not(:disabled) {
+    box-shadow: 0 0 8px color-mix(in srgb, var(--effort-c) 55%, transparent);
+    &::after {
+      @include effort-rim(2px);
+      content: '';
+      position: absolute;
+      inset: -1px;
+      border-radius: inherit;
+      background-image: var(--effort-spectrum);
+      background-size: 240% 100%;
     }
-    &[data-effort-pulse='b'] > .openbitfun-effort-surface__light::after { animation-name: flint-effort-sweep-b; }
+  }
+
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    > .openbitfun-effort-surface__light {
+      animation: flint-effort-current 8s ease-in-out infinite alternate, flint-effort-breathe 3.2s ease-in-out infinite alternate;
+    }
+    &::after, [data-openbitfun-action='send'] .openbitfun-chat-input__send-button::after {
+      animation: flint-effort-current 8s ease-in-out infinite alternate;
+    }
+    &[data-effort-pulse] > .openbitfun-effort-surface__light::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      // Rotate a square inside the stationary mask, not the rectangular rim.
+      width: max(145cqw, 145cqh);
+      aspect-ratio: 1;
+      background: conic-gradient(transparent 65%, var(--effort-d) 85%,
+        var(--openbitfun-color-content-on-dark) 94%, transparent);
+      opacity: 0;
+      animation: flint-effort-orbit-a 480ms ease-out;
+    }
+    &[data-effort-pulse='b'] > .openbitfun-effort-surface__light::after { animation-name: flint-effort-orbit-b; }
   }
 
   @media (forced-colors: active) {
-    > .openbitfun-effort-surface__light { display: none; }
-    .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] { border-color: Highlight; }
+    > .openbitfun-effort-surface__light, &::after,
+    [data-openbitfun-action='send'] .openbitfun-chat-input__send-button::after { display: none; }
+    .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] { border-color: CanvasText; }
     &[data-effort-dragging] { outline: 2px solid Highlight; }
   }
 }
-@each $phase in a, b {
-  @keyframes flint-effort-sweep-#{$phase} {
-    from { transform: translateX(-70%); opacity: 0; }
-    30% { opacity: 1; }
-    to { transform: translateX(70%); opacity: 0; }
+
+@keyframes flint-effort-breathe {
+  from { opacity: calc(.8 * var(--effort-brightness)); }
+  to { opacity: var(--effort-brightness); }
+}
+@each $beat in a, b {
+  @keyframes flint-effort-orbit-#{$beat} {
+    from { transform: translate(-50%, -50%) rotate(-90deg); opacity: 0; }
+    16%, 76% { opacity: 1; }
+    to { transform: translate(-50%, -50%) rotate(270deg); opacity: 0; }
   }
 }

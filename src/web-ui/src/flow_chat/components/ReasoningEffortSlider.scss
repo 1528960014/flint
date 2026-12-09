@@ -3,8 +3,10 @@
 .openbitfun-effort-slider {
   box-sizing: border-box;
   container: effort-slider / inline-size;
-  --effort-accent: var(--effort-preview-tone, var(--effort-selected-tone));
   --effort-progress: var(--effort-position, var(--effort-fill));
+  --effort-glass: var(--openbitfun-color-content-on-dark);
+  --effort-depth: var(--openbitfun-color-content-on-light);
+  --effort-cap: 10px;
   min-inline-size: 0;
   inline-size: 100%;
   padding: var(--openbitfun-space-2);
@@ -49,8 +51,8 @@
 
   &__rail {
     position: relative;
-    height: var(--openbitfun-control-height-md);
-    border-radius: var(--openbitfun-radius-base);
+    height: max(36px, var(--openbitfun-control-height-md));
+    border-radius: 9999px;
     cursor: grab;
     touch-action: none;
 
@@ -66,54 +68,110 @@
     pointer-events: none;
   }
 
+  // The cap extends past the first/last stop. Pointer geometry and the dot
+  // grid still run center-to-center; even Auto has a small pool of liquid.
   &__track {
-    height: 4px;
-    margin-top: -2px;
-    border-radius: var(--openbitfun-radius-pill);
-    background: var(--openbitfun-color-border-default);
+    box-sizing: border-box;
+    inset-inline: calc(50% / var(--effort-count) - var(--effort-cap));
+    padding-inline: var(--effort-cap);
+    height: calc(2 * var(--effort-cap));
+    transform: translateY(-50%);
+    overflow: hidden;
+    border-radius: 9999px;
+    background: color-mix(in oklab, var(--openbitfun-color-surface-panel) 83%, var(--effort-depth));
+    box-shadow: inset 0 1px 3px color-mix(in srgb, var(--effort-depth) 34%, transparent),
+      inset 0 0 0 1px var(--openbitfun-color-border-subtle),
+      0 1px 0 color-mix(in srgb, var(--effort-glass) 18%, transparent);
   }
 
   &__fill {
     display: block;
-    inline-size: var(--effort-progress);
+    position: relative;
+    overflow: hidden;
+    margin-inline-start: calc(-1 * var(--effort-cap));
+    inline-size: calc(var(--effort-progress) + 2 * var(--effort-cap));
     height: 100%;
     border-radius: inherit;
-    background: var(--effort-accent);
+    background-image: linear-gradient(180deg,
+      color-mix(in srgb, var(--effort-glass) 26%, transparent), transparent 50%,
+      color-mix(in srgb, var(--effort-depth) 23%, transparent)), var(--effort-spectrum);
+    background-size: 100% 100%, 240% 100%;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--effort-glass) 28%, transparent);
+
+    // A glossy meniscus and a tiled diagonal caustic. One tile of travel
+    // makes the current continuous without a visible reset at either end.
+    &::before, &::after { content: ''; position: absolute; }
+    &::before {
+      inset: 1px 3px 52%;
+      border-radius: inherit;
+      background: linear-gradient(var(--effort-glass), transparent);
+      opacity: .45;
+    }
+    &::after {
+      inset: 0 -72px 0 0;
+      background-image: radial-gradient(ellipse at 40% -95%, transparent 66%,
+        color-mix(in srgb, var(--effort-glass) 42%, transparent) 73%, transparent 80%),
+        linear-gradient(117deg, transparent 28%, color-mix(in srgb, var(--effort-glass) 26%, transparent) 43%,
+        transparent 55%);
+      background-size: 72px 100%;
+    }
   }
 
   &__tick {
     position: relative;
     justify-self: center;
-    width: 7px;
-    height: 7px;
+    width: 4px;
+    height: 4px;
     border-radius: 50%;
     background: var(--openbitfun-color-content-muted);
+    box-shadow: 0 1px 1px color-mix(in srgb, var(--effort-glass) 32%, transparent);
     pointer-events: none;
 
-    &[data-filled='true'] { background: var(--effort-node); }
-    &[data-current] { outline: 2px solid var(--effort-node); outline-offset: 2px; }
+    &[data-filled='true'] {
+      background: var(--effort-glass);
+      box-shadow: 0 0 4px var(--effort-glass);
+    }
   }
 
   &__handle {
     box-sizing: border-box;
-    display: block;
+    display: grid;
+    place-items: center;
     position: absolute;
     inset-inline-start: var(--effort-progress);
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 24px;
     translate: -50% -50%;
-    border: 3px solid var(--effort-accent);
-    border-radius: 50%;
-    background: var(--openbitfun-color-surface-panel);
-    box-shadow: var(--openbitfun-shadow-sm);
+    border: 1px solid var(--effort-glass);
+    border-radius: 9999px;
+    background: linear-gradient(150deg, var(--effort-glass),
+      color-mix(in srgb, var(--effort-glass) 73%, var(--effort-b)) 46%,
+      color-mix(in srgb, var(--effort-glass) 38%, var(--effort-c)));
+    box-shadow: inset 0 -2px 3px color-mix(in srgb, var(--effort-b) 53%, transparent),
+      0 1px 3px color-mix(in srgb, var(--effort-depth) 50%, transparent);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -2px;
+      border-radius: inherit;
+      box-shadow: 0 0 7px 1px var(--effort-c);
+      opacity: .52;
+    }
+    &::after {
+      content: '';
+      width: 3px;
+      height: 8px;
+      border-radius: inherit;
+      background: var(--effort-b);
+      opacity: .72;
+    }
   }
-
   &:dir(rtl) &__handle { translate: 50% -50%; }
-
-  &[data-crystal] &__handle {
-    border-radius: var(--openbitfun-radius-sm);
-    rotate: 45deg;
-    background: linear-gradient(135deg, var(--openbitfun-color-surface-panel), var(--effort-accent));
+  &[data-crystal] &__handle::after {
+    width: 6px;
+    height: 8px;
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
   }
 
   &__labels button {
@@ -158,20 +216,55 @@
   &[data-disabled='true'] { opacity: 0.6; }
   &[data-disabled='true'] :is(&__rail, button) { cursor: default; }
 
-  @media (prefers-reduced-motion: no-preference) {
-    &__fill { transition: inline-size 100ms ease-out; }
-    &__handle { transition: inset-inline-start 100ms ease-out; }
-    &[data-dragging] :is(.openbitfun-effort-slider__fill, .openbitfun-effort-slider__handle) { transition: none; }
-    &[data-dragging] &__handle { box-shadow: 0 0 8px var(--effort-accent); }
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    &__fill { animation: flint-effort-current 5s ease-in-out infinite alternate; }
+    &__fill::after { animation: flint-effort-ribbon 2.8s linear infinite; }
+    &__handle { transition: transform 120ms ease-out; }
+    &__handle::before { animation: flint-effort-halo 2.6s ease-in-out infinite alternate; }
+    &[data-dragging] &__handle { transform: scale(1.12); }
+
+    &__track::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      opacity: 0;
+      background: linear-gradient(112deg, transparent 26%, var(--effort-glass) 50%, transparent 74%);
+    }
+    @each $beat in a, b {
+      &[data-sweep='#{$beat}'] &__track::after { animation: flint-effort-rail-#{$beat} 480ms ease-out; }
+      @at-root {
+        @keyframes flint-effort-rail-#{$beat} {
+          from { transform: translateX(-85%); opacity: 0; }
+          30% { opacity: .65; }
+          to { transform: translateX(85%); opacity: 0; }
+        }
+      }
+    }
+    &[data-disabled='true'] &__fill,
+    &[data-disabled='true'] &__fill::after,
+    &[data-disabled='true'] &__handle::before { animation-play-state: paused; }
   }
 
   @media (forced-colors: active) {
-    &__track, &__tick, &__fill, &__handle { forced-color-adjust: none; }
-    &__track, &__tick { background: GrayText; }
-    &__fill, &__tick[data-filled='true'] { background: Highlight; }
-    &__handle, &[data-crystal] &__handle { border-color: Highlight; background: Canvas; }
+    &__track, &__tick, &__fill, &__handle { forced-color-adjust: none; box-shadow: none; }
+    &__track { background: Canvas; outline: 1px solid GrayText; outline-offset: -1px; }
+    &__tick { background: GrayText; }
+    &__fill { background: Highlight; }
+    &__tick[data-filled='true'] { background: HighlightText; box-shadow: none; }
+    &__handle { border: 2px solid Highlight; background: Canvas; }
+    &__fill::before, &__fill::after, &__handle::before { display: none; }
+    &__handle::after { background: CanvasText; }
     &__value { border: 1px solid CanvasText; }
-    &__tick[data-current] { outline-color: Highlight; }
     &__rail:focus-visible { outline-color: Highlight; }
   }
+}
+
+@keyframes flint-effort-ribbon {
+  from { transform: translateX(-72px); }
+  to { transform: translateX(0); }
+}
+@keyframes flint-effort-halo {
+  from { opacity: .34; }
+  to { opacity: .78; }
 }
