@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   isManualCompactionPending,
   markManualCompactionPending,
+  retryManualCompactionId,
+  markManualCompactionUncertain,
   resetManualCompactionStateForTest,
   settleManualCompaction,
 } from './manualCompactionState';
@@ -19,6 +21,15 @@ describe('manualCompactionState', () => {
 
     settleManualCompaction('session-1', 'turn-1');
     expect(isManualCompactionPending('session-1')).toBe(false);
+  });
+
+  it('reuses the request identity after a lost acknowledgement', () => {
+    markManualCompactionPending('s', 'requested');
+    markManualCompactionUncertain('s', 'requested');
+    expect(isManualCompactionPending('s')).toBe(false);
+    expect(retryManualCompactionId('s')).toBe('requested');
+    settleManualCompaction('s', 'requested');
+    expect(retryManualCompactionId('s')).toBeUndefined();
   });
 
   it('keeps independent sessions isolated', () => {

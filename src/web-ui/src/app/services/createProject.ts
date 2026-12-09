@@ -14,6 +14,13 @@ export async function createProject(
 ): Promise<boolean> {
   const surface = getActiveSurfaceScope();
   const name = draft.name.trim();
+  // Never let an incomplete SSH selection turn into an unscoped directory request.
+  for (const remote of [draft.remote, ...draft.folders.map(folder => folder.remote)]) {
+    if (remote && !remote.connectionId?.trim()) throw new Error('Missing SSH connection for project folder.');
+  }
+  if (draft.remote && draft.folders.some(folder => folder.remote?.connectionId !== draft.remote?.connectionId)) {
+    throw new Error('All project folders must belong to the same host.');
+  }
   const uniqueFolders = new Map<string, ProjectFolder>();
   for (const folder of draft.folders) {
     const key = projectFolderKey(folder);

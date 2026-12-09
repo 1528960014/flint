@@ -32,6 +32,12 @@ export function isHostIssuedTurnCatalogRevision(revision: string): boolean {
   return !revision.startsWith(LOCAL_TURN_CATALOG_REVISION_PREFIX);
 }
 
+/** The hot event target is the tail; replay and late tool updates can target any turn. */
+export function indexOfDialogTurn(turns: readonly DialogTurn[], turnId: string): number {
+  const tail = turns.length - 1;
+  return turns[tail]?.id === turnId ? tail : turns.findIndex(turn => turn.id === turnId);
+}
+
 export function asLocalTurnIndex(value: number): LocalTurnIndex {
   return value as LocalTurnIndex;
 }

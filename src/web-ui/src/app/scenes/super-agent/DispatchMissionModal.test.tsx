@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 
-describe('DispatchMissionModal session reuse selector', () => {
+describe('DispatchMissionModal', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -96,6 +96,54 @@ describe('DispatchMissionModal session reuse selector', () => {
       title: '更新中转站镜像',
       sessionPolicy: 'auto',
       targetSessionId: undefined,
+      reasoningEffort: undefined,
+      serviceTier: undefined,
+      fastMode: undefined,
+      presetId: undefined,
     }));
+  });
+
+  it('keeps edited overrides across overview refreshes, including explicit off and a custom preset', async () => {
+    vi.spyOn(superAgentApi, 'listAssistantSessions').mockResolvedValue({ assistantId: 'alpha', workspaceId: '', sessions: [] });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const render = (open: boolean) => act(async () => root.render(
+      <DispatchMissionModal open={open} onOpenChange={() => {}} assistants={[{ id: 'alpha', label: 'Alpha' }]}
+        projectRepos={[]} defaultLeadId="alpha" defaultCallerTier="chief" templates={[]} submitting={false}
+        initialExecution={{ reasoningEffort: 'high', serviceTier: 'custom-tier', fastMode: true }}
+        onSubmit={onSubmit}
+      />,
+    ));
+    await render(true);
+    const form = document.body.querySelector('form')!;
+    const select = (name: string) => form.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    const change = (name: string, value: string) => {
+      const field = select(name);
+      field.value = value;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const input = (node: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value);
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    expect(select('serviceTier').value).toBe('custom-tier');
+    act(() => {
+      change('reasoningEffort', 'max');
+      change('serviceTier', 'priority');
+      change('fastMode', 'false');
+      input(form.querySelector('[name="presetId"]')!, '  kernel:custom  ');
+      input(form.querySelector('[data-testid="sa-dispatch-title-input"]')!, 'Inspect changes');
+    });
+    await render(true); // New assistant/options object identity must not wipe in-flight edits.
+    expect(select('reasoningEffort').value).toBe('max');
+    await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      reasoningEffort: 'max', serviceTier: 'priority', fastMode: false, presetId: 'kernel:custom',
+    }));
+
+    await render(false);
+    await render(true);
+    const reopened = document.body.querySelector('form')!;
+    expect(reopened.querySelector<HTMLSelectElement>('[name="reasoningEffort"]')!.value).toBe('high');
+    expect(reopened.querySelector<HTMLInputElement>('[name="presetId"]')!.value).toBe('');
   });
 });

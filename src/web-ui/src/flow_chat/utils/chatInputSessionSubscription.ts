@@ -190,13 +190,38 @@ export interface ChatInputSessionsSnapshot {
   facts: ChatInputSessionFactSnapshot[];
 }
 
+/** A mounted composer must not pin the old map (and every inactive transcript)
+ * between changes to its own controls. Keep only its two possible targets. */
+export function createChatInputSessionProjection(targetIds: Array<string | null | undefined>) {
+  const ids = [...new Set(targetIds.filter((id): id is string => Boolean(id)))];
+  let facts: ReturnType<typeof selectChatInputSessionsSnapshot> | undefined;
+  let sessions: Map<string, Session> | undefined;
+  let epoch: number | undefined;
+  return (state: FlowChatState, currentEpoch: number): ReadonlyMap<string, Session> => {
+    const previous = sessions;
+    if (previous && epoch === currentEpoch && ids.every(id => previous.get(id) === state.sessions.get(id))) return previous;
+    const next = selectChatInputSessionsSnapshot(state, ids, null);
+    if (!sessions || epoch !== currentEpoch || !facts || !areChatInputSessionsSnapshotsEqual(facts, next)) {
+      facts = next;
+      epoch = currentEpoch;
+      sessions = new Map();
+      for (const id of ids) {
+        const target = state.sessions.get(id);
+        if (target) sessions.set(id, target);
+      }
+    }
+    return sessions;
+  };
+}
+
 export function selectChatInputSessionsSnapshot(
   state: FlowChatState,
   trackedIds: ReadonlyArray<string | null | undefined>,
+  activeSessionId = state.activeSessionId,
 ): ChatInputSessionsSnapshot {
   const seen = new Set<string>();
   const facts: ChatInputSessionFactSnapshot[] = [];
-  const candidates = [state.activeSessionId, ...trackedIds];
+  const candidates = [activeSessionId, ...trackedIds];
   for (const id of candidates) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -205,7 +230,7 @@ export function selectChatInputSessionsSnapshot(
       facts.push(extractChatInputSessionFacts(session));
     }
   }
-  return { activeSessionId: state.activeSessionId ?? null, facts };
+  return { activeSessionId: activeSessionId ?? null, facts };
 }
 
 export function areChatInputSessionsSnapshotsEqual(

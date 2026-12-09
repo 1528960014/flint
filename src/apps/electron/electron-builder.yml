@@ -25,6 +25,11 @@ extraResources:
     to: web-ui/dist
     filter:
       - "**/*"
+  # Built web-ui-next static bundle (vite outDir: dist relative to src/web-ui-next)
+  - from: ../../web-ui-next/dist
+    to: web-ui-next/dist
+    filter:
+      - "**/*"
   # Tray & app icon assets
   - from: ../desktop/icons
     to: icons
@@ -54,6 +59,17 @@ extraResources:
     to: third-party/models.dev
     filter:
       - models-dev.*
+  # Bundled flashgrep workspace search daemon binary (cross-platform naming)
+  - from: ../../../resources/flashgrep
+    to: flashgrep
+    filter:
+      - "flashgrep*"
+      - VERSION.json
+  # Bundled DeepSeek Harness (dsh) ACP profile
+  - from: ../../../packages/dsh-acp/dist-profile
+    to: resources/dsh-profile
+    filter:
+      - "**/*"
 
 win:
   icon: ../desktop/icons/openbitfun-app-icon.ico

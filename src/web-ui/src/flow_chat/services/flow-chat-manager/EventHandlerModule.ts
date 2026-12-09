@@ -110,7 +110,6 @@ import {
 } from './RuntimeStatusModule';
 import { requestRuntimeProjectionRepair } from './PeerSessionRefreshModule';
 import {
-  isManualCompactionPending,
   markManualCompactionPending,
   settleManualCompaction,
 } from '../manualCompactionState';
@@ -121,21 +120,11 @@ import {
   stripOptimisticTurnAdoption,
 } from '../../utils/optimisticTurnAdoption';
 import { isAcpFlowSession } from '../../utils/acpSession';
-import { nextStorageTurnIndex, resolveStorageTurnIndex } from '../../utils/flowChatTurnIdentity';
+import { indexOfDialogTurn, nextStorageTurnIndex, resolveStorageTurnIndex } from '../../utils/flowChatTurnIdentity';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { resolveLegacySessionWorkspace } from '@/infrastructure/api/service-api/legacyWorkspaceCompatibility';
 
 const pendingImageAnalysisTurns = new Map<string, string>();
-
-function settleManualCompactionEvent(sessionId: string, turnId?: string): void {
-  // Older hosts may ignore the caller-provided id. Once a terminal event is
-  // observed for the pending session, adopt its authoritative turn id before
-  // settling so replay remains compatible across upgrades.
-  if (isManualCompactionPending(sessionId) && typeof turnId === 'string') {
-    markManualCompactionPending(sessionId, turnId);
-  }
-  settleManualCompaction(sessionId, turnId);
-}
 
 /** Apply host timing separately from model arguments and tolerate event batching. */
 export function handleUserQuestionWaiting(context: FlowChatContext, event: {
@@ -883,24 +872,34 @@ export async function initializeEventListeners(
   onTodoWriteResult: (sessionId: string, turnId: string, result: any) => void
 ): Promise<() => void> {
   const { api } = await import('@/infrastructure/api/service-api/ApiClient');
-  const unlistenUserQuestion = api.listen('backend-event-toolawaitinguserinput', (payload: any) => {
+  const disposers: Array<() => void> = [];
+  const cleanup = () => {
+    for (const dispose of disposers.splice(0).reverse()) {
+      try { dispose(); } catch (error) { log.warn('Failed to detach event listener', { error }); }
+    }
+  };
+  const listen = (name: string, callback: (payload: any) => void) => {
+    try { disposers.push(api.listen(name, callback)); }
+    catch (error) { cleanup(); throw error; }
+  };
+  listen('backend-event-toolawaitinguserinput', (payload: any) => {
     handleUserQuestionWaiting(context, payload?.value ?? payload);
   });
-  const unlistenProgress = api.listen('backend-event-toolexecutionprogress', (payload: any) => {
+  listen('backend-event-toolexecutionprogress', (payload: any) => {
     handleToolExecutionProgress(payload);
   });
-  const unlistenTerminalReady = api.listen('backend-event-toolterminalready', (payload: any) => {
+  listen('backend-event-toolterminalready', (payload: any) => {
     const eventData = (payload as any)?.value || payload;
     handleToolTerminalReady(eventData);
   });
-  const unlistenBackgroundCommandLifecycle = api.listen('backend-event-backgroundcommandlifecycle', (payload: any) => {
+  listen('backend-event-backgroundcommandlifecycle', (payload: any) => {
     const eventData = (payload as any)?.value || payload;
     useBackgroundCommandActivityStore.getState().applyLifecycleEvent(eventData);
   });
-  const unlistenMcpInteractionRequest = api.listen('backend-event-mcpinteractionrequest', (payload: any) => {
+  listen('backend-event-mcpinteractionrequest', (payload: any) => {
     void handleMcpInteractionRequest((payload as any)?.value || payload);
   });
-  const unlistenAcpPermissionRequest = api.listen('backend-event-acppermissionrequest', (payload: any) => {
+  listen('backend-event-acppermissionrequest', (payload: any) => {
     void handleAcpPermissionRequest((payload as any)?.value || payload);
   });
 
@@ -981,6 +980,11 @@ export async function initializeEventListeners(
     onContextCompressionStarted: (event) => {
       handleCompressionStarted(context, event);
     },
+    onContextCompressionProgress: ({ sessionId, turnId, compressionId, stage }) => {
+      if (!turnId || !compressionId || (stage !== 'summarizing' && stage !== 'persisting')) return;
+      const update: Partial<FlowToolItem> = { compressionStage: stage };
+      context.flowChatStore.updateModelRoundItem(sessionId, turnId, compressionId, update);
+    },
     onContextCompressionCompleted: (event) => {
       handleCompressionCompleted(context, event);
     },
@@ -1010,19 +1014,15 @@ export async function initializeEventListeners(
     }
   };
 
-  await agenticEventListener.startListening(callbacks);
-  const cleanupAcpPlanState = initializeAcpPlanState();
-
-  return () => {
-    unlistenProgress();
-    unlistenUserQuestion();
-    unlistenTerminalReady();
-    unlistenBackgroundCommandLifecycle();
-    unlistenMcpInteractionRequest();
-    unlistenAcpPermissionRequest();
-    cleanupAcpPlanState();
-    agenticEventListener.stopListening();
-  };
+  try {
+    await agenticEventListener.startListening(callbacks);
+    disposers.push(() => { void agenticEventListener.stopListening(); });
+    disposers.push(initializeAcpPlanState());
+    return cleanup;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 async function handleMcpInteractionRequest(rawEvent: unknown): Promise<void> {
@@ -1088,6 +1088,10 @@ async function handleAcpPermissionRequest(rawEvent: unknown): Promise<void> {
 function handleSessionCreated(context: FlowChatContext, event: any): void {
   const { sessionId, sessionName, agentType } = event;
   if (agentType === 'OpenBitFun') return; // The control host registers its dedicated presentation reference.
+  const eventModelName =
+    (typeof event?.modelName === 'string' && event.modelName.trim())
+    || (typeof event?.model_name === 'string' && event.model_name.trim())
+    || undefined;
 
   const store = FlowChatStore.getInstance();
   const existing = store.getState().sessions.get(sessionId);
@@ -1107,6 +1111,9 @@ function handleSessionCreated(context: FlowChatContext, event: any): void {
       });
       adoptPersistedPlaceholderMetadata(sessionId, workspaceId);
     }
+    if (eventModelName && !existing.config.modelName?.trim()) {
+      store.updateSessionModelName(sessionId, eventModelName);
+    }
     return;
   }
 
@@ -1119,6 +1126,7 @@ function handleSessionCreated(context: FlowChatContext, event: any): void {
       projectWorkspacePath,
       executionTarget,
       workspaceId,
+      modelName: eventModelName,
     },
     remoteConnectionId,
     remoteSshHost
@@ -2298,8 +2306,7 @@ function handleTextChunk(context: FlowChatContext, event: any): void {
     return;
   }
 
-  const dialogTurn = session.dialogTurns.find((turn: DialogTurn) => turn.id === turnId);
-  if (!dialogTurn) {
+  if (indexOfDialogTurn(session.dialogTurns, turnId) < 0) {
     requestRuntimeProjectionRepair(sessionId);
     log.debug('Dialog turn not found', { turnId });
     return;
@@ -2725,6 +2732,7 @@ function handleTokenUsageUpdate(context: FlowChatContext, event: any): void {
     return;
   }
 
+  const estimate = event.tokenDetails?.estimatedContextTokens;
   store.updateTokenUsage(sessionId, {
     inputTokens,
     outputTokens: typeof outputTokens === 'number' ? outputTokens : undefined,
@@ -2733,10 +2741,13 @@ function handleTokenUsageUpdate(context: FlowChatContext, event: any): void {
     totalTokens,
     turnId,
     source: 'model_request',
-  }, turnId);
+  }, turnId, inputTokens === 0 && Number.isFinite(estimate) && estimate > 0 ? estimate : undefined);
 
   if (maxContextTokens !== undefined && maxContextTokens !== null) {
-    store.updateSessionMaxContextTokens(sessionId, maxContextTokens);
+    const threshold = event.tokenDetails?.compressionTriggerTokens;
+    store.updateSessionMaxContextTokens(sessionId, maxContextTokens,
+      (threshold === null || (Number.isFinite(threshold) && threshold > 0)) && typeof event.effectiveModelName === 'string'
+        ? { model: event.effectiveModelName, threshold } : undefined);
   }
 
   if (turnId) {
@@ -2815,12 +2826,15 @@ function handleCompressionStarted(_context: FlowChatContext, event: any): void {
     sessionId, turnId, compressionId, trigger, tokensBefore, contextWindow
   });
 
+  const store = FlowChatStore.getInstance();
+  const session = store.getState().sessions.get(sessionId);
+  
+  const existing = session?.dialogTurns.find(turn => turn.id === turnId)?.modelRounds.some(
+    round => round.items.some(item => item.id === compressionId));
+  if (existing) return; // replay must not turn a completed card back into a running card
   if (trigger === 'manual' && typeof sessionId === 'string') {
     markManualCompactionPending(sessionId, typeof turnId === 'string' ? turnId : undefined);
   }
-  
-  const store = FlowChatStore.getInstance();
-  const session = store.getState().sessions.get(sessionId);
   
   if (!session) {
     log.debug('Session not found (compression started)', { sessionId });
@@ -2834,7 +2848,7 @@ function handleCompressionStarted(_context: FlowChatContext, event: any): void {
   }
 
   const currentState = stateMachineManager.getCurrentState(sessionId);
-  if (isStreamingExecutionState(currentState)) {
+  if (isStreamingExecutionState(currentState) && eventOwnsLatestSessionTurn(session, sessionId, turnId)) {
     void stateMachineManager
       .transition(sessionId, SessionExecutionEvent.COMPACTION_STARTED)
       .catch(error => {
@@ -2862,7 +2876,7 @@ function handleCompressionStarted(_context: FlowChatContext, event: any): void {
   
   let lastModelRound = dialogTurn.modelRounds[dialogTurn.modelRounds.length - 1];
   if (!lastModelRound) {
-    const newRoundId = `round_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const newRoundId = compressionId + "_round";
     lastModelRound = {
       id: newRoundId,
       index: 0,
@@ -2878,13 +2892,22 @@ function handleCompressionStarted(_context: FlowChatContext, event: any): void {
   store.addModelRoundItem(sessionId, turnId, compressionItem, lastModelRound.id);
 }
 
+function settleCompressionPhase(sessionId: string, turnId: string): void {
+  const ctx = stateMachineManager.get(sessionId)?.getContext();
+  if (ctx?.currentDialogTurnId === turnId && ctx.processingPhase === ProcessingPhase.COMPACTING &&
+    stateMachineManager.getCurrentState(sessionId) === SessionExecutionState.PROCESSING) {
+    void stateMachineManager.transition(sessionId, SessionExecutionEvent.COMPACTION_SETTLED)
+      .catch(error => log.warn('Failed to settle compression phase', { sessionId, error }));
+  }
+}
+
 /**
  * Handle context compression completed event
  */
 function handleCompressionCompleted(context: FlowChatContext, event: any): void {
   const { 
     sessionId, turnId, compressionId, compressionCount, applied,
-    tokensBefore, tokensAfter, compressionRatio, durationMs, hasSummary, summarySource
+    tokensBefore, tokensAfter, compressionRatio, durationMs, hasSummary, summarySource, summaryContent
   } = event;
   
   log.info('Context compression completed', {
@@ -2899,13 +2922,16 @@ function handleCompressionCompleted(context: FlowChatContext, event: any): void 
     || !session?.dialogTurns.some(turn => turn.id === turnId)
   ) {
     log.debug('Dropped compression completion for non-visible turn', { sessionId, turnId });
-    settleManualCompactionEvent(sessionId, turnId);
+    settleManualCompaction(sessionId, turnId);
     requestRuntimeProjectionRepair(sessionId);
     return;
   }
 
-  settleManualCompactionEvent(sessionId, turnId);
-  
+  const turn = session.dialogTurns.find(t => t.id === turnId)!;
+  const existing = turn.modelRounds.flatMap(r => r.items).find(item => item.id === compressionId);
+  if (existing?.status === 'completed') { settleManualCompaction(sessionId, turnId); return; }
+  if (!existing) handleCompressionStarted(context, { ...event, trigger: event.trigger ?? 'auto' });
+  settleManualCompaction(sessionId, turnId);
   store.updateModelRoundItem(sessionId, turnId, compressionId, {
     toolResult: {
       result: {
@@ -2916,6 +2942,8 @@ function handleCompressionCompleted(context: FlowChatContext, event: any): void 
         duration: durationMs,
         has_summary: hasSummary,
         summary_source: summarySource,
+        summary_content: summaryContent,
+        applied,
       },
       success: true,
       duration_ms: durationMs || 0
@@ -2930,7 +2958,7 @@ function handleCompressionCompleted(context: FlowChatContext, event: any): void 
   // size here so the percentage and "last request input context" refresh right
   // away. Do not pass a dialogTurnId: compression is not a model invocation, so
   // it must not accumulate into the turn's token usage.
-  if (applied === true && typeof tokensAfter === 'number' && tokensAfter >= 0) {
+  if (applied === true && typeof tokensAfter === 'number' && Number.isFinite(tokensAfter) && tokensAfter >= 0) {
     store.updateTokenUsage(sessionId, {
       inputTokens: tokensAfter,
       totalTokens: tokensAfter,
@@ -2940,6 +2968,13 @@ function handleCompressionCompleted(context: FlowChatContext, event: any): void 
     });
   }
   
+  if (Number.isFinite(event.contextWindow) && event.contextWindow > 0) {
+    store.updateSessionMaxContextTokens(sessionId, event.contextWindow);
+  }
+  store.updateModelRound(sessionId, turnId, compressionId + "_round", round => ({
+    ...round, isStreaming: false, isComplete: true, status: 'completed', endTime: Date.now(),
+  }));
+  settleCompressionPhase(sessionId, turnId);
   immediateSaveDialogTurn(context, sessionId, turnId);
 }
 
@@ -2953,7 +2988,7 @@ function handleCompressionFailed(context: FlowChatContext, event: any): void {
   
   const store = FlowChatStore.getInstance();
 
-  settleManualCompactionEvent(sessionId, turnId);
+  settleManualCompaction(sessionId, turnId);
 
   const session = store.getState().sessions.get(sessionId);
   if (!session || !session.dialogTurns.some(turn => turn.id === turnId)) {
@@ -2961,6 +2996,14 @@ function handleCompressionFailed(context: FlowChatContext, event: any): void {
     return;
   }
   
+  const turn = session.dialogTurns.find(t => t.id === turnId)!;
+  if (!turn.modelRounds.some(r => r.items.some(item => item.id === compressionId))) {
+    handleCompressionStarted(context, { ...event, trigger: 'auto' });
+  }
+  store.updateModelRound(sessionId, turnId, compressionId + "_round", round => ({
+    ...round, isStreaming: false, isComplete: true, status: 'error', endTime: Date.now(),
+  }));
+
   const isCancelled = typeof error === 'string' && /^\s*cancelled\b/i.test(error);
 
   store.updateModelRoundItem(sessionId, turnId, compressionId, {
@@ -2974,6 +3017,7 @@ function handleCompressionFailed(context: FlowChatContext, event: any): void {
     endTime: Date.now()
   } as any);
   
+  settleCompressionPhase(sessionId, turnId);
   immediateSaveDialogTurn(context, sessionId, turnId);
 }
 
@@ -3072,7 +3116,7 @@ export function handleDialogTurnComplete(
     log.warn('DialogTurnCompleted missing sessionId or turnId', { event });
     return;
   }
-  settleManualCompactionEvent(sessionId, turnId);
+  settleManualCompaction(sessionId, turnId);
   const store = FlowChatStore.getInstance();
   const session = store.getState().sessions.get(sessionId);
   const existingTurn = session?.dialogTurns.find(turn => turn.id === turnId);
@@ -3195,7 +3239,7 @@ function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
   }
 
   log.error('Dialog turn failed', { sessionId, turnId, error, errorDetail });
-  settleManualCompactionEvent(sessionId, turnId);
+  settleManualCompaction(sessionId, turnId);
   clearPendingTurnCompletion(context, sessionId, turnId);
   clearRuntimeStatus(context, sessionId, turnId);
   
@@ -3287,7 +3331,7 @@ function handleDialogTurnCancelled(
   }
 
   log.info('Dialog turn cancelled', { sessionId, turnId });
-  settleManualCompactionEvent(sessionId, turnId);
+  settleManualCompaction(sessionId, turnId);
   clearPendingTurnCompletion(context, sessionId, turnId);
   clearRuntimeStatus(context, sessionId, turnId);
   
@@ -3362,7 +3406,7 @@ function handleDialogTurnInterrupted(context: FlowChatContext, event: any): void
     log.warn('DialogTurnInterrupted missing identity or generation', { event });
     return;
   }
-  settleManualCompactionEvent(sessionId, turnId);
+  settleManualCompaction(sessionId, turnId);
   interruptedTurnRecoveryGate.clearInterrupted({ sessionId, turnId, executionGeneration });
   if (context.handledTerminalTurnEvents.has(`${sessionId}:${turnId}`)) {
     log.debug('Ignoring DialogTurnInterrupted after authoritative terminal settlement', {

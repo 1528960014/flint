@@ -84,7 +84,11 @@ pub fn build_chief_orchestration_prompt(
          call `super_agent_propose_workflow` to push an editable DAG draft onto the Super Agent canvas. \
          The user can inspect, reassign assistants, edit prompts/dependencies, and click Launch.\n\
          - **Direct Delegation**: pick the best-fit L1 assistant from the roster below based on engine/model, \
-         specialties, active focus, and current workload. Non-Git folders work directly via `workspacePath`.\n\
+         specialties, active focus, and current workload. Non-Git folders work directly via `workspacePath`. \
+         Pass optional `modelId`, `reasoningEffort` (e.g. `low`/`medium`/`high`/`xhigh`/`max`), `serviceTier` \
+         (e.g. `priority`/`ultra_fast`/`flex`/`default`/`auto`), `fastMode` (`true`/`false`), and `presetId` \
+         (e.g. `standard`/`freehand`/`code`/`verify`/`research`) whenever the user requests specific model, \
+         thinking intensity, speed tier, or harness mode overrides.\n\
          - **Chained Relay / Review**: dispatch upstream mission A, then dispatch downstream mission B with \
          `dependsOnMissionIds=[\"<missionA>\"]` and shared `workflowId` (e.g., Implement -> Independent Review, \
          or Research -> Implement -> Verify). Downstream missions auto-launch when upstream completes.\n\
@@ -715,13 +719,107 @@ pub struct WorkerMandate {
     pub readonly: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// Optional reasoning intensity override (e.g. `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "reasoning_effort",
+        alias = "reasoningPreset",
+        alias = "reasoning_preset"
+    )]
+    pub reasoning_effort: Option<String>,
+    /// Optional provider service / speed tier override (e.g. `priority`, `ultra_fast`, `fast`, `flex`, `default`, `auto`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "service_tier",
+        alias = "speedTier",
+        alias = "speed_tier"
+    )]
+    pub service_tier: Option<String>,
+    /// Optional fast-mode toggle (applies ACP `fast-mode` and defaults kernel `service_tier` to `priority`).
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "fast_mode")]
+    pub fast_mode: Option<bool>,
+    /// Optional Flint kernel harness preset override (e.g. `standard`, `freehand`, `code`, `verify`, `research`, `creator`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "preset_id",
+        alias = "harnessPreset",
+        alias = "harness_preset"
+    )]
+    pub preset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_policy: Option<SessionReusePolicy>,
 }
 
+/// Normalizes a requested reasoning effort / preset string (trimmed, lowercased).
+pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+/// Normalizes a requested service tier + fast-mode flag into a wire `service_tier` value
+/// (`priority` for OpenAI/Codex fast/ultra-fast aliases, or explicit `flex`/`default`/`auto`/custom).
+pub fn normalize_service_tier(raw: Option<&str>, fast_mode: Option<bool>) -> Option<String> {
+    if let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = match trimmed.to_ascii_lowercase().as_str() {
+            "priority" | "fast" | "ultra" | "ultra_fast" | "ultra-fast" | "ultra fast"
+            | "ultrafast" => "priority".to_owned(),
+            "flex" => "flex".to_owned(),
+            "default" | "standard" | "normal" => "default".to_owned(),
+            "auto" => "auto".to_owned(),
+            _ => trimmed.to_owned(),
+        };
+        return Some(normalized);
+    }
+    if fast_mode == Some(true) {
+        return Some("priority".to_owned());
+    }
+    None
+}
+
+/// Resolves an effective ACP `fast-mode` boolean from explicit `fast_mode` or `service_tier`.
+pub fn resolve_effective_fast_mode(
+    service_tier: Option<&str>,
+    fast_mode: Option<bool>,
+) -> Option<bool> {
+    if let Some(flag) = fast_mode {
+        return Some(flag);
+    }
+    let tier = service_tier.map(str::trim).filter(|s| !s.is_empty())?;
+    match tier.to_ascii_lowercase().as_str() {
+        "priority" | "fast" | "ultra" | "ultra_fast" | "ultra-fast" | "ultra fast"
+        | "ultrafast" => Some(true),
+        "default" | "standard" | "normal" | "flex" => Some(false),
+        _ => None,
+    }
+}
+
 impl WorkerMandate {
+    pub fn effective_reasoning_effort(&self) -> Option<String> {
+        normalize_reasoning_effort(self.reasoning_effort.as_deref())
+    }
+
+    pub fn effective_service_tier(&self) -> Option<String> {
+        normalize_service_tier(self.service_tier.as_deref(), self.fast_mode)
+    }
+
+    pub fn effective_fast_mode(&self) -> Option<bool> {
+        resolve_effective_fast_mode(self.service_tier.as_deref(), self.fast_mode)
+    }
+
+    pub fn effective_preset_id(&self) -> Option<String> {
+        self.preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
     pub fn execution_prompt(&self) -> String {
         let allowed = if self.allowed_paths.is_empty() {
             "No additional path restriction".to_owned()
@@ -756,6 +854,148 @@ pub fn resolve_worker_engine<'a>(
         .map(str::trim)
         .find(|engine| !engine.is_empty() && !engine.eq_ignore_ascii_case("readonly"))
         .unwrap_or(DEFAULT_CHIEF_ENGINE)
+}
+
+/// Detects standalone fatal provider / quota / billing / authentication error banners emitted as
+/// ordinary assistant text (e.g. Antigravity's
+/// `"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ..."`),
+/// preventing workers and delegations from being misclassified as `succeeded`.
+///
+/// Intentionally conservative so legitimate multi-paragraph reports or audit summaries that merely
+/// quote or discuss quota errors are never false-positived:
+/// - must be short (`<= 500` chars) and compact (`<= 4` non-empty lines)
+/// - must either begin with an explicit warning/error prefix (`⚠`, `⚠️`, `❌`, `error:`, `fatal:`,
+///   `api error:`, `http 4xx/5xx`, etc.) or begin directly with a recognized fatal error sentence.
+pub fn detect_terminal_provider_error(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() > 500 {
+        return None;
+    }
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_lines > 4 {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let mut has_error_prefix = false;
+    let mut body = lower.as_str();
+    loop {
+        let before = body;
+        body = body.trim_start();
+        for prefix in [
+            "⚠️",
+            "⚠",
+            "❌",
+            "error:",
+            "fatal:",
+            "api error:",
+            "provider error:",
+            "[error]",
+            "warning:",
+        ] {
+            if let Some(rest) = body.strip_prefix(prefix) {
+                has_error_prefix = true;
+                body = rest;
+                break;
+            }
+        }
+        if body == before {
+            break;
+        }
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+
+    const QUOTA_PREFIXES: &[&str] = &[
+        "individual quota reached",
+        "quota reached",
+        "quota exceeded",
+        "insufficient_quota",
+        "insufficient quota",
+        "you have exceeded your current quota",
+        "you've exceeded your current quota",
+        "you have exceeded your usage limit",
+        "you've hit your limit",
+        "you have hit your limit",
+        "usage limit reached",
+        "daily limit reached",
+        "weekly limit reached",
+        "rate limit exceeded",
+        "rate_limit_exceeded",
+        "too many requests",
+        "out of quota",
+        "credits exhausted",
+        "your credit balance is too low",
+        "credit balance is too low",
+        "no credit or quota left",
+    ];
+    const QUOTA_SUBSTRINGS: &[&str] = &[
+        "individual quota reached",
+        "quota reached",
+        "quota exceeded",
+        "insufficient_quota",
+        "insufficient quota",
+        "exceeded your current quota",
+        "exceeded your usage limit",
+        "usage limit reached",
+        "daily limit reached",
+        "weekly limit reached",
+        "rate limit exceeded",
+        "rate_limit_exceeded",
+        "hit your limit",
+        "out of quota",
+        "credits exhausted",
+        "credit balance is too low",
+        "no credit or quota left",
+    ];
+
+    if QUOTA_PREFIXES.iter().any(|p| body.starts_with(p))
+        || (has_error_prefix && QUOTA_SUBSTRINGS.iter().any(|s| body.contains(s)))
+    {
+        return Some("provider_quota_reached");
+    }
+
+    const AUTH_OR_PROVIDER_PREFIXES: &[&str] = &[
+        "authentication failed",
+        "invalid api key",
+        "invalid_api_key",
+        "account suspended",
+        "account disabled",
+        "not authenticated",
+        "not logged in",
+        "please sign in",
+        "please log in",
+        "login required",
+        "subscription required",
+        "plan model not specified",
+        "http 401",
+        "http 402",
+        "http 403",
+        "http 429",
+    ];
+    const AUTH_OR_PROVIDER_SUBSTRINGS: &[&str] = &[
+        "authentication failed",
+        "invalid api key",
+        "invalid_api_key",
+        "account suspended",
+        "account disabled",
+        "not authenticated",
+        "login required",
+        "plan model not specified",
+    ];
+
+    if AUTH_OR_PROVIDER_PREFIXES.iter().any(|p| body.starts_with(p))
+        || (has_error_prefix && AUTH_OR_PROVIDER_SUBSTRINGS.iter().any(|s| body.contains(s)))
+    {
+        return Some("provider_error_banner");
+    }
+
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,6 +1041,63 @@ impl DelegationStatus {
     }
 }
 
+/// Safe-to-display projection of the execution overrides in the persisted mandate.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DelegationExecutionOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+}
+
+impl From<&WorkerMandate> for DelegationExecutionOptions {
+    fn from(mandate: &WorkerMandate) -> Self {
+        Self {
+            reasoning_effort: mandate.reasoning_effort.clone(),
+            service_tier: mandate.service_tier.clone(),
+            fast_mode: mandate.fast_mode,
+            preset_id: mandate.preset_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationPhase {
+    Model,
+    Thinking,
+    Responding,
+    Tool,
+    Planning,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Latest activity for the bound turn, not cumulative billing or transcript text.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DelegationProgress {
+    /// One-based display round, across kernel and ACP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_index: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+    /// ACP may report context occupancy but no per-request usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<DelegationPhase>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DelegationRecord {
@@ -818,8 +1115,21 @@ pub struct DelegationRecord {
     pub title: String,
     pub summary: String,
     pub last_report: Option<String>,
+    #[serde(flatten)]
+    pub execution: DelegationExecutionOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<DelegationProgress>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Compare-and-set only the four execution overrides of an unclaimed delegation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateQueuedExecutionRequest {
+    pub delegation_id: String,
+    pub expected: DelegationExecutionOptions,
+    pub execution: DelegationExecutionOptions,
 }
 
 pub struct DelegationBinding<'a> {
@@ -1532,6 +1842,33 @@ pub struct DispatchMissionRequest {
     pub done_means: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Optional reasoning intensity override (e.g. `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`).
+    #[serde(
+        default,
+        alias = "reasoning_effort",
+        alias = "reasoningPreset",
+        alias = "reasoning_preset"
+    )]
+    pub reasoning_effort: Option<String>,
+    /// Optional provider service / speed tier override (e.g. `priority`, `ultra_fast`, `fast`, `flex`, `default`, `auto`).
+    #[serde(
+        default,
+        alias = "service_tier",
+        alias = "speedTier",
+        alias = "speed_tier"
+    )]
+    pub service_tier: Option<String>,
+    /// Optional fast-mode toggle (enables ACP `fast-mode` and defaults kernel `service_tier` to `priority`).
+    #[serde(default, alias = "fast_mode")]
+    pub fast_mode: Option<bool>,
+    /// Optional Flint kernel harness preset override (e.g. `standard`, `freehand`, `code`, `verify`, `research`, `creator`).
+    #[serde(
+        default,
+        alias = "preset_id",
+        alias = "harnessPreset",
+        alias = "harness_preset"
+    )]
+    pub preset_id: Option<String>,
     /// Optional existing historical session ID owned by the target assistant to continue in-place.
     #[serde(default)]
     pub target_session_id: Option<String>,
@@ -1674,6 +2011,32 @@ pub struct WorkflowDraftStep {
     pub workspace_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "reasoning_effort",
+        alias = "reasoningPreset",
+        alias = "reasoning_preset"
+    )]
+    pub reasoning_effort: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "service_tier",
+        alias = "speedTier",
+        alias = "speed_tier"
+    )]
+    pub service_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "fast_mode")]
+    pub fast_mode: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "preset_id",
+        alias = "harnessPreset",
+        alias = "harness_preset"
+    )]
+    pub preset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

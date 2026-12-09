@@ -6,6 +6,13 @@ import {
   shell,
   type BrowserWindowConstructorOptions,
 } from 'electron';
+import {
+  MIGRATION_FRAME_PATHNAME,
+  MIGRATION_HOST_PATHNAME,
+  buildBlankMigrationFramePage,
+  buildMigrationHostPage,
+  migrationPageResponse,
+} from './sparkIdbMigration.ts';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
@@ -90,10 +97,12 @@ export function attachAuxiliaryWindowReveal(
   return clearFallbackTimer;
 }
 
+export type UiTrack = 'legacy' | 'next';
+
 let flintProtocolsRegistered = false;
 
 const cachedAppIconPaths = new Map<NodeJS.Platform, string | undefined>();
-let cachedDistIndexPath: string | null = null;
+const cachedDistIndexPaths = new Map<UiTrack, string>();
 let cachedSharedSparkUiDir: string | null | undefined = undefined;
 
 const ALLOWED_WINDOW_URL_PROTOCOLS = new Set([
@@ -145,11 +154,31 @@ const PIP_MAX_HEIGHT = 640;
 const CORNER_MARGIN_PX = 24;
 const RESIZE_COALESCE_MS = 16;
 
+type WindowRole = 'main' | 'desktop-card' | 'spark-pip' | 'preview' | 'external' | 'auxiliary';
+
+function auxiliaryRole(label: string, kind: AuxiliaryWindowKind, url?: string): Exclude<WindowRole, 'main'> {
+  if (kind === 'spark-pip' || label === SPARK_PIP_WINDOW_LABEL || url?.startsWith('spark:')) return 'spark-pip';
+  if (url?.startsWith('flint-preview:')) return 'preview';
+  // Only a shell-created card loading our renderer (not a supplied document)
+  // gets card capabilities. All other auxiliary documents are display-only.
+  if (!url && kind === 'desktop-card' && label.startsWith(DESKTOP_CARD_WINDOW_PREFIX)) return 'desktop-card';
+  return url && !isInternalWindowUrl(url) ? 'external' : 'auxiliary';
+}
+
+const CARD_COMMANDS = new Set([
+  'desktop_card_get', 'desktop_card_set_visible', 'desktop_card_delete', 'desktop_card_refresh',
+  'desktop_card_set_checklist_item', 'desktop_card_set_always_on_top',
+]);
+const CARD_CHANNELS = new Set<string>([
+  IPC_CHANNELS.LOG_FORWARD, IPC_CHANNELS.OPENER_OPEN_URL, IPC_CHANNELS.WINDOW_START_DRAGGING,
+  IPC_CHANNELS.WINDOW_START_RESIZE_DRAGGING, IPC_CHANNELS.WINDOW_STOP_DRAGGING,
+]);
+
 interface ManagedWindowEntry {
   label: string;
   kind: 'main' | AuxiliaryWindowKind;
   window: BrowserWindow;
-  isInternalOrigin: boolean;
+  role: WindowRole;
   isDecorated: boolean;
 }
 
@@ -164,14 +193,60 @@ export interface ProtocolHandlerOptions {
   sharedSparkUiDir?: string;
   distIndexPath?: string;
   allowWorkbenchRevision?: boolean;
+  uiTrack?: UiTrack;
   env?: NodeJS.ProcessEnv;
   fetchFile?: (filePath: string) => Promise<Response>;
 }
 
 export function resetWindowCachesForTests(): void {
   cachedAppIconPaths.clear();
-  cachedDistIndexPath = null;
+  cachedDistIndexPaths.clear();
   cachedSharedSparkUiDir = undefined;
+}
+
+/**
+ * Resolves the active renderer UI track (`legacy` vs `next`):
+ * 1. Explicit CLI flags (`--ui-next` / `--ui-legacy`)
+ * 2. Environment variable (`FLINT_UI_NEXT=1` / `FLINT_UI_NEXT=0`)
+ * 3. Persisted preference file (`<FLINT_DATA_DIR>/config/ui-track.json`)
+ * 4. Default `'legacy'` during Wave 1–3
+ */
+export function resolveUiTrack(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+  dataDir: string = resolveFlintDataDir(env),
+): UiTrack {
+  if (argv.includes('--ui-next')) return 'next';
+  if (argv.includes('--ui-legacy')) return 'legacy';
+
+  const envVal = env.FLINT_UI_NEXT?.trim().toLowerCase();
+  if (envVal === '1' || envVal === 'true' || envVal === 'next') return 'next';
+  if (envVal === '0' || envVal === 'false' || envVal === 'legacy') return 'legacy';
+
+  try {
+    const prefPath = path.join(dataDir, 'config', 'ui-track.json');
+    if (fs.existsSync(prefPath)) {
+      const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as { track?: unknown } | null;
+      if (parsed?.track === 'next') return 'next';
+      if (parsed?.track === 'legacy') return 'legacy';
+    }
+  } catch {
+    // Ignore malformed preference file and fall back to legacy.
+  }
+
+  return 'legacy';
+}
+
+export function resolveDevRendererUrl(
+  uiTrack: UiTrack = 'legacy',
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (uiTrack === 'next') {
+    const nextUrl = env.FLINT_UI_NEXT_URL?.trim();
+    if (nextUrl) return nextUrl;
+  }
+  const legacyUrl = env.FLINT_RENDERER_URL?.trim();
+  return legacyUrl || undefined;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -383,15 +458,11 @@ function validateWindowUrl(raw: string): string {
   return parsed.toString();
 }
 
-/**
- * Returns true ONLY for Flint-controlled internal origins (`flint://`, `spark://`,
- * `flint-preview://`, or the configured dev `FLINT_RENDERER_URL` origin).
- * External `http:` / `https:` URLs return `false` and must never receive preload
- * scripts or host event broadcasts.
- */
+/** Internal display classification only. Never use this as bridge authorization. */
 export function isInternalWindowUrl(
   rawUrl: string,
   devRendererUrl: string | undefined = process.env.FLINT_RENDERER_URL,
+  nextRendererUrl: string | undefined = process.env.FLINT_UI_NEXT_URL,
 ): boolean {
   let parsed: URL;
   try {
@@ -408,18 +479,36 @@ export function isInternalWindowUrl(
     return true;
   }
 
-  if (devRendererUrl) {
+  for (const candidateUrl of [devRendererUrl, nextRendererUrl]) {
+    if (!candidateUrl) continue;
     try {
-      const devParsed = new URL(devRendererUrl);
-      if (parsed.origin === devParsed.origin) {
+      const devParsed = new URL(candidateUrl);
+      if (['http:', 'https:'].includes(parsed.protocol) && parsed.origin === devParsed.origin) {
         return true;
       }
     } catch {
-      // Ignore malformed FLINT_RENDERER_URL.
+      // Ignore malformed dev renderer URLs.
     }
   }
 
   return false;
+}
+
+/** Do not compare URL.origin for custom schemes: distinct origins can both serialize as "null". */
+function rendererSite(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return null;
+    if (url.protocol === 'flint:' && url.host === 'app') return FLINT_APP_ORIGIN;
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+    if (url.protocol === 'file:') {
+      url.search = url.hash = '';
+      return url.href;
+    }
+  } catch {
+    // Empty, detached or malformed document.
+  }
+  return null;
 }
 
 function normalizeQueryString(query?: string): string {
@@ -429,24 +518,35 @@ function normalizeQueryString(query?: string): string {
   return trimmed.startsWith('?') ? trimmed : `?${trimmed}`;
 }
 
-export function resolveRendererDistIndexPath(): string {
-  if (cachedDistIndexPath) {
-    return cachedDistIndexPath;
+export function resolveRendererDistIndexPath(uiTrack: UiTrack = 'legacy'): string {
+  const cached = cachedDistIndexPaths.get(uiTrack);
+  if (cached) {
+    return cached;
   }
-  const candidates = [
-    path.join(process.resourcesPath ?? '', 'web-ui', 'dist', 'index.html'),
-    path.resolve(__dirname, '..', '..', '..', '..', 'dist', 'index.html'),
-    path.resolve(__dirname, '..', '..', '..', 'web-ui', 'dist', 'index.html'),
-    path.resolve(__dirname, '..', '..', 'web-ui', 'dist', 'index.html'),
-  ];
+  const candidates =
+    uiTrack === 'next'
+      ? [
+          ...(process.resourcesPath
+            ? [path.join(process.resourcesPath, 'web-ui-next', 'dist', 'index.html')]
+            : []),
+          path.resolve(__dirname, '..', '..', '..', 'web-ui-next', 'dist', 'index.html'),
+          path.resolve(__dirname, '..', '..', 'web-ui-next', 'dist', 'index.html'),
+        ]
+      : [
+          path.join(process.resourcesPath ?? '', 'web-ui', 'dist', 'index.html'),
+          path.resolve(__dirname, '..', '..', '..', '..', 'dist', 'index.html'),
+          path.resolve(__dirname, '..', '..', '..', 'web-ui', 'dist', 'index.html'),
+          path.resolve(__dirname, '..', '..', 'web-ui', 'dist', 'index.html'),
+        ];
   for (const candidate of candidates) {
     if (candidate && fs.existsSync(candidate)) {
-      cachedDistIndexPath = candidate;
+      cachedDistIndexPaths.set(uiTrack, candidate);
       return candidate;
     }
   }
-  cachedDistIndexPath = candidates[1];
-  return cachedDistIndexPath;
+  const fallback = uiTrack === 'next' ? candidates[candidates.length - 1] : candidates[1];
+  cachedDistIndexPaths.set(uiTrack, fallback);
+  return fallback;
 }
 
 export function registerFlintAppSchemePrivileges(): void {
@@ -523,11 +623,16 @@ function buildFrameAncestors(): string {
     FLINT_APP_ORIGIN,
     'http://localhost:1422',
     'http://127.0.0.1:1422',
+    'http://localhost:1423',
+    'http://127.0.0.1:1423',
   ];
-  const devUrl = process.env.FLINT_RENDERER_URL;
-  if (devUrl) {
+  for (const rawUrl of [process.env.FLINT_RENDERER_URL, process.env.FLINT_UI_NEXT_URL]) {
+    if (!rawUrl) continue;
     try {
-      origins.push(new URL(devUrl).origin);
+      const origin = new URL(rawUrl).origin;
+      if (!origins.includes(origin)) {
+        origins.push(origin);
+      }
     } catch {
       // Ignore invalid dev URL.
     }
@@ -539,15 +644,33 @@ function defaultFetchFile(filePath: string): Promise<Response> {
   return net.fetch(pathToFileURL(filePath).toString());
 }
 
+/**
+ * Returns the validated spark id when `rawUrl` targets the internal
+ * one-time migration host page (`flint://app/__flint-migrate-host?spark=<id>`).
+ */
+export function readMigrationHostSparkId(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.pathname !== MIGRATION_HOST_PATHNAME) return null;
+    const sparkId = parsed.searchParams.get('spark') ?? '';
+    return validSparkId(sparkId) ? sparkId.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleFlintAppProtocolRequest(
   request: Request,
   options?: ProtocolHandlerOptions,
 ): Promise<Response> {
+  const uiTrack: UiTrack = options?.uiTrack ?? 'legacy';
+  // Never allow legacy frontend-workbench revisions to hijack the next UI track.
+  const allowWorkbench = uiTrack !== 'next' && Boolean(options?.allowWorkbenchRevision);
   const workbenchIndex =
-    !options?.distIndexPath && options?.allowWorkbenchRevision
-      ? resolveActiveWorkbenchIndexPath(options.env)
+    !options?.distIndexPath && allowWorkbench
+      ? resolveActiveWorkbenchIndexPath(options?.env)
       : null;
-  const distIndex = options?.distIndexPath ?? workbenchIndex ?? resolveRendererDistIndexPath();
+  const distIndex = options?.distIndexPath ?? workbenchIndex ?? resolveRendererDistIndexPath(uiTrack);
   const distDir = path.dirname(distIndex);
   const fetchFile = options?.fetchFile ?? defaultFetchFile;
 
@@ -557,6 +680,14 @@ export async function handleFlintAppProtocolRequest(
     distIndexExists = stat.isFile();
   } catch {
     distIndexExists = false;
+  }
+
+  // Internal one-time migration host page (sparkIdbMigration.ts): serves a
+  // minimal `flint://app` document embedding the spark migration frame so the
+  // import frame's storage key matches the live Spark surface partition.
+  const migrationHostSparkId = readMigrationHostSparkId(request.url);
+  if (migrationHostSparkId) {
+    return migrationPageResponse(buildMigrationHostPage(`spark://${migrationHostSparkId}.localhost`));
   }
 
   if (!distIndexExists) {
@@ -719,6 +850,14 @@ export async function handleSparkProtocolRequest(
 
   if (!sparkId) {
     return new Response('Spark not specified', { status: 404 });
+  }
+
+  // Internal one-time migration frame (sparkIdbMigration.ts): a blank page
+  // whose only purpose is to carry the `spark://<id>.localhost` storage key
+  // so the main process can execute IndexedDB import scripts inside the
+  // exact partition the live Spark surface uses.
+  if (pathname === MIGRATION_FRAME_PATHNAME) {
+    return migrationPageResponse(buildBlankMigrationFramePage(sparkId));
   }
 
   if (SPARK_PRIVATE_FILES.has(pathname) || pathname.startsWith('/data.db/')) {
@@ -990,9 +1129,22 @@ function toSummary(entry: ManagedWindowEntry): WindowSummaryPayload {
 export class FlintWindowManager {
   private readonly registry = new Map<string, ManagedWindowEntry>();
   private readonly preloadPath: string;
+  private uiTrack: UiTrack;
 
-  constructor(preloadPath: string = path.join(__dirname, 'preload.js')) {
+  constructor(
+    preloadPath: string = path.join(__dirname, 'preload.js'),
+    uiTrack: UiTrack = 'legacy',
+  ) {
     this.preloadPath = preloadPath;
+    this.uiTrack = uiTrack;
+  }
+
+  setUiTrack(uiTrack: UiTrack): void {
+    this.uiTrack = uiTrack;
+  }
+
+  getUiTrack(): UiTrack {
+    return this.uiTrack;
   }
 
   registerMainWindow(win: BrowserWindow, isDecorated: boolean = false): void {
@@ -1000,10 +1152,10 @@ export class FlintWindowManager {
       label: MAIN_WINDOW_LABEL,
       kind: 'main',
       window: win,
-      isInternalOrigin: true,
+      role: 'main',
       isDecorated,
     });
-    this.attachCommonWindowEvents(MAIN_WINDOW_LABEL, 'main', win, true);
+    this.attachCommonWindowEvents(this.registry.get(MAIN_WINDOW_LABEL)!);
   }
 
   getMainWindow(): BrowserWindow | null {
@@ -1022,13 +1174,44 @@ export class FlintWindowManager {
     return entry.window;
   }
 
-  getLabelForWindow(win: BrowserWindow): string {
-    for (const [label, entry] of this.registry.entries()) {
-      if (entry.window === win) {
-        return label;
-      }
+  /** Bind privileges to the registered webContents AND its current top-level document. */
+  allowsIpc(event: Pick<Electron.IpcMainEvent, 'sender' | 'senderFrame'>, channel: string, args: readonly unknown[]): boolean {
+    const { sender, senderFrame } = event;
+    if (sender.isDestroyed() || !senderFrame || senderFrame.detached || senderFrame !== sender.mainFrame) return false;
+    const entry = [...this.registry.values()].find(({ window }) => !window.isDestroyed() && window.webContents === sender);
+    if (!entry || !this.isBridgeDocument(entry, senderFrame.url)) return false;
+    if (entry.role === 'main') return true;
+    // Card RPCs are scoped to the issuing card. No generic daemon fallback for other windows.
+    if (channel === IPC_CHANNELS.TRANSPORT_INVOKE) {
+      const [command, params] = args;
+      if (command === 'show_main_window') return true;
+      const cardId = (params as { request?: { cardId?: unknown } } | null)?.request?.cardId;
+      return typeof command === 'string' && CARD_COMMANDS.has(command) &&
+        cardId === entry.label.slice(DESKTOP_CARD_WINDOW_PREFIX.length);
     }
-    return MAIN_WINDOW_LABEL;
+    if (channel === IPC_CHANNELS.TRANSPORT_EMIT) return args[0] === 'agent-companion://open-session';
+    return CARD_CHANNELS.has(channel);
+  }
+
+  bridgeArguments(role: 'main' | 'desktop-card', label: string): string[] {
+    const devUrl = resolveDevRendererUrl(this.uiTrack);
+    const entryUrl = devUrl ?? (flintProtocolsRegistered ? FLINT_APP_ORIGIN :
+      pathToFileURL(resolveRendererDistIndexPath(this.uiTrack)).href);
+    return [
+      `--flint-window-role=${role}`,
+      `--flint-window-label=${label}`,
+      `--flint-bridge-site=${rendererSite(entryUrl)}`,
+    ];
+  }
+
+  private isBridgeDocument(entry: ManagedWindowEntry, rawUrl: string): boolean {
+    if (entry.role !== 'main' && entry.role !== 'desktop-card') return false;
+    const site = rendererSite(rawUrl);
+    if (!site) return false;
+    if (site === FLINT_APP_ORIGIN) return true;
+    const devUrl = resolveDevRendererUrl(this.uiTrack);
+    if (devUrl) return site === rendererSite(devUrl);
+    return !flintProtocolsRegistered && site === pathToFileURL(resolveRendererDistIndexPath(this.uiTrack)).href;
   }
 
   isWindowDecorated(win: BrowserWindow): boolean {
@@ -1049,31 +1232,34 @@ export class FlintWindowManager {
     }
   }
 
+  private deliverHostEvent(entry: ManagedWindowEntry, envelope: HostEventEnvelope): void {
+    const win = entry.window;
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    if (entry.role !== 'main' && !(entry.role === 'desktop-card' &&
+        envelope.event === 'desktop-card://changed' &&
+        (envelope.payload as { cardId?: unknown } | null)?.cardId === entry.label.slice(DESKTOP_CARD_WINDOW_PREFIX.length))) return;
+    const frame = win.webContents.mainFrame;
+    if (frame && !frame.detached && this.isBridgeDocument(entry, frame.url)) frame.send(IPC_CHANNELS.TRANSPORT_EVENT, envelope);
+  }
+
   broadcastHostEvent(envelope: HostEventEnvelope): void {
-    for (const entry of this.registry.values()) {
-      const { window: win, isInternalOrigin } = entry;
-      if (isInternalOrigin && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-        win.webContents.send(IPC_CHANNELS.TRANSPORT_EVENT, envelope);
-      }
-    }
+    for (const entry of this.registry.values()) this.deliverHostEvent(entry, envelope);
   }
 
   sendHostEventTo(target: string, envelope: HostEventEnvelope): void {
     const entry = this.registry.get(target);
-    if (entry && !entry.window.isDestroyed()) {
-      if (entry.isInternalOrigin && !entry.window.webContents.isDestroyed()) {
-        entry.window.webContents.send(IPC_CHANNELS.TRANSPORT_EVENT, envelope);
-      }
-      return;
-    }
-    this.broadcastHostEvent(envelope);
+    if (entry) this.deliverHostEvent(entry, envelope);
   }
 
   loadRenderer(win: BrowserWindow, query?: string): string {
     const normalizedQuery = normalizeQueryString(query);
-    const devUrl = process.env.FLINT_RENDERER_URL;
+    const devUrl = resolveDevRendererUrl(this.uiTrack);
     if (devUrl) {
       const target = new URL(devUrl);
+      if (!['http:', 'https:', 'file:'].includes(target.protocol) &&
+          !(target.protocol === 'flint:' && target.host === 'app')) {
+        throw new Error('Invalid desktop renderer URL');
+      }
       if (
         normalizedQuery &&
         (target.protocol === 'http:' ||
@@ -1101,7 +1287,7 @@ export class FlintWindowManager {
       return targetUrl;
     }
 
-    const distIndex = resolveRendererDistIndexPath();
+    const distIndex = resolveRendererDistIndexPath(this.uiTrack);
     if (normalizedQuery) {
       const search = Object.fromEntries(new URLSearchParams(normalizedQuery.slice(1)).entries());
       void win.loadFile(distIndex, { query: search }).catch(error => {
@@ -1134,11 +1320,11 @@ export class FlintWindowManager {
 
     const kind = inferWindowKind(label, options.kind);
     const validatedUrl = options.url ? validateWindowUrl(options.url) : undefined;
-    const isInternalOrigin = validatedUrl ? isInternalWindowUrl(validatedUrl) : true;
+    const role = auxiliaryRole(label, kind, validatedUrl);
 
     const existing = this.registry.get(label);
     if (existing && !existing.window.isDestroyed()) {
-      if (existing.isInternalOrigin !== isInternalOrigin) {
+      if (existing.role !== role || existing.kind !== kind) {
         this.registry.delete(label);
         existing.window.destroy();
       } else {
@@ -1179,7 +1365,7 @@ export class FlintWindowManager {
       }
     }
 
-    const constructorOptions = this.buildWindowOptions(label, kind, options, isInternalOrigin);
+    const constructorOptions = this.buildWindowOptions(label, kind, options);
     const win = new BrowserWindow(constructorOptions);
 
     if (kind === 'spark-pip' || options.alwaysOnTop) {
@@ -1190,11 +1376,11 @@ export class FlintWindowManager {
       label,
       kind,
       window: win,
-      isInternalOrigin,
+      role,
       isDecorated: constructorOptions.frame !== false,
     };
     this.registry.set(label, entry);
-    this.attachCommonWindowEvents(label, kind, win, isInternalOrigin);
+    this.attachCommonWindowEvents(entry);
 
     let initialLoadCompleted = false;
     win.webContents.once('did-finish-load', () => {
@@ -1299,8 +1485,8 @@ export class FlintWindowManager {
     label: string,
     kind: AuxiliaryWindowKind,
     options: OpenAuxiliaryWindowPayload,
-    isInternalOrigin: boolean = options.url ? isInternalWindowUrl(options.url) : true,
   ): BrowserWindowConstructorOptions {
+    const role = auxiliaryRole(label, kind, options.url ? validateWindowUrl(options.url) : undefined);
     const isPip = kind === 'spark-pip';
     const isCard = kind === 'desktop-card';
 
@@ -1338,10 +1524,10 @@ export class FlintWindowManager {
       skipTaskbar,
       resizable,
       webPreferences: {
-        ...(isInternalOrigin
+        ...(role === 'desktop-card'
           ? {
               preload: this.preloadPath,
-              additionalArguments: [`--flint-window-label=${label}`],
+              additionalArguments: this.bridgeArguments('desktop-card', label),
             }
           : {}),
         contextIsolation: true,
@@ -1351,12 +1537,9 @@ export class FlintWindowManager {
     };
   }
 
-  private attachCommonWindowEvents(
-    label: string,
-    kind: 'main' | AuxiliaryWindowKind,
-    win: BrowserWindow,
-    isInternalOrigin: boolean,
-  ): void {
+  private attachCommonWindowEvents(entry: ManagedWindowEntry): void {
+    const { label, kind, window: win, role } = entry;
+    const bridgeWindow = role === 'main' || role === 'desktop-card';
     win.webContents.setWindowOpenHandler(({ url }) => {
       try {
         const parsed = new URL(url);
@@ -1369,20 +1552,18 @@ export class FlintWindowManager {
       return { action: 'deny' };
     });
 
-    if (isInternalOrigin) {
+    if (bridgeWindow) {
       win.webContents.on('will-navigate', (event, url) => {
-        if (isInternalWindowUrl(url)) {
-          return;
-        }
+        if (this.isBridgeDocument(entry, url)) return;
         event.preventDefault();
         try {
-          const parsed = new URL(url);
-          if (ALLOWED_EXTERNAL_NAVIGATE_PROTOCOLS.has(parsed.protocol)) {
-            void shell.openExternal(url);
-          }
+          if (ALLOWED_EXTERNAL_NAVIGATE_PROTOCOLS.has(new URL(url).protocol)) void shell.openExternal(url);
         } catch {
           // Ignore malformed external navigation requests.
         }
+      });
+      win.webContents.on('will-redirect', event => {
+        if (event.isMainFrame && !this.isBridgeDocument(entry, event.url)) event.preventDefault();
       });
     }
 
@@ -1391,20 +1572,20 @@ export class FlintWindowManager {
       if (resizeTimer) return;
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
-        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        if (bridgeWindow && !win.isDestroyed() && !win.webContents.isDestroyed()) {
           win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_RESIZED);
         }
       }, RESIZE_COALESCE_MS);
     });
 
     win.on('focus', () => {
-      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      if (bridgeWindow && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_FOCUS, true);
       }
     });
 
     win.on('blur', () => {
-      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      if (bridgeWindow && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_FOCUS, false);
       }
     });

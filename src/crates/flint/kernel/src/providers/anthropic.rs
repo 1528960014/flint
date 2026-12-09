@@ -19,14 +19,13 @@ use std::time::Instant;
 
 use base64::Engine;
 use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
-    parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url, ExtractedToolCall,
+    apply_custom_headers, encode_and_trace,
+    resolve_endpoint_url, ExtractedToolCall,
     ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent,
     StreamWatchdog,
 };
@@ -274,7 +273,7 @@ pub fn digest(
     let mut blocks = Vec::new();
     let mut text = String::new();
     let mut calls = Vec::new();
-    let cut = matches!(resp.stop_reason.as_deref(), Some("max_tokens" | "refusal"));
+    let cut = resp.status == ResponseStatus::Incomplete || resp.refusal.is_some();
 
     if let Some(raw_blocks) = resp.output.as_array() {
         for b in raw_blocks {
@@ -289,41 +288,18 @@ pub fn digest(
                 }
             } else if kind == "tool_use" {
                 let mut cleaned = cleaned;
-                let malformed_json = cleaned
-                    .as_object_mut()
-                    .and_then(|m| m.remove("_flint_invalid_json"))
-                    .and_then(|v| v.as_str().map(ToString::to_string));
-                let args = cleaned
-                    .get("input")
-                    .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()))
-                    .unwrap_or_else(|| "{}".to_string());
-                let invalid = if cut {
-                    Some(
-                        "the response was cut off before this call was complete; it was not run"
-                            .to_string(),
-                    )
-                } else {
-                    malformed_json.map(|raw| {
-                        format!(
-                            "streamed tool input JSON was malformed or truncated; it was not run ({})",
-                            raw.chars().take(200).collect::<String>()
-                        )
-                    })
-                };
-                calls.push(ExtractedToolCall {
-                    call_id: cleaned
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    name: cleaned
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    arguments: args,
-                    invalid,
-                });
+                let call = ExtractedToolCall::checked(
+                    cleaned.get("id").and_then(Value::as_str).unwrap_or(""),
+                    cleaned.get("name").and_then(Value::as_str).unwrap_or(""),
+                    super::WireArguments::Object(cleaned.get("input")),
+                    cut,
+                );
+                // Keep the historical tool_use wire shape legal when returning the
+                // paired tool error, without ever dispatching the replacement object.
+                if !cleaned.get("input").is_some_and(Value::is_object) {
+                    cleaned["input"] = json!({});
+                }
+                calls.push(call);
                 blocks.push(cleaned);
                 continue;
             }
@@ -579,6 +555,37 @@ fn format_tools(specs: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Only advertise adaptive thinking on families with a known adaptive wire
+/// contract. A gateway alias or an unknown UI effort should use provider defaults.
+fn adaptive_effort(model: &str, effort: Option<&str>) -> Option<&'static str> {
+    let model = crate::pricing::base_model(model);
+    let opus_46 = model.starts_with("claude-opus-4-6");
+    let newer_opus = ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5"]
+        .iter()
+        .any(|p| model.starts_with(p));
+    if !(opus_46
+        || newer_opus
+        || model.starts_with("claude-sonnet-4-6")
+        || model.starts_with("claude-sonnet-5")
+        || takes_mid_conversation_system(&model))
+    {
+        return None;
+    }
+    match effort
+        .unwrap_or("medium")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "minimal" | "low" => Some("low"),
+        "medium" => Some("medium"),
+        "xhigh" if newer_opus => Some("xhigh"),
+        "max" if opus_46 || newer_opus => Some("max"),
+        "high" | "xhigh" | "max" => Some("high"),
+        _ => None, // including off / none: omit both fields
+    }
+}
+
 pub fn build_request_params(ctx: &SendContext<'_>) -> Value {
     let model = &ctx.cfg.model;
     let legacy = is_legacy_non_adaptive(model);
@@ -632,23 +639,13 @@ pub fn build_request_params(ctx: &SendContext<'_>) -> Value {
     }
     body.insert("stream".to_string(), json!(ctx.cfg.stream));
 
-    if !legacy {
-        let effort = ctx
-            .cfg
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("medium");
-        if !matches!(effort, "off" | "none") {
-            let mut thinking = Map::new();
-            thinking.insert("type".to_string(), json!("adaptive"));
-            if ctx.cfg.reasoning_summary.is_some() {
-                thinking.insert("display".to_string(), json!("summarized"));
-            }
-            body.insert("thinking".to_string(), Value::Object(thinking));
-            body.insert("output_config".to_string(), json!({ "effort": effort }));
+    if let Some(effort) = adaptive_effort(model, ctx.cfg.reasoning_effort.as_deref()) {
+        let mut thinking = json!({"type": "adaptive"});
+        if ctx.cfg.reasoning_summary.is_some() {
+            thinking["display"] = json!("summarized");
         }
+        body.insert("thinking".into(), thinking);
+        body.insert("output_config".into(), json!({ "effort": effort }));
     }
     if !ctx.cfg.parallel_tool_calls && !ctx.tools.is_empty() {
         body.insert(
@@ -745,7 +742,9 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
 }
 
 pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
-    send_with_pool(ctx, &mut ModelHttpPool::default()).await
+    super::Provider::new(crate::config::ProviderKind::Anthropic)
+        .send(ctx)
+        .await
 }
 
 pub(super) async fn send_with_pool(
@@ -760,7 +759,7 @@ pub(super) async fn send_with_pool(
     };
     let url = resolve_endpoint_url(ctx.cfg.request_url.as_deref(), api_base, "/v1/messages");
 
-    let params = build_request_params(ctx);
+    let mut params = build_request_params(ctx);
     let msg_count = params
         .get("messages")
         .and_then(Value::as_array)
@@ -772,7 +771,8 @@ pub(super) async fn send_with_pool(
         .map(|msgs| compute_cache_points(ctx.request_ends, msgs))
         .unwrap_or_default();
 
-    let wire_bytes = encode_and_trace(ctx, params, "messages", &points)?;
+    let wire_bytes = encode_and_trace(ctx, &mut params, "messages", &points)?;
+    drop(params);
 
     let client = http.client(ctx.cfg, &url)?;
 
@@ -787,44 +787,11 @@ pub(super) async fn send_with_pool(
     req = apply_custom_headers(req, ctx.cfg);
     req = req.body(wire_bytes);
 
-    let resp = tokio::select! {
-        biased;
-        _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-        res = req.send() => res.map_err(|e| classify_reqwest_error(&e, &url))?,
-    };
-
-    let status = resp.status().as_u16();
+    let resp = super::transport::send_http(req, &url, ctx).await?;
     let headers = resp.headers().clone();
-    if status >= 400 {
-        let retry_after_s = parse_retry_after(&headers);
-        let err_body = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            text = resp.text() => text.unwrap_or_default(),
-        };
-        return Err(ProviderError::HttpStatus {
-            status,
-            body: err_body,
-            retry_after_s,
-        });
-    }
-
-    let ctype = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let is_sse = ctype.contains("event-stream") || (ctx.cfg.stream && !ctype.contains("json"));
-
-    if !is_sse {
-        let text = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            t = resp.text() => t.map_err(|e| ProviderError::StreamInterrupted(e.to_string()))?,
-        };
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::StreamInterrupted(format!("invalid JSON reply: {e}")))?;
-        let checked = check_json_reply(parsed, |d| {
+    if !super::transport::is_sse(&headers, ctx.cfg.stream) {
+        let parsed = super::transport::read_json(resp, ctx).await?;
+        let checked = super::transport::check_reply(parsed, &headers, |d| {
             d.get("stop_reason")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty())
@@ -835,7 +802,7 @@ pub(super) async fn send_with_pool(
 
     // Stream SSE events and assemble exact native Anthropic content blocks
     let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
-    let mut body = Box::pin(resp.bytes_stream());
+    let mut body = Box::pin(super::transport::sse_bytes(resp));
     let mut stream = (&mut body).eventsource();
     let mut model: Option<String> = None;
     let mut stop_reason: Option<String> = None;
@@ -846,30 +813,18 @@ pub(super) async fn send_with_pool(
     let mut tool_json_bufs: BTreeMap<usize, String> = BTreeMap::new();
 
     loop {
-        if let Some(err) = watchdog.check_expired() {
-            return Err(err);
-        }
-        let next = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            item = tokio::time::timeout_at(watchdog.next_deadline(), stream.next()) => {
-                match item {
-                    Ok(v) => v,
-                    Err(_) => return Err(watchdog.timeout_error()),
-                }
-            }
+        let Some(ev) =
+            super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, None).await?
+        else {
+            return Err(ProviderError::StreamInterrupted(
+                "stream ended before message_stop".into(),
+            ));
         };
-        let Some(ev) = next else {
-            break;
-        };
-        let ev = ev.map_err(|e| ProviderError::StreamInterrupted(format!("SSE read error: {e}")))?;
         let data_trimmed = ev.data.trim();
         if data_trimmed.is_empty() || data_trimmed == "[DONE]" {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<Value>(data_trimmed) else {
-            continue;
-        };
+        let d = super::transport::sse_json(data_trimmed)?;
         let kind = d
             .get("type")
             .and_then(Value::as_str)
@@ -897,6 +852,11 @@ pub(super) async fn send_with_pool(
             }
             "content_block_start" => {
                 let idx = d.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if blocks.contains_key(&idx) {
+                    return Err(ProviderError::StreamInterrupted(
+                        "duplicate content block start".into(),
+                    ));
+                }
                 if let Some(cb) = d.get("content_block").cloned() {
                     let cb_type = cb.get("type").and_then(Value::as_str).unwrap_or("");
                     if cb_type == "thinking" {
@@ -932,7 +892,8 @@ pub(super) async fn send_with_pool(
                     "thinking_delta" => {
                         if let Some(piece) = delta.get("thinking").and_then(Value::as_str) {
                             if let Some(blk) = blocks.get_mut(&idx) {
-                                let prev = blk.get("thinking").and_then(Value::as_str).unwrap_or("");
+                                let prev =
+                                    blk.get("thinking").and_then(Value::as_str).unwrap_or("");
                                 blk["thinking"] = Value::String(format!("{prev}{piece}"));
                             }
                             if !piece.is_empty() {
@@ -954,12 +915,23 @@ pub(super) async fn send_with_pool(
                         }
                     }
                     "input_json_delta" => {
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
-                            if !partial.is_empty() {
-                                watchdog.mark_tool_input_progress();
-                            }
-                            tool_json_bufs.entry(idx).or_default().push_str(partial);
+                        let partial = delta
+                            .get("partial_json")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ProviderError::StreamInterrupted(
+                                    "invalid tool input_json_delta: missing string fragment".into(),
+                                )
+                            })?;
+                        if !partial.is_empty() {
+                            watchdog.mark_tool_input_progress();
                         }
+                        let buf = tool_json_bufs.get_mut(&idx).ok_or_else(|| {
+                            ProviderError::StreamInterrupted(
+                                "tool argument delta without an open tool_use block".into(),
+                            )
+                        })?;
+                        buf.push_str(partial);
                     }
                     _ => {}
                 }
@@ -968,7 +940,7 @@ pub(super) async fn send_with_pool(
                 let idx = d.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(buf) = tool_json_bufs.remove(&idx) {
                     watchdog.mark_tool_input_done();
-                    if !buf.trim().is_empty() {
+                    if !buf.is_empty() {
                         match serde_json::from_str::<Value>(&buf) {
                             Ok(parsed) => {
                                 if let Some(blk) = blocks.get_mut(&idx) {
@@ -977,7 +949,7 @@ pub(super) async fn send_with_pool(
                             }
                             Err(_) => {
                                 if let Some(blk) = blocks.get_mut(&idx) {
-                                    blk["_flint_invalid_json"] = Value::String(buf);
+                                    blk["input"] = Value::Null;
                                 }
                             }
                         }
@@ -1014,7 +986,11 @@ pub(super) async fn send_with_pool(
             }
             "message_stop" => {
                 watchdog.mark_tool_input_done();
-                (ctx.on_stream)(StreamEvent::Completed);
+                if !tool_json_bufs.is_empty() {
+                    return Err(ProviderError::StreamInterrupted(
+                        "message_stop before tool argument block was closed".into(),
+                    ));
+                }
                 drop(stream);
                 http.finish_sse_body(body, &ctx.cancel);
                 break;
@@ -1026,8 +1002,7 @@ pub(super) async fn send_with_pool(
                     .or_else(|| err.get("code"))
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
-                let retry_after_s = parse_retry_after_ms_from_body(data_trimmed)
-                    .or_else(|| parse_retry_after(&headers));
+                let retry_after_s = super::transport::retry_hint(&headers, data_trimmed);
                 return Err(ProviderError::StreamFailure {
                     code,
                     body: data_trimmed.to_string(),
@@ -1049,6 +1024,7 @@ pub(super) async fn send_with_pool(
 
     let result = normalize_anthropic_message(assembled, t0.elapsed().as_secs_f64())?;
     push_request_end(ctx.request_ends, msg_count);
+    (ctx.on_stream)(StreamEvent::Completed);
     Ok(result)
 }
 

@@ -1,0 +1,85 @@
+/*
+ * Kettu-style CJK weight-range locking + HarmonyOS Sans SC baseline calibration.
+ * Prevents ultra-light CJK washout in dark mode and Windows faux-bold smearing.
+ */
+@font-face {
+  font-family: "OpenBitFun HarmonyOS Sans SC";
+  src:
+    local("HarmonyOS Sans SC"),
+    local("HarmonyOS_Sans_SC"),
+    local("HarmonyOS Sans SC Regular");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  ascent-override: 97.1%;
+  descent-override: 20.1%;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("Hiragino Sans GB W3"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 100 399;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Regular"),
+    local("PingFangSC-Regular"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Microsoft YaHei UI"),
+    local("Microsoft YaHei"),
+    local("Noto Sans CJK SC Regular"),
+    local("Noto Sans CJK SC Medium"),
+    local("Source Han Sans SC Regular");
+  font-style: normal;
+  font-weight: 400 549;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Flint Platform Chinese";
+  src:
+    local("PingFang SC Semibold"),
+    local("PingFangSC-Semibold"),
+    local("PingFang SC Medium"),
+    local("PingFangSC-Medium"),
+    local("Hiragino Sans GB W6"),
+    local("Microsoft YaHei UI Bold"),
+    local("Microsoft YaHei Bold"),
+    local("Noto Sans CJK SC Medium"),
+    local("Noto Sans CJK SC Bold"),
+    local("Source Han Sans SC Medium");
+  font-style: normal;
+  font-weight: 550 900;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+:root {
+  --flint-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Flint Platform Chinese", "Segoe UI", system-ui, sans-serif;
+  --flint-font-control: var(--flint-font-sans);
+  --flint-font-mono: ui-monospace, "Fira Code", SFMono-Regular, "SF Mono", Menlo, Consolas, "Flint Platform Chinese", monospace;
+}
+
+:root:lang(zh-CN) {
+  --flint-font-sans: "OpenBitFun HarmonyOS Sans SC", "Flint Platform Chinese", "Noto Sans SC", system-ui, "Microsoft YaHei UI", sans-serif;
+  --flint-font-control: var(--flint-font-sans);
+}
+
+:root:lang(zh-TW) {
+  --flint-font-sans: "HarmonyOS Sans TC", "Noto Sans TC", "PingFang TC", "Flint Platform Chinese", system-ui, sans-serif;
+  --flint-font-control: var(--flint-font-sans);
+}

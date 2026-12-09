@@ -1,4 +1,12 @@
 {
+  "compaction": {
+    "title": "上下文壓縮",
+    "enabled": "自動壓縮上下文",
+    "policy": "適用於 Freehand 以外的內建工作階段。關閉自動壓縮後仍可使用 /compact。",
+    "threshold": "觸發門檻（輸入 Token，0 表示自動）",
+    "reserve": "預留 Token",
+    "keep": "保留的近期 Token"
+  },
   "title": "模型",
   "subtitle": "連線模型服務，並選擇各類任務使用的模型",
   "editProvider": "編輯服務商設定",

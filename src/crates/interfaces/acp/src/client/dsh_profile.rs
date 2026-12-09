@@ -174,6 +174,42 @@ fn version_is_supported(installed: &str, minimum: &str) -> bool {
     installed >= minimum
 }
 
+fn bundled_profile_candidates_for_exe(executable: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(directory) = executable.parent() {
+        candidates.push(directory.join("resources").join("dsh-profile"));
+        if let Some(parent) = directory.parent() {
+            // Electron packaged layout: `<resources>/bin/flint-daemon(.exe)` -> `<resources>/resources/dsh-profile`
+            candidates.push(parent.join("resources").join("dsh-profile"));
+            candidates.push(parent.join("dsh-profile"));
+            candidates.push(
+                parent
+                    .join("Resources")
+                    .join("resources")
+                    .join("dsh-profile"),
+            );
+            candidates.push(parent.join("Resources").join("dsh-profile"));
+            if let Some(name) = executable.file_name().and_then(|name| name.to_str()) {
+                candidates.push(
+                    parent
+                        .join("lib")
+                        .join(name)
+                        .join("resources")
+                        .join("dsh-profile"),
+                );
+                candidates.push(
+                    parent
+                        .join("share")
+                        .join(name)
+                        .join("resources")
+                        .join("dsh-profile"),
+                );
+            }
+        }
+    }
+    candidates
+}
+
 /// Locate the built profile that ships with this OpenBitFun.
 fn bundled_profile_source(profile: &str) -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os(SOURCE_DIR_ENV) {
@@ -183,34 +219,7 @@ fn bundled_profile_source(profile: &str) -> Option<PathBuf> {
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(executable) = std::env::current_exe() {
-        if let Some(directory) = executable.parent() {
-            candidates.push(directory.join("resources").join("dsh-profile"));
-            if let Some(parent) = directory.parent() {
-                candidates.push(
-                    parent
-                        .join("Resources")
-                        .join("resources")
-                        .join("dsh-profile"),
-                );
-                candidates.push(parent.join("Resources").join("dsh-profile"));
-                if let Some(name) = executable.file_name().and_then(|name| name.to_str()) {
-                    candidates.push(
-                        parent
-                            .join("lib")
-                            .join(name)
-                            .join("resources")
-                            .join("dsh-profile"),
-                    );
-                    candidates.push(
-                        parent
-                            .join("share")
-                            .join(name)
-                            .join("resources")
-                            .join("dsh-profile"),
-                    );
-                }
-            }
-        }
+        candidates.extend(bundled_profile_candidates_for_exe(&executable));
     }
     // The development tree, where the build writes straight into the package.
     candidates.push(
@@ -889,6 +898,20 @@ mod tests {
                 "/opt/dsh home".to_string()
             )])),
             "export DSH_HOME='/opt/dsh home'\n"
+        );
+    }
+
+    #[test]
+    fn bundled_profile_candidates_include_electron_resources_layout() {
+        let exe = PathBuf::from("/opt/flint/resources/bin/flint-daemon");
+        let candidates = bundled_profile_candidates_for_exe(&exe);
+        assert!(
+            candidates.contains(&PathBuf::from("/opt/flint/resources/resources/dsh-profile")),
+            "expected Electron <resources>/resources/dsh-profile candidate, got {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&PathBuf::from("/opt/flint/resources/dsh-profile")),
+            "expected Electron <resources>/dsh-profile candidate, got {candidates:?}"
         );
     }
 

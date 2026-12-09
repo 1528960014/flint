@@ -1,3 +1,5 @@
+/// <reference types="vitest/importMeta" />
+// @vitest-environment jsdom
 /** Optimized viewer/editor for `.plan.md` files (frontmatter + markdown body). */
 
 import { OverflowText, Button, Icon, IconButton, Input, Tooltip } from '@openbitfun/ui';
@@ -10,7 +12,6 @@ import { createLogger } from '@/shared/utils/logger';
 import { LoadingState } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
-import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { fileSystemService } from '@/tools/file-system/services/FileSystemService';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { planBuildStateService, type PlanBuildStatus } from '@/shared/services/PlanBuildStateService';
@@ -18,6 +19,10 @@ import { planBuildPrompt } from '@/shared/plan/planBuildPrompt';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import { basenamePath, dirnameAbsolutePath } from '@/shared/utils/pathUtils';
 import { useOptionalCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
+import { useEditorDocument } from '../services/EditorDocument';
+import { useContentResourceStore } from '@/app/workbench/contentResourceStore';
+import { useAgentCanvasStore, useGitCanvasStore, useBottomTerminalCanvasStore } from '@/app/components/panels/content-canvas/stores';
+import { canvasTabDocumentId } from '@/app/components/panels/content-canvas/types/tab';
 import './PlanViewer.scss';
 
 const log = createLogger('PlanViewer');
@@ -54,65 +59,183 @@ export interface PlanViewerProps {
   jumpToColumn?: number;
 }
 
-const PlanViewer: React.FC<PlanViewerProps> = ({
-  filePath,
-  workspaceId,
-  workspacePath,
-  fileName,
-  jumpToLine: _jumpToLine,
-  jumpToColumn: _jumpToColumn,
-}) => {
+type PlanFields = { body: string; yaml: string };
+const serialized = ({ body, yaml }: PlanFields) => yaml ? `---\n${yaml}\n---\n\n${body}` : body;
+const sameFields = (a: PlanFields, b: PlanFields) => a.body === b.body && a.yaml === b.yaml;
+
+function splitPlan(content: string): PlanFields {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n)*/.exec(content);
+  return match ? { yaml: match[1], body: content.slice(match[0].length).trim() } : { yaml: '', body: content };
+}
+
+function metadata(rawYaml: string): PlanData | null {
+  if (!rawYaml) return null;
+  const { name = '', overview = '', todos = [] } = yaml.parse(rawYaml) ?? {};
+  return { name, overview, todos };
+}
+
+/** One instance per document. Capture bytes synchronously, serialize writes,
+ * and acknowledge only the revision that actually reached its owning host. */
+class PlanBuffer {
+  draft: PlanFields = { yaml: '', body: '' };
+  saved = this.draft;
+  revision = 0;
+  dirty = false;
+  pending = 0;
+  private tail: Promise<unknown> = Promise.resolve();
+
+  load(draft: PlanFields) {
+    this.revision++;
+    this.draft = this.saved = draft;
+    this.dirty = false;
+  }
+
+  edit(draft: PlanFields, inputChanged = false) {
+    if (!inputChanged && sameFields(this.draft, draft)) return;
+    this.revision++;
+    this.draft = draft;
+    this.dirty = this.pending > 0 || !sameFields(this.saved, draft);
+  }
+
+  save(current: () => boolean, write: (content: string) => Promise<void>, acknowledge: () => void): Promise<boolean> {
+    if (!current()) return Promise.resolve(false);
+    if (!this.dirty && !this.pending) return Promise.resolve(true);
+    const { draft, revision } = this;
+    this.pending++;
+    const result = this.tail.then(async () => {
+      if (!current()) return false;
+      await write(serialized(draft));
+      if (!current()) return false;
+      this.saved = draft; // disk baseline, not an acknowledgement of newer edits
+      if (this.revision !== revision) {
+        this.dirty = true;
+        return false;
+      }
+      this.dirty = false;
+      acknowledge();
+      return true;
+    }).finally(() => { this.pending--; });
+    this.tail = result.catch(() => {}); // a failed write must not poison the retry queue
+    return result;
+  }
+}
+
+type PlanDocument = NonNullable<ReturnType<typeof useEditorDocument>>;
+const retainedPlans = new WeakMap<PlanDocument, { identity: string; buffer: PlanBuffer }>();
+
+// Both workbench and canvas close guards consult the tab's dirty flag. Publish
+// to the owning document ID, never to the currently selected tab or a bare path.
+function publishPlanDirty(doc: PlanDocument, dirty: boolean) {
+  const resources = useContentResourceStore.getState();
+  for (const resource of Object.values(resources.resources)) {
+    if (resource.documentId === doc.id && resource.isDirty !== dirty) resources.update(resource.id, { isDirty: dirty });
+  }
+  for (const store of [useAgentCanvasStore, useGitCanvasStore, useBottomTerminalCanvasStore]) {
+    const state = store.getState();
+    for (const group of ['primary', 'secondary', 'tertiary'] as const) {
+      for (const tab of state[`${group}Group`].tabs) {
+        if (canvasTabDocumentId(tab) !== doc.id || tab.isDirty === dirty) continue;
+        state.setTabDirty(tab.id, group, dirty);
+        if (dirty && tab.state === 'preview') state.promoteTab(tab.id, group);
+      }
+    }
+  }
+}
+
+type TodoRow = { key: string; todo: PlanTodo; value: string; added?: boolean };
+type TodoPanel = { placement: 'inline' | 'trailing'; originalYaml: string; rows: TodoRow[] };
+
+const PlanViewer: React.FC<PlanViewerProps> = props => {
+  const doc = useEditorDocument();
+  const { workspace } = useOptionalCurrentWorkspace();
+  const surface = getActiveSurfaceScope();
+  const origin = doc?.scope;
+  const ownerId = origin?.workspaceId ?? props.workspaceId;
+  const ownerPath = origin?.workspacePath ?? props.workspacePath;
+  // Never combine tab A's ID with the active tab B's connection or root.
+  const matching = (ownerId ? workspace?.id === ownerId : !ownerPath || workspace?.rootPath === ownerPath)
+    ? workspace : undefined;
+  const workspaceId = ownerId ?? (!origin ? matching?.id : undefined);
+  const workspacePath = ownerPath ?? (!origin ? matching?.rootPath : undefined) ?? '';
+  const connectionId = origin ? origin.remoteConnectionId : matching?.connectionId;
+  const conflict = !!(origin?.workspaceId && props.workspaceId && origin.workspaceId !== props.workspaceId)
+    || (origin !== undefined && origin.surfaceId !== surface.surfaceId)
+    || (workspaceId !== undefined && !workspaceId.trim())
+    || (matching?.workspaceKind === 'remote' && !connectionId && !workspaceId);
+  const identity = surface.key(doc?.id, workspaceId, workspaceId ? undefined : workspacePath, connectionId, props.filePath);
+  return <PlanEditor key={JSON.stringify([identity, surface.epoch, conflict])} {...props}
+    workspaceId={workspaceId} workspacePath={workspacePath} connectionId={connectionId}
+    identity={identity} doc={doc} surface={surface} conflict={conflict}
+    watchLocal={!!matching && matching.workspaceKind !== 'remote' && !connectionId && !conflict} />;
+};
+
+const PlanEditor: React.FC<PlanViewerProps & {
+  identity: string; doc: PlanDocument | null; connectionId?: string;
+  surface: ReturnType<typeof getActiveSurfaceScope>; conflict: boolean; watchLocal: boolean;
+}> = ({ filePath, fileName, workspaceId: effectiveWorkspaceId, workspacePath: effectiveWorkspacePath = '',
+  connectionId: effectiveRemoteConnectionId, identity, doc, surface, conflict, watchLocal }) => {
   const { t } = useI18n('tools');
-  const { workspace: currentWorkspace } = useOptionalCurrentWorkspace();
-  const effectiveWorkspaceId = workspaceId ?? currentWorkspace?.id;
-  const effectiveWorkspacePath = workspacePath ?? currentWorkspace?.rootPath ?? '';
-  const effectiveRemoteConnectionId = currentWorkspace?.connectionId;
   const planFileRef = useMemo(() => ({
-    planFilePath: filePath,
-    workspaceId: effectiveWorkspaceId,
-    workspacePath: effectiveWorkspacePath,
+    planFilePath: filePath, workspaceId: effectiveWorkspaceId, workspacePath: effectiveWorkspacePath,
     remoteConnectionId: effectiveRemoteConnectionId,
   }), [effectiveRemoteConnectionId, effectiveWorkspaceId, effectiveWorkspacePath, filePath]);
-  /** Plan file IO is routed by the owning workspace ID; path + connection is the pre-ID fallback. */
-  const readPlanContent = useCallback((): Promise<string> => (
-    effectiveWorkspaceId
-      ? workspaceAPI.readWorkspaceFile(effectiveWorkspaceId, filePath)
-      : workspaceAPI.readFileContent(filePath, undefined, effectiveRemoteConnectionId)
-  ), [effectiveRemoteConnectionId, effectiveWorkspaceId, filePath]);
-  const writePlanContent = useCallback((fullContent: string): Promise<void> => (
-    effectiveWorkspaceId
-      ? workspaceAPI.writeWorkspaceFile(effectiveWorkspaceId, filePath, fullContent)
-      : workspaceAPI.writeFileContent(effectiveWorkspacePath, filePath, fullContent, effectiveRemoteConnectionId)
-  ), [effectiveRemoteConnectionId, effectiveWorkspaceId, effectiveWorkspacePath, filePath]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [planData, setPlanData] = useState<PlanData | null>(null);
-  const [planContent, setPlanContent] = useState<string>('');
-  // Initialize build state from the shared service to survive unmounts.
-  const [buildStatus, setBuildStatus] = useState<PlanBuildStatus>(() => {
-    return filePath ? planBuildStateService.getBuildStatus(planFileRef) : 'build';
-  });
-  const [isContentDirty, setIsContentDirty] = useState(false);
-  // Edit mode: display raw yaml frontmatter
-  const [yamlEditorPlacement, setYamlEditorPlacement] = useState<YamlEditorPlacement>('none');
-  const [yamlContent, setYamlContent] = useState<string>('');
-  const [originalYamlContent, setOriginalYamlContent] = useState<string>('');
-  // Todos list expand/collapse state (collapsed by default)
-  const [isTodosExpanded, setIsTodosExpanded] = useState(false);
-  const [isInlineTodoEditing, setIsInlineTodoEditing] = useState(false);
-  const [inlineTodoDrafts, setInlineTodoDrafts] = useState<Record<string, string>>({});
-  const [inlineDeletedTodoKeys, setInlineDeletedTodoKeys] = useState<string[]>([]);
-  const [inlineAddedTodos, setInlineAddedTodos] = useState<PlanTodo[]>([]);
-  const [isTrailingTodoEditing, setIsTrailingTodoEditing] = useState(false);
-  const [trailingTodoDrafts, setTrailingTodoDrafts] = useState<Record<string, string>>({});
-  const [trailingDeletedTodoKeys, setTrailingDeletedTodoKeys] = useState<string[]>([]);
-  const [trailingAddedTodos, setTrailingAddedTodos] = useState<PlanTodo[]>([]);
+  const assertOwner = useCallback(() => {
+    surface.assertCurrent('access plan document');
+    if (conflict) throw new Error('Conflicting plan document owner');
+  }, [conflict, surface]);
+  const readPlanContent = useCallback(async () => {
+    assertOwner();
+    return effectiveWorkspaceId
+      ? workspaceAPI.readWorkspaceFile(effectiveWorkspaceId, filePath, undefined, effectiveRemoteConnectionId)
+      : workspaceAPI.readFileContent(filePath, undefined, effectiveRemoteConnectionId, effectiveWorkspacePath);
+  }, [assertOwner, effectiveRemoteConnectionId, effectiveWorkspaceId, effectiveWorkspacePath, filePath]);
+  const writePlanContent = useCallback(async (content: string) => {
+    assertOwner();
+    return effectiveWorkspaceId
+      ? workspaceAPI.writeWorkspaceFile(effectiveWorkspaceId, filePath, content, effectiveRemoteConnectionId)
+      : workspaceAPI.writeFileContent(effectiveWorkspacePath, filePath, content, effectiveRemoteConnectionId);
+  }, [assertOwner, effectiveRemoteConnectionId, effectiveWorkspaceId, effectiveWorkspacePath, filePath]);
 
+  const [buffer] = useState(() => {
+    const retained = doc && retainedPlans.get(doc);
+    return retained && retained.identity === identity ? retained.buffer : new PlanBuffer();
+  });
+  const [view, setView] = useState({ draft: buffer.draft, dirty: buffer.dirty });
+  const { body: planContent, yaml: yamlContent } = view.draft;
+  const hasUnsavedChanges = view.dirty;
+  const [loading, setLoading] = useState(!buffer.dirty);
+  const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [planData, setPlanData] = useState<PlanData | null>(() => {
+    try { return metadata(buffer.saved.yaml); } catch { return null; }
+  });
+  const [buildStatus, setBuildStatus] = useState<PlanBuildStatus>(() =>
+    filePath ? planBuildStateService.getBuildStatus(planFileRef) : 'build');
+  const [yamlEditorPlacement, setYamlEditorPlacement] = useState<YamlEditorPlacement>('none');
+  const [isTodosExpanded, setIsTodosExpanded] = useState(false);
+  const [todoPanel, setTodoPanel] = useState<TodoPanel | null>(null);
   const isEditingYaml = yamlEditorPlacement !== 'none';
-  
   const editorRef = useRef<EditorInstance>(null);
   const yamlEditorRef = useRef<EditorInstance>(null);
-  const isUnmountedRef = useRef(false);
+  const active = useRef(false);
+  const readSequence = useRef(0);
+  const lastPublished = useRef<boolean | undefined>(undefined);
+
+  React.useLayoutEffect(() => {
+    active.current = true;
+    if (doc) retainedPlans.set(doc, { identity, buffer });
+    return () => { active.current = false; readSequence.current++; };
+  }, [doc, identity, buffer]);
+  const current = useCallback(() => active.current && surface.isCurrent()
+    && (!doc || retainedPlans.get(doc)?.buffer === buffer), [surface, doc, buffer]);
+  const publish = useCallback(() => {
+    setView({ draft: buffer.draft, dirty: buffer.dirty });
+    if (doc) {
+      doc.capture(serialized(buffer.draft), buffer.dirty, serialized(buffer.saved));
+      if (lastPublished.current !== buffer.dirty) publishPlanDirty(doc, buffer.dirty);
+      lastPublished.current = buffer.dirty;
+    }
+  }, [buffer, doc]);
 
   const basePath = useMemo(() => {
     if (!filePath) return undefined;
@@ -131,79 +254,42 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
 
   const hasTodos = !!(planData?.todos && planData.todos.length > 0);
 
-  useEffect(() => {
-    isUnmountedRef.current = false;
-    const editor = editorRef.current;
-    const yamlEditor = yamlEditorRef.current;
-    return () => {
-      isUnmountedRef.current = true;
-      editor?.destroy();
-      yamlEditor?.destroy();
-    };
-  }, []);
-
   const loadFileContent = useCallback(async () => {
-    if (!filePath || isUnmountedRef.current) {
-      if (!isUnmountedRef.current) setLoading(false);
+    if (!filePath || buffer.dirty || buffer.pending) {
+      if (current()) setLoading(false);
       return;
     }
-
-    setLoading(true);
+    const sequence = ++readSequence.current;
+    const revision = buffer.revision;
+    const stillCurrent = () => current() && readSequence.current === sequence;
     setError(null);
-
     try {
       const content = await readPlanContent();
-
-      const frontmatterMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-      if (frontmatterMatch) {
-        const rawYaml = frontmatterMatch[1];
-        const parsed = yaml.parse(rawYaml);
-        const markdownContent = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, '').trim();
-
-        if (!isUnmountedRef.current) {
-          setPlanData({
-            name: parsed.name || '',
-            overview: parsed.overview || '',
-            todos: parsed.todos || [],
-          });
-          setPlanContent(markdownContent);
-          setIsContentDirty(false);
-          setYamlContent(rawYaml);
-          setOriginalYamlContent(rawYaml);
-        }
-      } else {
-        if (!isUnmountedRef.current) {
-          setPlanData(null);
-          setPlanContent(content);
-          setIsContentDirty(false);
-        }
-      }
+      // A watcher (including one triggered by our own write) must not
+      // overwrite a draft edited while its read was outstanding.
+      if (!stillCurrent() || buffer.revision !== revision || buffer.dirty || buffer.pending) return;
+      const fields = splitPlan(content);
+      setPlanData(metadata(fields.yaml));
+      buffer.load(fields);
+      setSaveError(null);
+      publish();
     } catch (err) {
-      if (!isUnmountedRef.current) {
-        const errStr = String(err);
-        log.error('Failed to load file', err);
-        // Simplify error message
-        let displayError = t('editor.common.loadFailed');
-        if (errStr.includes('does not exist') || errStr.includes('No such file')) {
-          displayError = t('editor.common.fileNotFound');
-        } else if (errStr.includes('Permission denied') || errStr.includes('permission')) {
-          displayError = t('editor.common.permissionDenied');
-        }
-        setError(displayError);
-      }
+      if (!stillCurrent() || buffer.revision !== revision) return;
+      log.error('Failed to load file', err);
+      const msg = String(err);
+      setError(t(msg.includes('No such file') || msg.includes('does not exist')
+        ? 'editor.common.fileNotFound' : /permission/i.test(msg) ? 'editor.common.permissionDenied' : 'editor.common.loadFailed'));
     } finally {
-      if (!isUnmountedRef.current) {
-        setLoading(false);
-      }
+      if (stillCurrent()) setLoading(false);
     }
-  }, [filePath, readPlanContent, t]);
+  }, [buffer, current, filePath, publish, readPlanContent, t]);
 
   useEffect(() => {
     loadFileContent();
   }, [loadFileContent]);
 
   useEffect(() => {
-    if (!filePath) return;
+    if (!filePath || !watchLocal) return;
 
     const normalizedPlanPath = filePath.replace(/\\/g, '/');
     const dirPath = dirnameAbsolutePath(filePath);
@@ -233,7 +319,7 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
         clearTimeout(debounceTimer);
       }
     };
-  }, [filePath, loadFileContent]);
+  }, [filePath, loadFileContent, watchLocal]);
 
   // Subscribe to shared build state service for cross-component sync.
   useEffect(() => {
@@ -250,266 +336,90 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
     return planData.todos.filter(t => t.status !== 'completed').length;
   }, [planData]);
 
-  const hasUnsavedChanges = useMemo(() => {
-    const yamlChanged = yamlContent !== originalYamlContent;
-    return yamlChanged || isContentDirty;
-  }, [yamlContent, originalYamlContent, isContentDirty]);
+  const changeDraft = useCallback((patch: Partial<PlanFields>, inputChanged = false) => {
+    buffer.edit({ ...buffer.draft, ...patch }, inputChanged);
+    publish();
+  }, [buffer, publish]);
+  const handleContentChange = useCallback((body: string) => changeDraft({ body }), [changeDraft]);
+  const handleYamlChange = useCallback((yaml: string) => changeDraft({ yaml }), [changeDraft]);
 
   const saveFileContent = useCallback(async () => {
-    if (!hasUnsavedChanges || !filePath) return;
-
     try {
-      // Rebuild full content
-      let fullContent = '';
-      if (yamlContent) {
-        fullContent = `---\n${yamlContent}\n---\n\n${planContent}`;
-      } else {
-        fullContent = planContent;
-      }
-
-      await writePlanContent(fullContent);
-      editorRef.current?.markSaved?.();
-      yamlEditorRef.current?.markSaved?.();
-      setIsContentDirty(false);
-      setOriginalYamlContent(yamlContent);
-      globalEventBus.emit('file-tree:refresh');
-      
-      // Re-parse yaml to update planData
-      if (yamlContent) {
-        try {
-          const parsed = yaml.parse(yamlContent);
-          setPlanData({
-            name: parsed.name || '',
-            overview: parsed.overview || '',
-            todos: parsed.todos || [],
-          });
-        } catch (e) {
-          log.warn('YAML parse failed', e);
-        }
-      }
+      if (!current()) return false;
+      if (!buffer.dirty && !buffer.pending) { setTodoPanel(null); return true; }
+      const acknowledged = await buffer.save(current, writePlanContent, () => {
+        editorRef.current?.markSaved?.();
+        yamlEditorRef.current?.markSaved?.();
+        setSaveError(null);
+        setTodoPanel(null);
+        try { setPlanData(metadata(buffer.draft.yaml)); }
+        catch (err) { log.warn('YAML parse failed', err); }
+        publish();
+      });
+      if (current()) globalEventBus.emit('file-tree:refresh');
+      return acknowledged;
     } catch (err) {
-      log.error('Failed to save file', err);
+      if (current()) {
+        log.error('Failed to save file', err);
+        setSaveError(t('editor.common.saveFailedWithMessage', { message: err instanceof Error ? err.message : String(err) }));
+      }
+      throw err;
     }
-  }, [planContent, yamlContent, filePath, hasUnsavedChanges, writePlanContent]);
+  }, [buffer, current, publish, t, writePlanContent]);
 
-  const handleContentChange = useCallback((newContent: string) => {
-    setPlanContent(newContent);
-  }, []);
+  React.useLayoutEffect(() => doc?.registerSaveParticipant('plan-viewer', async () => {
+    if (!await saveFileContent()) throw new Error('Plan document changed during save');
+  }), [doc, saveFileContent]);
 
-  const handleYamlChange = useCallback((newContent: string) => {
-    setYamlContent(newContent);
-  }, []);
-
-  const handleContentDirtyChange = useCallback((isDirty: boolean) => {
-    setIsContentDirty(isDirty);
-  }, []);
-
-  const handleSave = useCallback((_value: string) => {
-    saveFileContent();
+  const handleSave = useCallback(() => {
+    const pending = saveFileContent();
+    // DOM shortcuts/buttons do not await handlers. The UI reports the failure;
+    // an awaiting caller still receives the original rejection.
+    void pending.catch(() => {});
+    return pending;
   }, [saveFileContent]);
 
-  const buildTodoDraftsFromPlan = useCallback((todos: PlanTodo[]) => {
-    const drafts: Record<string, string> = {};
-    todos.forEach((todo, index) => {
-      const key = todo.id || String(index);
-      drafts[key] = todo.content;
-    });
-    return drafts;
-  }, []);
-
-  const startInlineTodoEdit = useCallback(() => {
-    if (!planData?.todos?.length) return;
-    setInlineTodoDrafts(buildTodoDraftsFromPlan(planData.todos));
-    setInlineDeletedTodoKeys([]);
-    setInlineAddedTodos([]);
-    setIsInlineTodoEditing(true);
-  }, [buildTodoDraftsFromPlan, planData]);
-
-  const cancelInlineTodoEdit = useCallback(() => {
-    setIsInlineTodoEditing(false);
-    setInlineTodoDrafts({});
-    setInlineDeletedTodoKeys([]);
-    setInlineAddedTodos([]);
-  }, []);
-
-  const handleAddInlineTodo = useCallback(() => {
-    const id = `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const newTodo: PlanTodo = { id, content: '', status: 'pending' };
-    setInlineAddedTodos(prev => [...prev, newTodo]);
-    setInlineTodoDrafts(prev => ({ ...prev, [id]: '' }));
-  }, []);
-
-  const handleDeleteInlineTodo = useCallback((todoKey: string) => {
-    if (todoKey.startsWith('new-')) {
-      setInlineAddedTodos(prev => prev.filter(todo => todo.id !== todoKey));
-      setInlineTodoDrafts(prev => {
-        const { [todoKey]: _removed, ...rest } = prev;
-        return rest;
-      });
-      return;
-    }
-    setInlineDeletedTodoKeys(prev => (prev.includes(todoKey) ? prev : [...prev, todoKey]));
-  }, []);
-
-  const startTrailingTodoEdit = useCallback(() => {
-    if (!planData?.todos?.length) return;
-    setTrailingTodoDrafts(buildTodoDraftsFromPlan(planData.todos));
-    setTrailingDeletedTodoKeys([]);
-    setTrailingAddedTodos([]);
-    setIsTrailingTodoEditing(true);
-  }, [buildTodoDraftsFromPlan, planData]);
-
-  const cancelTrailingTodoEdit = useCallback(() => {
-    setIsTrailingTodoEditing(false);
-    setTrailingTodoDrafts({});
-    setTrailingDeletedTodoKeys([]);
-    setTrailingAddedTodos([]);
-  }, []);
-
-  const handleAddTrailingTodo = useCallback(() => {
-    const id = `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const newTodo: PlanTodo = { id, content: '', status: 'pending' };
-    setTrailingAddedTodos(prev => [...prev, newTodo]);
-    setTrailingTodoDrafts(prev => ({ ...prev, [id]: '' }));
-  }, []);
-
-  const handleDeleteTrailingTodo = useCallback((todoKey: string) => {
-    if (todoKey.startsWith('new-')) {
-      setTrailingAddedTodos(prev => prev.filter(todo => todo.id !== todoKey));
-      setTrailingTodoDrafts(prev => {
-        const { [todoKey]: _removed, ...rest } = prev;
-        return rest;
-      });
-      return;
-    }
-    setTrailingDeletedTodoKeys(prev => (prev.includes(todoKey) ? prev : [...prev, todoKey]));
-  }, []);
-
-  const saveTodoEdits = useCallback(async (nextTodos: PlanTodo[]) => {
-    if (!filePath || !planData) return;
-
-    let nextYamlContent = yamlContent;
-    if (yamlContent) {
-      try {
-        const parsed = yaml.parse(yamlContent) || {};
-        parsed.todos = nextTodos;
-        nextYamlContent = yaml.stringify(parsed).trimEnd();
-      } catch (e) {
-        log.warn('Failed to parse yaml while saving todo edit', e);
-      }
-    }
-
+  // Todo edits stage YAML in the same revisioned buffer as raw YAML and body
+  // edits. There is no second writer that can clear dirty or dismiss a newer draft.
+  const startTodoEdit = (placement: 'inline' | 'trailing') => {
+    if (!planData || todoPanel) return;
+    setTodoPanel({ placement, originalYaml: buffer.draft.yaml,
+      rows: planData.todos.map((todo, index) => ({ key: todo.id || String(index), todo, value: todo.content })) });
+  };
+  const changeTodoRows = (rows: TodoRow[]) => {
+    if (!todoPanel) return;
     try {
-      const fullContent = nextYamlContent
-        ? `---\n${nextYamlContent}\n---\n\n${planContent}`
-        : planContent;
-      await writePlanContent(fullContent);
-      setPlanData(prev => (prev ? { ...prev, todos: nextTodos } : prev));
-      setYamlContent(nextYamlContent);
-      setOriginalYamlContent(nextYamlContent);
-      setIsContentDirty(false);
-      globalEventBus.emit('file-tree:refresh');
+      const parsed = yaml.parse(buffer.draft.yaml) || {};
+      parsed.todos = rows.filter(row => !row.added || row.value.trim()).map(({ todo, value }) => ({
+        ...todo, content: value.trim() || todo.content,
+      }));
+      changeDraft({ yaml: yaml.stringify(parsed).trimEnd() }, true);
+      setTodoPanel({ ...todoPanel, rows });
     } catch (err) {
-      log.error('Failed to save todo edit', err);
+      setSaveError(t('editor.common.saveFailedWithMessage', { message: String(err) }));
     }
-  }, [filePath, planContent, planData, yamlContent, writePlanContent]);
+  };
+  const cancelTodoEdit = () => {
+    if (todoPanel) changeDraft({ yaml: todoPanel.originalYaml });
+    setTodoPanel(null);
+  };
+  const openYamlEditor = (placement: 'inline' | 'trailing') => {
+    setTodoPanel(null);
+    if (placement === 'inline') setIsTodosExpanded(true);
+    setYamlEditorPlacement(placement);
+  };
+  const closeYamlEditor = () => setYamlEditorPlacement('none');
 
-  const saveInlineTodoEdit = useCallback(async () => {
-    if (!planData?.todos?.length) return;
-    const nextTodos = planData.todos
-      .map((todo, index) => ({ todo, key: todo.id || String(index) }))
-      .filter(({ key }) => !inlineDeletedTodoKeys.includes(key))
-      .map(({ todo, key }) => {
-        const nextContent = (inlineTodoDrafts[key] ?? todo.content).trim();
-        return { ...todo, content: nextContent || todo.content };
-      })
-      .concat(
-        inlineAddedTodos
-          .map(todo => ({ ...todo, content: (inlineTodoDrafts[todo.id] ?? todo.content).trim() }))
-          .filter(todo => !!todo.content)
-      );
-    await saveTodoEdits(nextTodos);
-    setIsInlineTodoEditing(false);
-    setInlineTodoDrafts({});
-    setInlineDeletedTodoKeys([]);
-    setInlineAddedTodos([]);
-  }, [inlineAddedTodos, inlineDeletedTodoKeys, inlineTodoDrafts, planData, saveTodoEdits]);
-
-  const saveTrailingTodoEdit = useCallback(async () => {
-    if (!planData?.todos?.length) return;
-    const nextTodos = planData.todos
-      .map((todo, index) => ({ todo, key: todo.id || String(index) }))
-      .filter(({ key }) => !trailingDeletedTodoKeys.includes(key))
-      .map(({ todo, key }) => {
-        const nextContent = (trailingTodoDrafts[key] ?? todo.content).trim();
-        return { ...todo, content: nextContent || todo.content };
-      })
-      .concat(
-        trailingAddedTodos
-          .map(todo => ({ ...todo, content: (trailingTodoDrafts[todo.id] ?? todo.content).trim() }))
-          .filter(todo => !!todo.content)
-      );
-    await saveTodoEdits(nextTodos);
-    setIsTrailingTodoEditing(false);
-    setTrailingTodoDrafts({});
-    setTrailingDeletedTodoKeys([]);
-    setTrailingAddedTodos([]);
-  }, [planData, saveTodoEdits, trailingAddedTodos, trailingDeletedTodoKeys, trailingTodoDrafts]);
-
-  const openYamlEditor = useCallback((source: 'inline' | 'trailing' | 'unknown' = 'unknown') => {
-    if (source === 'inline') {
-      setIsInlineTodoEditing(false);
-      setInlineTodoDrafts({});
-      setInlineDeletedTodoKeys([]);
-      setInlineAddedTodos([]);
-      setIsTodosExpanded(true);
-      setYamlEditorPlacement('inline');
-      return;
-    }
-    if (source === 'trailing') {
-      setIsTrailingTodoEditing(false);
-      setTrailingTodoDrafts({});
-      setTrailingDeletedTodoKeys([]);
-      setTrailingAddedTodos([]);
-      setYamlEditorPlacement('trailing');
-      return;
-    }
-    setYamlEditorPlacement('inline');
-  }, []);
-
-  const closeYamlEditor = useCallback(() => {
-    setYamlEditorPlacement('none');
-  }, []);
-
-  const displayedInlineTodos = useMemo(() => {
-    if (!planData?.todos) return [];
-    if (!isInlineTodoEditing) return planData.todos;
-    return [
-      ...planData.todos.filter((todo, index) => !inlineDeletedTodoKeys.includes(todo.id || String(index))),
-      ...inlineAddedTodos,
-    ];
-  }, [inlineAddedTodos, inlineDeletedTodoKeys, isInlineTodoEditing, planData]);
-
-  const displayedTrailingTodos = useMemo(() => {
-    if (!planData?.todos) return [];
-    if (!isTrailingTodoEditing) return planData.todos;
-    return [
-      ...planData.todos.filter((todo, index) => !trailingDeletedTodoKeys.includes(todo.id || String(index))),
-      ...trailingAddedTodos,
-    ];
-  }, [isTrailingTodoEditing, planData, trailingAddedTodos, trailingDeletedTodoKeys]);
-
-  const renderSharedTodoPanel = useCallback((placement: 'inline' | 'trailing') => {
+  const renderSharedTodoPanel = (placement: 'inline' | 'trailing') => {
     const isInline = placement === 'inline';
     const isYamlEditingInPanel = yamlEditorPlacement === placement;
-    const isPanelEditing = isInline ? isInlineTodoEditing : isTrailingTodoEditing;
-    const panelTodos = isInline ? displayedInlineTodos : displayedTrailingTodos;
-    const panelDrafts = isInline ? inlineTodoDrafts : trailingTodoDrafts;
-    const startEdit = isInline ? startInlineTodoEdit : startTrailingTodoEdit;
-    const cancelEdit = isInline ? cancelInlineTodoEdit : cancelTrailingTodoEdit;
-    const addTodo = isInline ? handleAddInlineTodo : handleAddTrailingTodo;
-    const saveEdit = isInline ? saveInlineTodoEdit : saveTrailingTodoEdit;
-    const deleteTodo = isInline ? handleDeleteInlineTodo : handleDeleteTrailingTodo;
+    const isPanelEditing = todoPanel?.placement === placement;
+    const rows = isPanelEditing ? todoPanel.rows : (planData?.todos ?? []).map((todo, index) =>
+      ({ key: todo.id || String(index), todo, value: todo.content }));
+    const addTodo = () => {
+      const key = `new-${crypto.randomUUID()}`;
+      changeTodoRows([...rows, { key, todo: { id: key, content: '', status: 'pending' }, value: '', added: true }]);
+    };
 
     const panelClassName = placement === 'trailing'
       ? `plan-viewer-todos plan-viewer-todos--trailing ${isEditingYaml ? 'plan-viewer-todos--yaml-editing' : ''}`
@@ -550,7 +460,7 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
                   type="button"
                   size="sm"
                   variant="primary"
-                  onClick={saveEdit}
+                  onClick={handleSave}
                   aria-label={t('editor.common.save')}
                   icon={<Icon name="check-line" size="lg" />}
                 />
@@ -559,7 +469,7 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
                 <IconButton
                   type="button"
                   size="sm"
-                  onClick={cancelEdit}
+                  onClick={cancelTodoEdit}
                   aria-label={t('editor.common.cancel')}
                   icon={<Icon name="xmark" size="lg" />}
                 />
@@ -580,7 +490,8 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
                 <IconButton
                   type="button"
                   size="sm"
-                  onClick={startEdit}
+                  onClick={() => startTodoEdit(placement)}
+                  disabled={todoPanel !== null}
                   aria-label={t('editor.common.edit')}
                   icon={<Icon name="edit" size="lg" />}
                 />
@@ -609,9 +520,9 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
           </div>
         ) : (
           <div className="todos-list" data-openbitfun-component="plan-viewer" data-openbitfun-part="todos">
-            {panelTodos.map((todo, index) => (
+            {rows.map(({ key, todo, value }) => (
               <div
-                key={todo.id || index}
+                key={key}
                 className={`todo-item status-${todo.status || 'pending'}`}
                 data-openbitfun-component="plan-viewer"
                 data-openbitfun-part="todo"
@@ -621,22 +532,15 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
                   <>
                     <Input
                       className="todo-content-input-field"
-                      value={panelDrafts[todo.id || String(index)] ?? todo.content}
-                      onValueChange={(value) => {
-                        const key = todo.id || String(index);
-                        if (isInline) {
-                          setInlineTodoDrafts(prev => ({ ...prev, [key]: value }));
-                        } else {
-                          setTrailingTodoDrafts(prev => ({ ...prev, [key]: value }));
-                        }
-                      }}
+                      value={value}
+                      onValueChange={text => changeTodoRows(rows.map(row => row.key === key ? { ...row, value: text } : row))}
                     />
                     <Tooltip content={t('editor.common.delete')}>
                       <IconButton
                         type="button"
                         size="sm"
                         tone="danger"
-                        onClick={() => deleteTodo(todo.id || String(index))}
+                        onClick={() => changeTodoRows(rows.filter(row => row.key !== key))}
                         aria-label={t('editor.common.delete')}
                         icon={<Icon name="delete" size="lg" />}
                       />
@@ -651,33 +555,7 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
         )}
       </div>
     );
-  }, [
-    cancelInlineTodoEdit,
-    cancelTrailingTodoEdit,
-    closeYamlEditor,
-    displayedInlineTodos,
-    displayedTrailingTodos,
-    handleAddInlineTodo,
-    handleAddTrailingTodo,
-    handleDeleteInlineTodo,
-    handleDeleteTrailingTodo,
-    handleSave,
-    handleYamlChange,
-    isInlineTodoEditing,
-    isEditingYaml,
-    isTodosExpanded,
-    isTrailingTodoEditing,
-    openYamlEditor,
-    saveInlineTodoEdit,
-    saveTrailingTodoEdit,
-    startInlineTodoEdit,
-    startTrailingTodoEdit,
-    t,
-    inlineTodoDrafts,
-    trailingTodoDrafts,
-    yamlContent,
-    yamlEditorPlacement,
-  ]);
+  };
 
   // Build button click handler
   const handleBuild = useCallback(async () => {
@@ -685,6 +563,8 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
 
     const scope = getActiveSurfaceScope();
     try {
+      const { flowChatManager } = await import('@/flow_chat/services/FlowChatManager');
+      scope.assertCurrent('build plan');
       const session = flowChatManager.getCurrentSession();
       const sessionId = session?.sessionId;
       if (!sessionId) {
@@ -765,6 +645,9 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
       data-openbitfun-part="root"
       data-openbitfun-state={hasTodos && isTodosExpanded ? 'expanded' : undefined}
     >
+      {saveError && <div role="alert">{saveError}{' '}
+        <Button size="sm" variant="outline" onClick={handleSave}>{t('editor.common.retry')}</Button>
+      </div>}
       <div data-overflow-trigger
         className={`plan-viewer-header ${hasTodos ? 'plan-viewer-header--collapsible' : ''}`}
         data-openbitfun-component="plan-viewer"
@@ -825,7 +708,6 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
             ref={editorRef}
             value={planContent}
             onChange={handleContentChange}
-            onDirtyChange={handleContentDirtyChange}
             onSave={handleSave}
             mode="ir"
             height="auto"
@@ -844,3 +726,121 @@ const PlanViewer: React.FC<PlanViewerProps> = ({
 };
 
 export default PlanViewer;
+
+/** In-source regressions for the document snapshot and its close participant. */
+if (import.meta.env.DEV && import.meta.vitest) {
+  const { it, expect, vi } = import.meta.vitest;
+  const gate = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { resolve, promise };
+  };
+
+  it('keeps body and YAML edits dirty when an older write finishes, including edit/undo', async () => {
+    const io = gate(), acknowledged = vi.fn();
+    const buffer = new PlanBuffer();
+    buffer.load({ body: 'disk', yaml: 'name: demo' });
+    buffer.edit({ ...buffer.draft, body: 'first' });
+    const write = vi.fn(() => io.promise);
+    const saving = buffer.save(() => true, write, acknowledged);
+    await Promise.resolve();
+    buffer.edit({ body: 'disk', yaml: 'name: next' });
+    buffer.edit({ body: 'first', yaml: 'name: demo' });
+    io.resolve();
+    expect(await saving).toBe(false);
+    expect(buffer.dirty).toBe(true);
+    expect(acknowledged).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledWith('---\nname: demo\n---\n\nfirst');
+  });
+
+  it('serializes a second save behind the first and acknowledges only the latest revision', async () => {
+    const io = gate(), acknowledged = vi.fn();
+    const write = vi.fn<(content: string) => Promise<void>>().mockReturnValueOnce(io.promise).mockResolvedValue(undefined);
+    const buffer = new PlanBuffer();
+    buffer.edit({ body: 'A', yaml: '' });
+    const first = buffer.save(() => true, write, acknowledged);
+    buffer.edit({ body: 'B', yaml: '' });
+    const second = buffer.save(() => true, write, acknowledged);
+    await Promise.resolve();
+    expect(write.mock.calls).toEqual([['A']]);
+    io.resolve();
+    expect(await Promise.all([first, second])).toEqual([false, true]);
+    expect(write.mock.calls).toEqual([['A'], ['B']]);
+    expect(acknowledged).toHaveBeenCalledTimes(1);
+    expect(buffer.dirty).toBe(false);
+  });
+
+  it('cannot acknowledge a different document at the same path after a host switch', async () => {
+    const first = new PlanBuffer(), next = new PlanBuffer(), io = gate(), acknowledged = vi.fn();
+    let active = first;
+    first.edit({ yaml: '', body: 'on host A' });
+    const saving = first.save(() => active === first, () => io.promise, acknowledged);
+    await Promise.resolve();
+    active = next;
+    next.edit({ yaml: '', body: 'on host B' });
+    io.resolve();
+    expect(await saving).toBe(false);
+    expect([first.dirty, next.dirty]).toEqual([true, true]);
+    expect(acknowledged).not.toHaveBeenCalled();
+  });
+
+  it('rejects a failed write to its caller without clearing dirty and permits retry', async () => {
+    const buffer = new PlanBuffer(), acknowledged = vi.fn(), error = new Error('test write failed');
+    buffer.edit({ yaml: '', body: 'retry me' });
+    await expect(buffer.save(() => true, async () => { throw error; }, acknowledged)).rejects.toBe(error);
+    expect(buffer.dirty).toBe(true);
+    expect(acknowledged).not.toHaveBeenCalled();
+    await expect(buffer.save(() => true, async () => {}, acknowledged)).resolves.toBe(true);
+    expect(buffer.dirty).toBe(false);
+  });
+  it('reports an IO failure in the editor and rejects save-on-close without losing the newer buffer', async () => {
+    const { createRoot } = await import('react-dom/client');
+    const { EditorDocument, EditorDocumentContext } = await import('../services/EditorDocument');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const scope = { surfaceId: getActiveSurfaceScope().surfaceId, workspaceId: 'plan-test', remoteConnectionId: 'ssh-test' };
+    const doc = new EditorDocument('plan-save-fixture', scope);
+    const resource = useContentResourceStore.getState().open(
+      { type: 'plan-viewer', title: 'Plan', data: { filePath: '/same.plan.md' } }, scope, 'plan-save-fixture', false, doc.id);
+    const dirty = () => useContentResourceStore.getState().resources[resource].isDirty;
+    const io = gate(), error = new Error('offline fixture');
+    const read = vi.spyOn(workspaceAPI, 'readWorkspaceFile').mockResolvedValue('body');
+    const write = vi.spyOn(workspaceAPI, 'writeWorkspaceFile').mockReturnValueOnce(io.promise)
+      .mockRejectedValueOnce(error).mockResolvedValue(undefined);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    try {
+      await React.act(async () => root.render(<EditorDocumentContext.Provider value={doc}>
+        <PlanViewer filePath="/same.plan.md" workspaceId={scope.workspaceId} />
+      </EditorDocumentContext.Provider>));
+      const edit = (text: string) => {
+        const node = container.querySelector('.ProseMirror') as (HTMLElement & { editor: import('@tiptap/core').Editor }) | null;
+        expect(node).not.toBeNull();
+        node!.editor.commands.insertContent(text);
+      };
+      await React.act(async () => edit('first'));
+      expect(dirty()).toBe(true);
+      const close = doc.saveAll().catch(err => err as Error);
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+      expect(write.mock.calls[0]).toEqual([scope.workspaceId, '/same.plan.md', expect.stringContaining('first'), 'ssh-test']);
+      await React.act(async () => { edit('later'); io.resolve(); await close; });
+      expect(await close).toBeInstanceOf(Error);
+      expect(dirty()).toBe(true);
+      await React.act(async () => { await expect(doc.saveAll()).rejects.toBe(error); });
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(container.querySelector('.unsaved-indicator')).not.toBeNull();
+      expect(doc.snapshot?.content).toContain('later');
+      expect(dirty()).toBe(true);
+      await React.act(async () => { await doc.saveAll(); });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(dirty()).toBe(false);
+    } finally {
+      React.act(() => root.unmount());
+      useContentResourceStore.getState().remove(resource);
+      read.mockRestore();
+      write.mockRestore();
+      vi.unstubAllGlobals();
+      container.remove();
+    }
+  });
+}

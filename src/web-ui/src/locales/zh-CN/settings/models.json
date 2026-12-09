@@ -1,4 +1,12 @@
 {
+  "compaction": {
+    "title": "上下文压缩",
+    "enabled": "自动压缩上下文",
+    "policy": "适用于 Freehand 以外的内置会话。关闭自动压缩后仍可使用 /compact。",
+    "threshold": "触发阈值（输入 Token，0 表示自动）",
+    "reserve": "预留 Token",
+    "keep": "保留的近期 Token"
+  },
   "title": "模型",
   "subtitle": "连接模型服务，并选择各类任务使用的模型",
   "editProvider": "编辑服务商配置",

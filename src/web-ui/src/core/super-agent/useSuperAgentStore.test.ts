@@ -293,6 +293,19 @@ describe('Chief command receipts', () => {
     expect(await store.getState().steerWorker(workers[0].id, 'continue')).toBe(false);
   });
 
+  it('does not send queued edits to a host that never advertised the mutation', async () => {
+    const overview = await superAgentApi.overview();
+    const legacy = { ...overview };
+    delete legacy.supportsQueuedExecutionEdits;
+    store.setState({ overview: legacy });
+    expect(store.getState().overview?.supportsQueuedExecutionEdits).toBeUndefined();
+    const update = vi.spyOn(superAgentApi, 'updateQueuedExecution');
+    await expect(store.getState().updateQueuedExecution({
+      delegationId: 'd', expected: {}, execution: { fastMode: false },
+    })).rejects.toThrow('does not support');
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('returns the host acknowledgments for steer and dismiss and propagates host errors', async () => {
     const overview = await superAgentApi.overview();
     commitSurface('peer-chief', false);

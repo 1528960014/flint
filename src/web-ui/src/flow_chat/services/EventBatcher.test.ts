@@ -192,6 +192,29 @@ describe('EventBatcher dual latency', () => {
     batcher.destroy();
   });
 
+  it('arms one timer for a multi-session burst and never cancels an already due frame', async () => {
+    const onFlush = vi.fn();
+    const batcher = new EventBatcher({ onFlush });
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      for (let i = 0; i < 32; i++) {
+        batcher.add('session-' + (i % 4), 'x', 'accumulate', (a, b) => a + b, { maxLatencyMs: 32 });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      // One cadence timer plus the suspended-frame fallback, not one per arrival.
+      expect(timer).toHaveBeenCalledTimes(2);
+      batcher.add('tool', 'progress');
+      await drainAnimationFrames();
+      expect(onFlush).toHaveBeenCalledTimes(1);
+      expect(onFlush.mock.calls[0][0].map((event: { payload: string }) => event.payload))
+        .toEqual(['xxxxxxxx', 'xxxxxxxx', 'xxxxxxxx', 'xxxxxxxx', 'progress']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      timer.mockRestore();
+      batcher.destroy();
+    }
+  });
+
   it('keeps default tool latency at 100ms', async () => {
     const onFlush = vi.fn();
     const batcher = new EventBatcher({ onFlush });

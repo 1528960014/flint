@@ -20,7 +20,7 @@ function isSessionAlreadySynced(
     return false;
   }
 
-  if (session.historyState === 'ready' && hasRenderableContent(session) && modernStore.virtualItems.length === 0) {
+  if (modernStore.virtualItems.length === 0 && session.historyState === 'ready' && hasRenderableContent(session)) {
     return false;
   }
 

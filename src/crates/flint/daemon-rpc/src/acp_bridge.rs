@@ -17,7 +17,8 @@ use openbitfun_acp::client::{
     antigravity_auth::{SignInRequest, Snapshot},
     AcpAvailableCommand, AcpClientPermissionMode, AcpClientPermissionResponse,
     AcpClientRequirementProbe, AcpClientStreamEvent, AcpEventCursor, AcpEventProjectionSnapshot,
-    AcpExtraHttpMcpServer, AcpFlowSessionBinding, AcpProjectionJournal, AcpSessionConfigValue,
+    AcpExtraHttpMcpServer, AcpExtraStdioMcpServer, AcpFlowSessionBinding, AcpProjectionJournal,
+    AcpSessionConfigValue,
     AcpSessionLaunchOverrides, AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse,
     ImageContent, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
@@ -97,9 +98,12 @@ pub struct DelegatedAcpTurnRequest {
     pub model_id: Option<String>,
     pub profile_dir: Option<String>,
     pub reasoning_preset: Option<String>,
+    pub fast_mode: Option<bool>,
     pub session_name: Option<String>,
     pub timeout_seconds: Option<u64>,
     pub is_worker_session: bool,
+    /// A bound on this admission only; never written to the session record.
+    pub permission_ceiling: Option<AcpClientPermissionMode>,
 }
 
 /// Adapts [`SessionEventJournal`] to `openbitfun_acp`'s [`AcpProjectionJournal`]
@@ -143,8 +147,8 @@ pub fn map_daemon_permission_mode_to_acp(
     mode: Option<crate::kernel::DaemonPermissionMode>,
 ) -> Option<AcpClientPermissionMode> {
     mode.map(|value| match value {
-        crate::kernel::DaemonPermissionMode::Ask
-        | crate::kernel::DaemonPermissionMode::ReadOnly => AcpClientPermissionMode::Ask,
+        crate::kernel::DaemonPermissionMode::Ask => AcpClientPermissionMode::Ask,
+        crate::kernel::DaemonPermissionMode::ReadOnly => AcpClientPermissionMode::ReadOnly,
         crate::kernel::DaemonPermissionMode::AutoApprove
         | crate::kernel::DaemonPermissionMode::FullAccess => AcpClientPermissionMode::AllowOnce,
     })
@@ -154,18 +158,157 @@ async fn read_persisted_acp_permission_mode(
     roots: &FlintStorageRoots,
     scope: &AcpWorkspaceScope,
     session_id: &str,
-) -> Option<AcpClientPermissionMode> {
+) -> Result<Option<AcpClientPermissionMode>, String> {
     let sessions_dir = if scope.is_remote {
         scope.session_storage_path.clone()
     } else {
         roots.local_workspace_sessions_dir(&scope.owning_workspace_path)
     };
     let state_path = sessions_dir.join(session_id).join("state.json");
-    let raw = tokio::fs::read_to_string(&state_path).await.ok()?;
-    let value: Value = serde_json::from_str(&raw).ok()?;
-    let raw_mode = value.pointer("/config/permission_mode")?.as_str()?;
-    let parsed = crate::kernel::DaemonPermissionMode::parse(raw_mode)?;
-    map_daemon_permission_mode_to_acp(Some(parsed))
+    let raw = match tokio::fs::read(&state_path).await {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot load ACP session permission: {e}")),
+    };
+    let value: Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid ACP session state: {e}"))?;
+    if !value.is_object() || value.get("config").is_some_and(|v| !v.is_null() && !v.is_object()) {
+        return Err("Invalid ACP session permission configuration".into());
+    }
+    let Some(mode) = value
+        .pointer("/config/permission_mode")
+        .filter(|m| !m.is_null())
+    else {
+        return Ok(None);
+    };
+    let mode = mode
+        .as_str()
+        .and_then(crate::kernel::DaemonPermissionMode::parse)
+        .ok_or_else(|| "Unknown persisted ACP session permission".to_owned())?;
+    Ok(map_daemon_permission_mode_to_acp(Some(mode)))
+}
+
+type Mode = AcpClientPermissionMode;
+
+#[derive(Clone)]
+struct AcpTurnRoute {
+    id: String,
+    client: String,
+    workspace: Option<String>,
+    ceiling: Option<Mode>,
+    fallback: Mode,
+}
+
+#[derive(Default)]
+struct AcpPolicyState {
+    session: Option<Mode>,
+    turn: Option<AcpTurnRoute>,
+    user_turn_mode: Option<Mode>,
+}
+
+impl AcpPolicyState {
+    fn effective(&self) -> Option<Mode> {
+        let Some(turn) = &self.turn else {
+            return self.session;
+        };
+        let Some(cap) = turn.ceiling else {
+            return self.user_turn_mode.or(self.session);
+        };
+        let bound = Self::meet(self.session.unwrap_or(turn.fallback), cap);
+        Some(self.user_turn_mode.map_or(bound, |m| Self::meet(bound, m)))
+    }
+
+    fn meet(base: Mode, cap: Mode) -> Mode {
+        match (base, cap) {
+            (Mode::RejectOnce, _) | (_, Mode::RejectOnce) => Mode::RejectOnce,
+            // Ask requires consent even for a requested read. ACP has no
+            // "ask only for reads" mode: never auto-grant a previously gated action.
+            (Mode::Ask, Mode::ReadOnly) | (Mode::ReadOnly, Mode::Ask) => Mode::RejectOnce,
+            (Mode::ReadOnly, _) | (_, Mode::ReadOnly) => Mode::ReadOnly,
+            (Mode::Ask, _) | (_, Mode::Ask) => Mode::Ask,
+            _ => Mode::AllowOnce,
+        }
+    }
+}
+
+#[derive(Default)]
+struct AcpSessionPolicy {
+    // Serializes admission with client config RPCs that can replace the live mode.
+    config_gate: tokio::sync::Mutex<()>,
+    state: std::sync::Mutex<AcpPolicyState>,
+}
+
+type PublishMode = Arc<dyn Fn(Option<Mode>) + Send + Sync>;
+
+struct AcpTurnLease {
+    policy: Arc<AcpSessionPolicy>,
+    turn_id: String,
+    publish: PublishMode,
+}
+
+impl AcpSessionPolicy {
+    fn admit(self: &Arc<Self>, mut route: AcpTurnRoute, publish: PublishMode) -> AcpTurnLease {
+        let turn_id = route.id.clone();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = st.effective();
+        route.ceiling = route
+            .ceiling
+            .map(|cap| AcpPolicyState::meet(st.session.unwrap_or(route.fallback), cap));
+        st.turn = Some(route);
+        st.user_turn_mode = None;
+        let effective = st.effective();
+        if effective.is_some() || previous != effective {
+            publish(effective);
+        }
+        AcpTurnLease {
+            policy: self.clone(),
+            turn_id,
+            publish,
+        }
+    }
+}
+
+// Dropping the caller waiting for a delegated turn must not drop its policy
+// while the remote agent is still running. The stream task owns the lease;
+// the waiter can only request cancellation of this exact admission.
+struct DelegatedTurnWaiter {
+    service: Arc<AcpClientService>,
+    session: String,
+    route: AcpTurnRoute,
+    armed: bool,
+}
+
+impl Drop for DelegatedTurnWaiter {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let (service, sid, route) = (
+                    self.service.clone(),
+                    self.session.clone(),
+                    self.route.clone(),
+                );
+                runtime.spawn(async move {
+                    let _ = service
+                        .cancel_agent_session(&route.client, route.workspace, sid, Some(&route.id))
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+impl Drop for AcpTurnLease {
+    fn drop(&mut self) {
+        let mut st = self.policy.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.turn.as_ref().is_some_and(|t| t.id == self.turn_id) {
+            let previous = st.effective();
+            st.turn = None;
+            st.user_turn_mode = None;
+            if previous != st.effective() {
+                (self.publish)(st.effective());
+            }
+        }
+    }
 }
 
 /// Lazy bridge holding the real `openbitfun_acp::AcpClientService`.
@@ -177,7 +320,8 @@ pub struct DaemonAcpBridge {
     event_journal: Arc<SessionEventJournal>,
     event_bus: Arc<StdRwLock<Option<DaemonEventBus>>>,
     emitter_installed: OnceCell<()>,
-    session_permission_modes: Arc<DashMap<String, AcpClientPermissionMode>>,
+    session_permission_modes: Arc<DashMap<String, Arc<AcpSessionPolicy>>>,
+    extra_stdio_mcp_servers: Arc<StdRwLock<Vec<AcpExtraStdioMcpServer>>>,
     roots: FlintStorageRoots,
 }
 
@@ -199,8 +343,29 @@ impl DaemonAcpBridge {
             event_bus: Arc::new(StdRwLock::new(None)),
             emitter_installed: OnceCell::new(),
             session_permission_modes: Arc::new(DashMap::new()),
+            extra_stdio_mcp_servers: Arc::new(StdRwLock::new(Vec::new())),
             roots,
         }
+    }
+
+    /// Updates runtime-only extra stdio MCP servers (such as bundled Slipwing)
+    /// shared with ACP sessions, caching them for replay upon lazy service init.
+    pub async fn set_extra_stdio_mcp_servers(&self, servers: Vec<AcpExtraStdioMcpServer>) {
+        if let Ok(mut guard) = self.extra_stdio_mcp_servers.write() {
+            *guard = servers.clone();
+        }
+        if let Some(service) = self.service.get() {
+            service.set_extra_stdio_mcp_servers(servers).await;
+        }
+    }
+
+    /// Returns the currently cached extra stdio MCP servers (useful for tests/diagnostics).
+    pub fn cached_extra_stdio_mcp_servers(&self) -> Vec<AcpExtraStdioMcpServer> {
+        self.extra_stdio_mcp_servers
+            .read()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 
     /// Synchronizes an OpenBitFun session's ACP permission mode immediately if
@@ -214,30 +379,70 @@ impl DaemonAcpBridge {
         if sid.is_empty() {
             return;
         }
-        match mode {
-            Some(permission_mode) => {
-                self.session_permission_modes
-                    .insert(sid.to_string(), permission_mode);
-            }
-            None => {
-                self.session_permission_modes.remove(sid);
-            }
-        }
+        let policy = self.session_policy(sid);
+        let mut st = policy.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.session = mode;
         if let Some(service) = self.service.get() {
-            service.set_session_permission_mode(sid, mode);
+            service.set_session_permission_mode(sid, st.effective());
         }
     }
 
-    /// Returns the cached ACP permission mode override for `session_id`, if any.
-    pub fn cached_session_permission_mode(
-        &self,
-        session_id: &str,
-    ) -> Option<AcpClientPermissionMode> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return None;
+    pub(crate) fn set_user_turn_mode(&self, sid: &str, tid: &str, mode: Option<Mode>) {
+        let Some(policy) = self.session_permission_modes.get(sid) else {
+            return;
+        };
+        let mut st = policy.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.turn.as_ref().is_some_and(|t| t.id == tid) {
+            st.user_turn_mode = mode;
+            if let Some(service) = self.service.get() {
+                service.set_session_permission_mode(sid, st.effective());
+            }
         }
-        self.session_permission_modes.get(sid).map(|e| *e.value())
+    }
+
+    fn session_policy(&self, sid: &str) -> Arc<AcpSessionPolicy> {
+        self.session_permission_modes
+            .entry(sid.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Returns the user setting, not the temporary mandate bound.
+    pub fn cached_session_permission_mode(&self, session_id: &str) -> Option<Mode> {
+        self.session_permission_modes
+            .get(session_id.trim())
+            .and_then(|p| p.state.lock().ok()?.session)
+    }
+
+    async fn hydrate_permission(
+        &self,
+        sid: &str,
+        scope: &AcpWorkspaceScope,
+        service: &AcpClientService,
+    ) -> Result<(), String> {
+        if self.cached_session_permission_mode(sid).is_none() {
+            if let Some(mode) = read_persisted_acp_permission_mode(&self.roots, scope, sid).await? {
+                let policy = self.session_policy(sid);
+                let mut st = policy.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.session.get_or_insert(mode);
+                service.set_session_permission_mode(sid, st.effective());
+            }
+        }
+        Ok(())
+    }
+
+    fn lease(
+        policy: &Arc<AcpSessionPolicy>,
+        service: &Arc<AcpClientService>,
+        sid: &str,
+        route: AcpTurnRoute,
+    ) -> AcpTurnLease {
+        let sid = sid.to_owned();
+        let service = Arc::clone(service);
+        policy.admit(
+            route,
+            Arc::new(move |mode| service.set_session_permission_mode(&sid, mode)),
+        )
     }
 
     /// Attaches the live `DaemonEventBus` so global backend events (e.g.
@@ -280,13 +485,18 @@ impl DaemonAcpBridge {
                 let service = AcpClientService::new(config_service, path_manager)
                     .map_err(|e| format!("Failed to initialize ACP client service: {e}"))?;
                 for entry in self.session_permission_modes.iter() {
-                    service.set_session_permission_mode(entry.key(), Some(*entry.value()));
+                    let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+                    service.set_session_permission_mode(entry.key(), state.effective());
                 }
                 service
                     .configure_execution_journal(Arc::new(DaemonAcpJournalAdapter(Arc::clone(
                         &self.event_journal,
                     ))))
                     .map_err(|e| format!("Failed to configure ACP execution journal: {e}"))?;
+                let extra_stdio = self.cached_extra_stdio_mcp_servers();
+                if !extra_stdio.is_empty() {
+                    service.set_extra_stdio_mcp_servers(extra_stdio).await;
+                }
                 service
                     .set_workspace_http_mcp_resolver(Arc::new(|cwd: &Path| {
                         let Some(endpoint) =
@@ -352,6 +562,52 @@ impl DaemonAcpBridge {
             .cancel_openbitfun_session(session_id)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn cancel_dialog_turn(
+        &self,
+        sid: &str,
+        expected: &str,
+    ) -> Result<crate::kernel::DialogCancelStatus, String> {
+        use crate::kernel::DialogCancelStatus::*;
+        let Some(service) = self.service.get() else {
+            return Ok(AlreadySettled);
+        };
+        let Some(policy) = self
+            .session_permission_modes
+            .get(sid)
+            .map(|p| p.value().clone())
+        else {
+            return Ok(AlreadySettled);
+        };
+        let _gate = policy.config_gate.lock().await;
+        let route = policy
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .turn
+            .clone();
+        let Some(route) = route else {
+            return Ok(AlreadySettled);
+        };
+        if route.id != expected {
+            return Ok(StaleTurn);
+        }
+        // AcpClientService compares expected again under the execution lock,
+        // both during pending startup and before notifying the live agent.
+        match service
+            .cancel_agent_session(
+                &route.client,
+                route.workspace,
+                sid.to_owned(),
+                Some(expected),
+            )
+            .await
+        {
+            Ok(()) => Ok(Cancelled),
+            Err(_) if !self.is_session_running(sid) => Ok(AlreadySettled),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Returns the live ACP execution snapshot if `AcpClientService` has been
@@ -483,6 +739,8 @@ impl DaemonAcpBridge {
             ),
             None => (None, None, None, None),
         };
+        let policy = self.session_policy(session_id);
+        let gate = policy.config_gate.lock().await;
         let Some(start_payload) = service
             .admit_dialog_turn(
                 session_id,
@@ -497,6 +755,19 @@ impl DaemonAcpBridge {
         else {
             return Ok(());
         };
+        let lease = DaemonAcpBridge::lease(
+            &policy,
+            &service,
+            session_id,
+            AcpTurnRoute {
+                id: turn_id.to_owned(),
+                client: client_id.to_owned(),
+                workspace: ws_path.clone(),
+                ceiling: None,
+                fallback: Mode::Ask,
+            },
+        );
+        drop(gate);
         if pending_history_seed.is_some() {
             if let Some(sp) = storage_path.as_deref() {
                 let _ = service.clear_seed_history_context_pending(sp, session_id).await;
@@ -528,6 +799,7 @@ impl DaemonAcpBridge {
                 service,
                 emitter,
                 AcpStreamTurnParams {
+                    lease,
                     session_id: sid,
                     turn_id: tid,
                     client_id: cid,
@@ -709,6 +981,7 @@ impl DaemonAcpBridge {
             profile_dir: base_overrides.profile_dir,
             model_id: requested_model.or(base_overrides.model_id),
             reasoning_preset: requested_reasoning.or(base_overrides.reasoning_preset),
+            fast_mode: base_overrides.fast_mode,
         }
         .normalized();
         let launch_overrides = (!merged_overrides.is_empty()).then_some(merged_overrides);
@@ -850,6 +1123,7 @@ impl DaemonAcpBridge {
                 profile_dir: request.profile_dir.clone().or(base.profile_dir),
                 model_id: request.model_id.clone().or(base.model_id),
                 reasoning_preset: request.reasoning_preset.clone().or(base.reasoning_preset),
+                fast_mode: request.fast_mode.or(base.fast_mode),
             }
             .normalized();
             (!combined.is_empty()).then_some(combined)
@@ -878,19 +1152,29 @@ impl DaemonAcpBridge {
             service.register_session_launch_overrides(&request.session_id, overrides);
         }
 
-        if self.cached_session_permission_mode(&request.session_id).is_none() {
-            if let Some(scope) = scope.as_ref() {
-                if let Some(persisted_mode) = read_persisted_acp_permission_mode(
-                    &self.roots,
-                    scope,
-                    &request.session_id,
-                )
-                .await
-                {
-                    self.set_session_permission_mode(&request.session_id, Some(persisted_mode));
-                }
-            }
+        if let Some(scope) = &scope {
+            self.hydrate_permission(&request.session_id, scope, &service)
+                .await?;
         }
+        // A session without an explicit override inherits its client policy.
+        let fallback = if request.permission_ceiling.is_some() {
+            let base = service
+                .list_clients()
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|client| client.id == request.client_id)
+                .ok_or_else(|| format!("Unknown ACP client: {}", request.client_id))?
+                .permission_mode;
+            if request.is_worker_session && base == Mode::Ask {
+                // A new dedicated headless worker has no interactive approval mailbox.
+                request.permission_ceiling.unwrap_or(base)
+            } else {
+                base
+            }
+        } else {
+            Mode::Ask
+        };
 
         let _ = service
             .prepare_antigravity_account_switch_if_needed(
@@ -946,6 +1230,8 @@ impl DaemonAcpBridge {
                 None => (None, None, None, None),
             };
 
+        let policy = self.session_policy(&request.session_id);
+        let gate = policy.config_gate.lock().await;
         let Some(start_payload) = service
             .admit_dialog_turn(
                 &request.session_id,
@@ -963,64 +1249,86 @@ impl DaemonAcpBridge {
                 request.session_id, request.turn_id
             ));
         };
-
-        if pending_history_seed.is_some() {
-            if let Some(storage_path) = session_storage_path.as_deref() {
-                let _ = service
-                    .clear_seed_history_context_pending(storage_path, &request.session_id)
-                    .await;
-            }
-        }
-
-        let emitter = AcpDaemonEventEmitter::new(events.clone(), Arc::clone(&service));
-        emitter.publish("agentic://dialog-turn-started", start_payload);
-
-        let mut prompt_blocks = vec![ContentBlock::from(request.prompt.clone())];
-        if is_first_turn || pending_history_seed.is_some() {
-            let mut prefix_blocks = Vec::new();
-            if let Some(scope) = scope.as_ref() {
-                if let Some(context_block) = build_acp_first_turn_context(
-                    scope,
-                    &request.session_id,
-                    &request.prompt,
-                    request.is_worker_session,
-                )
-                .await
-                {
-                    prefix_blocks.push(context_block);
+        let route = AcpTurnRoute {
+            id: request.turn_id.clone(),
+            client: request.client_id.clone(),
+            workspace: workspace_path.clone(),
+            ceiling: request.permission_ceiling,
+            fallback,
+        };
+        let lease = DaemonAcpBridge::lease(&policy, &service, &request.session_id, route.clone());
+        drop(gate);
+        let mut waiter = DelegatedTurnWaiter {
+            service: service.clone(),
+            session: request.session_id.clone(),
+            route,
+            armed: true,
+        };
+        let events = events.clone();
+        let completed = tokio::spawn(async move {
+            if pending_history_seed.is_some() {
+                if let Some(storage_path) = session_storage_path.as_deref() {
+                    let _ = service
+                        .clear_seed_history_context_pending(storage_path, &request.session_id)
+                        .await;
                 }
             }
-            if let Some(history_seed) = pending_history_seed.as_ref() {
-                prefix_blocks.push(history_seed.clone());
-            }
-            if !prefix_blocks.is_empty() {
-                prompt_blocks.insert(0, ContentBlock::from(prefix_blocks.join("\n\n")));
-            }
-        }
 
-        let outcome = execute_acp_stream_turn(
-            Arc::clone(&service),
-            emitter,
-            AcpStreamTurnParams {
-                session_id: request.session_id,
-                turn_id: request.turn_id,
-                client_id: request.client_id,
-                prompt: prompt_blocks,
-                workspace_id,
-                workspace_path,
-                remote_connection_id,
-                session_storage_path,
-                timeout_seconds: request.timeout_seconds,
-                had_pending_history_seed,
-            },
-        )
-        .await;
+            let emitter = AcpDaemonEventEmitter::new(events.clone(), Arc::clone(&service));
+            emitter.publish("agentic://dialog-turn-started", start_payload);
 
-        match outcome {
-            AcpTurnOutcome::Completed(text) => Ok(text),
-            AcpTurnOutcome::Cancelled => Err("cancelled".to_string()),
-            AcpTurnOutcome::Failed(error) => Err(error),
-        }
+            let mut prompt_blocks = vec![ContentBlock::from(request.prompt.clone())];
+            if is_first_turn || pending_history_seed.is_some() {
+                let mut prefix_blocks = Vec::new();
+                if let Some(scope) = scope.as_ref() {
+                    if let Some(context_block) = build_acp_first_turn_context(
+                        scope,
+                        &request.session_id,
+                        &request.prompt,
+                        request.is_worker_session,
+                    )
+                    .await
+                    {
+                        prefix_blocks.push(context_block);
+                    }
+                }
+                if let Some(history_seed) = pending_history_seed.as_ref() {
+                    prefix_blocks.push(history_seed.clone());
+                }
+                if !prefix_blocks.is_empty() {
+                    prompt_blocks.insert(0, ContentBlock::from(prefix_blocks.join("\n\n")));
+                }
+            }
+
+            let outcome = execute_acp_stream_turn(
+                Arc::clone(&service),
+                emitter,
+                AcpStreamTurnParams {
+                    lease,
+                    session_id: request.session_id,
+                    turn_id: request.turn_id,
+                    client_id: request.client_id,
+                    prompt: prompt_blocks,
+                    workspace_id,
+                    workspace_path,
+                    remote_connection_id,
+                    session_storage_path,
+                    timeout_seconds: request.timeout_seconds,
+                    had_pending_history_seed,
+                },
+            )
+            .await;
+
+            match outcome {
+                AcpTurnOutcome::Completed(text) => Ok(text),
+                AcpTurnOutcome::Cancelled => Err("cancelled".to_string()),
+                AcpTurnOutcome::Failed(error) => Err(error),
+            }
+        })
+        .await
+        .map_err(|e| format!("Delegated ACP task failed: {e}"))?;
+        waiter.armed = false;
+        completed
     }
 }
 
@@ -1132,6 +1440,7 @@ impl AcpWorkspaceScope {
             profile_dir: self.harness_profile_dir.clone(),
             model_id: self.harness_model_id.clone(),
             reasoning_preset: None,
+            fast_mode: None,
         }
         .normalized();
         (!overrides.is_empty()).then_some(overrides)
@@ -1942,6 +2251,7 @@ async fn build_acp_first_turn_context(
 // ---------------------------------------------------------------------------
 
 struct AcpStreamTurnParams {
+    lease: AcpTurnLease,
     session_id: String,
     turn_id: String,
     client_id: String,
@@ -1984,6 +2294,7 @@ async fn execute_acp_stream_turn(
     params: AcpStreamTurnParams,
 ) -> AcpTurnOutcome {
     let AcpStreamTurnParams {
+        lease: _turn_lease,
         session_id,
         turn_id,
         client_id,
@@ -2908,17 +3219,7 @@ fn register_acp_session_and_turn_commands(
                     if let Some(overrides) = scope.launch_overrides() {
                         service.register_session_launch_overrides_default(&session_id, overrides);
                     }
-                    if bridge.cached_session_permission_mode(&session_id).is_none() {
-                        if let Some(persisted_mode) = read_persisted_acp_permission_mode(
-                            &bridge.roots,
-                            scope,
-                            &session_id,
-                        )
-                        .await
-                        {
-                            bridge.set_session_permission_mode(&session_id, Some(persisted_mode));
-                        }
-                    }
+                    bridge.hydrate_permission(&session_id, scope, &service).await?;
                 }
 
                 let _ = service
@@ -3015,6 +3316,8 @@ fn register_acp_session_and_turn_commands(
                     user_metadata = Some(fields.into());
                 }
 
+                let policy = bridge.session_policy(&session_id);
+                let gate = policy.config_gate.lock().await;
                 let Some(start_payload) = service
                     .admit_dialog_turn(
                         &session_id,
@@ -3029,6 +3332,11 @@ fn register_acp_session_and_turn_commands(
                 else {
                     return Ok(Value::Null);
                 };
+                let lease = DaemonAcpBridge::lease(&policy, &service, &session_id, AcpTurnRoute {
+                    id: turn_id.to_owned(), client: req.client_id.to_owned(), workspace: workspace_path.clone(),
+                    ceiling: None, fallback: Mode::Ask,
+                });
+                drop(gate);
 
                 if pending_history_seed.is_some() {
                     if let Some(storage_path) = session_storage_path.as_deref() {
@@ -3077,6 +3385,7 @@ fn register_acp_session_and_turn_commands(
                         service,
                         emitter,
                         AcpStreamTurnParams {
+                            lease,
                             session_id,
                             turn_id,
                             client_id,
@@ -3358,6 +3667,20 @@ fn register_acp_session_and_turn_commands(
             async move {
                 bridge.attach_event_bus(events);
                 let req: DaemonSetAcpSessionConfigOptionRequest = parse_req(&params)?;
+                let policy = bridge.session_policy(&req.session_id);
+                let _gate = policy.config_gate.lock().await;
+                if policy
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| t.ceiling.is_some())
+                {
+                    return Err(
+                        "Cannot change ACP configuration during a mandate-bound turn".into(),
+                    );
+                }
                 let service = bridge.service().await?;
                 let scope = resolve_optional_acp_session_scope(
                     &bridge.roots,
@@ -3448,5 +3771,86 @@ fn register_acp_session_and_turn_commands(
                 Ok(Value::Null)
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod turn_permissions_tests {
+    use super::*;
+
+    fn route(id: &str, ceiling: Option<Mode>) -> AcpTurnRoute {
+        AcpTurnRoute {
+            id: id.into(),
+            client: "test".into(),
+            workspace: None,
+            ceiling,
+            fallback: Mode::Ask,
+        }
+    }
+
+    #[tokio::test]
+    async fn reused_policy_survives_a_failed_delegation_without_a_disk_write() {
+        let root = std::env::temp_dir().join(format!("acp-policy-{}", uuid::Uuid::new_v4()));
+        let roots = FlintStorageRoots::from_test_root(root.clone());
+        let ws: WorkspaceInfoDto = serde_json::from_value(json!({
+            "id":"owner", "name":"owner", "rootPath":root.join("workspace"), "workspaceType":"assistant",
+            "workspaceKind":"assistant", "openedAt":"2026-01-01T00:00:00Z","lastAccessed":"2026-01-01T00:00:00Z"
+        })).unwrap();
+        let scope = AcpWorkspaceScope::from_workspace(&roots, ws, None, None, None);
+        let path = roots.local_workspace_sessions_dir(&scope.owning_workspace_path).join("sid").join("state.json");
+        assert_eq!(read_persisted_acp_permission_mode(&roots, &scope, "sid").await.unwrap(), None);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = br#"{"config":{"permission_mode":"full_access"},"other":"untouched"}"#;
+        std::fs::write(&path, bytes).unwrap();
+        let bridge = DaemonAcpBridge::with_roots(roots.clone());
+        bridge.set_session_permission_mode("sid", read_persisted_acp_permission_mode(&roots, &scope, "sid").await.unwrap());
+        let policy = bridge.session_policy("sid");
+        let failed = || -> Result<(), &'static str> {
+            let _lease = policy.admit(route("reused", Some(Mode::ReadOnly)), Arc::new(|_| {}));
+            bridge.set_user_turn_mode("sid", "reused", Some(Mode::AllowOnce));
+            assert_eq!(policy.state.lock().unwrap().effective(), Some(Mode::ReadOnly));
+            assert_eq!(bridge.cached_session_permission_mode("sid"), Some(Mode::AllowOnce));
+            Err("provider disconnected")
+        };
+        assert!(failed().is_err());
+        assert_eq!(policy.state.lock().unwrap().effective(), Some(Mode::AllowOnce));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(read_persisted_acp_permission_mode(&roots, &scope, "sid").await.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mandate_ceiling_is_admission_scoped_and_cleanup_is_generation_safe() {
+        let policy = Arc::new(AcpSessionPolicy::default());
+        let current = Arc::new(std::sync::Mutex::new(None));
+        let mode = current.clone();
+        let publish: PublishMode = Arc::new(move |value| *mode.lock().unwrap() = value);
+        // Cold/new, and a stricter pre-existing ask/reject policy, never become AllowOnce.
+        let cold = policy.admit(route("new", Some(Mode::ReadOnly)), publish.clone());
+        assert_eq!(*current.lock().unwrap(), Some(Mode::RejectOnce));
+        drop(cold);
+        assert_eq!(*current.lock().unwrap(), None);
+        policy.state.lock().unwrap().session = Some(Mode::RejectOnce);
+        publish(Some(Mode::RejectOnce));
+        let a = policy.admit(route("a", Some(Mode::ReadOnly)), publish.clone());
+        assert_eq!(*current.lock().unwrap(), Some(Mode::RejectOnce));
+        policy.state.lock().unwrap().session = Some(Mode::AllowOnce);
+        let b = policy.admit(route("b", Some(Mode::ReadOnly)), publish.clone());
+        assert_eq!(*current.lock().unwrap(), Some(Mode::ReadOnly));
+        drop(a);
+        assert_eq!(*current.lock().unwrap(), Some(Mode::ReadOnly));
+        // Dropping the task (timeout/abort) releases only its own overlay.
+        let task = tokio::spawn(async move {
+            let _lease = b;
+            std::future::pending::<()>().await;
+        });
+        task.abort();
+        let _ = task.await;
+        assert_eq!(*current.lock().unwrap(), Some(Mode::AllowOnce));
+        policy.state.lock().unwrap().session = Some(Mode::ReadOnly);
+        publish(Some(Mode::ReadOnly));
+        let _c = policy.admit(route("c", Some(Mode::AllowOnce)), publish);
+        assert_eq!(*current.lock().unwrap(), Some(Mode::ReadOnly));
     }
 }

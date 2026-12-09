@@ -865,6 +865,7 @@ struct SkillScanRoot {
     source_slot: &'static str,
     source_id: &'static str,
     source_label: &'static str,
+    is_builtin: bool,
 }
 
 fn parse_skill_markdown(content: &str) -> Result<(String, String, bool, Option<String>), String> {
@@ -906,6 +907,7 @@ fn skill_scan_roots(store: &ExtensionsStore, workspace_root: Option<&Path>) -> V
             source_slot: "openbitfun",
             source_id: "openbitfun",
             source_label: "Flint",
+            is_builtin: false,
         });
         roots.push(SkillScanRoot {
             dir: ws.join(".openbitfun").join("skills"),
@@ -913,45 +915,145 @@ fn skill_scan_roots(store: &ExtensionsStore, workspace_root: Option<&Path>) -> V
             source_slot: "openbitfun",
             source_id: "openbitfun",
             source_label: "OpenBitFun",
-        });
-        roots.push(SkillScanRoot {
-            dir: ws.join(".agents").join("skills"),
-            level: SkillLocation::Project,
-            source_slot: "agents",
-            source_id: "agents",
-            source_label: "Agents",
+            is_builtin: false,
         });
         roots.push(SkillScanRoot {
             dir: ws.join(".claude").join("skills"),
             level: SkillLocation::Project,
             source_slot: "claude",
-            source_id: "claude_code",
+            source_id: "claude-code",
             source_label: "Claude Code",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".codex").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "codex",
+            source_id: "codex",
+            source_label: "Codex",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".cursor").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "cursor",
+            source_id: "cursor",
+            source_label: "Cursor",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".opencode").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "opencode",
+            source_id: "opencode",
+            source_label: "OpenCode",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".agents").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "agents",
+            source_id: "agent-skills",
+            source_label: "Agent Skills",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".dsh").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "dsh",
+            source_id: "deepseek-harness",
+            source_label: "DeepSeek Harness",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: ws.join(".pi").join("skills"),
+            level: SkillLocation::Project,
+            source_slot: "pi",
+            source_id: "pi",
+            source_label: "PI",
+            is_builtin: false,
         });
     }
 
+    // Native user-installed skills take precedence over external discovery.
     roots.push(SkillScanRoot {
         dir: store.user_skills_dir(),
         level: SkillLocation::User,
         source_slot: "openbitfun",
         source_id: "openbitfun",
         source_label: "Flint",
+        is_builtin: false,
     });
 
     if let Some(home) = store.user_home.as_ref() {
         roots.push(SkillScanRoot {
-            dir: home.join(".agents").join("skills"),
-            level: SkillLocation::User,
-            source_slot: "home.agents",
-            source_id: "agents",
-            source_label: "Agents",
-        });
-        roots.push(SkillScanRoot {
             dir: home.join(".claude").join("skills"),
             level: SkillLocation::User,
             source_slot: "home.claude",
-            source_id: "claude_code",
+            source_id: "claude-code",
             source_label: "Claude Code",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: home.join(".codex").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.codex",
+            source_id: "codex",
+            source_label: "Codex",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: home.join(".cursor").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.cursor",
+            source_id: "cursor",
+            source_label: "Cursor",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: home.join(".agents").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.agents",
+            source_id: "agent-skills",
+            source_label: "Agent Skills",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: home.join(".dsh").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.dsh",
+            source_id: "deepseek-harness",
+            source_label: "DeepSeek Harness",
+            is_builtin: false,
+        });
+        roots.push(SkillScanRoot {
+            dir: home.join(".pi").join("agent").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.pi",
+            source_id: "pi",
+            source_label: "PI",
+            is_builtin: false,
+        });
+    }
+
+    // Bundled system skills under `<user_skills_dir>/.system`.
+    roots.push(SkillScanRoot {
+        dir: store.user_skills_dir().join(".system"),
+        level: SkillLocation::User,
+        source_slot: "openbitfun-system",
+        source_id: "openbitfun",
+        source_label: "Flint",
+        is_builtin: true,
+    });
+
+    if let Some(home) = store.user_home.as_ref() {
+        roots.push(SkillScanRoot {
+            dir: home.join(".opencode").join("skills"),
+            level: SkillLocation::User,
+            source_slot: "home.opencode",
+            source_id: "opencode",
+            source_label: "OpenCode",
+            is_builtin: false,
         });
     }
 
@@ -1028,6 +1130,8 @@ fn scan_skills(
                     let import_origin = fs::read_to_string(skill_dir.join(".flint-import.json"))
                         .ok()
                         .and_then(|raw| serde_json::from_str::<SkillImportOrigin>(&raw).ok());
+                    let installation_source =
+                        crate::skill_market_bridge::read_skillhub_installation_source(&skill_dir);
                     skills.push(SkillInfo {
                         key,
                         name,
@@ -1038,10 +1142,10 @@ fn scan_skills(
                         source_slot: root.source_slot.to_string(),
                         source_id: root.source_id.to_string(),
                         source_label: root.source_label.to_string(),
-                        installation_source: None,
+                        installation_source,
                         import_origin,
                         dir_name: dir_name.to_string(),
-                        is_builtin: false,
+                        is_builtin: root.is_builtin,
                         group_key: None,
                         is_shadowed: false,
                         shadowed_by_key: None,
@@ -3125,6 +3229,7 @@ struct McpRuntimeState {
     oauth_sessions: HashMap<String, McpRemoteOAuthSessionSnapshot>,
     connections: HashMap<String, Arc<McpClientConnection>>,
     generations: HashMap<String, u64>,
+    ephemeral_servers: HashMap<String, Map<String, Value>>,
 }
 
 fn mcp_call_result_to_tool_output(result: Value) -> ToolOutput {
@@ -3411,11 +3516,13 @@ impl ExtensionsStore {
 
         {
             let mut runtime = self.mcp_runtime.lock().await;
-            // Close connections for servers removed from config.
+            // Close connections for servers removed from config (preserving runtime-only ephemeral servers).
             let removed_ids: Vec<String> = runtime
                 .connections
                 .keys()
-                .filter(|id| !servers.contains_key(*id))
+                .filter(|id| {
+                    !servers.contains_key(*id) && !runtime.ephemeral_servers.contains_key(*id)
+                })
                 .cloned()
                 .collect();
             for id in removed_ids {
@@ -3543,6 +3650,7 @@ impl ExtensionsStore {
             let mut runtime = self.mcp_runtime.lock().await;
             let conns: Vec<(String, Arc<McpClientConnection>)> =
                 runtime.connections.drain().collect();
+            runtime.ephemeral_servers.clear();
             for (id, _) in &conns {
                 let next_gen = runtime
                     .generations
@@ -3568,6 +3676,64 @@ impl ExtensionsStore {
             });
         }
         while join_set.join_next().await.is_some() {}
+    }
+
+    /// Starts (or replaces) a runtime-only ephemeral MCP server (e.g. bundled Slipwing)
+    /// without persisting it into `config/mcp.json` or `config/app.json`.
+    pub async fn add_ephemeral_mcp_server(
+        &self,
+        server_id: &str,
+        entry: Map<String, Value>,
+        events: &DaemonEventBus,
+    ) -> Result<(), String> {
+        {
+            let mut runtime = self.mcp_runtime.lock().await;
+            runtime
+                .ephemeral_servers
+                .insert(server_id.to_string(), entry.clone());
+        }
+        self.connect_mcp_server_internal(server_id, &entry, events)
+            .await
+    }
+
+    /// Stops and removes a runtime-only ephemeral MCP server if present.
+    pub async fn remove_ephemeral_mcp_server(&self, server_id: &str, events: &DaemonEventBus) {
+        let was_tracked = {
+            let mut runtime = self.mcp_runtime.lock().await;
+            let removed_ephemeral = runtime.ephemeral_servers.remove(server_id).is_some();
+            let had_status = runtime.statuses.contains_key(server_id);
+            let had_conn = runtime.connections.contains_key(server_id);
+            removed_ephemeral || had_status || had_conn
+        };
+        if !was_tracked {
+            return;
+        }
+        self.stop_mcp_server_internal(server_id).await;
+        {
+            let mut runtime = self.mcp_runtime.lock().await;
+            runtime.statuses.remove(server_id);
+        }
+        emit_mcp_status_changed(events, server_id, "Stopped", None);
+    }
+
+    /// Returns `(status, status_message, tool_count, is_alive)` for any tracked MCP server
+    /// (persisted or ephemeral).
+    pub async fn get_mcp_server_runtime_snapshot(
+        &self,
+        server_id: &str,
+    ) -> Option<(String, Option<String>, usize, bool)> {
+        let runtime = self.mcp_runtime.lock().await;
+        let (status, msg) = runtime.statuses.get(server_id)?.clone();
+        let is_alive = runtime
+            .connections
+            .get(server_id)
+            .is_some_and(|conn| conn.is_alive());
+        let tool_count = if is_alive {
+            runtime.tools.get(server_id).map_or(0, Vec::len)
+        } else {
+            0
+        };
+        Some((status, msg, tool_count, is_alive))
     }
 
     /// Invokes a tool on a currently connected MCP server via JSON-RPC `tools/call`.
@@ -3624,6 +3790,15 @@ impl ExtensionsStore {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    runtime
+                        .ephemeral_servers
+                        .get(server_id)
+                        .and_then(|entry| entry.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or(server_id)
                 .to_string();
             let Some(tools) = runtime.tools.get(server_id) else {
@@ -6411,19 +6586,52 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
         });
     }
 
-    // 12. list_skill_market & search_skill_market (offline-safe local responses)
-    for cmd in ["list_skill_market", "search_skill_market"] {
-        router.register(cmd, move |params, _events| async move {
-            let req = unwrap_request(&params);
-            let include_diagnostics =
-                param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
-            if include_diagnostics {
-                Ok(serde_json::json!({
-                    "skills": [],
-                    "sourceErrors": [],
-                }))
-            } else {
-                Ok(serde_json::json!([]))
+    // 12. list_skill_market & search_skill_market (real SkillHub + skills.sh discovery)
+    {
+        let store = Arc::clone(&store);
+        router.register("list_skill_market", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let query = param_str(req, "query", "query").map(str::to_string);
+                let limit = req
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let include_diagnostics =
+                    param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                crate::skill_market_bridge::list_skill_market(
+                    &store.config_store,
+                    query.as_deref(),
+                    limit,
+                    include_diagnostics,
+                )
+                .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(&store);
+        router.register("search_skill_market", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let query = param_str_raw(req, "query", "query")
+                    .unwrap_or_default()
+                    .to_string();
+                let limit = req
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let include_diagnostics =
+                    param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                crate::skill_market_bridge::search_skill_market(
+                    &store.config_store,
+                    &query,
+                    limit,
+                    include_diagnostics,
+                )
+                .await
             }
         });
     }
@@ -6943,7 +7151,10 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                     let removed_ids: Vec<String> = runtime
                         .connections
                         .keys()
-                        .filter(|id| !new_servers.contains_key(*id))
+                        .filter(|id| {
+                            !new_servers.contains_key(*id)
+                                && !runtime.ephemeral_servers.contains_key(*id)
+                        })
                         .cloned()
                         .collect();
                     let mut conns = Vec::new();
@@ -6959,12 +7170,20 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                             conns.push(c);
                         }
                     }
-                    runtime.statuses.retain(|id, _| new_servers.contains_key(id));
-                    runtime.tools.retain(|id, _| new_servers.contains_key(id));
-                    runtime
-                        .resources
-                        .retain(|id, _| new_servers.contains_key(id));
-                    runtime.prompts.retain(|id, _| new_servers.contains_key(id));
+                    let ephemeral_ids: HashSet<String> =
+                        runtime.ephemeral_servers.keys().cloned().collect();
+                    runtime.statuses.retain(|id, _| {
+                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
+                    });
+                    runtime.tools.retain(|id, _| {
+                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
+                    });
+                    runtime.resources.retain(|id, _| {
+                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
+                    });
+                    runtime.prompts.retain(|id, _| {
+                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
+                    });
                     conns
                 };
                 for conn in removed_conns {
@@ -8973,6 +9192,71 @@ mod tests {
         register_extension_commands(&mut router, Arc::clone(&store));
         let events = DaemonEventBus::new(64);
         (root, store, router, events)
+    }
+
+    #[tokio::test]
+    async fn discovers_builtin_system_and_external_user_home_skills() {
+        let (root, _store, router, events) = fresh_temp_env("skills-multi-root");
+        let home = root.join("home");
+
+        for (dir, name, desc) in [
+            (
+                root.join("skills").join(".system").join("plan-work"),
+                "plan-work",
+                "Built-in planning skill",
+            ),
+            (
+                home.join(".agents").join("skills").join("browser-use"),
+                "browser-use",
+                "Agent browser skill",
+            ),
+            (
+                home.join(".claude").join("skills").join("code-review"),
+                "code-review",
+                "Claude Code review skill",
+            ),
+            (
+                home.join(".codex").join("skills").join("codex-helper"),
+                "codex-helper",
+                "Codex skill",
+            ),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {desc}\n---\n\nBody.\n"),
+            )
+            .unwrap();
+        }
+
+        let resp = router
+            .dispatch(
+                "get_skill_configs",
+                serde_json::json!({ "includeDiagnostics": true }),
+                events.clone(),
+            )
+            .await;
+        assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+        let skills = resp.result.unwrap()["skills"].as_array().cloned().unwrap();
+        let find_skill = |n: &str| skills.iter().find(|s| s["name"] == n).cloned();
+
+        let builtin = find_skill("plan-work").expect("should discover .system builtin skill");
+        assert_eq!(builtin["isBuiltin"], true);
+        assert_eq!(builtin["sourceSlot"], "openbitfun-system");
+
+        let agents = find_skill("browser-use").expect("should discover ~/.agents/skills");
+        assert_eq!(agents["sourceId"], "agent-skills");
+        assert_eq!(agents["sourceSlot"], "home.agents");
+
+        let claude = find_skill("code-review").expect("should discover ~/.claude/skills");
+        assert_eq!(claude["sourceId"], "claude-code");
+        assert_eq!(claude["sourceSlot"], "home.claude");
+
+        let codex = find_skill("codex-helper").expect("should discover ~/.codex/skills");
+        assert_eq!(codex["sourceId"], "codex");
+        assert_eq!(codex["sourceSlot"], "home.codex");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

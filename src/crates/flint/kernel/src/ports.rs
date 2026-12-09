@@ -460,6 +460,7 @@ pub trait ModelCatalogPort: Send + Sync + 'static {
 pub enum KernelEvent {
     Log(String),
     TurnStarted {
+        manual_compaction: bool,
         session_id: String,
         turn_id: String,
         turn_index: u64,
@@ -478,6 +479,7 @@ pub enum KernelEvent {
         reasoning_tokens: u64,
         context_tokens: u64,
         context_window: Option<u64>,
+        compression_threshold: Option<u64>,
         total_cost_usd: f64,
         cost_known: bool,
     },
@@ -515,10 +517,18 @@ pub enum KernelEvent {
         text: String,
     },
     CompactionStarted {
+        compression_id: String,
+        context_window: u64,
         tokens_before: u64,
         reason: String,
     },
+    CompactionProgress {
+        stage: &'static str,
+    },
     CompactionCompleted {
+        summary: String,
+        receipt: crate::session_tree::CompactionReceipt,
+        count: usize,
         tokens_before: u64,
         tokens_after_est: u64,
     },

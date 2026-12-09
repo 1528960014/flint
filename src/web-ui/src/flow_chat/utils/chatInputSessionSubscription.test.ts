@@ -5,6 +5,7 @@ import type { DialogTurn, Session } from '../types/flow-chat';
 import {
   areChatInputSessionsSnapshotsEqual,
   chatInputSessionSubscriptionKey,
+  createChatInputSessionProjection,
   selectChatInputSessionsSnapshot,
 } from './chatInputSessionSubscription';
 
@@ -65,6 +66,29 @@ describe('chatInputSessionSubscriptionKey', () => {
     });
     expect(chatInputSessionSubscriptionKey(after)).toBe(chatInputSessionSubscriptionKey(before));
   });
+});
+
+it('retains only composer targets and replaces them on metadata or surface changes, not body updates', () => {
+  const project = createChatInputSessionProjection(['main', 'child']);
+  const main = session({sessionId: 'main'}), child = session({sessionId: 'child'});
+  const state = { activeSessionId: '0', sessions: new Map(
+    Array.from({ length: 100 }, (_, i) => [String(i), session({sessionId: String(i)})] as const)) };
+  state.sessions.set('main', main);
+  state.sessions.set('child', child);
+  const first = project(state, 1);
+  expect([...first.keys()]).toEqual(['main', 'child']);
+  state.sessions.set('0', session({ sessionId: '0', title: 'unrelated selected session' }));
+  state.sessions.set('main', { ...main, lastActiveAt: 2 });
+  expect(project(state, 1)).toBe(first);
+  state.sessions.set('main', { ...main, title: 'renamed' });
+  const renamed = project(state, 1);
+  expect(renamed.get('main')?.title).toBe('renamed');
+  const peerChild = { ...child };
+  state.sessions.set('child', peerChild);
+  expect(project(state, 1)).toBe(renamed);
+  expect(project(state, 2).get('child')).toBe(peerChild);
+  state.sessions.delete('child');
+  expect(project(state, 2).has('child')).toBe(false);
 });
 
 describe('chatInputSessionSubscription selector stability', () => {

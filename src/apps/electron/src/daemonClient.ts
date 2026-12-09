@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   isDaemonNotificationFrame,
   isDaemonResponseFrame,
@@ -155,6 +157,147 @@ export type DaemonConnectionState =
   | 'ready'
   | 'disconnected'
   | 'recovering';
+
+export interface ResolveBundledResourceOptions {
+  binaryPath?: string;
+  resourcesPath?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function getFlashgrepBinaryNames(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string[] {
+  if (platform === 'win32') {
+    const triple =
+      arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+    return [`flashgrep-${triple}.exe`, 'flashgrep.exe', 'flashgrep'];
+  }
+  if (platform === 'darwin') {
+    const triple = arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+    return [`flashgrep-${triple}`, 'flashgrep'];
+  }
+  const triple =
+    arch === 'arm64' ? 'aarch64-unknown-linux-musl' : 'x86_64-unknown-linux-musl';
+  const gnuTriple =
+    arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu';
+  return [`flashgrep-${triple}`, `flashgrep-${gnuTriple}`, 'flashgrep'];
+}
+
+function isExistingFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExistingDir(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBundledFlashgrepBin(
+  options: ResolveBundledResourceOptions = {},
+): string | undefined {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
+  const binaryNames = getFlashgrepBinaryNames(platform, arch);
+
+  const searchDirs: string[] = [];
+  if (resourcesPath) {
+    searchDirs.push(path.join(resourcesPath, 'flashgrep'));
+    searchDirs.push(path.join(resourcesPath, 'resources', 'flashgrep'));
+  }
+  if (options.binaryPath) {
+    const binDir = path.dirname(options.binaryPath);
+    searchDirs.push(path.resolve(binDir, '..', 'flashgrep'));
+    searchDirs.push(path.resolve(binDir, '..', 'resources', 'flashgrep'));
+    searchDirs.push(path.join(binDir, 'flashgrep'));
+  }
+
+  const seen = new Set<string>();
+  for (const dir of searchDirs) {
+    for (const name of binaryNames) {
+      const candidate = path.join(dir, name);
+      const normalized = path.resolve(candidate);
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      if (isExistingFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveBundledDshProfileDir(
+  options: ResolveBundledResourceOptions = {},
+): string | undefined {
+  const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
+  const candidates: string[] = [];
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'resources', 'dsh-profile'));
+    candidates.push(path.join(resourcesPath, 'dsh-profile'));
+  }
+  if (options.binaryPath) {
+    const binDir = path.dirname(options.binaryPath);
+    candidates.push(path.resolve(binDir, '..', 'resources', 'dsh-profile'));
+    candidates.push(path.resolve(binDir, '..', 'dsh-profile'));
+    candidates.push(path.join(binDir, 'resources', 'dsh-profile'));
+  }
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = path.resolve(candidate);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    if (
+      isExistingDir(candidate) &&
+      isExistingFile(path.join(candidate, '.openbitfun-bridge.json'))
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+export function buildDaemonSpawnEnv(
+  options: ResolveBundledResourceOptions & {
+    baseEnv?: NodeJS.ProcessEnv;
+    extraEnv?: NodeJS.ProcessEnv;
+    parentPid?: number;
+  } = {},
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = {
+    ...(options.baseEnv ?? process.env),
+    ...(options.extraEnv ?? {}),
+    FLINT_HOST_SHELL: 'electron',
+    FLINT_PARENT_PID: String(options.parentPid ?? process.pid),
+  };
+
+  if (!merged.FLASHGREP_DAEMON_BIN?.trim()) {
+    const flashgrepBin = resolveBundledFlashgrepBin(options);
+    if (flashgrepBin) {
+      merged.FLASHGREP_DAEMON_BIN = flashgrepBin;
+    }
+  }
+
+  if (!merged.OPENBITFUN_DSH_PROFILE_DIR?.trim()) {
+    const dshProfileDir = resolveBundledDshProfileDir(options);
+    if (dshProfileDir) {
+      merged.OPENBITFUN_DSH_PROFILE_DIR = dshProfileDir;
+    }
+  }
+
+  return merged;
+}
 
 export interface FlintDaemonClientOptions {
   /** Absolute path to the `flint-daemon` binary. */
@@ -314,12 +457,10 @@ export class FlintDaemonClient {
     const child = spawn(binaryPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: {
-        ...process.env,
-        ...this.options.env,
-        FLINT_HOST_SHELL: 'electron',
-        FLINT_PARENT_PID: String(process.pid),
-      },
+      env: buildDaemonSpawnEnv({
+        binaryPath,
+        extraEnv: this.options.env,
+      }),
     });
     this.process = child;
 

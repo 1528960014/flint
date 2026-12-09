@@ -14,6 +14,9 @@
 //!    recovery, restart tracking, and `spark-worker-restarted` /
 //!    `spark-worker-stopped` lifecycle events on [`DaemonEventBus`].
 
+#[path = "spark_surface_bridge.rs"]
+pub mod spark_surface_bridge;
+
 use crate::config::ConfigStore;
 use crate::kernel::DaemonModelCatalog;
 use crate::remote_spark_voice::{
@@ -143,6 +146,8 @@ pub struct SparkWorkerPoolStatus {
 // Cancellation Handle & Event Sink
 // ============================================================================
 
+type StreamRegistry = StdMutex<HashMap<(String, String), Arc<StreamCancelHandle>>>;
+
 struct StreamCancelHandle {
     tx: watch::Sender<bool>,
 }
@@ -154,7 +159,7 @@ impl StreamCancelHandle {
     }
 
     fn cancel(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     fn is_cancelled(&self) -> bool {
@@ -203,7 +208,7 @@ pub struct DaemonSparkRuntimeBridge {
     sparks_dir: PathBuf,
     config_store: Arc<ConfigStore>,
     events: Arc<StdRwLock<Option<DaemonEventBus>>>,
-    ai_streams: Arc<StdMutex<HashMap<(String, String), Arc<StreamCancelHandle>>>>,
+    ai_streams: Arc<StreamRegistry>,
     ai_rate_limiter: StdMutex<MiniAppRateLimitState>,
     worker_pool: Mutex<Option<Arc<SparkWorkerPool>>>,
     runtime_override: StdMutex<Option<DetectedRuntime>>,
@@ -228,14 +233,72 @@ impl DaemonSparkRuntimeBridge {
 
     pub fn attach_event_bus(&self, events: DaemonEventBus) {
         let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
-        *guard = Some(events);
+        *guard = Some(events.clone());
+        drop(guard);
+        spark_surface_bridge::install_global_host(self.sparks_dir.clone(), events);
     }
 
     fn record_event_bus(&self, events: &DaemonEventBus) {
-        let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
-        if guard.is_none() {
-            *guard = Some(events.clone());
+        let installed = {
+            let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
+            if guard.is_none() {
+                *guard = Some(events.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if installed {
+            spark_surface_bridge::install_global_host(self.sparks_dir.clone(), events.clone());
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // Spark WebView Agent Surface Request/Response Bridge
+    // ------------------------------------------------------------------------
+
+    pub fn surface_mark_ready(&self, ready: bool) -> usize {
+        spark_surface_bridge::mark_ready(ready)
+    }
+
+    pub fn surface_is_ready(&self) -> bool {
+        spark_surface_bridge::is_ready()
+    }
+
+    pub fn surface_report_result(
+        &self,
+        request_id: &str,
+        success: bool,
+        result: Option<Value>,
+        error: Option<String>,
+    ) -> bool {
+        spark_surface_bridge::report_result(request_id, success, result, error)
+    }
+
+    pub async fn surface_list_apps(
+        &self,
+    ) -> Result<Vec<flint_spark_runtime::web_surface::SparkWebAppSummary>, String> {
+        spark_surface_bridge::global().list_apps().await
+    }
+
+    pub async fn surface_open(
+        &self,
+        app_id: &str,
+    ) -> Result<flint_spark_runtime::web_surface::SparkWebSurfaceInfo, String> {
+        spark_surface_bridge::global()
+            .open_app(
+                openbitfun_core::service::host_bridges::miniapp_surface::MiniAppWebOpenRequest {
+                    app_id: app_id.to_string(),
+                },
+            )
+            .await
+    }
+
+    pub async fn surface_execute(
+        &self,
+        command: openbitfun_core::service::host_bridges::miniapp_surface::MiniAppWebCommand,
+    ) -> Result<Value, String> {
+        spark_surface_bridge::global().execute_command(command).await
     }
 
     #[cfg(test)]
@@ -383,17 +446,21 @@ impl DaemonSparkRuntimeBridge {
             .map(str::to_string);
 
         if let Some(ref sid) = maybe_stream_id {
-            self.ai_streams
+            if let Some(prev) = self
+                .ai_streams
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert((params.spark_id.clone(), sid.clone()), Arc::clone(&cancel));
+                .insert((params.spark_id.clone(), sid.clone()), Arc::clone(&cancel))
+            {
+                prev.cancel();
+            }
         }
 
         let stream_events = maybe_stream_id
             .as_ref()
             .map(|sid| (events.clone(), params.spark_id.clone(), sid.clone()));
 
-        let outcome = execute_streaming_completion(
+        let mut outcome = execute_streaming_completion(
             &resolved,
             &plan.messages,
             effective_max_tokens,
@@ -404,32 +471,17 @@ impl DaemonSparkRuntimeBridge {
         .await;
 
         if let Some(ref sid) = maybe_stream_id {
-            self.ai_streams
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&(params.spark_id.clone(), sid.clone()));
-            match &outcome {
-                Ok(out) => {
-                    let done = ai_stream_done_payload(
-                        &params.spark_id,
-                        sid,
-                        out.text.clone(),
-                        out.usage.clone(),
-                    );
-                    if let Ok(val) = serde_json::to_value(done) {
-                        events.emit(SPARK_AI_STREAM_EVENT, val);
-                    }
-                }
-                Err(err) => {
-                    let payload = ai_stream_error_payload(&params.spark_id, sid, err.clone());
-                    if let Ok(val) = serde_json::to_value(payload) {
-                        events.emit(SPARK_AI_STREAM_EVENT, val);
-                    }
-                }
-            }
+            finish_registered_stream(
+                &self.ai_streams,
+                &cancel,
+                events,
+                &params.spark_id,
+                sid,
+                &mut outcome,
+            );
         }
 
-        outcome
+        outcome.map_err(StreamFailure::message)
     }
 
     pub async fn ai_chat_start(
@@ -489,7 +541,7 @@ impl DaemonSparkRuntimeBridge {
 
         tokio::spawn(async move {
             let sink = (events.clone(), spark_id.clone(), stream_id.clone());
-            let result = execute_streaming_completion(
+            let mut result = execute_streaming_completion(
                 &resolved,
                 &messages,
                 effective_max_tokens,
@@ -499,75 +551,37 @@ impl DaemonSparkRuntimeBridge {
             )
             .await;
 
-            match result {
-                Ok(out) => {
-                    let done =
-                        ai_stream_done_payload(&spark_id, &stream_id, out.text, out.usage);
-                    if let Ok(val) = serde_json::to_value(done) {
-                        events.emit(SPARK_AI_STREAM_EVENT, val);
-                    }
-                }
-                Err(err) => {
-                    if cancel.is_cancelled() {
-                        let done = ai_stream_done_payload(&spark_id, &stream_id, "", None);
-                        if let Ok(mut val) = serde_json::to_value(done) {
-                            if let Some(data) = val.get_mut("data").and_then(Value::as_object_mut) {
-                                data.insert("cancelled".to_string(), Value::Bool(true));
-                            }
-                            events.emit(SPARK_AI_STREAM_EVENT, val);
-                        }
-                    } else {
-                        let payload = ai_stream_error_payload(&spark_id, &stream_id, err);
-                        if let Ok(val) = serde_json::to_value(payload) {
-                            events.emit(SPARK_AI_STREAM_EVENT, val);
-                        }
-                    }
-                }
-            }
-
-            registry
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&(spark_id, stream_id));
+            finish_registered_stream(
+                &registry,
+                &cancel,
+                &events,
+                &spark_id,
+                &stream_id,
+                &mut result,
+            );
         });
 
         Ok(response_stream_id)
     }
 
-    pub fn ai_cancel(&self, spark_id: &str, stream_id: &str, events: &DaemonEventBus) -> bool {
-        let removed = self
-            .ai_streams
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&(spark_id.to_string(), stream_id.to_string()));
-        if let Some(handle) = removed {
+    pub fn ai_cancel(&self, spark_id: &str, stream_id: &str, _events: &DaemonEventBus) -> bool {
+        let reg = self.ai_streams.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = reg.get(&(spark_id.to_string(), stream_id.to_string())) {
             handle.cancel();
             true
         } else {
-            // Emit terminal cancelled frame if caller cancelled an already-idle stream id.
-            events.emit(
-                SPARK_AI_STREAM_EVENT,
-                json!({
-                    "appId": spark_id,
-                    "streamId": stream_id,
-                    "type": "done",
-                    "data": { "fullText": "", "cancelled": true }
-                }),
-            );
+            // No live request, so there is no cancellation terminal to publish.
             false
         }
     }
 
     pub fn cancel_spark_streams(&self, spark_id: &str) {
-        let mut reg = self.ai_streams.lock().unwrap_or_else(|p| p.into_inner());
-        reg.retain(|(owner, _), handle| {
+        let reg = self.ai_streams.lock().unwrap_or_else(|p| p.into_inner());
+        for ((owner, _), handle) in reg.iter() {
             if owner == spark_id {
                 handle.cancel();
-                false
-            } else {
-                true
             }
-        });
+        }
     }
 
     async fn resolve_model_config(&self, model_ref: &str) -> Result<ResolvedModelConfig, String> {
@@ -1043,9 +1057,10 @@ impl DaemonSparkRuntimeBridge {
     /// running Spark Node/Bun worker child process, emitting
     /// `spark-worker-stopped` for each stopped worker.
     pub async fn shutdown_all(&self, events: &DaemonEventBus) {
+        let _ = spark_surface_bridge::mark_ready(false);
         {
-            let mut reg = self.ai_streams.lock().unwrap_or_else(|p| p.into_inner());
-            for (_, handle) in reg.drain() {
+            let reg = self.ai_streams.lock().unwrap_or_else(|p| p.into_inner());
+            for handle in reg.values() {
                 handle.cancel();
             }
         }
@@ -1411,12 +1426,69 @@ fn build_request_body(
     }
 }
 
+#[derive(Debug)]
+enum StreamFailure {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for StreamFailure {
+    fn from(err: String) -> Self {
+        Self::Failed(err)
+    }
+}
+
+impl StreamFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Cancelled => "AI stream cancelled".into(),
+            Self::Failed(err) => err,
+        }
+    }
+}
+
+fn finish_registered_stream(
+    registry: &StreamRegistry,
+    handle: &Arc<StreamCancelHandle>,
+    events: &DaemonEventBus,
+    spark_id: &str,
+    stream_id: &str,
+    result: &mut Result<SparkAiCompleteOutput, StreamFailure>,
+) {
+    let mut reg = registry.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (spark_id.to_string(), stream_id.to_string());
+    if handle.is_cancelled() {
+        *result = Err(StreamFailure::Cancelled);
+    }
+    if !reg
+        .get(&key)
+        .is_some_and(|active| Arc::ptr_eq(active, handle))
+    {
+        return; // A replacement owns this ID and must publish its own terminal.
+    }
+    reg.remove(&key);
+    let payload = match &*result {
+        Ok(out) => ai_stream_done_payload(spark_id, stream_id, out.text.clone(), out.usage.clone()),
+        Err(StreamFailure::Cancelled) => {
+            let mut done = ai_stream_done_payload(spark_id, stream_id, "", None);
+            done.data["cancelled"] = Value::Bool(true);
+            done
+        }
+        Err(StreamFailure::Failed(err)) => ai_stream_error_payload(spark_id, stream_id, err),
+    };
+    if let Ok(value) = serde_json::to_value(payload) {
+        events.emit(SPARK_AI_STREAM_EVENT, value);
+    }
+}
+
 #[derive(Default)]
 struct SseAccum {
     full_text: String,
     usage: Option<MiniAppAiUsage>,
     anthropic_input_tokens: u32,
     anthropic_output_tokens: u32,
+    // Chat providers may send a usage-only event after their final choice.
+    finish_reason_seen: bool,
     finished: bool,
 }
 
@@ -1447,26 +1519,36 @@ fn process_sse_data(
     sink: Option<&(DaemonEventBus, String, String)>,
 ) -> Result<(), String> {
     let trimmed = data.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    if trimmed == "[DONE]" {
+    if trimmed == "[DONE]"
+        && matches!(
+            provider,
+            ProviderKind::OpenAiChat | ProviderKind::OpenAiResponses
+        )
+    {
         acc.finished = true;
         return Ok(());
     }
 
-    let parsed: Value = match serde_json::from_str(trimmed) {
-        Ok(v) => v,
-        Err(_) => return Ok(()),
-    };
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|err| format!("Invalid JSON in AI SSE event: {err}"))?;
 
-    if let Some(err_obj) = parsed.get("error") {
+    if !parsed.is_object() {
+        return Err("Invalid AI SSE event: expected a JSON object".into());
+    }
+    if let Some(err_obj) = parsed.get("error").filter(|e| !e.is_null()) {
         let msg = err_obj
             .get("message")
             .and_then(Value::as_str)
             .or_else(|| err_obj.as_str())
             .unwrap_or("Upstream AI provider stream error");
         return Err(msg.to_string());
+    }
+    if parsed.get("type").and_then(Value::as_str).or(event_name) == Some("error") {
+        return Err(parsed
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Upstream AI provider stream error")
+            .into());
     }
 
     match provider {
@@ -1495,6 +1577,10 @@ fn process_sse_data(
                 .and_then(Value::as_array)
                 .and_then(|c| c.first())
             {
+                acc.finish_reason_seen |= matches!(
+                    choice.get("finish_reason").and_then(Value::as_str),
+                    Some("stop" | "length" | "tool_calls" | "function_call" | "content_filter")
+                );
                 let delta = choice.get("delta").or_else(|| choice.get("message"));
                 let text = delta
                     .and_then(|d| d.get("content"))
@@ -1565,6 +1651,7 @@ fn process_sse_data(
                     }
                     acc.finished = true;
                 }
+                "response.incomplete" => return Err("OpenAI Responses stream incomplete".into()),
                 "response.failed" => {
                     let msg = parsed
                         .pointer("/response/error/message")
@@ -1653,6 +1740,30 @@ fn process_sse_data(
             }
         }
         ProviderKind::GeminiNative => {
+            acc.finish_reason_seen |= matches!(
+                parsed
+                    .pointer("/candidates/0/finishReason")
+                    .and_then(Value::as_str),
+                Some(
+                    "STOP"
+                        | "MAX_TOKENS"
+                        | "SAFETY"
+                        | "RECITATION"
+                        | "LANGUAGE"
+                        | "OTHER"
+                        | "BLOCKLIST"
+                        | "PROHIBITED_CONTENT"
+                        | "SPII"
+                        | "MALFORMED_FUNCTION_CALL"
+                        | "IMAGE_SAFETY"
+                        | "IMAGE_PROHIBITED_CONTENT"
+                        | "IMAGE_OTHER"
+                        | "NO_IMAGE"
+                        | "IMAGE_RECITATION"
+                        | "UNEXPECTED_TOOL_CALL"
+                        | "TOO_MANY_TOOL_CALLS"
+                )
+            );
             if let Some(parts) = parsed
                 .pointer("/candidates/0/content/parts")
                 .and_then(Value::as_array)
@@ -1695,6 +1806,101 @@ fn process_sse_data(
     }
 
     Ok(())
+}
+
+#[derive(Default)]
+struct SseDecoder {
+    line: Vec<u8>,
+    event: Vec<u8>,
+    data: Vec<u8>,
+    after_cr: bool,
+    started: bool,
+    acc: SseAccum,
+}
+
+impl SseDecoder {
+    fn push(
+        &mut self,
+        provider: ProviderKind,
+        chunk: &[u8],
+        sink: Option<&(DaemonEventBus, String, String)>,
+    ) -> Result<(), String> {
+        for &byte in chunk {
+            if self.acc.finished {
+                break;
+            }
+            if self.after_cr && byte == b'\n' {
+                self.after_cr = false;
+                continue;
+            }
+            self.after_cr = byte == b'\r';
+            if self.after_cr || byte == b'\n' {
+                self.end_line(provider, sink)?;
+                self.line.clear();
+            } else {
+                self.line.push(byte);
+            }
+        }
+        Ok(())
+    }
+
+    fn end_line(
+        &mut self,
+        provider: ProviderKind,
+        sink: Option<&(DaemonEventBus, String, String)>,
+    ) -> Result<(), String> {
+        let mut line = self.line.as_slice();
+        if !self.started {
+            self.started = true;
+            line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+        }
+        if line.is_empty() {
+            if !self.data.is_empty() {
+                self.data.pop(); // Last SSE data newline is not part of the payload.
+                let utf8_error = |e| format!("Invalid UTF-8 in AI SSE event: {e}");
+                let data = std::str::from_utf8(&self.data).map_err(utf8_error)?;
+                let name = std::str::from_utf8(&self.event).map_err(utf8_error)?;
+                process_sse_data(provider, Some(name), data, &mut self.acc, sink)?;
+                self.data.clear();
+            }
+            self.event.clear();
+        } else {
+            let (field, rest) = line
+                .iter()
+                .position(|&b| b == b':')
+                .map_or((line, &[][..]), |i| (&line[..i], &line[i + 1..]));
+            let value = rest.strip_prefix(b" ").unwrap_or(rest);
+            match field {
+                b"event" => {
+                    self.event.clear();
+                    self.event.extend_from_slice(value);
+                }
+                b"data" => {
+                    self.data.extend_from_slice(value);
+                    self.data.push(b'\n');
+                }
+                _ => {} // comment, id, retry, or an extension field
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<SparkAiCompleteOutput, String> {
+        if !self.acc.finished
+            && !(self.acc.finish_reason_seen
+                && self.line.is_empty()
+                && self.event.is_empty()
+                && self.data.is_empty())
+        {
+            return Err(
+                "Unexpected EOF in AI SSE stream (missing terminal or truncated event)".into(),
+            );
+        }
+        Ok(SparkAiCompleteOutput {
+            text: self.acc.full_text,
+            usage: self.acc.usage,
+        })
+    }
 }
 
 fn parse_non_streaming_json_response(
@@ -1797,7 +2003,7 @@ async fn execute_streaming_completion(
     temperature: Option<f64>,
     cancel: Arc<StreamCancelHandle>,
     sink: Option<&(DaemonEventBus, String, String)>,
-) -> Result<SparkAiCompleteOutput, String> {
+) -> Result<SparkAiCompleteOutput, StreamFailure> {
     let endpoint = build_endpoint_url(resolved);
     let client = build_http_client(resolved, &endpoint)?;
     let body = build_request_body(resolved, messages, max_tokens, temperature);
@@ -1833,7 +2039,7 @@ async fn execute_streaming_completion(
     let response = tokio::select! {
         biased;
         _ = cancel_rx.wait_for(|&v| v) => {
-            return Err("AI stream cancelled".to_string());
+            return Err(StreamFailure::Cancelled);
         }
         res = req.json(&body).send() => {
             res.map_err(|err| format!("AI request failed: {err}"))?
@@ -1841,7 +2047,7 @@ async fn execute_streaming_completion(
     };
 
     if cancel.is_cancelled() {
-        return Err("AI stream cancelled".to_string());
+        return Err(StreamFailure::Cancelled);
     }
 
     let status = response.status();
@@ -1853,113 +2059,196 @@ async fn execute_streaming_completion(
         .to_ascii_lowercase();
 
     if !status.is_success() {
-        let err_body = response.text().await.unwrap_or_default();
+        let err_body = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|&v| v) => return Err(StreamFailure::Cancelled),
+            body = response.text() => body.unwrap_or_default(),
+        };
         let detail = err_body.trim();
         let truncated: String = detail.chars().take(400).collect();
         return Err(if truncated.is_empty() {
             format!("AI provider returned HTTP {}", status.as_u16())
         } else {
             format!("AI provider returned HTTP {}: {truncated}", status.as_u16())
-        });
+        }
+        .into());
     }
 
     if content_type.contains("application/json") {
-        let text = response
-            .text()
-            .await
-            .map_err(|err| format!("Failed to read AI response body: {err}"))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|err| format!("Invalid JSON response from AI provider: {err}"))?;
-        return parse_non_streaming_json_response(resolved.provider, &parsed, sink);
-    }
-
-    let mut byte_stream = response.bytes_stream();
-    let mut line_buf = String::new();
-    let mut current_event: Option<String> = None;
-    let mut current_data = Vec::<String>::new();
-    let mut acc = SseAccum::default();
-
-    while !acc.finished {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let next_chunk = tokio::select! {
+        let bytes = tokio::select! {
             biased;
-            _ = cancel_rx.wait_for(|&v| v) => {
-                break;
-            }
-            chunk = byte_stream.next() => chunk,
+            _ = cancel_rx.wait_for(|&v| v) => return Err(StreamFailure::Cancelled),
+            body = response.bytes() => body.map_err(|err| format!("Failed to read AI response body: {err}"))?,
         };
-        let Some(chunk_res) = next_chunk else {
-            break;
+        let parsed: Value = serde_json::from_slice(&bytes)
+            .map_err(|err| format!("Invalid JSON response from AI provider: {err}"))?;
+        return parse_non_streaming_json_response(resolved.provider, &parsed, sink)
+            .map_err(Into::into);
+    }
+
+    read_sse(resolved.provider, response.bytes_stream(), &cancel, sink).await
+}
+
+async fn read_sse<B: AsRef<[u8]>, E: std::fmt::Display>(
+    provider: ProviderKind,
+    mut byte_stream: impl futures_util::Stream<Item = Result<B, E>> + Unpin,
+    cancel: &StreamCancelHandle,
+    sink: Option<&(DaemonEventBus, String, String)>,
+) -> Result<SparkAiCompleteOutput, StreamFailure> {
+    let mut cancel_rx = cancel.subscribe();
+    let mut decoder = SseDecoder::default();
+    while !decoder.acc.finished {
+        let next = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|&v| v) => return Err(StreamFailure::Cancelled),
+            next = byte_stream.next() => next,
         };
-        let chunk = chunk_res.map_err(|err| format!("AI stream read error: {err}"))?;
-        let text = String::from_utf8_lossy(&chunk);
-        line_buf.push_str(&text);
+        let Some(chunk) = next else { break };
+        let bytes = chunk.map_err(|err| format!("AI stream read error: {err}"))?;
+        decoder.push(provider, bytes.as_ref(), sink)?;
+    }
+    if cancel.is_cancelled() {
+        return Err(StreamFailure::Cancelled);
+    }
+    decoder.finish().map_err(Into::into)
+}
 
-        while let Some(pos) = line_buf.find('\n') {
-            let mut line = line_buf.drain(..=pos).collect::<String>();
-            if line.ends_with('\n') {
-                line.pop();
-            }
-            if line.ends_with('\r') {
-                line.pop();
-            }
+#[cfg(test)]
+mod sse_tests {
+    use super::*;
 
-            if line.is_empty() {
-                if !current_data.is_empty() {
-                    let joined = current_data.join("\n");
-                    current_data.clear();
-                    let ev = current_event.take();
-                    process_sse_data(
-                        resolved.provider,
-                        ev.as_deref(),
-                        &joined,
-                        &mut acc,
-                        sink,
-                    )?;
-                    if acc.finished {
-                        break;
-                    }
-                } else {
-                    current_event = None;
-                }
-                continue;
-            }
+    fn decode(provider: ProviderKind, bytes: &[u8]) -> Result<SparkAiCompleteOutput, String> {
+        let mut decoder = SseDecoder::default();
+        // Include splits inside CRLF, a JSON token, the delimiter and each UTF-8 scalar.
+        for byte in bytes.chunks(1) {
+            decoder.push(provider, byte, None)?;
+        }
+        decoder.finish()
+    }
 
-            if line.starts_with(':') {
-                continue;
-            }
-            if let Some(ev) = line.strip_prefix("event:") {
-                current_event = Some(ev.trim().to_string());
-            } else if let Some(data) = line.strip_prefix("data:") {
-                let cleaned = data.strip_prefix(' ').unwrap_or(data);
-                current_data.push(cleaned.to_string());
-            }
+    #[test]
+    fn chinese_delta_split_at_every_byte_in_multiline_event() {
+        let wire = concat!(
+            ": heartbeat\r\n\r\n",
+            "data: {\"choices\":\r\n",
+            "data: [{\"delta\":{\"content\":\"你好，世界\"}}]}\r\n\r\n",
+            "data: [DONE]\r\n\r\n",
+        );
+        assert_eq!(
+            decode(ProviderKind::OpenAiChat, wire.as_bytes())
+                .unwrap()
+                .text,
+            "你好，世界"
+        );
+    }
+
+    #[test]
+    fn invalid_json_and_utf8_are_errors_even_before_done() {
+        for (wire, error) in [
+            (&b"data: {oops}\n\ndata: [DONE]\n\n"[..], "Invalid JSON"),
+            (b"data: \xff\n\ndata: [DONE]\n\n", "Invalid UTF-8"),
+        ] {
+            assert!(decode(ProviderKind::OpenAiChat, wire)
+                .unwrap_err()
+                .contains(error));
         }
     }
 
-    // Flush trailing buffered line/event if the server closed without a final blank line.
-    if !cancel.is_cancelled() && !acc.finished {
-        let trailing = line_buf.trim().to_string();
-        if let Some(data) = trailing.strip_prefix("data:") {
-            let cleaned = data.strip_prefix(' ').unwrap_or(data);
-            current_data.push(cleaned.to_string());
-        }
-        if !current_data.is_empty() {
-            let joined = current_data.join("\n");
-            process_sse_data(
-                resolved.provider,
-                current_event.as_deref(),
-                &joined,
-                &mut acc,
-                sink,
-            )?;
+    #[test]
+    fn incomplete_event_or_missing_terminal_is_not_success() {
+        for wire in [
+            "",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: [DONE]",
+            "data: [DONE]\n",
+            "data: {\"choices\":[{\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"unknown\"}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: {",
+        ] {
+            assert!(decode(ProviderKind::OpenAiChat, wire.as_bytes())
+                .unwrap_err()
+                .contains("Unexpected EOF"));
         }
     }
 
-    Ok(SparkAiCompleteOutput {
-        text: acc.full_text,
-        usage: acc.usage,
-    })
+    #[test]
+    fn provider_terminals_are_accepted_without_dropping_chat_usage() {
+        let chat = concat!(
+            "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n",
+            "data: {\"usage\":{\"total_tokens\":9},\"choices\":[]}\n\n"
+        );
+        assert_eq!(
+            decode(ProviderKind::OpenAiChat, chat.as_bytes())
+                .unwrap()
+                .usage
+                .unwrap()
+                .total_tokens,
+            9
+        );
+        for (provider, wire) in [
+            (ProviderKind::Anthropic, "event: message_stop\rdata: {}\r\r"),
+            (
+                ProviderKind::OpenAiResponses,
+                "data: {\"type\":\"response.completed\"}\n\n",
+            ),
+            (
+                ProviderKind::GeminiNative,
+                "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+            ),
+        ] {
+            assert!(decode(provider, wire.as_bytes()).is_ok());
+        }
+    }
+
+    #[test]
+    fn terminal_frames_distinguish_interruption_cancellation_and_replaced_streams() {
+        let bus = DaemonEventBus::new(8);
+        let mut rx = bus.subscribe();
+        let reg = StreamRegistry::default();
+        let key = ("spark".to_string(), "stream".to_string());
+        let old = Arc::new(StreamCancelHandle::new());
+        let active = Arc::new(StreamCancelHandle::new());
+        reg.lock().unwrap().insert(key.clone(), Arc::clone(&active));
+        old.cancel();
+        let mut result = Err(StreamFailure::Cancelled);
+        finish_registered_stream(&reg, &old, &bus, &key.0, &key.1, &mut result);
+        assert!(rx.try_recv().is_err() && reg.lock().unwrap().contains_key(&key));
+        let mut result = Err(StreamFailure::Failed("Unexpected EOF".into()));
+        finish_registered_stream(&reg, &active, &bus, &key.0, &key.1, &mut result);
+        let failure = rx.try_recv().unwrap().payload;
+        assert_eq!(failure["type"], "error");
+        assert_eq!(failure["data"]["message"], "Unexpected EOF");
+
+        reg.lock().unwrap().insert(key.clone(), Arc::clone(&active));
+        active.cancel();
+        let mut result = Ok(SparkAiCompleteOutput {
+            text: "partial".into(),
+            usage: None,
+        });
+        finish_registered_stream(&reg, &active, &bus, &key.0, &key.1, &mut result);
+        assert!(matches!(result, Err(StreamFailure::Cancelled)));
+        let cancelled = rx.try_recv().unwrap().payload;
+        assert_eq!(cancelled["type"], "done");
+        assert_eq!(cancelled["data"]["cancelled"], true);
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_partial_text_is_not_success_or_unexpected_eof() {
+        let cancel = StreamCancelHandle::new();
+        let bytes = b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let chunks = futures_util::stream::iter([Ok::<_, String>(&bytes[..])])
+            .chain(futures_util::stream::pending());
+        let read = read_sse(ProviderKind::OpenAiChat, chunks, &cancel, None);
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        cancel.cancel();
+        assert!(matches!(read.await, Err(StreamFailure::Cancelled)));
+
+        // Cancel-before-subscribe must persist, even if EOF is already available.
+        let empty = futures_util::stream::empty::<Result<&[u8], String>>();
+        assert!(matches!(
+            read_sse(ProviderKind::OpenAiChat, empty, &cancel, None).await,
+            Err(StreamFailure::Cancelled)
+        ));
+    }
 }

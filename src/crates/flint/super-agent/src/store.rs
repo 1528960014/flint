@@ -16,15 +16,22 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
 use crate::types::{
-    now_rfc3339, ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
-    AssistantProfileCard, ChiefConfig, DelegationBinding, DelegationRecord, DelegationStatus,
-    DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry, MissionArtifact,
-    MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
-    ProactiveAlertStatus, TimelineEntryStatus, WorkerHandoff, WorkerMandate, WorkerRunRecord,
-    WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus, WorkflowDraftStep, DEFAULT_CHIEF_ID,
+    normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
+    ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
+    AssistantProfileCard, ChiefConfig, DelegationBinding, DelegationProgress, DelegationRecord,
+    DelegationStatus, DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry,
+    MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
+    ProactiveAlertStatus, TimelineEntryStatus, UpdateQueuedExecutionRequest, WorkerHandoff,
+    WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus,
+    WorkflowDraftStep, DEFAULT_CHIEF_ID,
 };
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
+
+const MIGRATE_V9: &str = "
+    ALTER TABLE delegations ADD COLUMN progress_json TEXT;
+    PRAGMA user_version = 9;
+";
 
 const MIGRATE_V8: &str = "
     ALTER TABLE delegations ADD COLUMN reused_session INTEGER NOT NULL DEFAULT 0;
@@ -92,9 +99,9 @@ const MIGRATE_V4: &str = "
     PRAGMA user_version = 4;
 ";
 
-const DELEGATION_COLUMNS: &str = "delegation_id, mission_id, target_assistant_id, target_workspace_id,
-    project_workspace_id, session_id, turn_id, engine, status, title, summary, last_report, created_at, updated_at,
-    reused_session";
+const DELEGATION_COLUMNS: &str = "d.delegation_id, d.mission_id, d.target_assistant_id, d.target_workspace_id,
+    d.project_workspace_id, d.session_id, d.turn_id, d.engine, d.status, d.title, d.summary, d.last_report,
+    d.created_at, d.updated_at, d.reused_session, d.mandate_json, d.progress_json";
 
 const MIGRATE_V3: &str = "
     ALTER TABLE worker_runs ADD COLUMN superseded_by TEXT;
@@ -294,6 +301,12 @@ const TIMELINE_FTS_SQL: &str = "
     END;
 ";
 
+#[derive(Debug)]
+pub struct DelegationActivityReceipt {
+    pub updated_at: String,
+    pub cleared_stall: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct StoredTimelineVector {
     pub entry_id: String,
@@ -397,6 +410,9 @@ impl SuperAgentStore {
             }
             if current < 8 {
                 tx.execute_batch(MIGRATE_V8)?;
+            }
+            if current < 9 {
+                tx.execute_batch(MIGRATE_V9)?;
             }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
@@ -586,7 +602,7 @@ impl SuperAgentStore {
     pub fn list_delegations(&self) -> Result<Vec<DelegationRecord>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(&format!(
-            "SELECT {DELEGATION_COLUMNS} FROM delegations ORDER BY updated_at DESC"
+            "SELECT {DELEGATION_COLUMNS} FROM delegations d ORDER BY updated_at DESC"
         ))?;
         let rows = stmt.query_map([], read_delegation)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -596,7 +612,7 @@ impl SuperAgentStore {
         let db = self.connect()?;
         Ok(db
             .query_row(
-                &format!("SELECT {DELEGATION_COLUMNS} FROM delegations WHERE delegation_id = ?1"),
+                &format!("SELECT {DELEGATION_COLUMNS} FROM delegations d WHERE delegation_id = ?1"),
                 [id],
                 read_delegation,
             )
@@ -637,6 +653,79 @@ impl SuperAgentStore {
         Ok(updated == 1)
     }
 
+    /// Race the claim atomically: once the executor has its mandate, it is immutable.
+    /// json_patch changes only these four canonical keys, preserving permissions,
+    /// unknown fields, and the original prompt even across mixed-version clients.
+    pub fn update_queued_execution(&self, req: &UpdateQueuedExecutionRequest) -> Result<bool> {
+        let next = &req.execution;
+        let expected = &req.expected;
+        let patch = serde_json::json!({
+            "reasoningEffort": normalize_reasoning_effort(next.reasoning_effort.as_deref()),
+            "serviceTier": normalize_service_tier(next.service_tier.as_deref(), next.fast_mode),
+            "fastMode": resolve_effective_fast_mode(next.service_tier.as_deref(), next.fast_mode),
+            "presetId": next.preset_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        });
+        let updated = self.connect()?.execute(
+            "UPDATE delegations SET mandate_json = json_patch(mandate_json, ?1), updated_at = ?2
+             WHERE delegation_id = ?3 AND status = 'queued' AND session_id IS NULL
+             AND json_extract(mandate_json, '$.reasoningEffort') IS ?4
+             AND json_extract(mandate_json, '$.serviceTier') IS ?5
+             AND json_extract(mandate_json, '$.fastMode') IS ?6
+             AND json_extract(mandate_json, '$.presetId') IS ?7",
+            params![
+                patch.to_string(),
+                now_rfc3339(),
+                req.delegation_id,
+                expected.reasoning_effort,
+                expected.service_tier,
+                expected.fast_mode,
+                expected.preset_id
+            ],
+        )?;
+        Ok(updated == 1)
+    }
+
+    /// Only a still-running, bound turn can publish progress. This never
+    /// transitions the mission, replaces a report, or revives a settled run.
+    pub fn record_delegation_activity(
+        &self,
+        id: &str,
+        session_id: &str,
+        turn_id: &str,
+        progress: &DelegationProgress,
+    ) -> Result<Option<DelegationActivityReceipt>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let updated = tx.execute(
+            "UPDATE delegations SET updated_at = ?1, progress_json = ?2
+             WHERE delegation_id = ?3 AND session_id = ?4 AND turn_id = ?5 AND status = 'running'",
+            params![
+                now,
+                serde_json::to_string(progress)?,
+                id,
+                session_id,
+                turn_id
+            ],
+        )?;
+        let cleared_stall = if updated == 1 {
+            // Expire only this turn's active warning (not a user snooze) so a
+            // subsequent genuine stall can surface again.
+            tx.execute(
+                "UPDATE proactive_alerts SET status = 'dismissed', cooldown_until = ?1
+                 WHERE dedup_key = ?2 AND status = 'active' AND kind = 'stalled_worker'",
+                params![now, format!("stalled_delegation:{id}")],
+            )? != 0
+        } else {
+            false
+        };
+        tx.commit()?;
+        Ok((updated == 1).then_some(DelegationActivityReceipt {
+            updated_at: now,
+            cleared_stall,
+        }))
+    }
+
     /// Runtime events cannot move a settled delegation back into execution.
     pub fn transition_delegation(
         &self,
@@ -670,11 +759,8 @@ impl SuperAgentStore {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let candidates = {
-            let mut stmt = tx.prepare(
-                "SELECT d.delegation_id, d.mission_id, d.target_assistant_id, d.target_workspace_id,
-                        d.project_workspace_id, d.session_id, d.turn_id, d.engine, d.status,
-                        d.title, d.summary, d.last_report, d.created_at, d.updated_at,
-                        d.reused_session, m.workspace_path, d.mandate_json
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {DELEGATION_COLUMNS}, m.workspace_path
                  FROM delegations d
                  JOIN missions m ON m.id = d.mission_id
                  WHERE d.status = 'queued'
@@ -684,12 +770,12 @@ impl SuperAgentStore {
                      LEFT JOIN missions up ON up.id = dep.value
                      WHERE up.id IS NULL OR up.status != 'completed'
                    )
-                 ORDER BY d.created_at ASC, d.rowid ASC",
-            )?;
+                 ORDER BY d.created_at ASC, d.rowid ASC"
+            ))?;
             let rows = stmt.query_map([], |row| {
                 let delegation = read_delegation(row)?;
-                let workspace_path: Option<String> = row.get(15)?;
-                let mandate_json: String = row.get(16)?;
+                let workspace_path: Option<String> = row.get("workspace_path")?;
+                let mandate_json: String = row.get("mandate_json")?;
                 Ok((delegation, workspace_path, mandate_json))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -1576,8 +1662,28 @@ impl SuperAgentStore {
     /// Returns `Some(alert)` when a new or newly-reopened alert was surfaced,
     /// or `None` when suppressed by an active cooldown window.
     pub fn upsert_proactive_alert(&self, alert: &ProactiveAlert) -> Result<Option<ProactiveAlert>> {
+        self.upsert_alert_if_current(alert, None)
+    }
+
+    pub(super) fn upsert_alert_if_current(
+        &self,
+        alert: &ProactiveAlert,
+        stalled: Option<&DelegationRecord>,
+    ) -> Result<Option<ProactiveAlert>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The snapshot may predate a heartbeat or completion.
+        if let Some(d) = stalled {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM delegations WHERE delegation_id = ?1
+                 AND updated_at = ?2 AND status IN ('starting', 'running'))",
+                params![d.delegation_id, d.updated_at],
+                |row| row.get(0),
+            )?;
+            if !unchanged {
+                return Ok(None);
+            }
+        }
         let existing: Option<(String, String)> = tx
             .query_row(
                 "SELECT status, cooldown_until FROM proactive_alerts WHERE dedup_key = ?1",
@@ -2374,7 +2480,25 @@ fn read_delegation(row: &Row<'_>) -> rusqlite::Result<DelegationRecord> {
         last_report: row.get(11)?,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
-        reused_session: row.get::<_, i32>(14).unwrap_or(0) != 0,
+        reused_session: row.get::<_, i32>(14)? != 0,
+        execution: parse_delegation_json(&row.get::<_, String>(15)?, 15)?,
+        progress: row
+            .get::<_, Option<String>>(16)?
+            .map(|json| parse_delegation_json(&json, 16))
+            .transpose()?,
+    })
+}
+
+fn parse_delegation_json<T: serde::de::DeserializeOwned>(
+    json: &str,
+    column: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
     })
 }
 

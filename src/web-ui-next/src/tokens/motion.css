@@ -1,0 +1,55 @@
+:root {
+  --flint-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --flint-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --flint-duration-fast: 140ms;
+  --flint-duration-normal: 200ms;
+  --flint-duration-modal: 220ms;
+}
+
+@keyframes flint-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes flint-modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes flint-popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --flint-duration-fast: 0ms;
+    --flint-duration-normal: 0ms;
+    --flint-duration-modal: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

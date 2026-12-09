@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Archive, ArrowLeft, ArrowUp, ExternalLink, Eye, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
+import { DelegationProgressLine } from './DelegationProgressLine';
+import { MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
@@ -59,6 +61,7 @@ export interface SuperAgentLivePaneProps {
   onSteerWorker: (workerId: string, content: string) => Promise<boolean>;
   onResumeWorker: (workerId: string) => Promise<void>;
   onCancelMission?: (missionId: string) => void;
+  onConfigureDispatch?: (seed: DispatchSettingsSeed) => void;
   onRetryMission?: (mission: MissionRecord) => void;
 }
 
@@ -83,6 +86,7 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   onSteerWorker,
   onResumeWorker,
   onCancelMission,
+  onConfigureDispatch,
   onRetryMission,
 }) => {
   const { t } = useTranslation('scenes/profile');
@@ -125,13 +129,14 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
 
     if (target.type === 'assistant') {
       assistant = assistants.find((a) => a.id === target.assistantId);
-      delegation = delegations.find(
-        (d) =>
-          (matchesAssistantId(d.targetAssistantId, assistant ?? { id: target.assistantId })
-            || d.targetWorkspaceId === assistant?.workspaceId)
-          && Boolean(d.sessionId)
-          && isActiveDelegationStatus(d.status),
-      );
+      // The ledger is ordered by last activity. Do not move the user's composer
+      // between two concurrent sessions whenever their heartbeats trade places.
+      delegation = delegations.filter((d) =>
+        (matchesAssistantId(d.targetAssistantId, assistant ?? { id: target.assistantId })
+          || (assistant?.workspaceId && d.targetWorkspaceId === assistant.workspaceId))
+        && d.sessionId && isActiveDelegationStatus(d.status),
+      ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        || a.delegationId.localeCompare(b.delegationId))[0];
       if (delegation) {
         mission = missions.find((m) => m.id === delegation!.missionId);
       } else {
@@ -192,6 +197,8 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     return draftSessionByKey[targetKey] ?? null;
   }, [createdSessionByKey, draftSessionByKey, forceDraftKey, resolved.assistant, resolved.delegation?.sessionId, storeVersion, target.type, targetKey]);
 
+  const showingAssignedSession = target.type !== 'assistant' || !resolved.delegation
+    || resolvedSessionId === resolved.delegation.sessionId;
   const ownerWorkspaceId = resolved.delegation?.targetWorkspaceId ?? resolved.assistant?.workspaceId;
   const ownerWorkspacePath = resolved.assistant?.workspacePath;
 
@@ -568,7 +575,7 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
         </div>
       </div>
 
-      {resolved.mission && (
+      {showingAssignedSession && resolved.mission && (
         <div className="sa2-live-banner">
           <span className="sa2-live-banner__text" title={resolved.mission.title}>
             当前任务：<strong>{resolved.mission.title}</strong>
@@ -576,6 +583,17 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
           <span className="sa2-live-banner__meta">
             {resolved.assistant?.engineLabel ?? (resolved.worker ? shortEngineBadge(resolved.worker.engine) : '')}
           </span>
+        </div>
+      )}
+
+      {showingAssignedSession && resolved.mission && (resolved.delegation || resolved.worker) && (
+        <div className="sa2-live-telemetry">
+          {target.type !== 'worker' && resolved.delegation?.progress && (
+            <DelegationProgressLine progress={resolved.delegation.progress} />
+          )}
+          <MissionExecutionSettings mission={resolved.mission} worker={resolved.worker}
+            delegation={target.type === 'worker' ? undefined : resolved.delegation} onConfigure={onConfigureDispatch}
+          />
         </div>
       )}
 

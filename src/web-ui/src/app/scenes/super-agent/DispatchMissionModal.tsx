@@ -18,14 +18,18 @@ import {
 import {
   localizeEngineLabel,
   localizeTemplate,
+  pickExecutionOptions,
   superAgentApi,
   type AgentTier,
   type AssistantSessionSummary,
   type DispatchMissionRequest,
+  type ExecutionOptions,
   type MissionKind,
   type SessionReusePolicy,
   type SubagentTemplate,
 } from '@/core/super-agent';
+
+import { ExecutionSettings } from './ExecutionSettings';
 
 export interface AssistantDispatchOption {
   id: string;
@@ -49,6 +53,7 @@ export interface PlaybookStepSpec {
 }
 
 export interface PlaybookDispatchPlan {
+  execution: ExecutionOptions;
   kind: Exclude<PlaybookKind, 'single'>;
   label: string;
   workspacePath?: string;
@@ -83,6 +88,7 @@ interface DispatchMissionModalProps {
   defaultCallerTier: AgentTier;
   templates: SubagentTemplate[];
   preset?: DispatchPreset | null;
+  initialExecution?: ExecutionOptions;
   poolHint?: string;
   submitting: boolean;
   onSubmit: (request: DispatchMissionRequest) => Promise<void>;
@@ -122,6 +128,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   defaultCallerTier,
   templates,
   preset,
+  initialExecution,
   poolHint,
   submitting,
   onSubmit,
@@ -137,6 +144,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const [targetRepoId, setTargetRepoId] = useState('');
   const [customWorkspacePath, setCustomWorkspacePath] = useState('');
   const [mode, setMode] = useState<MissionKind>('solo');
+  const [execution, setExecution] = useState<ExecutionOptions>({});
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
   const [doneMeans, setDoneMeans] = useState('');
@@ -177,6 +185,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         Boolean(preset?.templateIds?.length)
         && preset!.templateIds.every((id) => id === 'researcher'),
       );
+      setExecution(pickExecutionOptions(initialExecution));
       setTitle('');
       setSummary('');
       setDoneMeans('');
@@ -184,7 +193,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       setSessionTarget(SESSION_TARGET_AUTO);
     }
     wasOpenRef.current = open;
-  }, [assistants, defaultLeadId, isDelegation, open, preset, projectRepos]);
+  }, [assistants, defaultLeadId, initialExecution, isDelegation, open, preset, projectRepos]);
 
   useEffect(() => {
     if (!open || !isDelegation || playbook !== 'single' || !leadAssistantId) {
@@ -316,6 +325,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     const effectiveWorkspacePath = targetRepo?.rootPath ?? (customWorkspacePath.trim() || undefined);
     const trimmedSummary = summary.trim();
     const trimmedDoneMeans = doneMeans.trim();
+    const overrides = pickExecutionOptions(execution);
 
     if (isDelegation && playbook !== 'single' && onSubmitPlaybook) {
       try {
@@ -326,6 +336,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             label: '实现 + 独立挑刺',
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
+            execution: overrides,
             steps: [
               {
                 leadAssistantId,
@@ -350,6 +361,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             label: `多模型赛马（${raceAssistantIds.length} 路）`,
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
+            execution: overrides,
             steps: raceAssistantIds.map((aid) => {
               const label = assistants.find((a) => a.id === aid)?.label ?? aid;
               return {
@@ -369,6 +381,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             label: '三段接力（调研 → 实现 → 验收）',
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
+            execution: overrides,
             steps: [
               {
                 leadAssistantId: planId,
@@ -423,6 +436,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       : undefined;
     try {
       await onSubmit({
+        ...overrides,
         callerTier: defaultCallerTier,
         leadAssistantId,
         title: trimmedTitle,
@@ -447,6 +461,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     delegationReadonly,
     dependsOnMissionId,
     doneMeans,
+    execution,
     isDelegation,
     leadAssistantId,
     missingWriteRepo,
@@ -715,6 +730,11 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
               </label>
             </div>
 
+            <ExecutionSettings
+              value={execution}
+              onPatch={(patch) => setExecution((prev) => ({ ...prev, ...patch }))}
+              initiallyOpen={Boolean(initialExecution)}
+            />
             <div className="sa-field">
               <span className="sa-field__label">{isDelegation ? t('superAgent.dispatch.delegateScope') : t('superAgent.dispatch.templatesLabel')}</span>
               {isDelegation ? (

@@ -245,6 +245,39 @@ composer presentation are unchanged, parses capsule previews once per stored
 presentation object, and passes `FlowChatTurnRail` (now `React.memo`) a stable
 navigation callback and empty visible-Turn list.
 
+### Streaming invalidation and residency
+
+The rAF batcher schedules against the last flush. A second event of the same
+latency class cannot move that deadline. With 32 arrivals spaced 1 ms apart
+across four keys (32 ms budget, count shortcut off), the previous scheduler
+armed 33 timers; the deadline-based path arms 2 (cadence + suspended-frame
+fallback); cancellations fall from 32 to 1. Both request one frame and flush
+once, delivering all 32 fragments in four merged keys. These are scheduler
+counts, not native frame-time or RSS measurements.
+
+Continued narrative deltas update the transcript but not the navigation
+revision. The projected round and individual item renderers use immutable
+identities; missing disclosure hints must not become a new empty array on
+each virtual row render. Search/disclosure changes, new item objects and
+terminal transitions still invalidate their owners. Virtual bounds, row
+keys, anchor measurement and streaming Markdown segmentation are unchanged.
+
+The composer subscribes to its main and side-question targets, not the entire
+session map. A jsdom React Profiler around the production target hooks records
+no commit for 32 background text writes and a commit for a selected target's
+title change (`useChatInputTargets.test.tsx`). It is not a measurement of the
+full input, sidebar or timeline.
+
+History accounting reweighs the union of the canonical tail and loaded ranges
+only when a body owner changes. In the 100-turn fixture, initial registration
+visits 100 turns; an unrelated state write with unchanged body owners visits none. A trimmed three-turn tail is accounted again
+even without further stream traffic. An inactive, locally created session
+can go cold only after exact terminal body receipts; a late save of an older
+version is not proof. Selected/mounted sessions and runtime-owned projections
+retain their existing protections. See `EventBatcher.test.ts`,
+`EventHandlerModule.test.ts`, `modelRoundItemMemo.test.ts` and the
+reconstructable history fixtures in `FlowChatStore.test.ts`.
+
 ### Settled record identity
 
 Live text/thinking items can have client-generated IDs, while the host's settled

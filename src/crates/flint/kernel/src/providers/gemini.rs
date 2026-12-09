@@ -9,13 +9,12 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
-    parse_retry_after, parse_retry_after_ms_from_body, ExtractedToolCall, ModelHttpPool,
+    apply_custom_headers, encode_and_trace,
+    ExtractedToolCall, ModelHttpPool,
     NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent, StreamWatchdog,
 };
 use crate::transcript::{parse_data_url, IMAGE_REMOVED_MARKER};
@@ -101,16 +100,62 @@ fn format_gemini_tools(tools: &[Value]) -> Option<Value> {
     }
 }
 
-fn thinking_config_for_effort(effort: Option<&str>) -> Option<Value> {
-    let eff = effort.map(str::trim).filter(|s| !s.is_empty())?;
-    match eff.to_ascii_lowercase().as_str() {
-        "off" | "none" => Some(json!({ "thinkingBudget": 0 })),
-        "low" => Some(json!({ "includeThoughts": true, "thinkingBudget": 2048 })),
-        "medium" => Some(json!({ "includeThoughts": true, "thinkingBudget": 8192 })),
-        "high" => Some(json!({ "includeThoughts": true, "thinkingBudget": 16384 })),
-        "xhigh" | "max" => Some(json!({ "includeThoughts": true, "thinkingBudget": 32768 })),
-        _ => None,
+/// 2.5 uses token budgets; 3.x uses levels (not all models accept MEDIUM
+/// or MINIMAL). Unknown/non-text models keep their native defaults.
+fn thinking_config_for_effort(
+    model: &str,
+    effort: Option<&str>,
+    max_output: Option<u32>,
+) -> Option<Value> {
+    let model = crate::pricing::base_model(model);
+    let eff = effort?.trim().to_ascii_lowercase();
+    let off = matches!(eff.as_str(), "off" | "none");
+    if ["image", "tts", "audio", "live"]
+        .iter()
+        .any(|s| model.contains(s))
+    {
+        return None;
     }
+    if model.starts_with("gemini-2.5-pro") || model.starts_with("gemini-2.5-flash") {
+        let pro = model.starts_with("gemini-2.5-pro");
+        let min = if pro {
+            128
+        } else if model.contains("flash-lite") && !off {
+            512
+        } else {
+            0
+        };
+        let max = max_output
+            .unwrap_or(u32::MAX)
+            .min(if pro { 32768 } else { 24576 });
+        if max < min {
+            return None;
+        }
+        let budget = match eff.as_str() {
+            "off" | "none" => min,
+            "minimal" => min.max(128),
+            "low" => 2048,
+            "medium" => 8192,
+            "high" => 16384,
+            "max" | "xhigh" => max,
+            _ => return None,
+        };
+        return Some(json!({"includeThoughts": !off, "thinkingBudget": budget.min(max)}));
+    }
+    let flash = model.starts_with("gemini-3-flash") || model.starts_with("gemini-3.1-flash");
+    let pro_31 = model.starts_with("gemini-3.1-pro");
+    if !flash && !pro_31 && !model.starts_with("gemini-3-pro") {
+        return None;
+    }
+    let level = match eff.as_str() {
+        "none" | "off" | "minimal" if flash => "MINIMAL",
+        "none" | "off" | "minimal" | "low" => "LOW",
+        "medium" if flash || pro_31 => "MEDIUM",
+        "medium" => "LOW",
+        "high" | "xhigh" | "max" => "HIGH",
+        _ => return None,
+    };
+    Some(json!({"includeThoughts": !off, "thinkingLevel": level}))
 }
 
 pub fn user_message(parts: &[Value]) -> Value {
@@ -205,11 +250,7 @@ pub fn digest(
     resp: &NormalizedResponse,
     keep_reasoning: bool,
 ) -> (Vec<Value>, Vec<ExtractedToolCall>, String) {
-    let raw_parts = resp
-        .output
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let raw_parts = resp.output.as_array().cloned().unwrap_or_default();
 
     let mut kept_parts = Vec::new();
     let mut calls = Vec::new();
@@ -246,22 +287,25 @@ pub fn digest(
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("gcall_{call_seq}"));
             let encoded_id = encode_gemini_call_id(&name, &raw_id);
-            let arguments = fc
-                .get("args")
-                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()))
-                .unwrap_or_else(|| "{}".to_string());
-            calls.push(ExtractedToolCall {
-                call_id: encoded_id,
-                name,
-                arguments,
-                invalid: None,
-            });
+            let cut = resp.status == ResponseStatus::Incomplete
+                || resp.refusal.is_some()
+                || fc.contains_key("partialArgs")
+                || fc.get("willContinue") == Some(&Value::Bool(true));
+            calls.push(ExtractedToolCall::checked(
+                &encoded_id,
+                &name,
+                super::WireArguments::Object(fc.get("args")),
+                cut,
+            ));
             // Ensure the persisted functionCall carries the same raw_id for deterministic pairing.
             let mut stored_part = obj.clone();
             if let Some(stored_fc) = stored_part
                 .get_mut("functionCall")
                 .and_then(Value::as_object_mut)
             {
+                if !stored_fc.get("args").is_some_and(Value::is_object) {
+                    stored_fc.insert("args".into(), json!({}));
+                }
                 stored_fc
                     .entry("id".to_string())
                     .or_insert_with(|| json!(raw_id));
@@ -467,6 +511,119 @@ fn push_stream_part(
     parts.push(incoming);
 }
 
+#[derive(Default)]
+struct GeminiReply {
+    parts: Vec<Value>,
+    usage: TurnUsage,
+    model: Option<String>,
+    finish: Option<String>,
+    in_reasoning: bool,
+}
+
+impl GeminiReply {
+    /// Consume either a unary response or one complete SSE data frame.
+    fn ingest(
+        &mut self,
+        chunk: Value,
+        headers: &reqwest::header::HeaderMap,
+        on_stream: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<bool, ProviderError> {
+        if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
+            let body = chunk.to_string();
+            return Err(ProviderError::StreamFailure {
+                code: err
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .or_else(|| err.get("code").and_then(Value::as_str))
+                    .map(str::to_owned),
+                retry_after_s: super::transport::retry_hint(headers, &body),
+                body,
+            });
+        }
+        if let Some(model) = chunk.get("modelVersion").and_then(Value::as_str) {
+            self.model = Some(model.to_owned());
+        }
+        if chunk.get("usageMetadata").is_some_and(Value::is_object) {
+            self.usage = parse_usage(&chunk);
+        }
+        if self.finish.is_some() {
+            return Ok(false);
+        } // metadata-only footer
+        let candidate = chunk.pointer("/candidates/0");
+        if let Some(reason) = candidate
+            .and_then(|c| c.get("finishReason"))
+            .or_else(|| chunk.pointer("/promptFeedback/blockReason"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.ends_with("_UNSPECIFIED"))
+        {
+            if matches!(reason, "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL") {
+                return Err(ProviderError::StreamInterrupted(format!(
+                    "Gemini rejected the tool call ({reason}); it was not run"
+                )));
+            }
+            self.finish = Some(reason.into());
+        }
+        let mut progress = self.finish.is_some();
+        if let Some(parts) = candidate
+            .and_then(|c| c.pointer("/content/parts"))
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                if let Some(fc) = part.get("functionCall") {
+                    if fc.get("partialArgs").is_some()
+                        || fc.get("willContinue").and_then(Value::as_bool) == Some(true)
+                    {
+                        return Err(ProviderError::StreamInterrupted("Gemini returned partial function arguments instead of a complete args object; tool was not run".into()));
+                    }
+                }
+                progress |= part.get("functionCall").is_some()
+                    || part.get("thoughtSignature").is_some()
+                    || part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                push_stream_part(
+                    &mut self.parts,
+                    part.clone(),
+                    &mut self.in_reasoning,
+                    on_stream,
+                );
+            }
+        }
+        Ok(progress)
+    }
+
+    fn complete(
+        self,
+        started: Instant,
+        on_stream: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<NormalizedResponse, ProviderError> {
+        let reason = self.finish.ok_or_else(|| {
+            ProviderError::StreamInterrupted("Gemini reply ended before finishReason".into())
+        })?;
+        if self.in_reasoning {
+            on_stream(StreamEvent::ReasoningPartDone);
+        }
+        on_stream(StreamEvent::Completed);
+        let incomplete = reason == "MAX_TOKENS";
+        Ok(NormalizedResponse {
+            output: Value::Array(self.parts),
+            usage: self.usage,
+            model: self.model,
+            status: if incomplete {
+                ResponseStatus::Incomplete
+            } else {
+                ResponseStatus::Completed
+            },
+            incomplete_details: incomplete.then(|| json!({"reason": reason})),
+            refusal: (!incomplete && reason != "STOP").then(|| json!({"reason": reason})),
+            stop_reason: Some(reason),
+            input_transformations: None,
+            latency_s: started.elapsed().as_secs_f64(),
+        })
+    }
+}
+
 fn build_request_body(ctx: &SendContext<'_>) -> Value {
     let mut body = Map::new();
     if !ctx.prompt.trim().is_empty() {
@@ -484,7 +641,11 @@ fn build_request_body(ctx: &SendContext<'_>) -> Value {
     if let Some(max_out) = ctx.cfg.max_output_tokens {
         gen_cfg.insert("maxOutputTokens".to_string(), json!(max_out));
     }
-    if let Some(tc) = thinking_config_for_effort(ctx.cfg.reasoning_effort.as_deref()) {
+    if let Some(tc) = thinking_config_for_effort(
+        &ctx.cfg.model,
+        ctx.cfg.reasoning_effort.as_deref(),
+        ctx.cfg.max_output_tokens,
+    ) {
         gen_cfg.insert("thinkingConfig".to_string(), tc);
     }
     if !gen_cfg.is_empty() {
@@ -509,14 +670,22 @@ pub(crate) async fn send_with_pool(
         &model,
         ctx.cfg.stream,
     );
-    let body = build_request_body(ctx);
-    let wire_bytes = encode_and_trace(ctx, body, "contents", &[])?;
+    let mut body = build_request_body(ctx);
+    let wire_bytes = encode_and_trace(ctx, &mut body, "contents", &[])?;
+    drop(body);
 
     let client = http.client(ctx.cfg, &url)?;
     let mut req = client
         .post(&url)
         .header("Content-Type", "application/json")
-        .header("Accept", if ctx.cfg.stream { "text/event-stream" } else { "application/json" });
+        .header(
+            "Accept",
+            if ctx.cfg.stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        );
 
     let has_custom_key = ctx.cfg.custom_headers.keys().any(|k| {
         k.eq_ignore_ascii_case("x-goog-api-key") || k.eq_ignore_ascii_case("authorization")
@@ -529,177 +698,45 @@ pub(crate) async fn send_with_pool(
     req = apply_custom_headers(req, ctx.cfg);
 
     let started = Instant::now();
-    let resp = tokio::select! {
-        _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-        res = req.body(wire_bytes).send() => res.map_err(|err| classify_reqwest_error(&err, &url))?,
-    };
-
-    let status = resp.status();
+    let resp = super::transport::send_http(req.body(wire_bytes), &url, ctx).await?;
     let headers = resp.headers().clone();
-    if !status.is_success() {
-        let retry_after = parse_retry_after(&headers);
-        let text = resp.text().await.unwrap_or_default();
-        let retry_after = retry_after.or_else(|| parse_retry_after_ms_from_body(&text));
-        return Err(ProviderError::HttpStatus {
-            status: status.as_u16(),
-            body: text,
-            retry_after_s: retry_after,
-        });
-    }
-
-    if !ctx.cfg.stream {
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| ProviderError::StreamInterrupted(e.to_string()))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|err| ProviderError::StreamInterrupted(format!("invalid JSON reply: {err}")))?;
-        let val = check_json_reply(parsed, |v| {
-            v.get("candidates")
-                .and_then(Value::as_array)
-                .is_some_and(|c| !c.is_empty())
-        })?;
-        let usage = parse_usage(&val);
-        let candidate = val
-            .get("candidates")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first());
-        let finish_reason = candidate
-            .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let raw_parts = candidate
-            .and_then(|c| c.get("content"))
-            .and_then(|c| c.get("parts"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut parts = Vec::new();
-        let mut in_reasoning = false;
-        for p in raw_parts {
-            push_stream_part(&mut parts, p, &mut in_reasoning, ctx.on_stream);
-        }
-        if in_reasoning {
-            (ctx.on_stream)(StreamEvent::ReasoningPartDone);
-        }
-        (ctx.on_stream)(StreamEvent::Completed);
-        let resp_status = if finish_reason.as_deref() == Some("MAX_TOKENS") {
-            ResponseStatus::Incomplete
-        } else {
-            ResponseStatus::Completed
-        };
-        return Ok(NormalizedResponse {
-            output: Value::Array(parts),
-            usage,
-            model: val
-                .get("modelVersion")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            status: resp_status,
-            stop_reason: finish_reason,
-            incomplete_details: None,
-            refusal: None,
-            input_transformations: None,
-            latency_s: started.elapsed().as_secs_f64(),
-        });
-    }
-
-    let mut stream = resp.bytes_stream().eventsource();
-    let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
-    let mut parts: Vec<Value> = Vec::new();
-    let mut usage = TurnUsage::default();
-    let mut finish_reason: Option<String> = None;
-    let mut model_version: Option<String> = None;
-    let mut in_reasoning = false;
-
-    loop {
-        let deadline = watchdog.next_deadline();
-        let next_item = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            _ = tokio::time::sleep_until(deadline) => return Err(watchdog.timeout_error()),
-            item = stream.next() => item,
-        };
-        let Some(event) = next_item else {
-            break;
-        };
-        let event = match event {
-            Ok(ev) => ev,
-            Err(err) => return Err(ProviderError::StreamInterrupted(err.to_string())),
-        };
-        let data = event.data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        if let Some(err_obj) = chunk.get("error") {
-            let code = err_obj
-                .get("status")
-                .or_else(|| err_obj.get("code"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            return Err(ProviderError::StreamFailure {
-                code,
-                body: data.to_string(),
-                retry_after_s: parse_retry_after_ms_from_body(data),
-            });
-        }
-        watchdog.mark_progress();
-        if let Some(mv) = chunk.get("modelVersion").and_then(Value::as_str) {
-            model_version = Some(mv.to_string());
-        }
-        let chunk_usage = parse_usage(&chunk);
-        if chunk_usage.input_tokens > 0
-            || chunk_usage.output_tokens > 0
-            || chunk_usage.cached_tokens > 0
-        {
-            usage = chunk_usage;
-        }
-        if let Some(cand) = chunk
-            .get("candidates")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-        {
-            if let Some(fr) = cand.get("finishReason").and_then(Value::as_str) {
-                if !fr.is_empty() {
-                    finish_reason = Some(fr.to_string());
-                }
-            }
-            if let Some(cand_parts) = cand
-                .get("content")
-                .and_then(|c| c.get("parts"))
-                .and_then(Value::as_array)
-            {
-                for p in cand_parts {
-                    push_stream_part(&mut parts, p.clone(), &mut in_reasoning, ctx.on_stream);
-                }
-            }
-        }
-    }
-
-    if in_reasoning {
-        (ctx.on_stream)(StreamEvent::ReasoningPartDone);
-    }
-    (ctx.on_stream)(StreamEvent::Completed);
-
-    let resp_status = if finish_reason.as_deref() == Some("MAX_TOKENS") {
-        ResponseStatus::Incomplete
+    let mut reply = GeminiReply::default();
+    if !super::transport::is_sse(&headers, ctx.cfg.stream) {
+        let parsed = super::transport::read_json(resp, ctx).await?;
+        reply.ingest(parsed, &headers, ctx.on_stream)?;
     } else {
-        ResponseStatus::Completed
-    };
-
-    Ok(NormalizedResponse {
-        output: Value::Array(parts),
-        usage,
-        model: model_version,
-        status: resp_status,
-        stop_reason: finish_reason,
-        incomplete_details: None,
-        refusal: None,
-        input_transformations: None,
-        latency_s: started.elapsed().as_secs_f64(),
-    })
+        let mut body = Box::pin(super::transport::sse_bytes(resp));
+        let mut stream = (&mut body).eventsource();
+        let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
+        let mut footer_deadline = None;
+        loop {
+            let Some(ev) =
+                super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, footer_deadline)
+                    .await?
+            else {
+                break;
+            };
+            let data = ev.data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                break;
+            }
+            if reply.ingest(super::transport::sse_json(data)?, &headers, ctx.on_stream)? {
+                watchdog.mark_progress();
+            }
+            if reply.finish.is_some() {
+                footer_deadline
+                    .get_or_insert_with(|| tokio::time::Instant::now() + super::SSE_TAIL_TIMEOUT);
+            }
+        }
+        if reply.finish.is_some() {
+            drop(stream);
+            http.finish_sse_body(body, &ctx.cancel);
+        }
+    }
+    reply.complete(started, ctx.on_stream)
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ export enum ProcessingPhase {
 export enum SessionExecutionEvent {
   START = 'start',
   COMPACTION_STARTED = 'compaction_started',
+  COMPACTION_SETTLED = 'compaction_settled',
   MODEL_ROUND_START = 'model_round_start',
   TEXT_CHUNK_RECEIVED = 'text_chunk_received',
   TOOL_DETECTED = 'tool_detected',

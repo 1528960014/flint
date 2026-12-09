@@ -361,7 +361,10 @@ pub struct FreehandConfig {
     pub accounts: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_budget_s: Option<f64>,
+    /// Retries after transient HTTP/transport failures. Zero disables this layer;
+    /// negotiating an explicitly rejected optional field does not consume it.
     pub request_max_retries: u32,
+    /// Retries after a response starts but fails or has no protocol terminator.
     pub stream_max_retries: u32,
     pub unbounded_connection_retries: bool,
     pub stream_idle_timeout_ms: u64,
@@ -388,7 +391,7 @@ pub struct FreehandConfig {
 }
 
 fn default_stream_tool_input_timeout_ms() -> u64 {
-    120_000
+    600_000
 }
 
 fn default_max_concurrent_tools() -> usize {
@@ -523,6 +526,20 @@ pub struct SessionMeta {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_usage: Option<CompactionUsageCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_model_usage: Option<ModelUsageSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelUsageSnapshot {
+    #[serde(default)]
+    pub estimated: bool,
+    pub leaf_id: String,
+    pub turn_id: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub timestamp_ms: u64,
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,6 +581,7 @@ impl Default for SessionMeta {
             version: FREEHAND_VERSION.to_string(),
             session_id: uuid::Uuid::new_v4().simple().to_string(),
             compaction_usage: None,
+            last_model_usage: None,
         }
     }
 }

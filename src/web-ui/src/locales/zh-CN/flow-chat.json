@@ -1074,6 +1074,10 @@
         "label": "完全访问",
         "description": "默认允许工具执行，无需确认。"
       },
+      "readOnly": {
+        "label": "只读模式",
+        "description": "仅允许只读检查与搜索，禁止写入文件或修改状态。"
+      },
       "reject": {
         "label": "拒绝请求",
         "description": "任务需要确认时停止并报告。"
@@ -2830,6 +2834,7 @@
       "tokenChange": "{{before}} → {{after}} tokens",
       "savingsTag": "节省 {{saved}} · 压缩率 {{ratio}}%",
       "resultSummary": "压缩后上下文长度 {{length}}（压缩比例 {{ratio}}%）",
+      "savingSummary": "正在保存摘要…",
       "compressingContext": "正在压缩上下文...",
       "compressionCount": "第 {{count}} 次压缩",
       "remainingTokens": "{{formattedCount}} tokens"

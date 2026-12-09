@@ -9,7 +9,8 @@ use crate::orchestrator::{
 };
 use crate::store::SuperAgentStore;
 use crate::types::{
-    item_claim_key, now_rfc3339, select_reusable_assistant_session, validate_delegation_edge,
+    detect_terminal_provider_error, item_claim_key, now_rfc3339, select_reusable_assistant_session,
+    validate_delegation_edge,
     ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind,
     ApprovalStatus, AssistantProfileCard, AssistantSessionSummary, ChiefConfig, ChiefConfigPatch,
     CooldownSignal, DelegationBinding, DelegationRecord, DelegationStatus, DigestCategory,
@@ -846,6 +847,314 @@ fn proactive_patrol_detects_cross_assistant_overlap_and_deduplicates_alerts() {
     let threads = sb.store.list_active_threads(false).expect("threads");
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].status, ActiveThreadStatus::Conflict);
+}
+
+#[test]
+fn delegation_heartbeat_distinguishes_activity_from_a_genuine_stall() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let start = |sid: &str| {
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "lead".into(),
+                title: sid.into(),
+                reasoning_effort: Some("MAX".into()),
+                service_tier: Some("flex".into()),
+                fast_mode: Some(false),
+                preset_id: Some("code".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        assert!(sb
+            .store
+            .bind_delegation(
+                &d.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "workspace",
+                    project_workspace_id: None,
+                    session_id: sid,
+                    turn_id: "bound",
+                    engine: "Standard",
+                    reused_session: true,
+                }
+            )
+            .unwrap());
+        assert!(coord
+            .transition_delegation(&d.delegation_id, DelegationStatus::Running, None)
+            .unwrap());
+        d.delegation_id
+    };
+    let active = start("active");
+    let idle = start("idle");
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute(
+        "UPDATE delegations SET updated_at = '2000-01-01T00:00:00.000Z'",
+        [],
+    )
+    .unwrap();
+    let stale_snapshot = sb.store.get_delegation(&active).unwrap().unwrap();
+    let progress = crate::DelegationProgress {
+        round_index: Some(124),
+        input_tokens: Some(800),
+        cached_tokens: Some(600),
+        last_tool_name: Some("Grep".into()),
+        phase: Some(crate::DelegationPhase::Tool),
+        ..Default::default()
+    };
+    let beat = |id: &str, sid: &str, turn: &str| {
+        sb.store
+            .record_delegation_activity(id, sid, turn, &progress)
+            .unwrap()
+            .is_some()
+    };
+    assert!(beat(&active, "active", "bound"));
+    assert!(!beat(&idle, "active", "bound"));
+    assert!(!beat(&idle, "idle", "previous"));
+    let alerts = coord.run_chief_patrol().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, ProactiveAlertKind::StalledWorker);
+    assert_eq!(alerts[0].dedup_key, format!("stalled_delegation:{idle}"));
+    // A scan started before the active heartbeat cannot surface a late warning.
+    let mut raced_alert = alerts[0].clone();
+    raced_alert.dedup_key = format!("stalled_delegation:{active}");
+    assert!(sb
+        .store
+        .upsert_alert_if_current(&raced_alert, Some(&stale_snapshot))
+        .unwrap()
+        .is_none());
+
+    assert!(beat(&idle, "idle", "bound"));
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+    assert!(coord.run_chief_patrol().unwrap().is_empty());
+    let row = sb.store.get_delegation(&active).unwrap().unwrap();
+    assert_eq!(row.progress.as_ref(), Some(&progress));
+    let wire = serde_json::to_value(row).unwrap();
+    assert_eq!(wire["reasoningEffort"], "max");
+    assert_eq!(wire["serviceTier"], "flex");
+    assert_eq!(wire["fastMode"], false);
+    assert_eq!(wire["presetId"], "code");
+    assert_eq!(wire["progress"]["roundIndex"], 124);
+    assert_eq!(wire["progress"]["cachedTokens"], 600);
+    assert_eq!(wire["progress"]["lastToolName"], "Grep");
+    assert_eq!(
+        serde_json::from_value::<DelegationRecord>(wire)
+            .unwrap()
+            .progress,
+        Some(progress.clone())
+    );
+
+    assert!(coord
+        .transition_delegation(&active, DelegationStatus::Completed, Some("finished"))
+        .unwrap());
+    assert!(!beat(&active, "active", "bound"));
+    assert_eq!(
+        sb.store
+            .get_delegation(&active)
+            .unwrap()
+            .unwrap()
+            .last_report
+            .as_deref(),
+        Some("finished")
+    );
+}
+
+#[test]
+fn queued_execution_edits_are_guarded_and_reach_the_claimed_mandate() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&received);
+    let coord =
+        sb.coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(move |record, _, mandate| {
+                capture.lock().unwrap().push((record, mandate));
+            }));
+    let upstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "a".into(),
+            title: "Prepare".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .delegation
+        .unwrap();
+    let queued = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "b".into(),
+            title: "Review".into(),
+            depends_on_mission_ids: vec![upstream.mission_id.clone()],
+            template_ids: vec!["researcher".into()],
+            allowed_paths: vec!["src".into()],
+            done_means: Some("Verify".into()),
+            preset_id: Some("initial".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .delegation
+        .unwrap();
+    assert_eq!(queued.status, DelegationStatus::Queued);
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute(
+        "UPDATE delegations SET mandate_json = json_set(mandate_json, '$.futureField', 42)
+                WHERE delegation_id = ?1",
+        [&queued.delegation_id],
+    )
+    .unwrap();
+    let req = crate::UpdateQueuedExecutionRequest {
+        delegation_id: queued.delegation_id.clone(),
+        expected: queued.execution.clone(),
+        execution: crate::DelegationExecutionOptions {
+            reasoning_effort: Some("MAX".into()),
+            service_tier: Some("fast".into()),
+            fast_mode: Some(false),
+            preset_id: None,
+        },
+    };
+    assert!(sb.store.update_queued_execution(&req).unwrap());
+    assert!(!sb.store.update_queued_execution(&req).unwrap()); // stale editor
+    let preserved: i64 = db
+        .query_row(
+            "SELECT json_extract(mandate_json, '$.futureField')
+        FROM delegations WHERE delegation_id = ?1",
+            [&queued.delegation_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved, 42);
+
+    assert!(sb
+        .store
+        .bind_delegation(
+            &upstream.delegation_id,
+            DelegationBinding {
+                session_id: "s",
+                turn_id: "t",
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                engine: "Standard",
+                reused_session: false,
+            }
+        )
+        .unwrap());
+    coord
+        .transition_delegation(&upstream.delegation_id, DelegationStatus::Completed, None)
+        .unwrap();
+    let (claimed, mandate) = received.lock().unwrap().pop().unwrap();
+    assert_eq!(claimed.delegation_id, queued.delegation_id);
+    assert_eq!(claimed.status, DelegationStatus::Starting);
+    assert_eq!(claimed.execution, (&mandate).into());
+    assert_eq!(claimed.execution.reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(claimed.execution.service_tier.as_deref(), Some("priority"));
+    assert_eq!(claimed.execution.fast_mode, Some(false));
+    assert!(claimed.execution.preset_id.is_none());
+    assert!(mandate.readonly);
+    assert_eq!(mandate.allowed_paths, ["src"]);
+    assert_eq!(mandate.done_means, "Verify");
+    assert!(!sb
+        .store
+        .update_queued_execution(&crate::UpdateQueuedExecutionRequest {
+            expected: claimed.execution,
+            ..req
+        })
+        .unwrap());
+}
+
+#[test]
+fn editable_drafts_preserve_inherited_speed_controls_until_dispatch() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Independent overrides".into(),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "s1".into(),
+                    lead_assistant_id: "a".into(),
+                    title: "First".into(),
+                    service_tier: Some("fast".into()),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "s2".into(),
+                    lead_assistant_id: "b".into(),
+                    title: "Second".into(),
+                    fast_mode: Some(true),
+                    depends_on_step_ids: vec!["s1".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(draft.steps[0].service_tier.as_deref(), Some("priority"));
+    assert_eq!(draft.steps[0].fast_mode, None);
+    assert_eq!(draft.steps[1].service_tier, None);
+    coord.launch_workflow_draft(&draft.id).unwrap();
+    for d in sb.store.list_delegations().unwrap() {
+        assert_eq!(d.execution.service_tier.as_deref(), Some("priority"));
+        assert_eq!(d.execution.fast_mode, Some(true));
+    }
+}
+
+#[test]
+fn legacy_delegation_json_and_v8_rows_need_no_progress_or_execution_overrides() {
+    let legacy: DelegationRecord = serde_json::from_value(serde_json::json!({
+        "delegationId": "d", "missionId": "m", "targetAssistantId": "lead",
+        "status": "completed", "title": "legacy", "summary": "", "createdAt": "", "updatedAt": ""
+    }))
+    .unwrap();
+    assert_eq!(legacy.execution, Default::default());
+    assert_eq!(legacy.progress, None);
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("progress")
+        .is_none());
+
+    // Reopen an actual v8 row through the lazy migration, including a mandate
+    // written before execution controls existed.
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let id = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "lead".into(),
+            title: "legacy".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .delegation
+        .unwrap()
+        .delegation_id;
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute_batch(
+        "ALTER TABLE delegations DROP COLUMN progress_json;
+                      UPDATE delegations SET mandate_json = '{}';
+                      PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    let reopened = SuperAgentStore::at(sb.store.path());
+    let row = reopened.get_delegation(&id).unwrap().unwrap();
+    assert_eq!(row.progress, None);
+    assert_eq!(row.execution, legacy.execution);
+    assert_eq!(row.title, "legacy");
 }
 
 #[test]
@@ -2452,4 +2761,171 @@ fn delegation_and_workflow_draft_preserve_session_reuse_intent_and_binding() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[1].1.target_session_id.as_deref(), Some("sess-relay-001"));
     assert_eq!(items[1].1.session_policy, Some(SessionReusePolicy::Auto));
+}
+
+#[test]
+fn detects_terminal_provider_and_quota_errors_without_false_positives() {
+    assert_eq!(
+        detect_terminal_provider_error(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h58m43s."
+        ),
+        Some("provider_quota_reached")
+    );
+    assert_eq!(
+        detect_terminal_provider_error("Individual quota reached. Resets in 3h16m."),
+        Some("provider_quota_reached")
+    );
+    assert_eq!(
+        detect_terminal_provider_error(
+            "You have exceeded your current quota, please check your plan and billing details."
+        ),
+        Some("provider_quota_reached")
+    );
+    assert_eq!(
+        detect_terminal_provider_error("Error: HTTP 429 rate limit exceeded"),
+        Some("provider_quota_reached")
+    );
+    assert_eq!(
+        detect_terminal_provider_error("❌ Authentication failed: invalid API key"),
+        Some("provider_error_banner")
+    );
+
+    // Legitimate reports that mention quota strings must NOT be false-positived.
+    assert_eq!(
+        detect_terminal_provider_error(
+            "## Audit Summary\nWe inspected the codebase and found that Individual quota reached is handled in history_seed.rs."
+        ),
+        None
+    );
+    assert_eq!(
+        detect_terminal_provider_error(
+            "Found 3 occurrences of 'Individual quota reached' in unit tests."
+        ),
+        None
+    );
+    assert_eq!(
+        detect_terminal_provider_error(
+            "Completed read-only audit of host lifecycle and release scripts."
+        ),
+        None
+    );
+}
+
+#[tokio::test]
+async fn record_worker_handoff_downgrades_quota_exhaustion_response_to_failed() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "research-lead".into(),
+            title: "Audit host lifecycle".into(),
+            summary: Some("Read-only audit".into()),
+            kind: Some(MissionKind::Solo),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = dispatched.workers[0].id.clone();
+    sb.start(&worker_id);
+
+    let approval = sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: worker_id.clone(),
+                summary: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h58m43s.".into(),
+                outcome: None,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("handoff recorded");
+
+    assert_eq!(approval.kind, ApprovalKind::Escalation);
+    assert!(approval.title.contains("Worker failed"));
+    let settled = sb.coord.store().get_worker(&worker_id).unwrap().unwrap();
+    assert_eq!(settled.status, WorkerRunStatus::Failed);
+    let handoff = settled.handoff.expect("handoff persisted");
+    assert_eq!(handoff.outcome, Some(HandoffOutcome::Failed));
+    assert!(handoff
+        .pitfalls
+        .iter()
+        .any(|p| p.contains("provider_quota_reached")));
+}
+
+#[test]
+fn dispatch_and_workflow_draft_propagate_reasoning_effort_service_tier_fast_mode_and_preset() {
+    use crate::{
+        normalize_reasoning_effort, normalize_service_tier, resolve_effective_fast_mode,
+    };
+    assert_eq!(normalize_reasoning_effort(Some("  MAX ")), Some("max".into()));
+    assert_eq!(
+        normalize_service_tier(Some("ultra fast"), None),
+        Some("priority".into())
+    );
+    assert_eq!(
+        normalize_service_tier(Some("ultra_fast"), None),
+        Some("priority".into())
+    );
+    assert_eq!(normalize_service_tier(None, Some(true)), Some("priority".into()));
+    assert_eq!(
+        resolve_effective_fast_mode(Some("ultra-fast"), None),
+        Some(true)
+    );
+    assert_eq!(
+        resolve_effective_fast_mode(Some("default"), None),
+        Some(false)
+    );
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "coder-lead".into(),
+            title: "Fix compaction with max reasoning and ultra fast".into(),
+            summary: Some("Verify native dispatch execution controls".into()),
+            kind: Some(MissionKind::Solo),
+            template_ids: vec!["researcher".into()],
+            model_id: Some("gpt-6.2-astra-2".into()),
+            reasoning_effort: Some("MAX".into()),
+            service_tier: Some("ultra_fast".into()),
+            fast_mode: None,
+            preset_id: Some("freehand".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mandate = &dispatched.workers[0].mandate;
+    assert_eq!(mandate.model_id.as_deref(), Some("gpt-6.2-astra-2"));
+    assert_eq!(mandate.reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(mandate.service_tier.as_deref(), Some("priority"));
+    assert_eq!(mandate.fast_mode, Some(true));
+    assert_eq!(mandate.preset_id.as_deref(), Some("freehand"));
+
+    // Verify WorkflowDraftStep preserves and normalizes the same fields.
+    let draft = sb
+        .coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Max reasoning workflow".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Deep fix".into(),
+                lead_assistant_id: "coder-lead".into(),
+                model_id: Some("gpt-6.2-astra-2".into()),
+                reasoning_effort: Some("Max".into()),
+                service_tier: Some("ultra fast".into()),
+                fast_mode: Some(true),
+                preset_id: Some("code".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(draft.steps[0].reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(draft.steps[0].service_tier.as_deref(), Some("priority"));
+    assert_eq!(draft.steps[0].fast_mode, Some(true));
+    assert_eq!(draft.steps[0].preset_id.as_deref(), Some("code"));
 }

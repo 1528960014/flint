@@ -20,6 +20,11 @@
 //!           turn-0001.json
 //! ```
 
+mod compaction;
+use compaction::project_kernel_compactions;
+pub(crate) use compaction::compression_counts;
+
+use crate::chat_ai::BoundedLruMap;
 use crate::config::{
     atomic_write_json, legacy_local_workspace_sessions_dir, legacy_remote_workspace_sessions_dir,
     local_workspace_runtime_key_for_path, normalize_remote_workspace_path,
@@ -33,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -65,7 +70,7 @@ static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(0);
 struct CachedMetadataEntry {
     modified: Option<SystemTime>,
     len: u64,
-    metadata: SessionMetadata,
+    metadata: Arc<SessionMetadata>,
 }
 
 #[derive(Clone)]
@@ -74,17 +79,49 @@ struct CachedBucketEntry {
     dir_modified: Option<SystemTime>,
     index_modified: Option<SystemTime>,
     index_len: u64,
-    sessions: Vec<SessionMetadata>,
+    sessions: Vec<Weak<SessionMetadata>>,
 }
 
 const SESSION_BUCKET_CACHE_TTL: Duration = Duration::from_secs(2);
-const SESSION_METADATA_CACHE_MAX_ENTRIES: usize = 8192;
+const SESSION_METADATA_CACHE_MAX_ENTRIES: usize = 2048;
+// Admission uses the already available file length, not a second JSON encode.
+// Large custom metadata is returned normally but never pinned by either cache.
+const MAX_CACHEABLE_METADATA_BYTES: u64 = 32 * 1024;
+const MAX_CACHED_BUCKETS: usize = 16;
 
-static SESSION_METADATA_CACHE: LazyLock<StdMutex<HashMap<PathBuf, CachedMetadataEntry>>> =
-    LazyLock::new(|| StdMutex::new(HashMap::new()));
+type MetadataCache = BoundedLruMap<PathBuf, CachedMetadataEntry>;
+static SESSION_METADATA_CACHE: LazyLock<StdMutex<MetadataCache>> =
+    LazyLock::new(|| StdMutex::new(MetadataCache::new(SESSION_METADATA_CACHE_MAX_ENTRIES)));
 
-static SESSION_BUCKET_CACHE: LazyLock<StdMutex<HashMap<PathBuf, CachedBucketEntry>>> =
-    LazyLock::new(|| StdMutex::new(HashMap::new()));
+type BucketCache = BoundedLruMap<PathBuf, CachedBucketEntry>;
+static SESSION_BUCKET_CACHE: LazyLock<StdMutex<BucketCache>> =
+    LazyLock::new(|| StdMutex::new(BucketCache::new(MAX_CACHED_BUCKETS)));
+
+fn cache_metadata(cache: &mut MetadataCache, path: PathBuf, entry: CachedMetadataEntry) {
+    if entry.len > MAX_CACHEABLE_METADATA_BYTES {
+        cache.remove(&path);
+    } else if let Some(slot) = cache.get_mut(&path) {
+        // Updating an index of existing rows must not scan/reorder the FIFO per row.
+        *slot = entry;
+    } else {
+        cache.insert(path, entry);
+    }
+}
+
+fn cached_bucket_rows(
+    cache: &mut BucketCache,
+    path: &Path,
+    dir_modified: Option<SystemTime>,
+    index_modified: Option<SystemTime>,
+    index_len: u64,
+) -> Option<Vec<Arc<SessionMetadata>>> {
+    cache.retain(|_, bucket| bucket.cached_at.elapsed() < SESSION_BUCKET_CACHE_TTL);
+    let hit = cache.get(path)?;
+    if hit.dir_modified != dir_modified || hit.index_modified != index_modified || hit.index_len != index_len {
+        return None;
+    }
+    hit.sessions.iter().map(Weak::upgrade).collect()
+}
 
 fn invalidate_bucket_cache(bucket_dir: &Path) {
     if let Ok(mut guard) = SESSION_BUCKET_CACHE.lock() {
@@ -1377,6 +1414,7 @@ fn record_bucket_mapping_in_memory(
 
 /// Thread-safe, atomically persisted local-disk session store.
 pub struct SessionStore {
+    pub(crate) kernel_sessions_root: std::sync::OnceLock<PathBuf>,
     root_dir: PathBuf,
     projects_root: Option<PathBuf>,
     product_home_dir: Option<PathBuf>,
@@ -1396,6 +1434,7 @@ impl SessionStore {
             product_home_dir: None,
             workspace_store: std::sync::Mutex::new(None),
             acp_bridge: std::sync::Mutex::new(None),
+            kernel_sessions_root: Default::default(),
             inner: Mutex::new(SessionStoreInner { registry }),
             io_lock: Mutex::new(()),
         }
@@ -1416,6 +1455,7 @@ impl SessionStore {
             product_home_dir,
             workspace_store: std::sync::Mutex::new(workspace_store),
             acp_bridge: std::sync::Mutex::new(None),
+            kernel_sessions_root: Default::default(),
             inner: Mutex::new(SessionStoreInner { registry }),
             io_lock: Mutex::new(()),
         }
@@ -1947,6 +1987,7 @@ impl SessionStore {
         };
         let bucket_dir = resolved.dir;
         let sid = session_id.to_string();
+        let kernel_dir = self.kernel_sessions_root.get().map(|r| r.join(&sid));
         let ws_id_fallback = scope.workspace_id.clone();
         tokio::task::spawn_blocking(move || {
             let Some(mut meta) = read_session_metadata(&bucket_dir, &sid)? else {
@@ -1955,7 +1996,10 @@ impl SessionStore {
             if meta.workspace_id.is_none() {
                 meta.workspace_id = ws_id_fallback;
             }
-            let turns = read_all_session_turns(&bucket_dir, &sid)?;
+            let mut turns = read_all_session_turns(&bucket_dir, &sid)?;
+            if let Some(dir) = kernel_dir {
+                project_kernel_compactions(&dir, &mut meta, &mut turns, read_staged_revert_boundary(&bucket_dir, &sid))?;
+            }
             Ok(Some((meta, turns)))
         })
         .await
@@ -2297,7 +2341,7 @@ impl SessionStore {
         })
     }
 
-    async fn load_session_metadata(
+    pub(crate) async fn load_session_metadata(
         &self,
         scope: SessionScope,
         session_id: &str,
@@ -3450,20 +3494,8 @@ impl SessionStore {
     ) -> Result<Value, String> {
         validate_session_id(session_id)?;
         let scope = self.enrich_scope(scope).await;
-        let resolved = self
-            .locate_session_dir_async(&scope, session_id)
-            .await?
+        let (metadata, turns) = self.load_session_for_view(scope.clone(), session_id).await?
             .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
-        let bucket_dir = resolved.dir;
-        let sid = session_id.to_string();
-        let (metadata, turns) = tokio::task::spawn_blocking(move || {
-            let metadata = read_session_metadata(&bucket_dir, &sid)?
-                .ok_or_else(|| format!("Session not found: '{sid}'"))?;
-            let turns = read_all_session_turns(&bucket_dir, &sid)?;
-            Ok::<(SessionMetadata, Vec<DialogTurnData>), String>((metadata, turns))
-        })
-        .await
-        .map_err(|err| format!("Usage report read task failed: {err}"))??;
 
         Ok(build_usage_report(
             &metadata,
@@ -3699,7 +3731,7 @@ fn session_exists_in_dir(bucket_dir: &Path, session_id: &str) -> bool {
 fn read_session_metadata_file(
     bucket_dir: &Path,
     session_id: &str,
-) -> Result<Option<SessionMetadata>, String> {
+) -> Result<Option<Arc<SessionMetadata>>, String> {
     let path = session_metadata_path(bucket_dir, session_id);
     let file_meta = match fs::metadata(&path) {
         Ok(meta) if meta.is_file() => meta,
@@ -3737,20 +3769,13 @@ fn read_session_metadata_file(
             let mut stored: StoredSessionMetadataFile = serde_json::from_str(&content)
                 .map_err(|err| format!("Failed to parse session metadata '{}': {err}", path.display()))?;
             stored.metadata.normalize_read_compatibility();
+            let metadata = Arc::new(stored.metadata);
             if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
-                if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
-                    cache.clear();
-                }
-                cache.insert(
-                    path,
-                    CachedMetadataEntry {
-                        modified,
-                        len,
-                        metadata: stored.metadata.clone(),
-                    },
-                );
+                cache_metadata(&mut cache, path, CachedMetadataEntry {
+                    modified, len, metadata: Arc::clone(&metadata),
+                });
             }
-            Ok(Some(stored.metadata))
+            Ok(Some(metadata))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!(
@@ -3764,7 +3789,7 @@ fn read_session_metadata(
     bucket_dir: &Path,
     session_id: &str,
 ) -> Result<Option<SessionMetadata>, String> {
-    read_session_metadata_file(bucket_dir, session_id)
+    Ok(read_session_metadata_file(bucket_dir, session_id)?.map(|m| (*m).clone()))
 }
 
 fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Result<(), String> {
@@ -3782,15 +3807,12 @@ fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Resu
     if let Some((modified, len)) = file_stamp(&meta_path) {
         clean.normalize_read_compatibility();
         if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
-            if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
-                cache.clear();
-            }
-            cache.insert(
-                meta_path,
+            cache_metadata(
+                &mut cache, meta_path,
                 CachedMetadataEntry {
                     modified,
                     len,
-                    metadata: clean,
+                    metadata: Arc::new(clean),
                 },
             );
         }
@@ -3820,7 +3842,7 @@ fn read_all_session_metadata_from_dirs(bucket_dir: &Path) -> Result<Vec<SessionM
         if validate_session_id(&name).is_err() {
             continue;
         }
-        if let Ok(Some(meta)) = read_session_metadata_file(bucket_dir, &name) {
+        if let Ok(Some(meta)) = read_session_metadata(bucket_dir, &name) {
             sessions.push(meta);
         }
     }
@@ -3836,16 +3858,11 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
     let index_path = bucket_dir.join("index.json");
     let (index_modified, index_len) = file_stamp(&index_path).unwrap_or((None, 0));
 
-    if let Ok(cache) = SESSION_BUCKET_CACHE.lock() {
-        if let Some(hit) = cache.get(bucket_dir) {
-            if hit.cached_at.elapsed() < SESSION_BUCKET_CACHE_TTL
-                && hit.dir_modified == dir_modified
-                && hit.index_modified == index_modified
-                && hit.index_len == index_len
-            {
-                return Ok(hit.sessions.clone());
-            }
-        }
+    let cached = SESSION_BUCKET_CACHE.lock().ok().and_then(|mut cache| {
+        cached_bucket_rows(&mut cache, bucket_dir, dir_modified, index_modified, index_len)
+    });
+    if let Some(rows) = cached {
+        return Ok(rows.into_iter().map(Arc::unwrap_or_clone).collect());
     }
 
     let entries = fs::read_dir(bucket_dir).map_err(|err| {
@@ -3867,7 +3884,7 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
         }
     }
 
-    let mut by_id: HashMap<String, SessionMetadata> = HashMap::with_capacity(dir_names.len());
+    let mut by_id = HashMap::with_capacity(dir_names.len());
     // Fast path: reuse fresh `index.json` entries whose on-disk `<session_id>/metadata.json`
     // exists and has not been modified after `index.json`, avoiding O(N) file reads & JSON
     // parsing on every sidebar refresh / workspace switch.
@@ -3884,12 +3901,10 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
             _ => false,
         };
         if index_covers_file {
+            let meta = Arc::new(meta);
             if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
-                if cache.len() >= SESSION_METADATA_CACHE_MAX_ENTRIES {
-                    cache.clear();
-                }
-                cache.insert(
-                    meta_path,
+                cache_metadata(
+                    &mut cache, meta_path,
                     CachedMetadataEntry {
                         modified: meta_modified,
                         len: meta_len,
@@ -3912,20 +3927,16 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
         }
     }
 
-    let result: Vec<SessionMetadata> = by_id.into_values().collect();
-    if let Ok(mut cache) = SESSION_BUCKET_CACHE.lock() {
-        cache.insert(
-            bucket_dir.to_path_buf(),
-            CachedBucketEntry {
-                cached_at: Instant::now(),
-                dir_modified,
-                index_modified,
-                index_len,
-                sessions: result.clone(),
-            },
-        );
+    let rows: Vec<_> = by_id.into_values().collect();
+    if rows.len() <= SESSION_METADATA_CACHE_MAX_ENTRIES {
+        if let Ok(mut cache) = SESSION_BUCKET_CACHE.lock() {
+            cache.insert(bucket_dir.to_path_buf(), CachedBucketEntry {
+                cached_at: Instant::now(), dir_modified, index_modified, index_len,
+                sessions: rows.iter().map(Arc::downgrade).collect(),
+            });
+        }
     }
-    Ok(result)
+    Ok(rows.into_iter().map(Arc::unwrap_or_clone).collect())
 }
 
 fn rebuild_and_write_index(bucket_dir: &Path, updated_at: u64) -> Result<(), String> {
@@ -4450,6 +4461,7 @@ fn build_usage_report(
     let mut tool_errors: usize = 0;
     let mut model_errors: usize = 0;
 
+    let (manual_compactions, auto_compactions) = compression_counts(turns);
     let mut tool_stats: HashMap<String, ToolUsageStats> = HashMap::new();
     let mut model_stats: HashMap<String, (usize, u64)> = HashMap::new();
 
@@ -4612,9 +4624,9 @@ fn build_usage_report(
             "files": Vec::<Value>::new(),
         },
         "compression": {
-            "compactionCount": turns.iter().filter(|t| t.kind == DialogTurnKind::ManualCompaction).count(),
-            "manualCompactionCount": turns.iter().filter(|t| t.kind == DialogTurnKind::ManualCompaction).count(),
-            "automaticCompactionCount": 0,
+            "compactionCount": manual_compactions + auto_compactions,
+            "manualCompactionCount": manual_compactions,
+            "automaticCompactionCount": auto_compactions,
         },
         "errors": {
             "totalErrors": tool_errors + model_errors,
@@ -4746,6 +4758,12 @@ fn parse_create_session_input(req: &Value) -> Result<(SessionScope, CreateSessio
         .map_err(|err| format!("Invalid 'relationship' parameter: {err}"))?;
 
     let mut extra = Map::new();
+    if let Some(cfg) = req.get("config") {
+        if !flint_kernel::compaction::session_allows_automatic(cfg) {
+            extra.insert("autoCompact".into(), Value::Bool(false));
+        }
+    }
+
     for key in [
         "executionTarget",
         "deepReviewRunManifest",
@@ -5357,6 +5375,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn bucket_snapshots_cannot_pin_evicted_metadata_and_cold_reads_are_lossless() {
+        let root = fresh_temp_root("bucket-residency");
+        let bucket = root.join("first");
+        let session_dir = bucket.join("session-a");
+        fs::create_dir_all(&session_dir).unwrap();
+        let path = session_dir.join("metadata.json");
+        fs::write(&path, serde_json::json!({
+            "sessionId": "session-a", "sessionName": "saved", "agentType": "Standard",
+            "createdAt": 1, "lastActiveAt": 2, "workspaceId": "ws", "modelName": "m"
+        }).to_string()).unwrap();
+        assert_eq!(read_all_session_metadata(&bucket).unwrap().len(), 1);
+        let mut buckets = BucketCache::new(2);
+        let body = Arc::new(read_session_metadata(&bucket, "session-a").unwrap().unwrap());
+        buckets.insert(bucket.clone(), CachedBucketEntry {
+            cached_at: Instant::now(), dir_modified: None, index_modified: None, index_len: 0,
+            sessions: vec![Arc::downgrade(&body)],
+        });
+        assert_eq!(cached_bucket_rows(&mut buckets, &bucket, None, None, 0).unwrap().len(), 1);
+        drop(body);
+        assert!(cached_bucket_rows(&mut buckets, &bucket, None, None, 0).is_none());
+        SESSION_METADATA_CACHE.lock().unwrap().remove(&path);
+        assert_eq!(read_all_session_metadata(&bucket).unwrap()[0].session_name, "saved");
+        buckets.get_mut(&bucket).unwrap().cached_at = Instant::now() - SESSION_BUCKET_CACHE_TTL;
+        cached_bucket_rows(&mut buckets, Path::new("other"), None, None, 0);
+        assert!(buckets.is_empty());
+        let mut small = MetadataCache::new(2);
+        let meta = read_session_metadata_file(&bucket, "session-a").unwrap().unwrap();
+        for (key, len) in [("a", 1), ("b", 1), ("c", 1), ("c", MAX_CACHEABLE_METADATA_BYTES + 1)] {
+            cache_metadata(&mut small, key.into(), CachedMetadataEntry {
+                modified: None, len, metadata: Arc::clone(&meta),
+            });
+        }
+        assert_eq!(small.len(), 1);
+        assert!(small.contains_key(Path::new("b")));
+        let _ = fs::remove_dir_all(root);
     }
 
     fn sample_turn(session_id: &str, turn_id: &str, index: usize, user_text: &str, reply: &str) -> Value {

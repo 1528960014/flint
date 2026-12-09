@@ -1,0 +1,684 @@
+//! Zero-Tauri Spark WebView Agent Surface bridge for `flint-daemon`.
+//!
+//! Aligns 1-to-1 with `src/apps/desktop/src/spark_web_host.rs`:
+//! - Maintains the `SURFACE_READY` readiness gate and `PENDING_RESPONSES`
+//!   request/response correlation state machine.
+//! - Emits `agentic://spark-web-request` over [`DaemonEventBus`] when the Agent's
+//!   `MiniAppWebHost` (`open` / `execute`) or [`crate::spark_runtime_bridge::DaemonSparkRuntimeBridge`]
+//!   dispatches a surface command to the Web UI.
+//! - Resolves or fails awaiting callers when the Web UI invokes
+//!   `flint_spark_surface_mark_ready` and `flint_spark_surface_report_result`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use flint_spark_runtime::web_surface::{
+    SparkWebAppSummary, SparkWebErrorCode, SparkWebSurfaceInfo, SPARK_WEB_BRIDGE_TIMEOUT_MS,
+    SPARK_WEB_MAX_APPS, SPARK_WEB_MAX_DESCRIPTION_CHARS,
+};
+use openbitfun_core::service::host_bridges::miniapp_surface::{
+    set_miniapp_web_host, MiniAppWebCommand, MiniAppWebHost, MiniAppWebOpenRequest,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+
+use crate::DaemonEventBus;
+
+pub const SPARK_WEB_REQUEST_EVENT: &str = "agentic://spark-web-request";
+
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
+pub const EXECUTE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const BRIDGE_TIMEOUT: Duration =
+    EXECUTE_TIMEOUT.saturating_add(Duration::from_millis(SPARK_WEB_BRIDGE_TIMEOUT_MS + 10_000));
+
+type PendingResponse = oneshot::Sender<Result<Value, String>>;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SparkSurfaceReadyRequest {
+    pub ready: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SparkSurfaceResultReport {
+    #[serde(alias = "request_id")]
+    pub request_id: String,
+    pub success: bool,
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Self-contained Spark surface request/response coordinator.
+///
+/// The daemon uses one process-wide singleton via [`global`], while unit tests
+/// can also construct isolated instances via [`SparkSurfaceBridgeState::new`].
+pub struct SparkSurfaceBridgeState {
+    next_request_id: AtomicU64,
+    surface_ready: AtomicBool,
+    pending_responses: StdMutex<HashMap<String, PendingResponse>>,
+    events: StdRwLock<Option<DaemonEventBus>>,
+    sparks_dir: StdRwLock<Option<PathBuf>>,
+}
+
+impl Default for SparkSurfaceBridgeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SparkSurfaceBridgeState {
+    pub fn new() -> Self {
+        Self {
+            next_request_id: AtomicU64::new(1),
+            surface_ready: AtomicBool::new(false),
+            pending_responses: StdMutex::new(HashMap::new()),
+            events: StdRwLock::new(None),
+            sparks_dir: StdRwLock::new(None),
+        }
+    }
+
+    pub fn attach_event_bus(&self, events: DaemonEventBus) {
+        let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(events);
+    }
+
+    pub fn set_sparks_dir(&self, sparks_dir: PathBuf) {
+        let mut guard = self.sparks_dir.write().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(sparks_dir);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.surface_ready.load(Ordering::Acquire)
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending_responses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    fn fail_pending(&self, message: &str) -> usize {
+        let pending = {
+            let mut guard = self
+                .pending_responses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        let count = pending.len();
+        for (_, sender) in pending {
+            let _ = sender.send(Err(message.to_string()));
+        }
+        count
+    }
+
+    /// Updates the `SURFACE_READY` gate. Transitioning to `false` fails every
+    /// in-flight request with `SURFACE_UNAVAILABLE` so callers never hang.
+    pub fn mark_ready(&self, ready: bool) -> usize {
+        self.surface_ready.store(ready, Ordering::Release);
+        if !ready {
+            self.fail_pending(&format!(
+                "{}: the Web UI Spark surface detached",
+                SparkWebErrorCode::SurfaceUnavailable.as_str()
+            ))
+        } else {
+            0
+        }
+    }
+
+    /// Delivers the Web UI's response for `request_id` to its awaiting caller.
+    /// Unknown or already-expired IDs are ignored gracefully (matching Tauri).
+    pub fn report_result(
+        &self,
+        request_id: &str,
+        success: bool,
+        result: Option<Value>,
+        error: Option<String>,
+    ) -> bool {
+        let trimmed = request_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let sender = self
+            .pending_responses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(trimmed);
+        if let Some(sender) = sender {
+            let outcome = if success {
+                Ok(result.unwrap_or(Value::Null))
+            } else {
+                Err(error.unwrap_or_else(|| "Spark surface action failed".to_string()))
+            };
+            let _ = sender.send(outcome);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sends one correlated `agentic://spark-web-request` event to the Web UI
+    /// and awaits its reply up to `timeout`.
+    pub async fn dispatch_request(
+        &self,
+        action: &str,
+        payload: Value,
+        timeout: Duration,
+        purpose: &str,
+    ) -> Result<Value, String> {
+        if !self.surface_ready.load(Ordering::Acquire) {
+            return Err(format!(
+                "{}: the Web UI Spark surface listener is not attached",
+                SparkWebErrorCode::SurfaceUnavailable.as_str()
+            ));
+        }
+
+        let mut payload = match payload {
+            Value::Object(map) => map,
+            _ => {
+                return Err(format!(
+                    "{}: Spark surface request payload was not an object",
+                    SparkWebErrorCode::InvalidParams.as_str()
+                ));
+            }
+        };
+
+        let events = self
+            .events
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "{}: Spark surface event bus is not initialized",
+                    SparkWebErrorCode::HostError.as_str()
+                )
+            })?;
+
+        let request_id = format!(
+            "spark-web-{}-{}",
+            std::process::id(),
+            self.next_request_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let expires_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(u64::MAX)
+            .saturating_add(timeout.as_millis() as u64);
+
+        let (sender, receiver) = oneshot::channel();
+        self.pending_responses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(request_id.clone(), sender);
+
+        payload.insert("requestId".to_string(), Value::String(request_id.clone()));
+        payload.insert("action".to_string(), Value::String(action.to_string()));
+        payload.insert("expiresAt".to_string(), json!(expires_at));
+
+        events.emit(SPARK_WEB_REQUEST_EVENT, Value::Object(payload));
+
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(format!(
+                "{}: Spark surface response channel closed",
+                SparkWebErrorCode::HostError.as_str()
+            )),
+            Err(_) => {
+                self.pending_responses
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&request_id);
+                Err(format!(
+                    "{}: the Web UI Spark surface did not {purpose} in time",
+                    SparkWebErrorCode::Timeout.as_str()
+                ))
+            }
+        }
+    }
+
+    pub async fn list_apps(&self) -> Result<Vec<SparkWebAppSummary>, String> {
+        let sparks_dir = self
+            .sparks_dir
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "{}: Spark storage directory is not initialized",
+                    SparkWebErrorCode::HostError.as_str()
+                )
+            })?;
+        tokio::task::spawn_blocking(move || scan_installed_sparks(&sparks_dir))
+            .await
+            .map_err(|err| {
+                format!(
+                    "{}: failed to list Sparks: {err}",
+                    SparkWebErrorCode::HostError.as_str()
+                )
+            })?
+    }
+
+    pub async fn open_app(
+        &self,
+        request: MiniAppWebOpenRequest,
+    ) -> Result<SparkWebSurfaceInfo, String> {
+        let sparks_dir = self
+            .sparks_dir
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "{}: Spark storage directory is not initialized",
+                    SparkWebErrorCode::HostError.as_str()
+                )
+            })?;
+        let app_id = request.app_id.clone();
+        let meta = tokio::task::spawn_blocking(move || load_installed_spark(&sparks_dir, &app_id))
+            .await
+            .map_err(|err| {
+                format!(
+                    "{}: failed to inspect Spark '{}': {err}",
+                    SparkWebErrorCode::HostError.as_str(),
+                    request.app_id
+                )
+            })?
+            .ok_or_else(|| {
+                format!(
+                    "{}: Spark '{}' is not installed",
+                    SparkWebErrorCode::UnknownApp.as_str(),
+                    request.app_id
+                )
+            })?;
+
+        let value = self
+            .dispatch_request(
+                "open",
+                json!({
+                    "appId": meta.app_id,
+                    "name": meta.name,
+                    "strictRuntime": meta.strict_runtime,
+                }),
+                OPEN_TIMEOUT,
+                "open the Spark surface",
+            )
+            .await?;
+
+        serde_json::from_value(value).map_err(|error| {
+            format!(
+                "{}: invalid Spark surface descriptor: {error}",
+                SparkWebErrorCode::HostError.as_str()
+            )
+        })
+    }
+
+    pub async fn execute_command(&self, command: MiniAppWebCommand) -> Result<Value, String> {
+        let timeout = if matches!(command.method.as_str(), "bridge_observe" | "bridge_act") {
+            BRIDGE_TIMEOUT
+        } else {
+            EXECUTE_TIMEOUT
+        };
+        self.dispatch_request(
+            "execute",
+            json!({ "command": command }),
+            timeout,
+            "answer the Spark surface action",
+        )
+        .await
+    }
+}
+
+/// [`MiniAppWebHost`] implementation backed by [`SparkSurfaceBridgeState`] and
+/// [`DaemonEventBus`].
+pub struct DaemonSparkWebHost {
+    state: Arc<SparkSurfaceBridgeState>,
+}
+
+impl DaemonSparkWebHost {
+    pub fn new(state: Arc<SparkSurfaceBridgeState>) -> Self {
+        Self { state }
+    }
+
+    pub fn global() -> Self {
+        Self {
+            state: Arc::clone(global()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl MiniAppWebHost for DaemonSparkWebHost {
+    async fn list_apps(&self) -> Result<Vec<SparkWebAppSummary>, String> {
+        self.state.list_apps().await
+    }
+
+    async fn open(&self, request: MiniAppWebOpenRequest) -> Result<SparkWebSurfaceInfo, String> {
+        self.state.open_app(request).await
+    }
+
+    async fn execute(&self, command: MiniAppWebCommand) -> Result<Value, String> {
+        self.state.execute_command(command).await
+    }
+}
+
+// ============================================================================
+// Process-Wide Singleton & Global Host Registration
+// ============================================================================
+
+static GLOBAL_SPARK_SURFACE_BRIDGE: OnceLock<Arc<SparkSurfaceBridgeState>> = OnceLock::new();
+
+pub fn global() -> &'static Arc<SparkSurfaceBridgeState> {
+    GLOBAL_SPARK_SURFACE_BRIDGE.get_or_init(|| Arc::new(SparkSurfaceBridgeState::new()))
+}
+
+/// Attaches `sparks_dir` and `events` to the global Spark surface bridge and
+/// installs [`DaemonSparkWebHost`] into `openbitfun_core::service::host_bridges::miniapp_surface`.
+pub fn install_global_host(sparks_dir: PathBuf, events: DaemonEventBus) {
+    let state = global();
+    state.set_sparks_dir(sparks_dir);
+    state.attach_event_bus(events);
+    set_miniapp_web_host(Arc::new(DaemonSparkWebHost::global()));
+}
+
+pub fn mark_ready(ready: bool) -> usize {
+    global().mark_ready(ready)
+}
+
+pub fn is_ready() -> bool {
+    global().is_ready()
+}
+
+pub fn report_result(
+    request_id: &str,
+    success: bool,
+    result: Option<Value>,
+    error: Option<String>,
+) -> bool {
+    global().report_result(request_id, success, result, error)
+}
+
+#[cfg(test)]
+pub fn global_test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+// ============================================================================
+// Installed Spark Discovery (Disk-Backed, Zero-Tauri)
+// ============================================================================
+
+fn parse_spark_summary(dir_name: &str, raw: &Value) -> SparkWebAppSummary {
+    let app_id = raw
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(dir_name)
+        .to_string();
+    let name = raw
+        .get("name")
+        .or_else(|| raw.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&app_id)
+        .to_string();
+    let mut description = raw
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if description.chars().count() > SPARK_WEB_MAX_DESCRIPTION_CHARS {
+        description = description
+            .chars()
+            .take(SPARK_WEB_MAX_DESCRIPTION_CHARS)
+            .collect();
+    }
+    let version = raw
+        .get("version")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .min(u64::from(u32::MAX)) as u32;
+    let updated_at = raw
+        .get("updated_at")
+        .or_else(|| raw.get("updatedAt"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let strict_runtime = raw
+        .get("runtime_profile")
+        .or_else(|| raw.get("runtimeProfile"))
+        .and_then(Value::as_str)
+        .is_some_and(|p| {
+            p.eq_ignore_ascii_case("market_strict") || p.eq_ignore_ascii_case("marketstrict")
+        });
+
+    SparkWebAppSummary {
+        app_id,
+        name,
+        description,
+        version,
+        updated_at,
+        strict_runtime,
+    }
+}
+
+fn load_installed_spark(sparks_dir: &Path, app_id: &str) -> Option<SparkWebAppSummary> {
+    let trimmed = app_id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return None;
+    }
+    let dir = sparks_dir.join(trimmed);
+    if !dir.is_dir() {
+        return None;
+    }
+    let manifest_path = ["meta.json", "spark.json", "manifest.json"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())?;
+    let raw_str = fs::read_to_string(manifest_path).ok()?;
+    let val: Value = serde_json::from_str(&raw_str).ok()?;
+    Some(parse_spark_summary(trimmed, &val))
+}
+
+fn scan_installed_sparks(sparks_dir: &Path) -> Result<Vec<SparkWebAppSummary>, String> {
+    if !sparks_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut apps = Vec::new();
+    let entries = fs::read_dir(sparks_dir).map_err(|err| {
+        format!(
+            "{}: failed to list Sparks: {err}",
+            SparkWebErrorCode::HostError.as_str()
+        )
+    })?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        if let Some(summary) = load_installed_spark(sparks_dir, &dir_name) {
+            apps.push(summary);
+        }
+    }
+    apps.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.app_id.cmp(&b.app_id)));
+    apps.truncate(SPARK_WEB_MAX_APPS);
+    Ok(apps)
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn fresh_sparks_dir(label: &str) -> PathBuf {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "flint-daemon-spark-surface-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp sparks dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn rejects_requests_when_surface_not_ready_and_resolves_roundtrip_when_ready() {
+        let state = Arc::new(SparkSurfaceBridgeState::new());
+        let events = DaemonEventBus::new(32);
+        let sparks_dir = fresh_sparks_dir("roundtrip");
+        let app_dir = sparks_dir.join("counter-app");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(
+            app_dir.join("meta.json"),
+            r#"{"id":"counter-app","name":"Counter","description":"Demo","version":2,"updated_at":1000,"runtime_profile":"market_strict"}"#,
+        )
+        .unwrap();
+
+        state.set_sparks_dir(sparks_dir.clone());
+        state.attach_event_bus(events.clone());
+
+        // Not ready -> SURFACE_UNAVAILABLE
+        let err = state
+            .execute_command(MiniAppWebCommand::new("counter-app", None, "inspect", None))
+            .await
+            .expect_err("must reject when surface not ready");
+        assert!(err.starts_with("SURFACE_UNAVAILABLE:"), "err={err}");
+
+        // List apps works from disk
+        let apps = state.list_apps().await.expect("list apps");
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].app_id, "counter-app");
+        assert!(apps[0].strict_runtime);
+
+        // Mark ready and simulate Web UI listener replying to open & execute
+        state.mark_ready(true);
+        assert!(state.is_ready());
+        let mut rx = events.subscribe();
+
+        let state_bg = Arc::clone(&state);
+        let responder = tokio::spawn(async move {
+            let envelope = rx.recv().await.expect("receive open event");
+            assert_eq!(envelope.event, SPARK_WEB_REQUEST_EVENT);
+            assert_eq!(envelope.payload["action"], "open");
+            assert_eq!(envelope.payload["appId"], "counter-app");
+            assert_eq!(envelope.payload["strictRuntime"], true);
+            let req_id = envelope.payload["requestId"].as_str().unwrap().to_string();
+            assert!(state_bg.report_result(
+                &req_id,
+                true,
+                Some(json!({
+                    "appId": "counter-app",
+                    "instanceId": "inst-1",
+                    "strictRuntime": true,
+                    "capabilities": ["dom", "input"]
+                })),
+                None,
+            ));
+
+            let exec_env = rx.recv().await.expect("receive execute event");
+            assert_eq!(exec_env.payload["action"], "execute");
+            let exec_id = exec_env.payload["requestId"].as_str().unwrap().to_string();
+            assert!(state_bg.report_result(
+                &exec_id,
+                true,
+                Some(json!({ "title": "Counter", "nodeCount": 3 })),
+                None,
+            ));
+        });
+
+        let opened = state
+            .open_app(MiniAppWebOpenRequest {
+                app_id: "counter-app".to_string(),
+            })
+            .await
+            .expect("open succeeded");
+        assert_eq!(opened.app_id, "counter-app");
+        assert_eq!(opened.instance_id.as_deref(), Some("inst-1"));
+        assert!(opened.strict_runtime);
+
+        let executed = state
+            .execute_command(MiniAppWebCommand::new(
+                "counter-app",
+                Some("inst-1"),
+                "inspect",
+                None,
+            ))
+            .await
+            .expect("execute succeeded");
+        assert_eq!(executed["title"], "Counter");
+
+        responder.await.unwrap();
+        assert_eq!(state.pending_count(), 0);
+        let _ = fs::remove_dir_all(&sparks_dir);
+    }
+
+    #[tokio::test]
+    async fn marking_surface_not_ready_fails_pending_waiters_and_cleans_up_on_timeout() {
+        let state = Arc::new(SparkSurfaceBridgeState::new());
+        let events = DaemonEventBus::new(16);
+        state.attach_event_bus(events.clone());
+        state.mark_ready(true);
+
+        // 1. Detach fails pending requests immediately
+        let mut rx = events.subscribe();
+        let state_call = Arc::clone(&state);
+        let inflight = tokio::spawn(async move {
+            state_call
+                .dispatch_request("execute", json!({ "k": 1 }), Duration::from_secs(10), "answer")
+                .await
+        });
+        let _ = rx.recv().await.expect("request emitted");
+        assert_eq!(state.pending_count(), 1);
+
+        let failed = state.mark_ready(false);
+        assert_eq!(failed, 1);
+        assert_eq!(state.pending_count(), 0);
+
+        let err = inflight.await.unwrap().expect_err("must fail on detach");
+        assert!(err.starts_with("SURFACE_UNAVAILABLE:"), "err={err}");
+
+        // 2. Timeout removes pending entry cleanly
+        state.mark_ready(true);
+        let timeout_err = state
+            .dispatch_request(
+                "execute",
+                json!({ "k": 2 }),
+                Duration::from_millis(40),
+                "answer",
+            )
+            .await
+            .expect_err("must time out");
+        assert!(timeout_err.starts_with("TIMEOUT:"), "err={timeout_err}");
+        assert_eq!(state.pending_count(), 0);
+
+        // 3. Unknown/late report_result returns false without panicking
+        assert!(!state.report_result("unknown-id", true, Some(json!({})), None));
+    }
+}

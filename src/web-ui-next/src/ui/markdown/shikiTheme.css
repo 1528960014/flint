@@ -1,0 +1,17 @@
+/*
+ * Shiki CSS Variables theme derived strictly from Flint's 21-role skin tokens.
+ * Zero hardcoded color literals: automatically adapts to Obsidian, Paper, T3, and VS Code skins.
+ */
+:root {
+  --flint-shiki-foreground: var(--flint-text);
+  --flint-shiki-background: var(--flint-code-bg);
+  --flint-shiki-token-constant: var(--flint-info);
+  --flint-shiki-token-string: var(--flint-success);
+  --flint-shiki-token-comment: var(--flint-text-muted);
+  --flint-shiki-token-keyword: var(--flint-accent);
+  --flint-shiki-token-parameter: var(--flint-warning);
+  --flint-shiki-token-function: var(--flint-info);
+  --flint-shiki-token-string-expression: var(--flint-success);
+  --flint-shiki-token-punctuation: color-mix(in srgb, var(--flint-text) 72%, var(--flint-text-muted));
+  --flint-shiki-token-link: var(--flint-accent);
+}

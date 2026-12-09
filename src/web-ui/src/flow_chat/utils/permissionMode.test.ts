@@ -22,6 +22,8 @@ describe('permissionMode', () => {
     expect(chatInputPermissionMode('ask')).toBe('ask');
     expect(chatInputPermissionMode('auto_approve')).toBe('auto');
     expect(chatInputPermissionMode('full_access')).toBe('full_access');
+    expect(chatInputPermissionMode('read_only')).toBe('read_only');
+    expect(chatInputPermissionMode('unknown_future_mode')).toBe('ask');
 
     expect(sessionPermissionMode('ask')).toBe('ask');
     expect(sessionPermissionMode('auto')).toBe('auto_approve');

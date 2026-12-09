@@ -19,7 +19,7 @@ use agent_client_protocol::schema::{
     ProtocolVersion, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, ResumeSessionResponse, SelectedPermissionOutcome, SessionConfigOption,
     SessionConfigOptionValue, SessionModelState, SetSessionConfigOptionRequest,
-    SetSessionModelRequest, StopReason,
+    SetSessionModelRequest, StopReason, ToolCallContent, ToolKind,
 };
 use agent_client_protocol::{
     ActiveSession, Agent, ByteStreams, Client, ConnectionTo, Error, SessionMessage,
@@ -195,6 +195,7 @@ pub struct AcpSessionLaunchOverrides {
     pub profile_dir: Option<String>,
     pub model_id: Option<String>,
     pub reasoning_preset: Option<String>,
+    pub fast_mode: Option<bool>,
 }
 
 impl AcpSessionLaunchOverrides {
@@ -218,11 +219,15 @@ impl AcpSessionLaunchOverrides {
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(ToOwned::to_owned),
+            fast_mode: self.fast_mode,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.profile_dir.is_none() && self.model_id.is_none() && self.reasoning_preset.is_none()
+        self.profile_dir.is_none()
+            && self.model_id.is_none()
+            && self.reasoning_preset.is_none()
+            && self.fast_mode.is_none()
     }
 }
 
@@ -1011,6 +1016,9 @@ impl AcpClientService {
                 if existing.reasoning_preset.is_none() {
                     existing.reasoning_preset = defaults.reasoning_preset.clone();
                 }
+                if existing.fast_mode.is_none() {
+                    existing.fast_mode = defaults.fast_mode;
+                }
             })
             .or_insert(defaults);
     }
@@ -1048,6 +1056,7 @@ impl AcpClientService {
                 profile_dir: None,
                 model_id,
                 reasoning_preset,
+                fast_mode: None,
             });
     }
 
@@ -3204,6 +3213,8 @@ impl AcpClientService {
                 self.executions.current_turn_index(&openbitfun_session_id),
             );
             let mut antigravity_missing_model_error = false;
+            let mut last_round_text = String::new();
+            let mut last_round_had_tool_calls = false;
             let mut received_any_message = false;
             let first_activity_warn_at = tokio::time::Instant::now() + Duration::from_secs(45);
             let mut first_activity_warned = false;
@@ -3306,6 +3317,11 @@ impl AcpClientService {
                                 report.observe(&event);
                             }
                             for event in round_tracker.apply(event) {
+                                observe_acp_round_for_fatal_error(
+                                    &event,
+                                    &mut last_round_text,
+                                    &mut last_round_had_tool_calls,
+                                );
                                 on_event(event)?;
                             }
                         }
@@ -3328,6 +3344,11 @@ impl AcpClientService {
                                 if let Some(report) = compaction.as_mut() {
                                     report.observe(&event);
                                 }
+                                observe_acp_round_for_fatal_error(
+                                    &event,
+                                    &mut last_round_text,
+                                    &mut last_round_had_tool_calls,
+                                );
                                 on_event(event)
                             },
                         )
@@ -3383,6 +3404,18 @@ impl AcpClientService {
                             return Err(OpenBitFunError::service(
                                 "Antigravity failed to start this turn because no plan model was configured by the agent. Retry the connection.",
                             ));
+                        }
+                        if !matches!(stop_reason, StopReason::Cancelled)
+                            && !last_round_had_tool_calls
+                        {
+                            if let Some(reason) = detect_fatal_acp_turn_error(&last_round_text) {
+                                let summary = last_round_text.trim().to_string();
+                                warn!(
+                                    "ACP turn ended with fatal provider/quota error ({reason}) on client '{}', session '{}': {}",
+                                    resolved.client.client_id, openbitfun_session_id, summary
+                                );
+                                return Err(OpenBitFunError::service(summary));
+                            }
                         }
                         let event = if matches!(stop_reason, StopReason::Cancelled) {
                             prompt_cancelled = true;
@@ -3603,6 +3636,7 @@ impl AcpClientService {
             profile_dir,
             model_id: fallback_model_id,
             reasoning_preset: fallback_reasoning_preset,
+            fast_mode: None,
         };
         if !overrides.is_empty() {
             self.register_session_launch_overrides_default(openbitfun_session_id, overrides);
@@ -3793,6 +3827,7 @@ impl AcpClientService {
                         profile_dir,
                         model_id,
                         reasoning_preset,
+                        fast_mode: None,
                     },
                 );
             }
@@ -3962,6 +3997,7 @@ impl AcpClientService {
                                         profile_dir: None,
                                         model_id: Some(model_id),
                                         reasoning_preset: None,
+                                        fast_mode: None,
                                     },
                                 );
                             }
@@ -4268,10 +4304,11 @@ impl AcpClientService {
             }
         }
         if strategy == AcpRemoteSessionStrategy::New {
-            let preferred_reasoning = self
+            let (preferred_reasoning, preferred_fast_mode) = self
                 .session_launch_overrides
                 .get(openbitfun_session_id)
-                .and_then(|entry| entry.reasoning_preset.clone());
+                .map(|entry| (entry.reasoning_preset.clone(), entry.fast_mode))
+                .unwrap_or((None, None));
             if let Some(mut preset) = preferred_reasoning {
                 if session.is_omp {
                     let thinking_opt = session
@@ -4311,13 +4348,44 @@ impl AcpClientService {
                             }
                         }
                     }
-                } else if session.is_antigravity {
-                    let thought_opt_id = session.config_options.iter().find_map(|opt| {
+                } else {
+                    let thought_target = session.config_options.iter().find_map(|opt| {
                         let id = opt.id.to_string();
-                        (id == "thought_level").then_some(id)
+                        let is_thought = id.eq_ignore_ascii_case("thought_level")
+                            || id.eq_ignore_ascii_case("reasoning_effort")
+                            || matches!(
+                                opt.category,
+                                Some(agent_client_protocol::schema::SessionConfigOptionCategory::ThoughtLevel)
+                            );
+                        if !is_thought {
+                            return None;
+                        }
+                        let resolved_value = match &opt.kind {
+                            agent_client_protocol::schema::SessionConfigKind::Select(select) => {
+                                let matched = match &select.options {
+                                    agent_client_protocol::schema::SessionConfigSelectOptions::Ungrouped(items) => {
+                                        items
+                                            .iter()
+                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(&preset))
+                                            .map(|item| item.value.to_string())
+                                    }
+                                    agent_client_protocol::schema::SessionConfigSelectOptions::Grouped(groups) => {
+                                        groups
+                                            .iter()
+                                            .flat_map(|g| g.options.iter())
+                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(&preset))
+                                            .map(|item| item.value.to_string())
+                                    }
+                                    _ => None,
+                                };
+                                matched.unwrap_or_else(|| preset.clone())
+                            }
+                            _ => preset.clone(),
+                        };
+                        Some((id, resolved_value))
                     });
-                    if let (Some(config_id), Some(active)) =
-                        (thought_opt_id, session.active.as_ref())
+                    if let (Some((config_id, value)), Some(active)) =
+                        (thought_target, session.active.as_ref())
                     {
                         let connection = active.connection();
                         let remote_sid = active.session_id().to_string();
@@ -4327,14 +4395,14 @@ impl AcpClientService {
                                 .send_request(SetSessionConfigOptionRequest::new(
                                     remote_sid,
                                     config_id,
-                                    SessionConfigOptionValue::value_id(preset.clone()),
+                                    SessionConfigOptionValue::value_id(value.clone()),
                                 ))
                                 .block_task(),
                         )
                         .await
                         .map_err(|_| {
                             OpenBitFunError::Timeout(format!(
-                                "ACP initial Antigravity thought level timed out after {}s",
+                                "ACP initial thought level timed out after {}s",
                                 SESSION_RPC_TIMEOUT.as_secs()
                             ))
                         })
@@ -4344,8 +4412,86 @@ impl AcpClientService {
                                 session.config_options = response.config_options;
                             }
                             Err(error) => {
-                                warn!("Failed to apply initial Antigravity thought level '{preset}' for session '{openbitfun_session_id}': {error}");
+                                warn!("Failed to apply initial thought level '{value}' for session '{openbitfun_session_id}': {error}");
                             }
+                        }
+                    }
+                }
+            }
+            if let Some(fast_enabled) = preferred_fast_mode {
+                let fast_target = session.config_options.iter().find_map(|opt| {
+                    let id = opt.id.to_string();
+                    let is_fast = id.eq_ignore_ascii_case("fast-mode")
+                        || id.eq_ignore_ascii_case("fast_mode")
+                        || id.eq_ignore_ascii_case("service_tier");
+                    if !is_fast {
+                        return None;
+                    }
+                    let val = match &opt.kind {
+                        agent_client_protocol::schema::SessionConfigKind::Boolean(_) => {
+                            Some(SessionConfigOptionValue::boolean(fast_enabled))
+                        }
+                        agent_client_protocol::schema::SessionConfigKind::Select(select) => {
+                            let preferred: &[&str] = if fast_enabled {
+                                &["on", "priority", "fast", "true"]
+                            } else {
+                                &["off", "default", "standard", "false"]
+                            };
+                            let matched = match &select.options {
+                                agent_client_protocol::schema::SessionConfigSelectOptions::Ungrouped(items) => {
+                                    preferred.iter().find_map(|cand| {
+                                        items
+                                            .iter()
+                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
+                                            .map(|item| item.value.to_string())
+                                    })
+                                }
+                                agent_client_protocol::schema::SessionConfigSelectOptions::Grouped(groups) => {
+                                    preferred.iter().find_map(|cand| {
+                                        groups
+                                            .iter()
+                                            .flat_map(|g| g.options.iter())
+                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
+                                            .map(|item| item.value.to_string())
+                                    })
+                                }
+                                _ => None,
+                            };
+                            matched.map(SessionConfigOptionValue::value_id)
+                        }
+                        _ => None,
+                    }?;
+                    Some((id, val))
+                });
+                if let (Some((config_id, value)), Some(active)) =
+                    (fast_target, session.active.as_ref())
+                {
+                    let connection = active.connection();
+                    let remote_sid = active.session_id().to_string();
+                    match tokio::time::timeout(
+                        SESSION_RPC_TIMEOUT,
+                        connection
+                            .send_request(SetSessionConfigOptionRequest::new(
+                                remote_sid,
+                                config_id.clone(),
+                                value,
+                            ))
+                            .block_task(),
+                    )
+                    .await
+                    .map_err(|_| {
+                        OpenBitFunError::Timeout(format!(
+                            "ACP initial fast-mode timed out after {}s",
+                            SESSION_RPC_TIMEOUT.as_secs()
+                        ))
+                    })
+                    .and_then(|res| res.map_err(protocol_error))
+                    {
+                        Ok(response) => {
+                            session.config_options = response.config_options;
+                        }
+                        Err(error) => {
+                            warn!("Failed to apply initial fast-mode ({fast_enabled}) on '{config_id}' for session '{openbitfun_session_id}': {error}");
                         }
                     }
                 }
@@ -4442,6 +4588,13 @@ impl AcpClientService {
                     PermissionOptionKind::RejectOnce,
                     false,
                 ));
+            }
+            AcpClientPermissionMode::ReadOnly => {
+                return Ok(if is_readonly_permission_request_allowed(&request) {
+                    select_permission_by_kind(&request, PermissionOptionKind::AllowOnce, true)
+                } else {
+                    select_permission_by_kind(&request, PermissionOptionKind::RejectOnce, false)
+                });
             }
             AcpClientPermissionMode::Ask => {}
         }
@@ -5712,6 +5865,252 @@ fn select_permission_by_kind(
     ))
 }
 
+/// Detects standalone fatal provider / quota / authentication error banners returned as plain
+/// assistant text when an ACP agent exits with `StopReason::EndTurn` (e.g. Antigravity's
+/// `"⚠ Individual quota reached..."`). Mirrors `flint_super_agent::detect_terminal_provider_error`.
+fn detect_fatal_acp_turn_error(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 500 {
+        return None;
+    }
+    if trimmed.lines().filter(|l| !l.trim().is_empty()).count() > 4 {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let mut has_error_prefix = false;
+    let mut body = lower.as_str();
+    loop {
+        let before = body;
+        body = body.trim_start();
+        for prefix in [
+            "⚠️",
+            "⚠",
+            "❌",
+            "error:",
+            "fatal:",
+            "api error:",
+            "provider error:",
+            "[error]",
+            "warning:",
+        ] {
+            if let Some(rest) = body.strip_prefix(prefix) {
+                has_error_prefix = true;
+                body = rest;
+                break;
+            }
+        }
+        if body == before {
+            break;
+        }
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+
+    const QUOTA_PREFIXES: &[&str] = &[
+        "individual quota reached",
+        "quota reached",
+        "quota exceeded",
+        "insufficient_quota",
+        "insufficient quota",
+        "you have exceeded your current quota",
+        "you've exceeded your current quota",
+        "you have exceeded your usage limit",
+        "you've hit your limit",
+        "you have hit your limit",
+        "usage limit reached",
+        "daily limit reached",
+        "weekly limit reached",
+        "rate limit exceeded",
+        "rate_limit_exceeded",
+        "too many requests",
+        "out of quota",
+        "credits exhausted",
+        "your credit balance is too low",
+        "credit balance is too low",
+        "no credit or quota left",
+    ];
+    const QUOTA_SUBSTRINGS: &[&str] = &[
+        "individual quota reached",
+        "quota reached",
+        "quota exceeded",
+        "insufficient_quota",
+        "insufficient quota",
+        "exceeded your current quota",
+        "exceeded your usage limit",
+        "usage limit reached",
+        "daily limit reached",
+        "weekly limit reached",
+        "rate limit exceeded",
+        "rate_limit_exceeded",
+        "hit your limit",
+        "out of quota",
+        "credits exhausted",
+        "credit balance is too low",
+        "no credit or quota left",
+    ];
+    if QUOTA_PREFIXES.iter().any(|p| body.starts_with(p))
+        || (has_error_prefix && QUOTA_SUBSTRINGS.iter().any(|s| body.contains(s)))
+    {
+        return Some("provider_quota_reached");
+    }
+
+    const AUTH_OR_PROVIDER_PREFIXES: &[&str] = &[
+        "authentication failed",
+        "invalid api key",
+        "invalid_api_key",
+        "account suspended",
+        "account disabled",
+        "not authenticated",
+        "not logged in",
+        "please sign in",
+        "please log in",
+        "login required",
+        "subscription required",
+        "plan model not specified",
+        "http 401",
+        "http 402",
+        "http 403",
+        "http 429",
+    ];
+    const AUTH_OR_PROVIDER_SUBSTRINGS: &[&str] = &[
+        "authentication failed",
+        "invalid api key",
+        "invalid_api_key",
+        "account suspended",
+        "account disabled",
+        "not authenticated",
+        "login required",
+        "plan model not specified",
+    ];
+    if AUTH_OR_PROVIDER_PREFIXES.iter().any(|p| body.starts_with(p))
+        || (has_error_prefix && AUTH_OR_PROVIDER_SUBSTRINGS.iter().any(|s| body.contains(s)))
+    {
+        return Some("provider_error_banner");
+    }
+
+    None
+}
+
+fn observe_acp_round_for_fatal_error(
+    event: &AcpClientStreamEvent,
+    last_round_text: &mut String,
+    last_round_had_tool_calls: &mut bool,
+) {
+    match event {
+        AcpClientStreamEvent::ModelRoundStarted { .. } => {
+            last_round_text.clear();
+            *last_round_had_tool_calls = false;
+        }
+        AcpClientStreamEvent::ToolEvent(_) => {
+            *last_round_had_tool_calls = true;
+        }
+        AcpClientStreamEvent::AgentText(text) => {
+            if last_round_text.len() < 1024 {
+                let remaining = 1024 - last_round_text.len();
+                if text.len() <= remaining {
+                    last_round_text.push_str(text);
+                } else {
+                    let mut end = remaining;
+                    while end > 0 && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    last_round_text.push_str(&text[..end]);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_permission_shell_command(request: &RequestPermissionRequest) -> Option<String> {
+    if let Some(raw_input) = request.tool_call.fields.raw_input.as_ref() {
+        for key in ["command", "cmd", "commandLine", "CommandLine"] {
+            if let Some(val) = raw_input
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    if let Some(content) = request.tool_call.fields.content.as_ref() {
+        for item in content {
+            if let ToolCallContent::Content(block) = item {
+                if let ContentBlock::Text(text) = &block.content {
+                    if let Some(cmd) = text.text.trim().strip_prefix("$ ") {
+                        let cmd = cmd.trim();
+                        if !cmd.is_empty() {
+                            return Some(cmd.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_readonly_permission_request_allowed(request: &RequestPermissionRequest) -> bool {
+    match request.tool_call.fields.kind {
+        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think) => {
+            return true;
+        }
+        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => {
+            return false;
+        }
+        Some(ToolKind::Execute) => {
+            return extract_permission_shell_command(request).is_some_and(|cmd| {
+                matches!(
+                    flint_freehand::shell::classify_command_safety(&cmd),
+                    flint_freehand::shell::CommandSafety::SafeReadOnly
+                )
+            });
+        }
+        _ => {}
+    }
+
+    if let Some(cmd) = extract_permission_shell_command(request) {
+        return matches!(
+            flint_freehand::shell::classify_command_safety(&cmd),
+            flint_freehand::shell::CommandSafety::SafeReadOnly
+        );
+    }
+
+    let title = request
+        .tool_call
+        .fields
+        .title
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        title.as_str(),
+        "read_file"
+            | "read_files"
+            | "view_file"
+            | "list_dir"
+            | "find_by_name"
+            | "grep_search"
+            | "memory_search"
+            | "item_list"
+            | "item_show"
+            | "worker_list"
+            | "worker_read"
+            | "job_list"
+            | "job_status"
+            | "super_agent_overview"
+            | "super_agent_list_sessions"
+            | "super_agent_chief_search"
+            | "super_agent_handoff"
+            | "super_agent_patrol"
+    )
+}
+
 fn select_permission_option_id(options: &[PermissionOption], approve: bool) -> String {
     let preferred_kinds = if approve {
         [
@@ -5989,6 +6388,7 @@ mod tests {
             profile_dir: Some("  /profiles/ashi-gemini  ".to_string()),
             model_id: Some("gemini-3.1-pro".to_string()),
             reasoning_preset: None,
+            fast_mode: None,
         }
         .normalized();
 
@@ -6314,5 +6714,120 @@ mod tests {
                 .is_cancelled()
         );
         assert_eq!(*conn.status.read().await, AcpClientStatus::Stopped);
+    }
+
+    #[test]
+    fn readonly_permission_mode_allows_readonly_and_flint_mcp_but_blocks_mutations() {
+        use agent_client_protocol::schema::{
+            SessionId, ToolCallUpdate, ToolCallUpdateFields,
+        };
+
+        let make_req = |kind: Option<ToolKind>, title: &str, raw_input: Option<serde_json::Value>| {
+            let mut fields = ToolCallUpdateFields::new().title(title.to_string());
+            if let Some(k) = kind {
+                fields = fields.kind(k);
+            }
+            if let Some(ri) = raw_input {
+                fields = fields.raw_input(ri);
+            }
+            RequestPermissionRequest::new(
+                SessionId::new("fh_test"),
+                ToolCallUpdate::new("call_1", fields),
+                vec![
+                    PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+                    PermissionOption::new("reject_once", "Reject once", PermissionOptionKind::RejectOnce),
+                ],
+            )
+        };
+
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Read),
+            "read_file",
+            None
+        )));
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Search),
+            "grep",
+            None
+        )));
+        assert!(!is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Edit),
+            "edit_file",
+            None
+        )));
+        assert!(!is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Delete),
+            "delete_file",
+            None
+        )));
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Check shell",
+            Some(json!({ "command": "echo ok" }))
+        )));
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "List directory",
+            Some(json!({ "command": "ls -la 2>/dev/null" }))
+        )));
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Inspect MCP tools",
+            Some(json!({ "command": "flint-mcp tools flint-orchestration" }))
+        )));
+        assert!(is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Query memory",
+            Some(json!({ "command": "flint-mcp call flint-orchestration memory_search '{\"query\":\"测试;a|b\"}'" }))
+        )));
+        assert!(!is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Write file",
+            Some(json!({ "command": "echo hi > out.txt" }))
+        )));
+        assert!(!is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Delete build",
+            Some(json!({ "command": "rm -rf target" }))
+        )));
+        assert!(!is_readonly_permission_request_allowed(&make_req(
+            Some(ToolKind::Execute),
+            "Mutating MCP call",
+            Some(json!({ "command": "flint-mcp call flint-orchestration worker_start '{\"prompt\":\"edit\"}'" }))
+        )));
+    }
+
+    #[test]
+    fn observe_acp_round_tracks_final_round_quota_banner_only() {
+        let mut last_round_text = String::new();
+        let mut last_round_had_tool_calls = false;
+
+        observe_acp_round_for_fatal_error(
+            &AcpClientStreamEvent::ModelRoundStarted {
+                round_id: "r1".into(),
+                round_index: 0,
+                disable_explore_grouping: false,
+            },
+            &mut last_round_text,
+            &mut last_round_had_tool_calls,
+        );
+        observe_acp_round_for_fatal_error(
+            &AcpClientStreamEvent::AgentText(
+                "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h58m43s.".into(),
+            ),
+            &mut last_round_text,
+            &mut last_round_had_tool_calls,
+        );
+        assert!(!last_round_had_tool_calls);
+        assert_eq!(
+            detect_fatal_acp_turn_error(&last_round_text),
+            Some("provider_quota_reached")
+        );
+        assert_eq!(
+            detect_fatal_acp_turn_error(
+                "## Audit Summary\nFound 'Individual quota reached' in history_seed.rs."
+            ),
+            None
+        );
     }
 }

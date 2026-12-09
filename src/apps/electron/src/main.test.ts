@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test, { mock } from 'node:test';
-import { DaemonRpcError } from './daemonClient.ts';
+import {
+  buildDaemonSpawnEnv,
+  DaemonRpcError,
+  resolveBundledDshProfileDir,
+  resolveBundledFlashgrepBin,
+} from './daemonClient.ts';
 
 mock.module('electron', {
   namedExports: {
@@ -28,6 +33,9 @@ mock.module('electron', {
       getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
       getAllDisplays: () => [],
     },
+    session: {
+      fromPath: () => ({ protocol: { handle: () => {} } }),
+    },
     shell: {},
     net: {},
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
@@ -41,12 +49,14 @@ const {
   computeMoveBounds,
   computeResizeBounds,
   createElectronSessionLogPaths,
+  executeAppUpdateApplyAction,
   extractDaemonErrorInfo,
   extractSafeUpdateReleaseUrl,
   formatElectronLogLine,
   isExpectedQuietInvokeError,
   mapInBatches,
   parseDesktopCardChangedPayload,
+  planAppUpdateApplyAction,
   resolveDaemonBinaryPath,
   resolveSandboxUserDataDir,
   validatePathJoinParts,
@@ -536,4 +546,212 @@ test('extractSafeUpdateReleaseUrl only accepts https GitHub release URLs', () =>
   );
   assert.equal(extractSafeUpdateReleaseUrl({ releaseUrl: 'javascript:alert(1)' }), null);
   assert.equal(extractSafeUpdateReleaseUrl(null), null);
+});
+
+test('buildDaemonSpawnEnv injects bundled FLASHGREP_DAEMON_BIN and OPENBITFUN_DSH_PROFILE_DIR when packaged resources exist', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-bundled-resources-'));
+  try {
+    const resourcesDir = path.join(tmpDir, 'resources');
+    const binDir = path.join(resourcesDir, 'bin');
+    const flashgrepDir = path.join(resourcesDir, 'flashgrep');
+    const dshProfileDir = path.join(resourcesDir, 'resources', 'dsh-profile');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(flashgrepDir, { recursive: true });
+    fs.mkdirSync(dshProfileDir, { recursive: true });
+
+    const daemonBin = path.join(binDir, 'flint-daemon.exe');
+    const flashgrepBin = path.join(flashgrepDir, 'flashgrep-x86_64-pc-windows-msvc.exe');
+    fs.writeFileSync(daemonBin, 'daemon');
+    fs.writeFileSync(flashgrepBin, 'flashgrep');
+    fs.writeFileSync(path.join(dshProfileDir, '.openbitfun-bridge.json'), '{"profile":"openbitfun-acp"}');
+
+    assert.equal(
+      resolveBundledFlashgrepBin({
+        binaryPath: daemonBin,
+        resourcesPath: resourcesDir,
+        platform: 'win32',
+        arch: 'x64',
+      }),
+      flashgrepBin,
+    );
+    assert.equal(
+      resolveBundledDshProfileDir({
+        binaryPath: daemonBin,
+        resourcesPath: resourcesDir,
+      }),
+      dshProfileDir,
+    );
+
+    const env = buildDaemonSpawnEnv({
+      binaryPath: daemonBin,
+      resourcesPath: resourcesDir,
+      platform: 'win32',
+      arch: 'x64',
+      baseEnv: {},
+      parentPid: 12345,
+    });
+    assert.equal(env.FLINT_HOST_SHELL, 'electron');
+    assert.equal(env.FLINT_PARENT_PID, '12345');
+    assert.equal(env.FLASHGREP_DAEMON_BIN, flashgrepBin);
+    assert.equal(env.OPENBITFUN_DSH_PROFILE_DIR, dshProfileDir);
+
+    // Explicit overrides must be respected and never overwritten
+    const overrideEnv = buildDaemonSpawnEnv({
+      binaryPath: daemonBin,
+      resourcesPath: resourcesDir,
+      platform: 'win32',
+      arch: 'x64',
+      baseEnv: {
+        FLASHGREP_DAEMON_BIN: '/custom/flashgrep',
+        OPENBITFUN_DSH_PROFILE_DIR: '/custom/dsh-profile',
+      },
+    });
+    assert.equal(overrideEnv.FLASHGREP_DAEMON_BIN, '/custom/flashgrep');
+    assert.equal(overrideEnv.OPENBITFUN_DSH_PROFILE_DIR, '/custom/dsh-profile');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-mode safety and path containment', async () => {
+  const stageDir = path.resolve('tmp-flint-stage');
+  const setupExe = path.join(stageDir, 'Flint-1.0.12-x64-setup.exe');
+  const portableExe = path.join(stageDir, 'Flint-1.0.12-x64-portable.exe');
+  const macDmg = path.join(stageDir, 'Flint-1.0.12-arm64.dmg');
+  const escapedExe = path.resolve(stageDir, '..', 'evil.exe');
+  const releaseUrl = 'https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-3';
+  const existingFiles = new Set([setupExe, portableExe, macDmg, escapedExe]);
+  const isFileSync = (p: string) => existingFiles.has(path.resolve(p));
+
+  // 1. unpacked-direct is strictly blocked from launching/replacing local files
+  const blocked = planAppUpdateApplyAction(
+    {
+      installMode: 'unpacked-direct',
+      stageDir,
+      assetPath: setupExe,
+      applyMode: 'launch-installer',
+      releaseUrl,
+    },
+    { isFileSync },
+  );
+  assert.deepEqual(blocked, { kind: 'blocked-unpacked-direct', releaseUrl });
+
+  const openedExternals: string[] = [];
+  let quitCount = 0;
+  await executeAppUpdateApplyAction(blocked, {
+    openPath: async () => {
+      throw new Error('must not open local path for unpacked-direct');
+    },
+    showItemInFolder: () => {
+      throw new Error('must not reveal local path for unpacked-direct');
+    },
+    openExternal: async url => {
+      openedExternals.push(url);
+    },
+    quitApp: () => {
+      quitCount += 1;
+    },
+    warn: () => {},
+  });
+  assert.deepEqual(openedExternals, [releaseUrl]);
+  assert.equal(quitCount, 0);
+
+  // 2. NSIS installer launches and quits cleanly
+  const installerAction = planAppUpdateApplyAction(
+    {
+      installMode: 'nsis',
+      stageDir,
+      assetPath: setupExe,
+      artifactKind: 'nsis-installer',
+      applyMode: 'launch-installer',
+      releaseUrl,
+    },
+    { isFileSync },
+  );
+  assert.deepEqual(installerAction, {
+    kind: 'launch-installer',
+    assetPath: setupExe,
+    shouldQuit: true,
+  });
+
+  const openedPaths: string[] = [];
+  await executeAppUpdateApplyAction(installerAction, {
+    openPath: async p => {
+      openedPaths.push(p);
+      return '';
+    },
+    showItemInFolder: () => {},
+    openExternal: async () => {},
+    quitApp: () => {
+      quitCount += 1;
+    },
+    warn: () => {},
+  });
+  assert.deepEqual(openedPaths, [setupExe]);
+  assert.equal(quitCount, 1);
+
+  // 3. Portable executable reveals in folder without force-quitting
+  const portableAction = planAppUpdateApplyAction(
+    {
+      installMode: 'portable',
+      stageDir,
+      assetPath: portableExe,
+      artifactKind: 'portable-exe',
+      applyMode: 'reveal-package',
+      releaseUrl,
+    },
+    { isFileSync },
+  );
+  assert.deepEqual(portableAction, { kind: 'reveal-package', assetPath: portableExe });
+
+  const revealedPaths: string[] = [];
+  await executeAppUpdateApplyAction(portableAction, {
+    openPath: async () => '',
+    showItemInFolder: p => revealedPaths.push(p),
+    openExternal: async () => {},
+    quitApp: () => {
+      quitCount += 1;
+    },
+  });
+  assert.deepEqual(revealedPaths, [portableExe]);
+  assert.equal(quitCount, 1);
+
+  // 4. macOS DMG opens package directly
+  const dmgAction = planAppUpdateApplyAction(
+    {
+      stageDir,
+      assetPath: macDmg,
+      artifactKind: 'dmg',
+      applyMode: 'open-package',
+      releaseUrl,
+    },
+    { isFileSync },
+  );
+  assert.deepEqual(dmgAction, { kind: 'open-package', assetPath: macDmg });
+
+  // 5. Path traversal outside stageDir is rejected and falls back to safe GitHub release URL
+  const traversalAction = planAppUpdateApplyAction(
+    {
+      stageDir,
+      assetPath: escapedExe,
+      applyMode: 'launch-installer',
+      releaseUrl,
+    },
+    { isFileSync },
+  );
+  assert.deepEqual(traversalAction, { kind: 'open-release-url', releaseUrl });
+
+  // 6. Missing file with unsafe URL becomes noop
+  const noopAction = planAppUpdateApplyAction(
+    {
+      stageDir,
+      assetPath: path.join(stageDir, 'missing.exe'),
+      applyMode: 'launch-installer',
+      releaseUrl: 'https://evil.example.com/payload.exe',
+    },
+    { isFileSync },
+  );
+  assert.equal(noopAction.kind, 'noop');
 });

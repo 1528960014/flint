@@ -18,6 +18,7 @@ export interface ContextCompressionToolCardProps
   processingText?: ReactNode;
   status: FlowChatToolStatus;
   summary?: ReactNode;
+  summaryContent?: string;
   title: ReactNode;
 }
 
@@ -36,6 +37,7 @@ export function ContextCompressionToolCard({
   processingText,
   status,
   summary,
+  summaryContent,
   title,
   ...props
 }: ContextCompressionToolCardProps) {
@@ -54,7 +56,8 @@ export function ContextCompressionToolCard({
       <ProminentToolCard
         collapsibleErrorContent
         isExpanded={isExpanded}
-        onToggle={error ? onToggle : undefined}
+        onToggle={error || summaryContent ? onToggle : undefined}
+        expandedContent={summaryContent ? <div className={styles.checkpoint}>{summaryContent}</div> : undefined}
         errorContent={error ? <div className={styles.error}>{error}</div> : undefined}
         summary={(
           <ProminentToolCardSummary

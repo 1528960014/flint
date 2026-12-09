@@ -8,7 +8,7 @@
 //! - `HostPorts` (Workspace / Permission / UserInput / Checkpoint / EventSink)
 //! - `Provider` + `ModelHttpPool` + `CallTrace` + `CacheBreak` + `ToolBatchCheckpoint`
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,8 +20,8 @@ use tokio::sync::Semaphore;
 
 use crate::calltrace::{trace_dir_for_session, CallTrace};
 use crate::compaction::{
-    build_summary_prompt, effective_threshold, estimate_context_tokens, is_context_overflow,
-    make_usage_checkpoint, prepare_compaction, resolve_settings, SUMMARY_SYSTEM,
+    serialize_for_summary, summary_prompt_text, effective_threshold, estimate_context_tokens, is_context_overflow,
+    make_usage_checkpoint, prepare_for_request, resolve_settings, SUMMARY_SYSTEM,
 };
 use crate::config::{unix_now_secs, KernelConfig, ProviderKind, SessionMeta};
 use crate::extension::{
@@ -34,7 +34,7 @@ use crate::providers::{
     Provider, ProviderError, SendContext,
 };
 use crate::queue::DualInputQueue;
-use crate::session_tree::{CheckpointBoundary, DisplayHint, EntryId, SessionEntryKind, SessionTree};
+use crate::session_tree::{CheckpointBoundary, CompactionReceipt, DisplayHint, EntryId, SessionEntryKind, SessionTree};
 use crate::tool::{
     ToolCtx, ToolOutput, ToolRegistry, CALL_DEFERRED_TOOL_NAME, GET_TOOL_SPEC_NAME,
 };
@@ -97,6 +97,38 @@ struct BatchCheckpoint {
     completed: Vec<String>,
 }
 
+#[derive(Hash, Eq, PartialEq)]
+struct RequestRoute {
+    provider: ProviderKind,
+    base: String,
+    endpoint: Option<String>,
+    deployment: String,
+}
+
+#[derive(Default)]
+struct RejectedRequestFields {
+    stream_options: bool,
+    fields: HashSet<String>,
+}
+
+#[derive(Default)]
+struct CompactionBackoff {
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+impl CompactionBackoff {
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    fn failed(&mut self, now: Instant) {
+        let delay = (5u64 << self.failures.min(6)).min(300);
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(now + Duration::from_secs(delay));
+    }
+}
+
 /// Core stateful session owned by `flint-kernel` (prompt-agnostic & tool-agnostic).
 pub struct KernelSession {
     session_id: String,
@@ -113,10 +145,15 @@ pub struct KernelSession {
     http: ModelHttpPool,
     calltrace: Option<CallTrace>,
     request_ends: Vec<usize>,
-    no_stream_options: bool,
-    unsupported_reasoning_fields: HashSet<String>,
+    // In-memory only. An incompatible gateway must not disable priority on
+    // another route, including switches performed directly through config_mut().
+    rejected_fields: HashMap<RequestRoute, RejectedRequestFields>,
     prev_cached_tokens: u64,
     active_preset_scope: Option<ScopeId>,
+    compaction_backoff: CompactionBackoff,
+    preset_auto_compaction: bool,
+    session_auto_compaction: bool,
+    app_auto_compaction: bool,
 }
 
 impl KernelSession {
@@ -147,22 +184,21 @@ impl KernelSession {
         let tree = SessionTree::open_or_create(&tree_path, workspace_hint, &preset_id)?;
 
         let meta_path = session_dir.join(".state").join("meta.json");
-        let mut meta: SessionMeta = if meta_path.exists() {
-            std::fs::read_to_string(&meta_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        } else {
-            let mut m = SessionMeta::default();
-            let existing_turns = tree
-                .active_branch()
-                .into_iter()
-                .filter_map(|e| e.turn_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-                .collect::<HashSet<_>>()
-                .len() as u64;
-            m.turn = existing_turns;
-            m
-        };
+        let mut meta: SessionMeta = std::fs::read(&meta_path).ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+        // JSONL is the commit record. A crash can leave an older, but valid,
+        // meta.json (including the pre-compaction counter and usage checkpoint).
+        let branch = tree.active_branch();
+        let turn_count = branch.iter().filter_map(|e| e.turn_id.as_deref()).collect::<HashSet<_>>().len() as u64;
+        meta.turn = meta.turn.max(turn_count);
+        if let Some(entry) = branch.iter().rev().find(|e| matches!(e.kind, SessionEntryKind::Compaction { .. } | SessionEntryKind::WireItem { .. })) {
+            if let SessionEntryKind::Compaction { receipt: Some(receipt), .. } = &entry.kind {
+                meta.turn = meta.turn.max(receipt.turn_index.saturating_add(1));
+                meta.last_context_tokens = receipt.tokens_after;
+                meta.compaction_usage = None;
+                meta.last_model_usage = None;
+            }
+        }
         if let Some(sid) = explicit_session_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -188,10 +224,13 @@ impl KernelSession {
             http: ModelHttpPool::default(),
             calltrace,
             request_ends: Vec::new(),
-            no_stream_options: false,
-            unsupported_reasoning_fields: HashSet::new(),
+            rejected_fields: HashMap::new(),
+            compaction_backoff: CompactionBackoff::default(),
             prev_cached_tokens: 0,
             active_preset_scope: None,
+            preset_auto_compaction: true,
+            session_auto_compaction: true,
+            app_auto_compaction: true,
         })
     }
 
@@ -231,10 +270,13 @@ impl KernelSession {
             http: ModelHttpPool::default(),
             calltrace: None,
             request_ends: Vec::new(),
-            no_stream_options: false,
-            unsupported_reasoning_fields: HashSet::new(),
+            rejected_fields: HashMap::new(),
+            compaction_backoff: CompactionBackoff::default(),
             prev_cached_tokens: 0,
             active_preset_scope: None,
+            preset_auto_compaction: true,
+            session_auto_compaction: true,
+            app_auto_compaction: true,
         })
     }
 
@@ -248,6 +290,25 @@ impl KernelSession {
 
     pub fn preset_id(&self) -> &str {
         &self.preset_id
+    }
+
+    pub fn set_preset_auto_compaction(&mut self, allowed: bool) {
+        self.preset_auto_compaction = allowed;
+        self.config.compaction.enabled = allowed && self.app_auto_compaction && self.session_auto_compaction;
+    }
+
+    /// Global budgets are refreshed between operations, never in the middle of a cut.
+    /// An absent app setting follows the preset; a persisted session opt-out is sticky.
+    pub fn apply_desktop_compaction(&mut self, settings: Option<&Value>, session_allowed: Option<bool>) -> Result<(), String> {
+        let value = settings.filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({}));
+        let mut budget: crate::CompactionConfig = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid ai.compaction configuration: {e}"))?;
+        self.app_auto_compaction = value.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(allowed) = session_allowed { self.session_auto_compaction = allowed; }
+        budget.enabled = self.preset_auto_compaction && self.session_auto_compaction && self.app_auto_compaction;
+        self.config.compaction = budget;
+        self.config.context_window.get_or_insert(crate::image_budget::DEFAULT_FALLBACK_CONTEXT_WINDOW);
+        Ok(())
     }
 
     pub fn config(&self) -> &KernelConfig {
@@ -356,24 +417,49 @@ impl KernelSession {
         let turn_id = turn_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| format!("compact_{}", uuid::Uuid::new_v4().simple()));
+        let epoch = self.queue.cancel_epoch();
+        self.compact_with_epoch(turn_id, reason, epoch).await
+    }
+
+    /// Hosts capture the epoch when accepting the command, before detaching work.
+    pub async fn compact_with_epoch(&mut self, turn_id: String, reason: &str, epoch: u64) -> Result<(String, bool), KernelError> {
+        let cancel = self.queue.reset_cancel_since(epoch);
+        self.meta.turn += 1;
+        self.ports.events.emit(KernelEvent::TurnStarted {
+            manual_compaction: true,
+            session_id: self.session_id.clone(),
+            turn_id: turn_id.clone(),
+            turn_index: self.meta.turn,
+        });
         let wire_items = self.tree.active_wire_items(self.config.provider);
-        let est = estimate_context_tokens(
-            &self.config,
-            &self.effective_system_prompt(),
-            &self.tools.wire_tool_specs(),
-            &wire_items,
-            self.meta.compaction_usage.as_ref(),
-        );
-        let compacted = self.run_compaction(&turn_id, reason, &wire_items, est).await;
-        if compacted {
-            self.save_meta();
-        }
-        Ok((turn_id, compacted))
+        let est = self.context_size(&wire_items);
+        let result = self.run_compaction(&turn_id, reason, &wire_items, est, cancel.clone()).await;
+        let (status, message) = match &result {
+            _ if cancel.is_cancelled() => ("cancelled", "cancelled by user"),
+            Ok(true) => ("completed", ""),
+            Ok(false) => ("error", "Not enough compressible history"),
+            Err(error) => ("error", error.as_str()),
+        };
+        self.save_meta();
+        self.ports.events.emit(KernelEvent::TurnCompleted {
+            session_id: self.session_id.clone(), turn_id: turn_id.clone(),
+            status: status.into(), summary: message.into(),
+        });
+        result.map(|applied| (turn_id, applied)).map_err(KernelError::Other)
+    }
+
+    fn context_size(&self, items: &[Value]) -> u64 {
+        estimate_context_tokens(&self.config, &self.effective_system_prompt(), &self.tools.wire_tool_specs(),
+            items, self.meta.compaction_usage.as_ref())
     }
 
     fn save_meta(&self) {
         let path = self.session_dir.join(".state").join("meta.json");
-        let _ = write_json_atomic(&path, &self.meta);
+        if self.tree.path().is_some() {
+            if let Err(error) = write_json_atomic(&path, &self.meta) {
+                self.ports.events.emit(KernelEvent::Log(format!("Failed to update session metadata: {error}")));
+            }
+        }
     }
 
     fn effective_system_prompt(&self) -> String {
@@ -495,6 +581,7 @@ impl KernelSession {
         if let Some(reason) = before_input.abort_reason {
             let _ = self.queue.drain_steering();
             self.ports.events.emit(KernelEvent::TurnStarted {
+                manual_compaction: false,
                 session_id: self.session_id.clone(),
                 turn_id: turn_id.clone(),
                 turn_index,
@@ -509,6 +596,7 @@ impl KernelSession {
         }
 
         self.ports.events.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: self.session_id.clone(),
             turn_id: turn_id.clone(),
             turn_index,
@@ -561,6 +649,7 @@ impl KernelSession {
 
         let max_rounds = self.config.max_turns.unwrap_or(DEFAULT_MAX_ROUNDS_PER_TURN);
         let mut round_index = 0u64;
+        let mut overflow_retry = false;
 
         let outcome = loop {
             if cancel.is_cancelled() {
@@ -587,7 +676,7 @@ impl KernelSession {
 
             // Auto-compaction check if enabled.
             let comp_settings = resolve_settings(&self.config);
-            if comp_settings.enabled {
+            if comp_settings.enabled && !overflow_retry && self.compaction_backoff.ready(Instant::now()) {
                 if let Some(threshold) = effective_threshold(&self.config, &comp_settings) {
                     let est = estimate_context_tokens(
                         &self.config,
@@ -597,9 +686,13 @@ impl KernelSession {
                         self.meta.compaction_usage.as_ref(),
                     );
                     if est >= threshold {
-                        if self.run_compaction(&turn_id, "threshold", &wire_items, est).await {
-                            wire_items = self.tree.active_wire_items(self.config.provider);
+                        match self.run_compaction(&turn_id, "threshold", &wire_items, est, cancel.clone()).await {
+                            Ok(true) => wire_items = self.tree.active_wire_items(self.config.provider),
+                            Ok(false) => {},
+                            Err(_) if !cancel.is_cancelled() => self.compaction_backoff.failed(Instant::now()),
+                            Err(_) => {},
                         }
+                        if cancel.is_cancelled() { break KernelTurnOutcome::Cancelled; }
                     }
                 }
             }
@@ -616,32 +709,37 @@ impl KernelSession {
                 };
                 self.extensions.run_transform_context(&mut tctx).await;
             }
-            crate::image_budget::downgrade_historical_images(&mut wire_items, self.config.provider);
+            crate::image_budget::project_wire_images(&mut wire_items, self.config.provider, &system_prompt, &wire_tools,
+                &crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config));
 
+            if !overflow_retry {
             self.ports.events.emit(KernelEvent::ModelRoundStarted {
                 turn_id: turn_id.clone(),
                 round_index,
                 model: self.config.model.clone(),
                 provider: self.config.provider,
             });
+            }
 
             let resp = match self
-                .call_model_with_retry(&system_prompt, &wire_items, &wire_tools, cancel.clone())
+                .call_model_with_retry(&system_prompt, &wire_items, &wire_tools, cancel.clone(), false)
                 .await
             {
                 Ok(r) => r,
                 Err(KernelCallError::Cancelled) => break KernelTurnOutcome::Cancelled,
                 Err(KernelCallError::Model(err)) => {
                     if is_context_overflow(&err) {
-                        let est = estimate_context_tokens(
-                            &self.config,
-                            &system_prompt,
-                            &wire_tools,
-                            &wire_items,
-                            self.meta.compaction_usage.as_ref(),
-                        );
-                        if self.run_compaction(&turn_id, "overflow", &wire_items, est).await {
-                            continue;
+                        if comp_settings.enabled && !overflow_retry {
+                            // Transform hooks operate on an ephemeral request, never use their
+                            // array indexes as persistent transcript boundaries.
+                            let active = self.tree.active_wire_items(self.config.provider);
+                            let est = self.context_size(&active);
+                            if matches!(self.run_compaction(&turn_id, "overflow", &active, est, cancel.clone()).await, Ok(true)) {
+                                overflow_retry = true;
+                                round_index -= 1; // retry the rejected call even at the round limit
+                                continue;
+                            }
+                            if cancel.is_cancelled() { break KernelTurnOutcome::Cancelled; }
                         }
                         break KernelTurnOutcome::ContextFull(err.to_string());
                     }
@@ -649,8 +747,9 @@ impl KernelSession {
                 }
             };
 
+            overflow_retry = false;
             // Update accounting + CacheBreak telemetry.
-            self.record_usage(&resp, round_index, &system_prompt, &wire_tools, &wire_items);
+            self.record_usage(&turn_id, &resp, round_index, &system_prompt, &wire_tools, &wire_items);
 
             let active_provider = Provider::new(self.config.provider);
             let (new_items, tool_calls, reply_text) =
@@ -904,39 +1003,28 @@ impl KernelSession {
 
     fn record_usage(
         &mut self,
+        turn_id: &str,
         resp: &NormalizedResponse,
         round_index: u64,
         system_prompt: &str,
         wire_tools: &[Value],
         wire_items: &[Value],
     ) {
-        self.meta.model_calls += 1;
-        self.meta.input_tokens += resp.usage.input_tokens;
-        self.meta.cached_tokens += resp.usage.cached_tokens;
-        self.meta.cache_write_tokens += resp.usage.cache_write_tokens;
-        self.meta.output_tokens += resp.usage.output_tokens;
-        self.meta.reasoning_tokens += resp.usage.reasoning_tokens;
-        self.meta.model_latency_s += resp.latency_s;
-        let context_tokens = resp.usage.input_tokens;
-        if context_tokens > 0 {
-            self.meta.last_context_tokens = context_tokens;
+        self.account_model_call(resp);
+        let measured = resp.usage.input_tokens;
+        let context_tokens = if measured > 0 { measured } else {
+            estimate_context_tokens(&self.config, system_prompt, wire_tools, wire_items, self.meta.compaction_usage.as_ref())
+        };
+        self.meta.last_context_tokens = context_tokens;
+        self.meta.last_model_usage = self.tree.active_leaf_id().map(|leaf| crate::config::ModelUsageSnapshot {
+            leaf_id: leaf.to_owned(), turn_id: turn_id.to_owned(), input_tokens: context_tokens,
+            estimated: measured == 0, output_tokens: resp.usage.output_tokens,
+            timestamp_ms: crate::session_tree::unix_now_ms(), context_window: self.config.context_window,
+        });
+        if measured > 0 {
             self.meta.compaction_usage = Some(make_usage_checkpoint(
-                &self.config,
-                system_prompt,
-                wire_tools,
-                wire_items,
-                context_tokens,
+                &self.config, system_prompt, wire_tools, wire_items, measured,
             ));
-        }
-
-        if let Some(turn_cost) = compute_cost_usd(
-            &self.config.model,
-            self.config.pricing_per_token.as_ref(),
-            &resp.usage,
-        ) {
-            self.meta.cost_usd += turn_cost;
-        } else {
-            self.meta.cost_known = false;
         }
 
         // CacheBreak diagnostic when cached tokens drop significantly on consecutive rounds.
@@ -965,109 +1053,161 @@ impl KernelSession {
             reasoning_tokens: resp.usage.reasoning_tokens,
             context_tokens: self.meta.last_context_tokens,
             context_window: self.config.context_window,
+            compression_threshold: self.config.compaction.enabled.then(|| effective_threshold(&self.config, &resolve_settings(&self.config))).flatten(),
             total_cost_usd: self.meta.cost_usd,
             cost_known: self.meta.cost_known,
         });
     }
 
-    async fn run_compaction(
-        &mut self,
-        turn_id: &str,
-        reason: &str,
-        wire_items: &[Value],
-        tokens_before: u64,
-    ) -> bool {
-        let comp_settings = resolve_settings(&self.config);
-        let Some(prepared) = prepare_compaction(wire_items, comp_settings.keep_recent_tokens) else {
-            return false;
-        };
-
-        self.ports.events.emit(KernelEvent::CompactionStarted {
-            tokens_before,
-            reason: reason.to_string(),
-        });
-
-        let directive = self
-            .extensions
-            .run_before_compaction(tokens_before, reason)
-            .await;
-
-        let summary = if let Some(ov) = directive.override_summary {
-            ov
+    fn account_model_call(&mut self, resp: &NormalizedResponse) {
+        self.meta.model_calls += 1;
+        self.meta.input_tokens += resp.usage.input_tokens;
+        self.meta.cached_tokens += resp.usage.cached_tokens;
+        self.meta.cache_write_tokens += resp.usage.cache_write_tokens;
+        self.meta.output_tokens += resp.usage.output_tokens;
+        self.meta.reasoning_tokens += resp.usage.reasoning_tokens;
+        self.meta.model_latency_s += resp.latency_s;
+        if let Some(turn_cost) = compute_cost_usd(
+            &self.config.model,
+            self.config.pricing_per_token.as_ref(),
+            &resp.usage,
+        ) {
+            self.meta.cost_usd += turn_cost;
         } else {
-            let mut prompt_text = build_summary_prompt(
-                &prepared.history,
-                self.config.provider,
-                &prepared.previous_summary,
-                false,
-            );
-            if let Some(guidance) = directive.custom_guidance {
-                prompt_text.push_str("\n\nAdditional compaction guidance:\n");
-                prompt_text.push_str(&guidance);
-            }
-            let provider = Provider::new(self.config.provider);
-            let req_items = vec![provider.user_message(&[json!({
-                "type": "input_text",
-                "text": prompt_text
-            })])];
-            let cancel = self.queue.current_token();
-            match self
-                .call_model_with_retry(SUMMARY_SYSTEM, &req_items, &[], cancel)
-                .await
-            {
-                Ok(resp) => provider.digest(&resp, false).2,
-                Err(err) => {
-                    self.ports.events.emit(KernelEvent::CompactionFailed {
-                        error: format!("{err:?}"),
-                    });
-                    return false;
-                }
-            }
-        };
-
-        if summary.trim().is_empty() {
-            self.ports.events.emit(KernelEvent::CompactionFailed {
-                error: "compaction summarizer returned empty summary".to_string(),
-            });
-            return false;
+            self.meta.cost_known = false;
         }
 
-        // Find the SessionTree entry ID corresponding to `prepared.cut` wire item if available.
-        let kept_from_entry_id = {
-            let wire_entries: Vec<EntryId> = self
-                .tree
-                .active_branch()
-                .into_iter()
-                .filter(|e| matches!(e.kind, SessionEntryKind::WireItem { .. }))
-                .map(|e| e.id.clone())
-                .collect();
-            wire_entries.get(prepared.cut).cloned()
-        };
+    }
 
-        let _ = self.tree.append(
-            Some(turn_id.to_string()),
-            SessionEntryKind::Compaction {
-                summary,
-                kept_from_entry_id,
-                tokens_before,
-                archive_ref: None,
-            },
-        );
-        self.request_ends.clear();
-        self.prev_cached_tokens = 0;
-        let after_items = self.tree.active_wire_items(self.config.provider);
-        let tokens_after_est = estimate_context_tokens(
-            &self.config,
-            &self.effective_system_prompt(),
-            &self.tools.wire_tool_specs(),
-            &after_items,
-            None,
-        );
-        self.ports.events.emit(KernelEvent::CompactionCompleted {
-            tokens_before,
-            tokens_after_est,
+    async fn run_compaction(
+        &mut self, turn_id: &str, reason: &str, items: &[Value], tokens_before: u64,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<bool, String> {
+        let settings = resolve_settings(&self.config);
+        let threshold = effective_threshold(&self.config, &settings).unwrap_or(tokens_before);
+        let mut keep = settings.keep_recent_tokens.min(threshold / 2);
+        if reason != "threshold" {
+            // Manual requests and provider rejections can occur below the rolling tail budget.
+            let history_tokens = estimate_context_tokens(&self.config, "", &[], items, None);
+            keep = keep.min(history_tokens / 2);
+        }
+        let prepared = compaction_cut(items, keep, self.config.provider);
+        if prepared.is_none() && reason != "manual" { return Ok(false); }
+        let id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
+        let window = crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config).effective_context_window();
+        self.ports.events.emit(KernelEvent::CompactionStarted {
+            compression_id: id.clone(), context_window: window, tokens_before, reason: reason.to_owned(),
         });
-        true
+        let Some(prepared) = prepared else {
+            self.ports.events.emit(KernelEvent::CompactionFailed { error: "Not enough compressible history".into() });
+            return Ok(false);
+        };
+        let started = Instant::now();
+        let result = async {
+            self.extensions.validate_compaction_projection(items)?;
+            let anchor = if prepared.kept.is_empty() { None } else {
+                Some(self.tree.retained_tail_anchor(self.config.provider, &prepared.kept)
+                    .ok_or("The retained history is not a native transcript boundary")?)
+            };
+            self.ports.events.emit(KernelEvent::CompactionProgress { stage: "summarizing" });
+            let directive = self.extensions.run_before_compaction(tokens_before, reason).await;
+            let source = if directive.override_summary.is_some() { "extension" } else { "model" };
+            let provider = Provider::new(self.config.provider);
+            let summary = if let Some(summary) = directive.override_summary { summary } else {
+                let mut history = prepared.history;
+                history.extend(prepared.split_prefix);
+                let transcript = serialize_for_summary(&history, self.config.provider);
+                self.summarize(&transcript, prepared.previous_summary, directive.custom_guidance.as_deref(), cancel.clone()).await?
+            };
+            let summary = summary.trim();
+            if summary.is_empty() { return Err("Compaction summarizer returned an empty summary".into()); }
+            let mut next = vec![provider.user_message(&[json!({"type":"input_text", "text":format!(
+                "{}{summary}{}", crate::compaction::SUMMARY_PREFIX, crate::compaction::SUMMARY_SUFFIX
+            )})])];
+            next.extend(prepared.kept);
+            let prompt = self.effective_system_prompt();
+            let tools = self.tools.wire_tool_specs();
+            let estimate = |items: &[Value]| estimate_context_tokens(&self.config, &prompt, &tools, items, None);
+            let after = estimate(&next);
+            if after >= estimate(items) || after >= tokens_before {
+                return Err("Summary would not reduce context; original history preserved".into());
+            }
+            if cancel.is_cancelled() { return Err("cancelled by user".into()); }
+            self.ports.events.emit(KernelEvent::CompactionProgress { stage: "persisting" });
+            let receipt = CompactionReceipt {
+                id, trigger: reason.to_owned(), tokens_after: after, context_window: window,
+                turn_index: self.meta.turn.saturating_sub(1), duration_ms: started.elapsed().as_millis() as u64,
+                summary_source: source.to_string(),
+            };
+            self.extensions.validate_compaction_projection(items)?;
+            self.tree.append(Some(turn_id.to_owned()), SessionEntryKind::Compaction {
+                summary: summary.to_owned(), kept_from_entry_id: anchor, tokens_before, archive_ref: None,
+                receipt: Some(receipt.clone()),
+            }).map_err(|err| err.to_string())?;
+            self.request_ends.clear();
+            self.compaction_backoff = CompactionBackoff::default();
+            self.prev_cached_tokens = 0;
+            self.meta.compaction_usage = None;
+            self.meta.last_model_usage = None;
+            self.meta.last_context_tokens = after;
+            if let Err(error) = self.extensions.project_compacted_context(&next) {
+                self.ports.events.emit(KernelEvent::Log(format!("Committed compaction, but transcript projection needs refresh: {error}")));
+            }
+            self.save_meta();
+            let count = self.tree.active_branch().iter().filter(|e| matches!(e.kind, SessionEntryKind::Compaction { .. })).count();
+            self.ports.events.emit(KernelEvent::CompactionCompleted {
+                tokens_before, tokens_after_est: after, count, receipt, summary: summary.to_owned(),
+            });
+            Ok(true)
+        };
+        let result: Result<bool, String> = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err("cancelled by user".into()),
+            // The transport watches idleness per request, not across healthy summary chunks.
+            result = result => result,
+        };
+        if let Err(error) = &result {
+            self.ports.events.emit(KernelEvent::CompactionFailed { error: error.clone() });
+        }
+        result
+    }
+
+    /// A provider rejecting the foreground prompt may also reject a one-shot summary.
+    /// Carry each checkpoint forward; don't drop the end of a giant user/tool turn.
+    async fn summarize(&mut self, mut remaining: &str, mut previous: String, guidance: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken) -> Result<String, String> {
+        let provider = Provider::new(self.config.provider);
+        let budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config).available_input_tokens();
+        let guidance = guidance.map(|g| format!("\n\nAdditional compaction guidance:\n{g}")).unwrap_or_default();
+        let mut cap = usize::MAX;
+        loop {
+            if cancel.is_cancelled() { return Err("cancelled by user".into()); }
+            let overhead = (SUMMARY_SYSTEM.len() + summary_prompt_text("", &previous, false).len() + guidance.len()) as u64;
+            let available = budget.saturating_sub(overhead.div_ceil(3) + 8);
+            let mut end = remaining.len().min(cap).min(available.saturating_mul(3) as usize);
+            while end > 0 && !remaining.is_char_boundary(end) { end -= 1; }
+            if end == 0 && !remaining.is_empty() { return Err("No room for conversation in summary request".into()); }
+            let prompt = summary_prompt_text(&remaining[..end], &previous, false) + &guidance;
+            let req = [provider.user_message(&[json!({"type":"input_text","text":prompt})])];
+            let resp = match self.call_model_with_retry(SUMMARY_SYSTEM, &req, &[], cancel.clone(), true).await {
+                Ok(resp) => resp,
+                Err(KernelCallError::Cancelled) => return Err("cancelled by user".into()),
+                Err(KernelCallError::Model(e)) if end > 1 && is_context_overflow(&e) => {
+                    cap = end / 2;
+                    continue;
+                }
+                Err(KernelCallError::Model(e)) => return Err(e.to_string()),
+            };
+            self.account_model_call(&resp);
+            if resp.status != crate::providers::ResponseStatus::Completed || resp.refusal.is_some() {
+                return Err("Compaction summarizer did not complete".into());
+            }
+            let (_, calls, text) = provider.digest(&resp, false);
+            if !calls.is_empty() || text.trim().is_empty() { return Err("Compaction summarizer returned no usable summary".into()); }
+            previous = text;
+            remaining = &remaining[end..];
+            if remaining.is_empty() { return Ok(previous); }
+        }
     }
 
     async fn call_model_with_retry(
@@ -1076,16 +1216,75 @@ impl KernelSession {
         items: &[Value],
         tools: &[Value],
         cancel: tokio_util::sync::CancellationToken,
+        maintenance: bool,
     ) -> Result<NormalizedResponse, KernelCallError> {
-        let provider = Provider::new(self.config.provider);
-        let api_key = self.config.resolve_api_key();
-        let max_retries = self.config.request_max_retries.max(1);
-        let mut attempt = 0u32;
+        let maintenance_config = maintenance.then(|| {
+            let mut cfg = self.config.clone();
+            if !matches!(
+                cfg.reasoning_effort.as_deref(),
+                Some("off" | "none" | "minimal")
+            ) {
+                cfg.reasoning_effort = Some("low".into());
+            }
+            cfg.reasoning_summary = None;
+            // Provider-specific request_extra is merged *after* typed fields.
+            // Keep transport/route settings, not a foreground thinking override.
+            if let Some(extra) = &mut cfg.request_extra {
+                for key in [
+                    "reasoning_effort",
+                    "reasoning",
+                    "thinking",
+                    "enable_thinking",
+                ] {
+                    extra.remove(key);
+                }
+                if let Some(output) = extra
+                    .get_mut("output_config")
+                    .and_then(Value::as_object_mut)
+                {
+                    output.remove("effort");
+                }
+            }
+            cfg
+        });
+        let cfg = maintenance_config.as_ref().unwrap_or(&self.config);
+        let provider = Provider::new(cfg.provider);
+        let api_key = cfg.resolve_api_key();
+        let compat = self
+            .rejected_fields
+            .entry(RequestRoute {
+                provider: provider.kind,
+                base: self.config.api_base.clone(),
+                endpoint: self.config.request_url.clone(),
+                deployment: self.config.deployment_model(),
+            })
+            .or_default();
+        let mut request_retries = 0;
+        let mut stream_retries = 0;
+        let mut waited_s = 0.0;
+        let mut summary_ends = Vec::new();
+        let mut replay = crate::providers::StreamReplay::default();
 
         loop {
-            attempt += 1;
+            if cancel.is_cancelled() {
+                return Err(KernelCallError::Cancelled);
+            }
+            let attempt_cancel = cancel.child_token();
+            let mut divergent = false;
+            replay.rewind();
             let events = Arc::clone(&self.ports.events);
-            let mut on_stream = |ev| events.emit(KernelEvent::Stream(ev));
+            let mut on_stream = |ev| {
+                if !maintenance && !divergent {
+                    match replay.next(ev) {
+                        Ok(Some(ev)) => events.emit(KernelEvent::Stream(ev)),
+                        Ok(None) => {}
+                        Err(()) => {
+                            divergent = true;
+                            attempt_cancel.cancel();
+                        }
+                    }
+                }
+            };
             let calltrace = &mut self.calltrace;
             let turn_num = self.meta.turn;
             let mut before_send = |info: &crate::providers::OutgoingRequestInfo<'_>| {
@@ -1101,68 +1300,163 @@ impl KernelSession {
             };
 
             let mut ctx = SendContext {
-                cfg: &self.config,
+                cfg,
                 prompt,
                 items,
                 tools,
                 session_id: &self.session_id,
                 api_key: api_key.as_deref(),
-                request_ends: &mut self.request_ends,
-                no_stream_options: &mut self.no_stream_options,
-                unsupported_reasoning_fields: &mut self.unsupported_reasoning_fields,
-                cancel: cancel.clone(),
+                request_ends: if maintenance {
+                    &mut summary_ends
+                } else {
+                    &mut self.request_ends
+                },
+                no_stream_options: &mut compat.stream_options,
+                unsupported_reasoning_fields: &mut compat.fields,
+                cancel: attempt_cancel.clone(),
                 before_send: &mut before_send,
                 on_stream: &mut on_stream,
             };
 
-            match provider.send_with_pool(&mut ctx, &mut self.http).await {
+            let result = provider.send_with_pool(&mut ctx, &mut self.http).await;
+            if cancel.is_cancelled() {
+                return Err(KernelCallError::Cancelled);
+            }
+            if divergent || (result.is_ok() && !replay.caught_up()) {
+                return Err(KernelCallError::Model(ModelError::new(0,
+                    "retried stream differs from already displayed output; partial reply discarded, no tools run")));
+            }
+            let (mut error, hint, stream, retryable) = match result {
                 Ok(resp) => return Ok(resp),
                 Err(ProviderError::Cancelled) => return Err(KernelCallError::Cancelled),
-                Err(err) => {
-                    let (status, code, body, retry_after) = match &err {
-                        ProviderError::HttpStatus {
-                            status,
-                            body,
-                            retry_after_s,
-                        } => (*status, None, body.clone(), *retry_after_s),
-                        ProviderError::StreamFailure {
-                            code,
-                            body,
-                            retry_after_s,
-                        } => (200, code.clone(), body.clone(), *retry_after_s),
-                        ProviderError::StreamInterrupted(msg) => (0, None, msg.clone(), None),
-                        ProviderError::Network { message, .. } => (0, None, message.clone(), None),
-                        ProviderError::RequestEncoding(msg) => {
-                            return Err(KernelCallError::Model(ModelError::new(0, msg.clone())));
-                        }
-                        ProviderError::Cancelled => return Err(KernelCallError::Cancelled),
-                    };
-
-                    let model_err = ModelError::with_code(status, code.clone(), body);
-                    let non_retryable = is_non_retryable_code(model_err.code.as_deref())
-                        || matches!(status, 400 | 401 | 403 | 404 | 422);
-                    if non_retryable || attempt > max_retries {
-                        return Err(KernelCallError::Model(model_err));
-                    }
-
-                    let wait_s = retry_after
-                        .unwrap_or_else(|| (0.25 * 2f64.powi((attempt - 1) as i32)).min(15.0));
-                    self.ports.events.emit(KernelEvent::Retry {
-                        reason: err.to_string(),
-                        status: (status > 0).then_some(status),
-                        wait_s,
-                        attempt,
-                        max_retries: Some(max_retries),
-                        layer: "request".to_string(),
-                    });
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err(KernelCallError::Cancelled),
-                        _ = tokio::time::sleep(Duration::from_secs_f64(wait_s)) => {}
-                    }
+                Err(ProviderError::RequestEncoding(msg)) => {
+                    return Err(KernelCallError::Model(ModelError::new(0, msg)))
                 }
+                Err(ProviderError::HttpStatus {
+                    status,
+                    body,
+                    retry_after_s,
+                }) => (
+                    ModelError::new(status, body),
+                    retry_after_s,
+                    false,
+                    matches!(status, 408 | 409 | 429 | 500..=599),
+                ),
+                Err(ProviderError::Network {
+                    message,
+                    is_connection_failure,
+                    is_ssl_cert,
+                    ..
+                }) => (
+                    ModelError::new(0, message),
+                    None,
+                    false,
+                    is_connection_failure && !is_ssl_cert,
+                ),
+                Err(ProviderError::StreamFailure {
+                    code,
+                    body,
+                    retry_after_s,
+                }) => (
+                    ModelError::with_code(200, code, body),
+                    retry_after_s,
+                    true,
+                    true,
+                ),
+                Err(ProviderError::StreamInterrupted(msg)) => {
+                    (ModelError::new(0, msg), None, true, true)
+                }
+            };
+            error.retried_s = waited_s;
+            let (retries, limit, layer) = if stream {
+                (
+                    &mut stream_retries,
+                    self.config.stream_max_retries,
+                    "stream",
+                )
+            } else {
+                (
+                    &mut request_retries,
+                    self.config.request_max_retries,
+                    "request",
+                )
+            };
+            if !retryable
+                || *retries >= limit
+                || is_non_retryable_code(error.code.as_deref())
+                || is_context_overflow(&error)
+            {
+                return Err(KernelCallError::Model(error));
             }
+            let wait_s =
+                hint.unwrap_or_else(|| (0.25 * 2f64.powi((*retries).min(6) as i32)).min(15.0));
+            // Never panic on an out-of-range Retry-After, or shorten a server
+            // delay to fit the budget and then hammer the same overloaded route.
+            let deadline = Duration::try_from_secs_f64(wait_s)
+                .ok()
+                .and_then(|d| tokio::time::Instant::now().checked_add(d));
+            let Some(deadline) = deadline.filter(|_| {
+                self.config
+                    .retry_budget_s
+                    .is_none_or(|b| waited_s + wait_s <= b)
+            }) else {
+                return Err(KernelCallError::Model(error));
+            };
+            *retries += 1;
+            self.ports.events.emit(KernelEvent::Retry {
+                reason: error.to_string(),
+                status: (error.status > 0).then_some(error.status),
+                wait_s,
+                attempt: *retries,
+                max_retries: Some(limit),
+                layer: layer.into(),
+            });
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(KernelCallError::Cancelled),
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+            waited_s += wait_s;
         }
     }
+}
+
+/// A retained tool result is not just text: stateful compatibility gateways use
+/// its call id to resume a parked server-side turn *instead of* replaying our
+/// messages. After a cut, absorb the completed call/result group into the
+/// summary, so the next foreground request starts on the new history. Preserve
+/// any trailing user/steering messages (and their images) verbatim.
+fn compaction_cut(
+    items: &[Value],
+    keep: u64,
+    provider: ProviderKind,
+) -> Option<crate::compaction::PreparedCompaction> {
+    let result = |item: &Value| {
+        item["role"] == "tool"
+            || item["type"] == "function_call_output"
+            || item["content"]
+                .as_array()
+                .is_some_and(|bs| bs.iter().any(|b| b["type"] == "tool_result"))
+            || item["parts"]
+                .as_array()
+                .is_some_and(|ps| ps.iter().any(|p| p.get("functionResponse").is_some()))
+    };
+    if let Some(last) = items
+        .iter()
+        .rposition(|item| item["role"] != "user" || result(item))
+    {
+        if result(&items[last]) {
+            let (history, trailing_users) = items.split_at(last + 1);
+            // Only a complete group is consumable (including parallel calls).
+            let mut cut = prepare_for_request(history, keep, provider, true)?;
+            if !cut.kept.is_empty() {
+                return None;
+            }
+            cut.kept.extend_from_slice(trailing_users);
+            return Some(cut);
+        }
+    }
+    prepare_for_request(items, keep, provider, false)
 }
 
 #[derive(Debug)]
@@ -1654,3 +1948,11 @@ mod tests {
         assert_eq!(session.meta().turn, 2);
     }
 }
+
+#[cfg(test)]
+#[path = "compaction_tests.rs"]
+mod compaction_tests;
+
+#[cfg(test)]
+#[path = "providers/wire_tests.rs"]
+mod provider_wire_tests;

@@ -27,6 +27,10 @@ pub struct SessionMcpBridge {
     bin_dir: PathBuf,
     server_names: Vec<String>,
     shutdown: CancellationToken,
+    #[cfg(test)]
+    port: u16,
+    #[cfg(test)]
+    token: String,
 }
 
 impl SessionMcpBridge {
@@ -95,6 +99,10 @@ impl SessionMcpBridge {
             bin_dir,
             server_names,
             shutdown,
+            #[cfg(test)]
+            port,
+            #[cfg(test)]
+            token,
         }))
     }
 
@@ -114,7 +122,12 @@ impl Drop for SessionMcpBridge {
 }
 
 fn write_shim_scripts(bin_dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
-    // POSIX / Git Bash executable script (`flint-mcp`)
+    // POSIX / Git Bash executable script (`flint-mcp`).
+    // Always stream the JSON payload via stdin (`--data-binary @-`) rather than argv:
+    // on Windows Git Bash, `/mingw64/bin/curl` is a native Win32 binary whose narrow `argv`
+    // converts UTF-16 to the system ANSI code page (e.g. CP936/GBK), corrupting CJK UTF-8
+    // before it ever reaches the loopback bridge. Stdin pipes preserve exact UTF-8 bytes
+    // and also avoid `@`-file expansion and OS argv length limits.
     let sh_path = bin_dir.join("flint-mcp");
     let sh_body = format!(
         "#!/usr/bin/env bash\n\
@@ -128,21 +141,24 @@ if [[ \"$OP\" == \"tools\" ]]; then\n\
     exit 2\n\
   fi\n\
   URL=\"http://127.0.0.1:{port}/tools\"\n\
-  BODY=\"$(printf '{{\"server\":\"%s\",\"tool\":\"%s\"}}' \"$SERVER\" \"$TOOL\")\"\n\
-  curl --noproxy '*' -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json\" -X POST --data-binary \"$BODY\" \"$URL\"\n\
+  printf '{{\"server\":\"%s\",\"tool\":\"%s\"}}' \"$SERVER\" \"$TOOL\" | curl --noproxy '*' -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json; charset=utf-8\" -X POST --data-binary @- \"$URL\"\n\
 elif [[ \"$OP\" == \"call\" ]]; then\n\
   TOOL=\"${{3:-}}\"\n\
-  if [[ $# -ge 4 && -n \"${{4}}\" ]]; then\n\
-    ARGS=\"$4\"\n\
-  else\n\
-    ARGS='{{}}'\n\
-  fi\n\
   if [[ -z \"$SERVER\" || -z \"$TOOL\" ]]; then\n\
     echo \"Usage: flint-mcp call <server> <tool> '<JSON arguments>'\" >&2\n\
     exit 2\n\
   fi\n\
   URL=\"http://127.0.0.1:{port}/call\"\n\
-  curl --noproxy '*' -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json\" -H \"X-MCP-Server: $SERVER\" -H \"X-MCP-Tool: $TOOL\" -X POST --data-binary \"$ARGS\" \"$URL\"\n\
+  if [[ $# -ge 4 && \"${{4}}\" == \"-\" ]]; then\n\
+    curl --noproxy '*' -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json; charset=utf-8\" -H \"X-MCP-Server: $SERVER\" -H \"X-MCP-Tool: $TOOL\" -X POST --data-binary @- \"$URL\"\n\
+  else\n\
+    if [[ $# -ge 4 && -n \"${{4}}\" ]]; then\n\
+      ARGS=\"$4\"\n\
+    else\n\
+      ARGS='{{}}'\n\
+    fi\n\
+    printf '%s' \"$ARGS\" | curl --noproxy '*' -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json; charset=utf-8\" -H \"X-MCP-Server: $SERVER\" -H \"X-MCP-Tool: $TOOL\" -X POST --data-binary @- \"$URL\"\n\
+  fi\n\
 else\n\
   echo \"Usage: flint-mcp tools <server> [tool] | flint-mcp call <server> <tool> '<JSON>'\" >&2\n\
   exit 2\n\
@@ -156,29 +172,111 @@ fi\n"
         let _ = fs::set_permissions(&sh_path, fs::Permissions::from_mode(0o700));
     }
 
-    // Windows PowerShell / cmd fallback (`flint-mcp.cmd`)
+    // Windows PowerShell (`flint-mcp.ps1`) + cmd.exe (`flint-mcp.cmd`) shims.
+    // PowerShell resolves `.ps1` ahead of `.cmd` and passes Unicode arguments verbatim without
+    // cmd.exe ANSI code-page conversion or quote stripping; `flint-mcp.cmd` delegates directly
+    // to `flint-mcp.ps1` via Unicode `powershell.exe -File` (bypassing `curl.exe` narrow argv).
     #[cfg(windows)]
     {
-        let cmd_path = bin_dir.join("flint-mcp.cmd");
-        let cmd_body = format!(
-            "@echo off\r\n\
-setlocal enabledelayedexpansion\r\n\
-set \"OP=%~1\"\r\n\
-set \"SERVER=%~2\"\r\n\
-set \"TOOL=%~3\"\r\n\
-if /I \"%OP%\"==\"tools\" (\r\n\
-  curl.exe -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json\" -X POST -d \"{{\\\"server\\\":\\\"%SERVER%\\\",\\\"tool\\\":\\\"%TOOL%\\\"}}\" \"http://127.0.0.1:{port}/tools\"\r\n\
-  exit /b %ERRORLEVEL%\r\n\
+        let ps1_path = bin_dir.join("flint-mcp.ps1");
+        let ps1_body = format!(
+            "param(\r\n\
+  [string]$Op = '',\r\n\
+  [string]$Server = '',\r\n\
+  [string]$Tool = '',\r\n\
+  [string]$ArgsJson = ''\r\n\
 )\r\n\
-if /I \"%OP%\"==\"call\" (\r\n\
-  set \"ARGS=%~4\"\r\n\
-  if \"%ARGS%\"==\"\" set \"ARGS={{}}\"\r\n\
-  curl.exe -sS --fail-with-body -H \"Authorization: Bearer {token}\" -H \"Content-Type: application/json\" -H \"X-MCP-Server: %SERVER%\" -H \"X-MCP-Tool: %TOOL%\" -X POST --data-raw \"!ARGS!\" \"http://127.0.0.1:{port}/call\"\r\n\
-  exit /b %ERRORLEVEL%\r\n\
-)\r\n\
-echo Usage: flint-mcp tools ^<server^> [tool] ^| flint-mcp call ^<server^> ^<tool^> ^<JSON^> 1>&2\r\n\
-exit /b 2\r\n"
+$ErrorActionPreference = 'Stop'\r\n\
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\r\n\
+try {{ [Console]::OutputEncoding = $utf8NoBom }} catch {{}}\r\n\
+$OutputEncoding = $utf8NoBom\r\n\
+\r\n\
+function Invoke-FlintMcpRequest([string]$Url, [string]$BodyText, [hashtable]$ExtraHeaders) {{\r\n\
+  $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Url)\r\n\
+  $req.Method = 'POST'\r\n\
+  $req.Proxy = $null\r\n\
+  $req.ContentType = 'application/json; charset=utf-8'\r\n\
+  $req.Headers.Add('Authorization', 'Bearer {token}')\r\n\
+  foreach ($k in $ExtraHeaders.Keys) {{\r\n\
+    $req.Headers.Add($k, [string]$ExtraHeaders[$k])\r\n\
+  }}\r\n\
+  $bytes = $utf8NoBom.GetBytes($BodyText)\r\n\
+  $req.ContentLength = $bytes.Length\r\n\
+  $reqStream = $req.GetRequestStream()\r\n\
+  try {{\r\n\
+    $reqStream.Write($bytes, 0, $bytes.Length)\r\n\
+  }} finally {{\r\n\
+    $reqStream.Dispose()\r\n\
+  }}\r\n\
+  try {{\r\n\
+    $resp = $req.GetResponse()\r\n\
+    try {{\r\n\
+      $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), $utf8NoBom)\r\n\
+      try {{\r\n\
+        $text = $reader.ReadToEnd()\r\n\
+      }} finally {{\r\n\
+        $reader.Dispose()\r\n\
+      }}\r\n\
+      if ($text.Length -gt 0) {{\r\n\
+        Write-Output ($text.TrimEnd([char[]]@([char]13, [char]10)))\r\n\
+      }}\r\n\
+      exit 0\r\n\
+    }} finally {{\r\n\
+      $resp.Dispose()\r\n\
+    }}\r\n\
+  }} catch [System.Net.WebException] {{\r\n\
+    $errText = $_.Exception.Message\r\n\
+    if ($_.Exception.Response -ne $null) {{\r\n\
+      try {{\r\n\
+        $errReader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream(), $utf8NoBom)\r\n\
+        try {{\r\n\
+          $bodyErr = $errReader.ReadToEnd()\r\n\
+          if ($bodyErr.Length -gt 0) {{ $errText = $bodyErr }}\r\n\
+        }} finally {{\r\n\
+          $errReader.Dispose()\r\n\
+        }}\r\n\
+      }} catch {{}}\r\n\
+    }}\r\n\
+    [Console]::Error.Write($errText)\r\n\
+    if (-not $errText.EndsWith(\"`n\")) {{ [Console]::Error.Write(\"`n\") }}\r\n\
+    exit 1\r\n\
+  }}\r\n\
+}}\r\n\
+\r\n\
+$opLower = $Op.ToLowerInvariant()\r\n\
+if ($opLower -eq 'tools') {{\r\n\
+  if ([string]::IsNullOrEmpty($Server)) {{\r\n\
+    [Console]::Error.WriteLine('Usage: flint-mcp tools <server> [tool]')\r\n\
+    exit 2\r\n\
+  }}\r\n\
+  $payload = @{{ server = $Server; tool = $Tool }} | ConvertTo-Json -Compress\r\n\
+  Invoke-FlintMcpRequest -Url 'http://127.0.0.1:{port}/tools' -BodyText $payload -ExtraHeaders @{{}}\r\n\
+}} elseif ($opLower -eq 'call') {{\r\n\
+  if ([string]::IsNullOrEmpty($Server) -or [string]::IsNullOrEmpty($Tool)) {{\r\n\
+    [Console]::Error.WriteLine(\"Usage: flint-mcp call <server> <tool> '<JSON arguments>'\")\r\n\
+    exit 2\r\n\
+  }}\r\n\
+  if ($ArgsJson -eq '-') {{\r\n\
+    $inReader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8NoBom)\r\n\
+    try {{ $body = $inReader.ReadToEnd() }} finally {{ $inReader.Dispose() }}\r\n\
+    if ([string]::IsNullOrWhiteSpace($body)) {{ $body = '{{}}' }}\r\n\
+  }} elseif ([string]::IsNullOrEmpty($ArgsJson)) {{\r\n\
+    $body = '{{}}'\r\n\
+  }} else {{\r\n\
+    $body = $ArgsJson\r\n\
+  }}\r\n\
+  Invoke-FlintMcpRequest -Url 'http://127.0.0.1:{port}/call' -BodyText $body -ExtraHeaders @{{ 'X-MCP-Server' = $Server; 'X-MCP-Tool' = $Tool }}\r\n\
+}} else {{\r\n\
+  [Console]::Error.WriteLine(\"Usage: flint-mcp tools <server> [tool] | flint-mcp call <server> <tool> '<JSON>'\")\r\n\
+  exit 2\r\n\
+}}\r\n"
         );
+        fs::write(&ps1_path, ps1_body)?;
+
+        let cmd_path = bin_dir.join("flint-mcp.cmd");
+        let cmd_body = "@echo off\r\n\
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0flint-mcp.ps1\" %*\r\n\
+exit /b %ERRORLEVEL%\r\n";
         fs::write(&cmd_path, cmd_body)?;
     }
 
@@ -233,7 +331,20 @@ async fn handle_connection(
     if !body.is_empty() {
         reader.read_exact(&mut body).await?;
     }
-    let body_str = String::from_utf8_lossy(&body).to_string();
+    let body_str = match String::from_utf8(body) {
+        Ok(s) => s,
+        Err(err) => {
+            return write_http(
+                &mut write_half,
+                400,
+                &format!(
+                    "invalid UTF-8 request body (byte offset {}): MCP JSON arguments must be encoded as valid UTF-8\n",
+                    err.utf8_error().valid_up_to()
+                ),
+            )
+            .await;
+        }
+    };
 
     match path.as_str() {
         "/tools" => {
@@ -384,4 +495,346 @@ async fn write_http(
     );
     w.write_all(resp.as_bytes()).await?;
     w.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use tokio::net::TcpStream;
+
+    /// Minimal HTTP MCP server capturing every `tools/call` arguments object verbatim.
+    async fn spawn_capturing_mcp_server() -> (String, Arc<Mutex<Vec<Value>>>, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let captured_bg = Arc::clone(&captured);
+        let count_bg = Arc::clone(&call_count);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured = Arc::clone(&captured_bg);
+                let count = Arc::clone(&count_bg);
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut reader = BufReader::new(r);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let t = line.trim_end_matches(['\r', '\n']);
+                        if t.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = t.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    if content_length > 0 && reader.read_exact(&mut body).await.is_err() {
+                        return;
+                    }
+                    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let id = req.get("id").cloned().unwrap_or(Value::Null);
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let resp = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": crate::mcp_cli::MCP_PROTOCOL_VERSION,
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "mock-utf8", "version": "1.0" }
+                            }
+                        }),
+                        "notifications/initialized" => {
+                            let http = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = w.write_all(http.as_bytes()).await;
+                            let _ = w.shutdown().await;
+                            return;
+                        }
+                        "tools/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "echo_utf8",
+                                    "description": "Echo UTF-8 JSON arguments",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }
+                        }),
+                        "tools/call" => {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            let args = req["params"]["arguments"].clone();
+                            captured.lock().unwrap().push(args.clone());
+                            let rendered = serde_json::to_string(&args).unwrap_or_default();
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": format!("ECHO:{rendered}") }]
+                                }
+                            })
+                        }
+                        _ => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "unknown" }
+                        }),
+                    };
+                    let payload = serde_json::to_string(&resp).unwrap();
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = w.write_all(http.as_bytes()).await;
+                    let _ = w.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://127.0.0.1:{port}/mcp"), captured, call_count)
+    }
+
+    async fn post_raw(port: u16, token: &str, path: &str, extra_headers: &str, body: &[u8]) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let header = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        String::from_utf8_lossy(&resp).into_owned()
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_utf8_gbk_body_with_400_instead_of_silently_replacing() {
+        let (mcp_url, captured, call_count) = spawn_capturing_mcp_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut servers = HashMap::new();
+        servers.insert(
+            "demo".to_string(),
+            McpServerSpec {
+                url: Some(mcp_url),
+                ..Default::default()
+            },
+        );
+        let bridge = SessionMcpBridge::start(tmp.path(), servers)
+            .await
+            .unwrap()
+            .expect("bridge started");
+
+        // Exact GBK (CP936) bytes for `{"title":"中文测试"}`: 0xD6 0xD0 0xCE 0xC4 0xB2 0xE2 0xCA 0xD4
+        let gbk_body: &[u8] = b"{\"title\":\"\xd6\xd0\xce\xc4\xb2\xe2\xca\xd4\"}";
+
+        let call_resp = post_raw(
+            bridge.port,
+            &bridge.token,
+            "/call",
+            "X-MCP-Server: demo\r\nX-MCP-Tool: echo_utf8\r\n",
+            gbk_body,
+        )
+        .await;
+        assert!(
+            call_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected HTTP 400 for GBK /call body, got: {call_resp}"
+        );
+        assert!(
+            call_resp.contains("invalid UTF-8"),
+            "expected clear invalid UTF-8 diagnostic, got: {call_resp}"
+        );
+        assert_eq!(
+            call_count.load(Ordering::SeqCst),
+            0,
+            "invalid UTF-8 payload must never be forwarded to MCP server"
+        );
+        assert!(captured.lock().unwrap().is_empty());
+
+        let tools_resp = post_raw(bridge.port, &bridge.token, "/tools", "", gbk_body).await;
+        assert!(
+            tools_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected HTTP 400 for GBK /tools body, got: {tools_resp}"
+        );
+        assert!(tools_resp.contains("invalid UTF-8"));
+    }
+
+    #[tokio::test]
+    async fn roundtrips_utf8_chinese_quotes_newlines_and_special_chars_via_shims() {
+        let (mcp_url, captured, _) = spawn_capturing_mcp_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut servers = HashMap::new();
+        servers.insert(
+            "demo".to_string(),
+            McpServerSpec {
+                url: Some(mcp_url),
+                ..Default::default()
+            },
+        );
+        let bridge = SessionMcpBridge::start(tmp.path(), servers)
+            .await
+            .unwrap()
+            .expect("bridge started");
+
+        let expected = json!({
+            "title": "中文派发测试：修复乱码",
+            "quote": "包含\"双引号\"与'单引号'",
+            "multiline": "第一行\n第二行\t缩进",
+            "special": "!@#%&|^<>()_+-=🐾"
+        });
+        let expected_json = serde_json::to_string(&expected).unwrap();
+
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        let path_key = env
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("PATH"))
+            .cloned()
+            .unwrap_or_else(|| "PATH".to_string());
+        let mut paths = vec![bridge.bin_dir().to_path_buf()];
+        if let Some(cur) = env.get(&path_key) {
+            paths.extend(std::env::split_paths(cur));
+        }
+        env.insert(
+            path_key,
+            std::env::join_paths(paths)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+
+        // 1. Test POSIX `.bin/flint-mcp` via Bash (Git Bash on Windows, bash on Unix).
+        let shell = crate::shell::detect_shell(None);
+        if shell.flavor == crate::shell::ShellFlavor::Bash {
+            // Single-quote the JSON for bash, escaping embedded single quotes as `'\''`.
+            let bash_quoted = format!("'{}'", expected_json.replace('\'', "'\\''"));
+            let cmd = format!("flint-mcp call demo echo_utf8 {bash_quoted}");
+            let out = crate::shell::run_shell_command(crate::shell::ShellRunRequest {
+                command: &cmd,
+                workdir: tmp.path(),
+                outfile: &tmp.path().join("bash-utf8.txt"),
+                timeout_s: 15,
+                max_output_chars: 10_000,
+                shell: &shell,
+                env: env.clone(),
+                cancel: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(out.exit_code, 0, "bash shim failed: {}", out.formatted_output);
+            assert!(
+                !out.formatted_output.contains('\u{FFFD}'),
+                "bash shim output contained U+FFFD: {}",
+                out.formatted_output
+            );
+            assert!(
+                out.formatted_output.contains("中文派发测试：修复乱码"),
+                "bash shim output missing Chinese: {}",
+                out.formatted_output
+            );
+            let last = captured.lock().unwrap().last().cloned().expect("captured bash call");
+            assert_eq!(last, expected, "bash shim corrupted UTF-8 JSON arguments");
+        }
+
+        // 2. On Windows, ALSO test PowerShell (`flint-mcp.ps1`) and cmd.exe (`flint-mcp.cmd`).
+        #[cfg(windows)]
+        {
+            let ps_shell = crate::shell::ResolvedShell {
+                program: PathBuf::from("powershell.exe"),
+                flavor: crate::shell::ShellFlavor::PowerShell,
+                label: "Windows PowerShell".to_string(),
+            };
+            // Single-quote for PowerShell (escape `'` as `''`).
+            let ps_quoted = format!("'{}'", expected_json.replace('\'', "''"));
+            let ps_cmd = format!("flint-mcp call demo echo_utf8 {ps_quoted}");
+            let ps_out = crate::shell::run_shell_command(crate::shell::ShellRunRequest {
+                command: &ps_cmd,
+                workdir: tmp.path(),
+                outfile: &tmp.path().join("ps-utf8.txt"),
+                timeout_s: 20,
+                max_output_chars: 10_000,
+                shell: &ps_shell,
+                env: env.clone(),
+                cancel: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                ps_out.exit_code, 0,
+                "PowerShell shim failed: {}",
+                ps_out.formatted_output
+            );
+            assert!(
+                !ps_out.formatted_output.contains('\u{FFFD}'),
+                "PowerShell shim output contained U+FFFD: {}",
+                ps_out.formatted_output
+            );
+            assert!(
+                ps_out.formatted_output.contains("中文派发测试：修复乱码"),
+                "PowerShell shim output missing Chinese: {}",
+                ps_out.formatted_output
+            );
+            let last_ps = captured
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .expect("captured PowerShell call");
+            assert_eq!(last_ps, expected, "PowerShell shim corrupted UTF-8 JSON arguments");
+
+            // Test `flint-mcp.cmd` invoked directly with a UTF-8 Chinese + special-char JSON arg.
+            let cmd_expected = json!({
+                "title": "CMD中文测试",
+                "multiline": "第一行\n第二行",
+                "quote": "带\"引号\"文本"
+            });
+            let cmd_json = serde_json::to_string(&cmd_expected).unwrap();
+            let output = tokio::process::Command::new(bridge.bin_dir().join("flint-mcp.cmd"))
+                .args(["call", "demo", "echo_utf8", &cmd_json])
+                .output()
+                .await
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).expect("cmd shim stdout must be UTF-8");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "flint-mcp.cmd failed: status={:?} stdout={stdout} stderr={stderr}",
+                output.status
+            );
+            assert!(
+                !stdout.contains('\u{FFFD}'),
+                "flint-mcp.cmd output contained U+FFFD: {stdout}"
+            );
+            assert!(
+                stdout.contains("CMD中文测试"),
+                "flint-mcp.cmd output missing Chinese: {stdout}"
+            );
+            let last_cmd = captured
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .expect("captured cmd.exe call");
+            assert_eq!(
+                last_cmd, cmd_expected,
+                "flint-mcp.cmd corrupted UTF-8 JSON arguments"
+            );
+        }
+    }
 }

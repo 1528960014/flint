@@ -62,6 +62,7 @@ vi.mock('../ai/DefaultHarnessSection', () => ({ default: () => <div>default-harn
 vi.mock('../ai/ReviewCapacitySection', () => ({ default: () => null }));
 vi.mock('../ai/ToolJsonRepairSection', () => ({ default: () => null }));
 vi.mock('../ai/SubagentModelOverrideSection', () => ({ default: () => null }));
+vi.mock('../tools/FingerprintBrowserSection', () => ({ default: () => null }));
 vi.mock('@openbitfun/ui', async (original) => ({
   ...await original<typeof import('@openbitfun/ui')>(),
   Select: ({ value, options, disabled, onValueChange }: { value: string; options: Array<{ value: string; label: string }>; disabled: boolean; onValueChange?: (value: string) => void }) => (
@@ -166,6 +167,13 @@ afterEach(async () => {
 });
 
 describe('Browser and desktop control settings', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke: vi.fn() } });
+  });
+  afterEach(() => {
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
   it('places external control at the end of the page', async () => {
     await render();
     const titles = container.querySelectorAll('[data-openbitfun-part="sectionTitle"]');
@@ -253,6 +261,87 @@ describe('Browser and desktop control settings', () => {
     await render();
     expect(container.textContent).toContain('computerUse.peerUnsupported');
     expect(container.textContent).not.toContain('browserControl.');
+  });
+
+  it('displays browser connection status and toggles Chrome connection and default browser', async () => {
+    mocks.computerUseEnabled = true;
+    const baseSlipwing = {
+      supported: true,
+      engine: 'slipwing',
+      bundled: true,
+      bundleVersion: '0.4.0',
+      nodeAvailable: true,
+      nodeSupported: true,
+      nodeVersion: '22.0.0',
+      running: true,
+      status: 'running',
+      toolCount: 14,
+      defaultMode: 'background',
+      defaultBrowser: 'clean',
+      shareWithAcp: true,
+      dataDir: '/tmp/slipwing',
+      error: null,
+      browserConnection: {
+        status: 'disconnected',
+        connected: false,
+        routeSaved: false,
+        session: null,
+        cdpUrl: null,
+        tabs: null,
+        chromeInstalled: true,
+        chromeRunning: true,
+        remoteDebuggingReady: true,
+        error: null,
+      },
+    };
+    const connectedSlipwing = {
+      ...baseSlipwing,
+      browserConnection: {
+        ...baseSlipwing.browserConnection,
+        status: 'connected',
+        connected: true,
+        routeSaved: true,
+        session: 'agent-desktop-web',
+        tabs: 6,
+      },
+    };
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'computer_use_get_status') {
+        return { computerUseEnabled: true, accessibilityGranted: false, screenCaptureGranted: false, platformNote: null, slipwing: baseSlipwing };
+      }
+      if (command === 'slipwing_browser_connect') {
+        return connectedSlipwing;
+      }
+      if (command === 'slipwing_browser_disconnect') {
+        return baseSlipwing;
+      }
+      if (command === 'slipwing_set_default_browser') {
+        return { ...connectedSlipwing, defaultBrowser: 'chrome' };
+      }
+      return original(command, ...args);
+    });
+
+    await render();
+    expect(container.textContent).toContain('computerUse.slipwing.browserSectionTitle');
+    expect(container.textContent).toContain('computerUse.slipwing.browserStatusDisconnected');
+
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggle"]')!;
+    expect(toggle.checked).toBe(false);
+
+    // Toggle ON -> connects to Chrome
+    await act(async () => { toggle.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'slipwing_browser_connect',
+      { request: { setAsDefault: false } },
+      { timeout: 130_000, retries: 0 },
+    );
+    expect(container.textContent).toContain('computerUse.slipwing.browserStatusConnectedTabs');
+
+    // Toggle OFF -> disconnects
+    await act(async () => { toggle.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_disconnect');
+    expect(container.textContent).toContain('computerUse.slipwing.browserStatusDisconnected');
   });
 });
 

@@ -84,6 +84,16 @@ describe('ContextCompressionDisplay', () => {
     expect(container.textContent).not.toContain('Compression #3');
   });
 
+  it('discloses the persisted checkpoint without interpreting it as markup', () => {
+    act(() => root.render(<ContextCompressionDisplay compressionData={{
+      session_id: 's', compression_count: 2, has_summary: true, summary_content: 'KEEP <script> as text',
+    }} />));
+    const button = container.querySelector<HTMLButtonElement>('[data-openbitfun-part="affordanceButton"]')!;
+    act(() => button.click());
+    expect(container.textContent).toContain('KEEP <script> as text');
+    expect(container.querySelector('script')).toBeNull();
+  });
+
   it('shows a failure summary without opening error details', () => {
     const item: FlowToolItem = { id: 'compression', type: 'tool', toolName: 'ContextCompression',
       timestamp: 1, status: 'running', toolCall: { id: 'compression', input: {} } };

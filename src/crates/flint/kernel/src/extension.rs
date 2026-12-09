@@ -172,6 +172,11 @@ pub trait KernelExtension: Send + Sync {
     /// 4. Stage-1 context transform immediately before `encode_wire` (never mutates disk tree).
     async fn transform_context(&self, _ctx: &mut TransformContextInput<'_>) {}
 
+    /// Synchronous commit-boundary hooks for extensions owning an editable disk
+    /// projection. No await/cancellation point between the DAG append and projection.
+    fn validate_compaction_projection(&self, _active: &[Value]) -> Result<(), String> { Ok(()) }
+    fn project_compacted_context(&self, _next: &[Value]) -> Result<(), String> { Ok(()) }
+
     /// 5. Called before automatic or manual compaction (supports Pi-style steerable compaction).
     async fn before_compaction(&self, _tokens_before: u64, _reason: &str) -> CompactionDirective {
         CompactionDirective::default()
@@ -316,6 +321,16 @@ impl ExtensionRuntime {
         for ext in self.snapshot() {
             ext.transform_context(ctx).await;
         }
+    }
+
+    pub fn validate_compaction_projection(&self, active: &[Value]) -> Result<(), String> {
+        for ext in self.snapshot() { ext.validate_compaction_projection(active)?; }
+        Ok(())
+    }
+
+    pub fn project_compacted_context(&self, next: &[Value]) -> Result<(), String> {
+        for ext in self.snapshot() { ext.project_compacted_context(next)?; }
+        Ok(())
     }
 
     pub async fn run_before_compaction(

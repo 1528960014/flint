@@ -1,5 +1,6 @@
 import {
   app,
+  session,
   BrowserWindow,
   clipboard,
   dialog,
@@ -53,8 +54,16 @@ import {
   registerFlintAppSchemePrivileges,
   resolveAppIconPath,
   resolveFlintDataDir,
+  resolveSparksRootDir,
+  resolveUiTrack,
   SPARK_PIP_WINDOW_LABEL,
+  validSparkId,
+  type UiTrack,
 } from './windows.ts';
+import {
+  runSparkLocalStorageMigration,
+  type SparkLocalStorageMigrationReport,
+} from './sparkIdbMigration.ts';
 import { attachWindowBoundsPersistence, loadPersistedWindowBounds } from './windowState.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -168,8 +177,9 @@ interface ActiveDragState {
   cleanup: () => void;
 }
 
+const activeUiTrack: UiTrack = resolveUiTrack(process.env, process.argv);
 const activeWindowDrags = new WeakMap<BrowserWindow, ActiveDragState>();
-const windowManager = new FlintWindowManager();
+const windowManager = new FlintWindowManager(undefined, activeUiTrack);
 
 // ─── Exported Pure Helpers (also covered by unit tests) ───────────────────────
 
@@ -420,6 +430,157 @@ export function extractSafeUpdateReleaseUrl(payload: unknown): string | null {
     return null;
   }
   return null;
+}
+
+export type AppUpdateApplyAction =
+  | { kind: 'blocked-unpacked-direct'; releaseUrl: string | null }
+  | { kind: 'launch-installer'; assetPath: string; shouldQuit: boolean }
+  | { kind: 'open-package'; assetPath: string }
+  | { kind: 'reveal-package'; assetPath: string }
+  | { kind: 'open-release-url'; releaseUrl: string }
+  | { kind: 'noop'; reason: string };
+
+export interface PlanAppUpdateApplyOptions {
+  isFileSync?: (targetPath: string) => boolean;
+}
+
+function defaultIsFileSync(targetPath: string): boolean {
+  try {
+    return fsSync.statSync(targetPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function extractNonEmptyString(
+  rec: Record<string, unknown> | null,
+  staged: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | null {
+  for (const source of [rec, staged]) {
+    if (!source) continue;
+    for (const key of keys) {
+      const val = source[key];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        return val.trim();
+      }
+    }
+  }
+  return null;
+}
+
+export function planAppUpdateApplyAction(
+  payload: unknown,
+  options: PlanAppUpdateApplyOptions = {},
+): AppUpdateApplyAction {
+  const rec = asPlainRecord(payload);
+  const staged = asPlainRecord(rec?.staged);
+  const releaseUrl = extractSafeUpdateReleaseUrl(rec) ?? extractSafeUpdateReleaseUrl(staged);
+  const installMode = extractNonEmptyString(rec, staged, ['installMode', 'install_mode']);
+
+  if (installMode === 'unpacked-direct') {
+    return { kind: 'blocked-unpacked-direct', releaseUrl };
+  }
+
+  const stageDir = extractNonEmptyString(rec, staged, ['stageDir', 'stage_dir']);
+  const assetPath = extractNonEmptyString(rec, staged, ['assetPath', 'asset_path']);
+  const isFileSync = options.isFileSync ?? defaultIsFileSync;
+
+  if (stageDir && assetPath && path.isAbsolute(stageDir) && path.isAbsolute(assetPath)) {
+    const resolvedStageDir = path.resolve(stageDir);
+    const resolvedAssetPath = path.resolve(assetPath);
+    const rel = path.relative(resolvedStageDir, resolvedAssetPath);
+    const safelyContained =
+      rel.length > 0 &&
+      rel !== '.' &&
+      !rel.startsWith('..') &&
+      !path.isAbsolute(rel);
+
+    if (safelyContained && isFileSync(resolvedAssetPath)) {
+      const applyMode = extractNonEmptyString(rec, staged, ['applyMode', 'apply_mode']);
+      const artifactKind = extractNonEmptyString(rec, staged, ['artifactKind', 'artifact_kind']);
+      const ext = path.extname(resolvedAssetPath).toLowerCase();
+
+      if (
+        (applyMode === 'launch-installer' || artifactKind === 'nsis-installer') &&
+        (ext === '.exe' || ext === '.msi' || ext === '.pkg')
+      ) {
+        return { kind: 'launch-installer', assetPath: resolvedAssetPath, shouldQuit: true };
+      }
+      if (
+        (applyMode === 'open-package' || artifactKind === 'dmg' || artifactKind === 'archive') &&
+        (ext === '.dmg' || ext === '.zip' || ext === '.gz' || ext === '.tgz')
+      ) {
+        return { kind: 'open-package', assetPath: resolvedAssetPath };
+      }
+      return { kind: 'reveal-package', assetPath: resolvedAssetPath };
+    }
+  }
+
+  if (releaseUrl) {
+    return { kind: 'open-release-url', releaseUrl };
+  }
+  return {
+    kind: 'noop',
+    reason: 'No verified staged update artifact or safe GitHub release URL was provided',
+  };
+}
+
+export interface ExecuteAppUpdateApplyDeps {
+  openPath: (targetPath: string) => Promise<string>;
+  showItemInFolder: (targetPath: string) => void;
+  openExternal: (url: string) => Promise<void>;
+  quitApp: () => void;
+  warn?: (message: string) => void;
+}
+
+export async function executeAppUpdateApplyAction(
+  action: AppUpdateApplyAction,
+  deps: ExecuteAppUpdateApplyDeps,
+): Promise<AppUpdateApplyAction['kind']> {
+  switch (action.kind) {
+    case 'blocked-unpacked-direct': {
+      deps.warn?.(
+        '[flint:update] Blocked in-place apply for unpacked-direct installation to protect the active directory.',
+      );
+      if (action.releaseUrl) {
+        await deps.openExternal(action.releaseUrl);
+      }
+      return action.kind;
+    }
+    case 'launch-installer': {
+      const openErr = await deps.openPath(action.assetPath);
+      if (openErr) {
+        deps.warn?.(`[flint:update] Failed to launch installer (${action.assetPath}): ${openErr}`);
+        deps.showItemInFolder(action.assetPath);
+        return action.kind;
+      }
+      if (action.shouldQuit) {
+        deps.quitApp();
+      }
+      return action.kind;
+    }
+    case 'open-package': {
+      const openErr = await deps.openPath(action.assetPath);
+      if (openErr) {
+        deps.warn?.(`[flint:update] Failed to open update package (${action.assetPath}): ${openErr}`);
+        deps.showItemInFolder(action.assetPath);
+      }
+      return action.kind;
+    }
+    case 'reveal-package': {
+      deps.showItemInFolder(action.assetPath);
+      return action.kind;
+    }
+    case 'open-release-url': {
+      await deps.openExternal(action.releaseUrl);
+      return action.kind;
+    }
+    case 'noop': {
+      deps.warn?.(`[flint:update] Skipped host://app-update-apply: ${action.reason}`);
+      return action.kind;
+    }
+  }
 }
 
 // ─── Internal Helpers ─────────────────────────────────────────────────────────
@@ -828,14 +989,19 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
       break;
     }
     case 'host://app-update-apply': {
-      const releaseUrl = extractSafeUpdateReleaseUrl(envelope.payload);
-      if (releaseUrl) {
-        void shell.openExternal(releaseUrl);
-      } else {
-        console.warn(
-          '[flint:update] Received host://app-update-apply without an automated Electron updater; skipping in-place replacement to protect the active installation.',
-        );
-      }
+      const action = planAppUpdateApplyAction(envelope.payload);
+      void executeAppUpdateApplyAction(action, {
+        openPath: targetPath => shell.openPath(targetPath),
+        showItemInFolder: targetPath => shell.showItemInFolder(targetPath),
+        openExternal: url => shell.openExternal(url),
+        quitApp: () => {
+          if (!isSmokeTestMode) {
+            isQuitting = true;
+            setImmediate(() => app.quit());
+          }
+        },
+        warn: msg => console.warn(msg),
+      });
       break;
     }
     default:
@@ -898,7 +1064,7 @@ function toDip(value: number, unit: WindowCoordinateUnit | undefined, scaleFacto
 }
 
 function resolveSenderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
-  return BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+  return BrowserWindow.fromWebContents(event.sender);
 }
 
 function resolveMainWindowTarget(): BrowserWindow | null {
@@ -1098,7 +1264,8 @@ type NativeHostCommandResult = { handled: true; value: unknown } | { handled: fa
 async function tryHandleNativeHostCommand(
   event: Electron.IpcMainInvokeEvent,
   command: string,
-  args?: unknown,
+  args: unknown,
+  windows: FlintWindowManager,
 ): Promise<NativeHostCommandResult> {
   switch (command) {
     case 'show_main_window': {
@@ -1329,7 +1496,9 @@ async function tryHandleNativeHostCommand(
     case 'flint_spark_pip_open': {
       const req = unwrapRequestRecord(args);
       const appId = typeof req.appId === 'string' ? req.appId.trim() : '';
-      const url = typeof req.url === 'string' ? req.url.trim() : '';
+      if (!validSparkId(appId)) throw new Error('Invalid Spark PiP app id');
+      const url = new URL((typeof req.url === 'string' && req.url.trim()) || `spark://${appId}.localhost/?surface=pip`);
+      if (!['spark:', 'http:', 'https:'].includes(url.protocol)) throw new Error('Invalid Spark PiP URL');
       const title =
         (typeof req.title === 'string' && req.title.trim()) || appId || 'Flint Spark PiP';
       const corner = typeof req.corner === 'string' ? (req.corner as WindowCorner) : undefined;
@@ -1339,11 +1508,11 @@ async function tryHandleNativeHostCommand(
         typeof req.height === 'number' && Number.isFinite(req.height) ? req.height : undefined;
       const frame = typeof req.frame === 'boolean' ? req.frame : true;
 
-      windowManager.openAuxiliaryWindow({
+      windows.openAuxiliaryWindow({
         label: SPARK_PIP_WINDOW_LABEL,
         kind: 'spark-pip',
         title,
-        ...(url ? { url } : {}),
+        url: url.href,
         ...(corner ? { corner } : {}),
         ...(width !== undefined ? { width } : {}),
         ...(height !== undefined ? { height } : {}),
@@ -1358,12 +1527,12 @@ async function tryHandleNativeHostCommand(
     case 'flint_spark_pip_snap': {
       const req = unwrapRequestRecord(args);
       const corner = (typeof req.corner === 'string' ? req.corner : 'br') as WindowCorner;
-      windowManager.snapWindowToCorner(SPARK_PIP_WINDOW_LABEL, corner);
+      windows.snapWindowToCorner(SPARK_PIP_WINDOW_LABEL, corner);
       return { handled: true, value: null };
     }
 
     case 'flint_spark_pip_close': {
-      windowManager.closeWindowByLabel(SPARK_PIP_WINDOW_LABEL);
+      windows.closeWindowByLabel(SPARK_PIP_WINDOW_LABEL);
       return { handled: true, value: null };
     }
 
@@ -1372,17 +1541,28 @@ async function tryHandleNativeHostCommand(
   }
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle(
+export function registerIpcHandlers(windows: FlintWindowManager = windowManager): void {
+  // Registration is the channel allowlist. Authorize before any native action,
+  // event emission or daemon fallback, not only inside TRANSPORT_INVOKE.
+  const handle: typeof ipcMain.handle = (channel, listener) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!windows.allowsIpc(event, channel, args)) throw new Error('Desktop IPC denied');
+      return listener(event, ...args);
+    });
+  };
+  handle(
     IPC_CHANNELS.TRANSPORT_INVOKE,
     async (event, command: string, args?: unknown): Promise<TransportInvokeResponse> => {
       try {
-        const intercepted = await tryHandleNativeHostCommand(event, command, args);
+        const intercepted = await tryHandleNativeHostCommand(event, command, args, windows);
         if (intercepted.handled) {
           return { ok: true, value: intercepted.value };
         }
         const daemonArgs = asPlainRecord(args) ?? undefined;
         if (isQuitting && !daemonClient.isRunning()) {
+          // beforeunload can unregister after stopAndWait. The surface is already
+          // detached with its owning daemon; match the daemon's idempotent null reply.
+          if (command === 'mark_openbitfun_control_surface_unready') return { ok: true, value: null };
           return {
             ok: false,
             error: `flint-daemon is shutting down while invoking '${command}'.`,
@@ -1408,18 +1588,18 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.TRANSPORT_EMIT, (_event, eventName: string, payload?: unknown) => {
-    windowManager.broadcastHostEvent({ event: eventName, payload });
+  handle(IPC_CHANNELS.TRANSPORT_EMIT, (_event, eventName: string, payload?: unknown) => {
+    windows.broadcastHostEvent({ event: eventName, payload });
   });
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.TRANSPORT_EMIT_TO,
     (_event, target: string, eventName: string, payload?: unknown) => {
-      windowManager.sendHostEventTo(target, { event: eventName, payload });
+      windows.sendHostEventTo(target, { event: eventName, payload });
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.DIALOG_OPEN, async (event, options?: OpenDialogPayload) => {
+  handle(IPC_CHANNELS.DIALOG_OPEN, async (event, options?: OpenDialogPayload) => {
     const win = resolveSenderWindow(event);
     const properties: NonNullable<OpenDialogOptions['properties']> = [];
     properties.push(options?.directory ? 'openDirectory' : 'openFile');
@@ -1443,7 +1623,7 @@ function registerIpcHandlers(): void {
     return options?.multiple ? result.filePaths : result.filePaths[0];
   });
 
-  ipcMain.handle(IPC_CHANNELS.DIALOG_SAVE, async (event, options?: SaveDialogPayload) => {
+  handle(IPC_CHANNELS.DIALOG_SAVE, async (event, options?: SaveDialogPayload) => {
     const win = resolveSenderWindow(event);
     const dialogOptions = buildSaveDialogOptions(options);
     const result = win
@@ -1452,7 +1632,7 @@ function registerIpcHandlers(): void {
     return result.canceled ? null : (result.filePath ?? null);
   });
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.DIALOG_MESSAGE,
     async (event, message: string, options?: MessageDialogPayload) => {
       const win = resolveSenderWindow(event);
@@ -1470,14 +1650,14 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.PATH_HOME_DIR, () => os.homedir());
-  ipcMain.handle(IPC_CHANNELS.PATH_DOWNLOAD_DIR, () => app.getPath('downloads'));
-  ipcMain.handle(IPC_CHANNELS.PATH_APP_DATA_DIR, () => resolveFlintDataDir());
-  ipcMain.handle(IPC_CHANNELS.PATH_JOIN, (_event, parts: unknown) =>
+  handle(IPC_CHANNELS.PATH_HOME_DIR, () => os.homedir());
+  handle(IPC_CHANNELS.PATH_DOWNLOAD_DIR, () => app.getPath('downloads'));
+  handle(IPC_CHANNELS.PATH_APP_DATA_DIR, () => resolveFlintDataDir());
+  handle(IPC_CHANNELS.PATH_JOIN, (_event, parts: unknown) =>
     path.join(...validatePathJoinParts(parts)),
   );
 
-  ipcMain.handle(IPC_CHANNELS.OPENER_OPEN_URL, async (_event, url: string) => {
+  handle(IPC_CHANNELS.OPENER_OPEN_URL, async (_event, url: string) => {
     const parsed = new URL(url);
     if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
       throw new Error(`Blocked external URL protocol: ${parsed.protocol}`);
@@ -1485,29 +1665,29 @@ function registerIpcHandlers(): void {
     await shell.openExternal(url);
   });
 
-  ipcMain.handle(IPC_CHANNELS.OPENER_OPEN_PATH, async (_event, targetPath: string) => {
+  handle(IPC_CHANNELS.OPENER_OPEN_PATH, async (_event, targetPath: string) => {
     const errorMessage = await shell.openPath(targetPath);
     if (errorMessage) {
       throw new Error(errorMessage);
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, async (_event, targetPath: string) => {
+  handle(IPC_CHANNELS.FS_READ_FILE, async (_event, targetPath: string) => {
     return fs.readFile(targetPath);
   });
 
-  ipcMain.handle(IPC_CHANNELS.FS_WRITE_FILE, async (_event, targetPath: string, data: Uint8Array) => {
+  handle(IPC_CHANNELS.FS_WRITE_FILE, async (_event, targetPath: string, data: Uint8Array) => {
     await fs.writeFile(targetPath, Buffer.from(data));
   });
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.FS_WRITE_TEXT_FILE,
     async (_event, targetPath: string, content: string) => {
       await fs.writeFile(targetPath, content, 'utf8');
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.FS_EXISTS, async (_event, targetPath: string) => {
+  handle(IPC_CHANNELS.FS_EXISTS, async (_event, targetPath: string) => {
     try {
       await fs.access(targetPath);
       return true;
@@ -1516,14 +1696,14 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.FS_MKDIR,
     async (_event, targetPath: string, options?: { recursive?: boolean }) => {
       await fs.mkdir(targetPath, { recursive: options?.recursive ?? false });
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.FS_READ_DIR, async (_event, targetPath: string) => {
+  handle(IPC_CHANNELS.FS_READ_DIR, async (_event, targetPath: string) => {
     const entries = await fs.readdir(targetPath, { withFileTypes: true });
     return mapInBatches(entries, FS_READ_DIR_STAT_BATCH_SIZE, async entry => {
       const fullPath = path.join(targetPath, entry.name);
@@ -1549,27 +1729,27 @@ function registerIpcHandlers(): void {
     });
   });
 
-  ipcMain.handle(IPC_CHANNELS.CLIPBOARD_READ_TEXT, () => clipboard.readText());
-  ipcMain.handle(IPC_CHANNELS.CLIPBOARD_WRITE_TEXT, (_event, text: string) => {
+  handle(IPC_CHANNELS.CLIPBOARD_READ_TEXT, () => clipboard.readText());
+  handle(IPC_CHANNELS.CLIPBOARD_WRITE_TEXT, (_event, text: string) => {
     clipboard.writeText(text);
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SHOW, event => {
+  handle(IPC_CHANNELS.WINDOW_SHOW, event => {
     resolveSenderWindow(event)?.show();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_FOCUS, event => {
+  handle(IPC_CHANNELS.WINDOW_SET_FOCUS, event => {
     resolveSenderWindow(event)?.focus();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, event => {
+  handle(IPC_CHANNELS.WINDOW_MINIMIZE, event => {
     resolveSenderWindow(event)?.minimize();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_MAXIMIZE, event => {
+  handle(IPC_CHANNELS.WINDOW_MAXIMIZE, event => {
     resolveSenderWindow(event)?.maximize();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_UNMAXIMIZE, event => {
+  handle(IPC_CHANNELS.WINDOW_UNMAXIMIZE, event => {
     resolveSenderWindow(event)?.unmaximize();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, event => {
+  handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, event => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     if (win.isMaximized()) {
@@ -1578,37 +1758,37 @@ function registerIpcHandlers(): void {
       win.maximize();
     }
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, event => {
+  handle(IPC_CHANNELS.WINDOW_CLOSE, event => {
     resolveSenderWindow(event)?.close();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_VISIBLE, event => {
+  handle(IPC_CHANNELS.WINDOW_IS_VISIBLE, event => {
     return resolveSenderWindow(event)?.isVisible() ?? false;
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MINIMIZED, event => {
+  handle(IPC_CHANNELS.WINDOW_IS_MINIMIZED, event => {
     return resolveSenderWindow(event)?.isMinimized() ?? false;
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, event => {
+  handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, event => {
     return resolveSenderWindow(event)?.isMaximized() ?? false;
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_FULLSCREEN, event => {
+  handle(IPC_CHANNELS.WINDOW_IS_FULLSCREEN, event => {
     return resolveSenderWindow(event)?.isFullScreen() ?? false;
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SCALE_FACTOR, event => {
+  handle(IPC_CHANNELS.WINDOW_SCALE_FACTOR, event => {
     const win = resolveSenderWindow(event);
     if (!win) return 1;
     return getWindowScaleFactor(win);
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ZOOM, (event, factor: number) => {
+  handle(IPC_CHANNELS.WINDOW_SET_ZOOM, (event, factor: number) => {
     event.sender.setZoomFactor(factor);
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_START_DRAGGING, event => {
+  handle(IPC_CHANNELS.WINDOW_START_DRAGGING, event => {
     const win = resolveSenderWindow(event);
     if (win) {
       startWindowMoveDragLoop(win);
     }
   });
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.WINDOW_START_RESIZE_DRAGGING,
     (event, direction: WindowResizeDirection) => {
       const win = resolveSenderWindow(event);
@@ -1617,12 +1797,12 @@ function registerIpcHandlers(): void {
       }
     },
   );
-  ipcMain.handle(IPC_CHANNELS.WINDOW_STOP_DRAGGING, event => {
+  handle(IPC_CHANNELS.WINDOW_STOP_DRAGGING, event => {
     stopWindowDragLoop(resolveSenderWindow(event));
   });
 
   // Window geometry & chrome controls
-  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_GEOMETRY, (event): WindowGeometryPayload => {
+  handle(IPC_CHANNELS.WINDOW_GET_GEOMETRY, (event): WindowGeometryPayload => {
     const win = resolveSenderWindow(event);
     if (!win) {
       return {
@@ -1649,11 +1829,11 @@ function registerIpcHandlers(): void {
       outerHeight: Math.round(bounds.height * sf),
       scaleFactor: sf,
       isMaximized: win.isMaximized(),
-      isDecorated: windowManager.isWindowDecorated(win),
+      isDecorated: windows.isWindowDecorated(win),
     };
   });
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.WINDOW_GET_MONITOR_WORK_AREA,
     (event): MonitorWorkAreaPayload | null => {
       const win = resolveSenderWindow(event);
@@ -1688,7 +1868,7 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_BOUNDS, (event, bounds: WindowBoundsPayload) => {
+  handle(IPC_CHANNELS.WINDOW_SET_BOUNDS, (event, bounds: WindowBoundsPayload) => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     const current = win.getBounds();
@@ -1707,7 +1887,7 @@ function registerIpcHandlers(): void {
     });
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_SIZE, (event, size: WindowSizePayload) => {
+  handle(IPC_CHANNELS.WINDOW_SET_SIZE, (event, size: WindowSizePayload) => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     const sf = getWindowScaleFactor(win);
@@ -1716,7 +1896,7 @@ function registerIpcHandlers(): void {
     win.setContentSize(width, height);
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_POSITION, (event, position: WindowPositionPayload) => {
+  handle(IPC_CHANNELS.WINDOW_SET_POSITION, (event, position: WindowPositionPayload) => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     const sf = getWindowScaleFactor(win);
@@ -1726,7 +1906,7 @@ function registerIpcHandlers(): void {
     );
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_MIN_SIZE, (event, size: WindowSizePayload | null) => {
+  handle(IPC_CHANNELS.WINDOW_SET_MIN_SIZE, (event, size: WindowSizePayload | null) => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     if (size === null) {
@@ -1740,28 +1920,28 @@ function registerIpcHandlers(): void {
     );
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_RESIZABLE, (event, resizable: boolean) => {
+  handle(IPC_CHANNELS.WINDOW_SET_RESIZABLE, (event, resizable: boolean) => {
     resolveSenderWindow(event)?.setResizable(Boolean(resizable));
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_DECORATIONS, (event, decorations: boolean) => {
+  handle(IPC_CHANNELS.WINDOW_SET_DECORATIONS, (event, decorations: boolean) => {
     const win = resolveSenderWindow(event);
     if (win) {
-      windowManager.setWindowDecorations(win, Boolean(decorations));
+      windows.setWindowDecorations(win, Boolean(decorations));
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_SKIP_TASKBAR, (event, skip: boolean) => {
+  handle(IPC_CHANNELS.WINDOW_SET_SKIP_TASKBAR, (event, skip: boolean) => {
     resolveSenderWindow(event)?.setSkipTaskbar(Boolean(skip));
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_ALWAYS_ON_TOP, (event, alwaysOnTop: boolean) => {
+  handle(IPC_CHANNELS.WINDOW_SET_ALWAYS_ON_TOP, (event, alwaysOnTop: boolean) => {
     const win = resolveSenderWindow(event);
     if (!win) return;
     win.setAlwaysOnTop(Boolean(alwaysOnTop), alwaysOnTop ? 'floating' : 'normal');
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_STYLE, (event, style: WindowTitleBarStyle) => {
+  handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_STYLE, (event, style: WindowTitleBarStyle) => {
     const win = resolveSenderWindow(event);
     if (!win || process.platform !== 'darwin') return;
     if (typeof win.setWindowButtonVisibility === 'function') {
@@ -1769,27 +1949,28 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CENTER, event => {
+  handle(IPC_CHANNELS.WINDOW_CENTER, event => {
     resolveSenderWindow(event)?.center();
   });
 
   // Multi-window registry (main, desktop-card, spark-pip, auxiliary)
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.WINDOW_OPEN_AUXILIARY,
-    (_event, options: OpenAuxiliaryWindowPayload) => windowManager.openAuxiliaryWindow(options),
+    (_event, options: OpenAuxiliaryWindowPayload) => windows.openAuxiliaryWindow(options),
   );
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE_BY_LABEL, (_event, label: string) =>
-    windowManager.closeWindowByLabel(label),
+  handle(IPC_CHANNELS.WINDOW_CLOSE_BY_LABEL, (_event, label: string) =>
+    windows.closeWindowByLabel(label),
   );
-  ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_BY_LABEL, (_event, label: string) =>
-    windowManager.focusWindowByLabel(label),
+  handle(IPC_CHANNELS.WINDOW_FOCUS_BY_LABEL, (_event, label: string) =>
+    windows.focusWindowByLabel(label),
   );
-  ipcMain.handle(IPC_CHANNELS.WINDOW_LIST_OPEN, () => windowManager.listOpenWindows());
-  ipcMain.handle(IPC_CHANNELS.WINDOW_SNAP_CORNER, (_event, label: string, corner: WindowCorner) =>
-    windowManager.snapWindowToCorner(label, corner),
+  handle(IPC_CHANNELS.WINDOW_LIST_OPEN, () => windows.listOpenWindows());
+  handle(IPC_CHANNELS.WINDOW_SNAP_CORNER, (_event, label: string, corner: WindowCorner) =>
+    windows.snapWindowToCorner(label, corner),
   );
 
-  ipcMain.on(IPC_CHANNELS.LOG_FORWARD, (_event, level: string, message: string) => {
+  ipcMain.on(IPC_CHANNELS.LOG_FORWARD, (event, level: string, message: string) => {
+    if (!windows.allowsIpc(event, IPC_CHANNELS.LOG_FORWARD, [])) return;
     appendRendererLogLine(level, message);
     if (level === 'error') {
       console.error(`[renderer:error] ${message}`);
@@ -1938,7 +2119,7 @@ function createMainWindow(options?: {
         sandbox: true,
         ...(isHiddenSandboxWindow ? { backgroundThrottling: false } : {}),
         additionalArguments: [
-          `--flint-window-label=${MAIN_WINDOW_LABEL}`,
+          ...windowManager.bridgeArguments('main', MAIN_WINDOW_LABEL),
           encodeBootstrapArg(effectiveBootstrap),
         ],
       },
@@ -2023,6 +2204,10 @@ interface SmokeProbeBridgeResult {
 
 interface SmokeProbeExecutionResult {
   bridge: SmokeProbeBridgeResult;
+  uiNextMounted: boolean;
+  uiNextShellMounted: boolean;
+  uiNextChatMounted: boolean;
+  sidebarTextLength: number;
   rpc: {
     daemon_ping?: unknown;
     get_app_version?: unknown;
@@ -2036,6 +2221,11 @@ interface SmokeProbeExecutionResult {
 
 interface SmokeTestResult {
   ok: boolean;
+  uiTrack: UiTrack;
+  uiNextMounted: boolean;
+  uiNextShellMounted?: boolean;
+  uiNextChatMounted?: boolean;
+  sidebarTextLength?: number;
   durationMs: number;
   rendererUrl: string;
   daemonBinary: string | null;
@@ -2079,6 +2269,8 @@ async function runSmokeTest(): Promise<void> {
   const timeoutHandle = setTimeout(() => {
     finalize({
       ok: false,
+      uiTrack: activeUiTrack,
+      uiNextMounted: false,
       durationMs: Date.now() - startedAt,
       rendererUrl,
       daemonBinary: resolvedDaemonBinaryPath ?? null,
@@ -2096,6 +2288,7 @@ async function runSmokeTest(): Promise<void> {
     registerFlintAppProtocolHandler({
       daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
       allowWorkbenchRevision: false,
+      uiTrack: activeUiTrack,
     });
     registerIpcHandlers();
     daemonClient.start();
@@ -2232,7 +2425,20 @@ async function runSmokeTest(): Promise<void> {
             rpcErrors[cmd] = 'window.__FLINT_DESKTOP_HOST__.transport.invoke is unavailable';
           }
         }
-        return { bridge, rpc, rpcErrors };
+        // Wait briefly for lazy ChatScene & initial daemon hydration when on next track
+        const deadline = Date.now() + 1800;
+        while (Date.now() < deadline) {
+          const hasShell = Boolean(document.querySelector('[data-flint-shell="ready"]'));
+          const hasChat = Boolean(document.querySelector('[data-scene="chat"]'));
+          if (hasShell && hasChat) break;
+          await new Promise(r => setTimeout(r, 60));
+        }
+        const uiNextMounted = Boolean(document.querySelector('[data-flint-ui-next="ready"]'));
+        const uiNextShellMounted = Boolean(document.querySelector('[data-flint-shell="ready"]'));
+        const uiNextChatMounted = Boolean(document.querySelector('[data-scene="chat"]'));
+        const asideEl = document.querySelector('aside');
+        const sidebarTextLength = asideEl ? (asideEl.textContent || '').trim().length : 0;
+        return { bridge, uiNextMounted, uiNextShellMounted, uiNextChatMounted, sidebarTextLength, rpc, rpcErrors };
       })()
     `;
 
@@ -2271,14 +2477,30 @@ async function runSmokeTest(): Promise<void> {
       devtoolsAvailable === true &&
       preventSleepEnabled === false;
 
-    const ok = bridgeOk && rpcOk && pageErrors.length === 0;
+    const trackUiOk =
+      activeUiTrack !== 'next' || (probe.uiNextMounted && probe.uiNextShellMounted);
+    const ok =
+      bridgeOk &&
+      rpcOk &&
+      trackUiOk &&
+      pageErrors.length === 0 &&
+      (activeUiTrack !== 'next' || consoleErrors.length === 0);
     const failureReasons: string[] = [];
     if (!bridgeOk) failureReasons.push('Desktop host bridge verification failed');
     if (!rpcOk) failureReasons.push(`Daemon RPC verification failed: ${JSON.stringify(probe.rpcErrors)}`);
+    if (!trackUiOk) failureReasons.push('web-ui-next AppShell markers not mounted');
     if (pageErrors.length > 0) failureReasons.push(`Uncaught renderer page errors (${pageErrors.length})`);
+    if (activeUiTrack === 'next' && consoleErrors.length > 0) {
+      failureReasons.push(`Renderer console errors (${consoleErrors.length})`);
+    }
 
     finalize({
       ok,
+      uiTrack: activeUiTrack,
+      uiNextMounted: probe.uiNextMounted,
+      uiNextShellMounted: probe.uiNextShellMounted,
+      uiNextChatMounted: probe.uiNextChatMounted,
+      sidebarTextLength: probe.sidebarTextLength,
       durationMs: Date.now() - startedAt,
       rendererUrl,
       daemonBinary: resolvedDaemonBinaryPath ?? null,
@@ -2293,6 +2515,8 @@ async function runSmokeTest(): Promise<void> {
   } catch (error) {
     finalize({
       ok: false,
+      uiTrack: activeUiTrack,
+      uiNextMounted: false,
       durationMs: Date.now() - startedAt,
       rendererUrl,
       daemonBinary: resolvedDaemonBinaryPath ?? null,
@@ -2395,6 +2619,62 @@ async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<voi
   return pending;
 }
 
+const SPARK_IDB_MIGRATION_DELAY_MS = 6_000;
+let sparkIdbMigrationScheduled = false;
+
+/**
+ * One-time, best-effort migration of Spark browser-local IndexedDB data
+ * (e.g. SnapShelf photos) from legacy Tauri/WebView2 profiles into this
+ * shell's own storage partitions. Runs off the critical path; every failure
+ * is logged and swallowed. See sparkIdbMigration.ts for the root cause.
+ */
+function scheduleSparkLocalStorageMigration(): void {
+  if (sparkIdbMigrationScheduled || isSmokeTestMode) return;
+  sparkIdbMigrationScheduled = true;
+  const timer = setTimeout(() => {
+    const localAppData =
+      process.env.LOCALAPPDATA?.trim() || path.join(app.getPath('home'), 'AppData', 'Local');
+    void runSparkLocalStorageMigration({
+      sessionFromPath: (dir) => session.fromPath(dir),
+      createHiddenWindow: (options) => {
+        const win = new BrowserWindow({
+          ...(options as { webPreferences?: Record<string, unknown> }),
+          show: false,
+          width: 480,
+          height: 360,
+        });
+        return {
+          loadURL: (url) => win.loadURL(url),
+          webContents: win.webContents,
+          destroy: () => win.destroy(),
+        };
+      },
+      localAppData,
+      targetProfile: app.getPath('sessionData'),
+      sparksRoot: resolveSparksRootDir(),
+      markerPath: path.join(resolveFlintDataDir(), 'data', 'spark-local-storage-import.json'),
+      log: (...parts) => console.log('[spark-idb-migration]', ...parts),
+    })
+      .then((report: SparkLocalStorageMigrationReport) => {
+        if (report.skipped) return;
+        console.log(
+          '[spark-idb-migration] complete:',
+          JSON.stringify({
+            profilesProbed: report.profilesProbed,
+            snapshotsRead: report.snapshotsRead,
+            recordsRead: report.recordsRead,
+            imports: report.imports,
+            errors: report.errors,
+          }),
+        );
+      })
+      .catch((error: unknown) => {
+        console.log('[spark-idb-migration] failed:', error instanceof Error ? error.message : String(error));
+      });
+  }, SPARK_IDB_MIGRATION_DELAY_MS);
+  timer.unref?.();
+}
+
 function bootstrapElectronMain(): void {
   app.setName('Flint');
   // Keep Chromium caches/LocalStorage isolated inside %APPDATA%/flint/electron-userdata
@@ -2455,7 +2735,8 @@ function bootstrapElectronMain(): void {
     recordElectronStartupMilestone('app_ready');
     registerFlintAppProtocolHandler({
       daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
-      allowWorkbenchRevision: true,
+      allowWorkbenchRevision: activeUiTrack !== 'next',
+      uiTrack: activeUiTrack,
     });
     registerIpcHandlers();
     applyMacosApplicationMenu('system');
@@ -2471,6 +2752,7 @@ function bootstrapElectronMain(): void {
       nativeSidebarMaterial: bootstrapState.payload.nativeSidebarMaterial,
       appearanceId: bootstrapState.payload.appearance.id,
     });
+    scheduleSparkLocalStorageMigration();
     void syncStartupConfigSideEffects(bootstrapState.sideEffects);
 
     // Keep legacy theme migration and tray creation off the critical path to first paint.

@@ -855,6 +855,12 @@ impl ConfigStore {
             let guard = self.state.lock().await;
             let mut candidate = guard.data.clone();
             set_by_dot_path(&mut candidate, trimmed, value.clone())?;
+            if trimmed == "ai" || trimmed == "ai.compaction" || trimmed.starts_with("ai.compaction.") {
+                if let Some(policy) = candidate.pointer("/ai/compaction").filter(|p| !p.is_null()) {
+                    serde_json::from_value::<flint_kernel::CompactionConfig>(policy.clone())
+                        .map_err(|err| format!("Invalid ai.compaction configuration: {err}"))?;
+                }
+            }
             candidate
         };
         let disk_path = self.path.clone();

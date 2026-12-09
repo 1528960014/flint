@@ -61,6 +61,8 @@ pub enum AcpClientPermissionMode {
     Ask,
     AllowOnce,
     RejectOnce,
+    #[serde(alias = "readonly")]
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

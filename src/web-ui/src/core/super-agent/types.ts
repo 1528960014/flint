@@ -150,13 +150,37 @@ export interface SubagentTemplate {
   description: string;
 }
 
-export interface WorkerMandate {
+/** Optional dispatch overrides; an absent override inherits the host's choice. */
+export interface ExecutionOptions {
+  reasoningEffort?: string;
+  serviceTier?: string;
+  fastMode?: boolean;
+  presetId?: string;
+}
+
+/** Records from older hosts and persisted drafts may omit a field or return null. */
+export type StoredExecutionOptions = { [K in keyof ExecutionOptions]: ExecutionOptions[K] | null };
+
+/** Copy just the four overrides, never an entire record or its identity/permissions. */
+export function pickExecutionOptions(record?: StoredExecutionOptions | null): ExecutionOptions {
+  return {
+    reasoningEffort: record?.reasoningEffort?.trim() || undefined,
+    serviceTier: record?.serviceTier?.trim() || undefined,
+    fastMode: record?.fastMode ?? undefined,
+    presetId: record?.presetId?.trim() || undefined,
+  };
+}
+
+export interface WorkerMandate extends StoredExecutionOptions {
   goal: string;
   allowedPaths: string[];
   forbiddenPaths: string[];
   doneMeans: string;
   isolateWorktree: boolean;
   readonly: boolean;
+  modelId?: string | null;
+  targetSessionId?: string | null;
+  sessionPolicy?: SessionReusePolicy | null;
 }
 
 export type MissionArtifactKind = 'web' | 'diff' | 'markdown' | 'code' | 'image' | 'pdf' | 'report';
@@ -190,7 +214,18 @@ export interface MissionRecord {
   updatedAt: string;
 }
 
-export interface DelegationRecord {
+export interface DelegationProgress {
+  /** One-based model round for both daemon kernel and ACP. */
+  roundIndex?: number;
+  inputTokens?: number;
+  cachedTokens?: number;
+  contextTokens?: number;
+  lastToolName?: string;
+  phase?: 'model' | 'thinking' | 'responding' | 'tool' | 'planning' | 'unknown';
+}
+
+export interface DelegationRecord extends StoredExecutionOptions {
+  progress?: DelegationProgress | null;
   delegationId: string;
   missionId: string;
   targetAssistantId: string;
@@ -382,7 +417,7 @@ export interface ChiefMemorySearchResponse {
   degraded?: string | null;
 }
 
-export interface DispatchMissionRequest {
+export interface DispatchMissionRequest extends ExecutionOptions {
   callerTier?: AgentTier;
   leadAssistantId: string;
   title: string;
@@ -401,6 +436,13 @@ export interface DispatchMissionRequest {
   modelId?: string;
   targetSessionId?: string;
   sessionPolicy?: SessionReusePolicy;
+}
+
+/** Optimistic compare-and-set; an already-claimed turn cannot be reconfigured. */
+export interface UpdateQueuedExecutionRequest {
+  delegationId: string;
+  expected: ExecutionOptions;
+  execution: ExecutionOptions;
 }
 
 export interface DispatchMissionResult {
@@ -482,7 +524,7 @@ export interface GlobalPoolStats {
 
 export type WorkflowDraftStatus = 'draft' | 'launched' | 'discarded';
 
-export interface WorkflowDraftStep {
+export interface WorkflowDraftStep extends StoredExecutionOptions {
   id: string;
   title: string;
   summary: string;
@@ -527,6 +569,7 @@ export interface LaunchWorkflowDraftResult {
 }
 
 export interface SuperAgentOverview {
+  supportsQueuedExecutionEdits?: boolean;
   chiefConfig: ChiefConfig;
   templates: SubagentTemplate[];
   poolStats: GlobalPoolStats;

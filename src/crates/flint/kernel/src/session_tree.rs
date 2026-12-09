@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,6 +57,19 @@ pub struct DisplayHint {
     pub tool_name: Option<String>,
 }
 
+/// Optional on older JSONL entries. These facts and the new boundary are committed
+/// in one append, so history and the meter can be reconstructed without UI events.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactionReceipt {
+    pub id: String,
+    pub trigger: String,
+    pub tokens_after: u64,
+    pub context_window: u64,
+    pub turn_index: u64,
+    pub duration_ms: u64,
+    pub summary_source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionEntryKind {
@@ -80,6 +93,8 @@ pub enum SessionEntryKind {
         tokens_before: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archive_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<CompactionReceipt>,
     },
     BranchSummary {
         from_leaf_id: EntryId,
@@ -139,6 +154,15 @@ pub enum SessionTreeError {
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
+    #[error("corrupt session tree at {path:?} line {line} (byte {byte_offset}): {detail}")]
+    Corrupt {
+        path: PathBuf,
+        line: usize,
+        byte_offset: u64,
+        detail: String,
+    },
+    #[error("invalid session tree link: {0}")]
+    InvalidLink(String),
     #[error("entry not found: {0}")]
     EntryNotFound(EntryId),
 }
@@ -146,6 +170,10 @@ pub enum SessionTreeError {
 /// Append-only tree-structured session log with O(1) branch switching.
 pub struct SessionTree {
     path: Option<PathBuf>,
+    needs_separator: bool,
+    // Valid prefix length and the exact incomplete suffix. Reads never repair disk.
+    torn_tail: Option<(u64, Vec<u8>)>,
+    append_failed: bool,
     entries: Vec<SessionEntry>,
     index: HashMap<EntryId, usize>,
     children: HashMap<EntryId, Vec<EntryId>>,
@@ -157,6 +185,9 @@ impl SessionTree {
     pub fn in_memory(workspace_hint: impl Into<String>, preset_id: impl Into<String>) -> Self {
         let mut tree = Self {
             path: None,
+            needs_separator: false,
+            torn_tail: None,
+            append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -192,14 +223,17 @@ impl SessionTree {
         imported_from_legacy_id: Option<String>,
     ) -> Result<Self, SessionTreeError> {
         let path = path.as_ref().to_path_buf();
-        if path.exists() {
+        if path.try_exists()? {
             return Self::load(&path);
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut tree = Self {
-            path: Some(path),
+            path: Some(path.clone()),
+            needs_separator: false,
+            torn_tail: None,
+            append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -231,30 +265,145 @@ impl SessionTree {
     /// Load an existing `session.jsonl`, gracefully skipping any torn trailing line from a crash.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SessionTreeError> {
         let path = path.as_ref().to_path_buf();
+        Self::load_impl(path, false)
+    }
+
+    /// Lightweight history scan: retain DAG links, receipts and display hints, not
+    /// the base64 images and potentially large tool outputs from every past turn.
+    pub fn load_history_index(path: impl AsRef<Path>) -> Result<Self, SessionTreeError> {
+        Self::load_impl(path.as_ref().to_owned(), true)
+    }
+
+    fn load_impl(path: PathBuf, history_only: bool) -> Result<Self, SessionTreeError> {
         let file = fs::File::open(&path)?;
         let reader = BufReader::new(file);
 
         let mut tree = Self {
-            path: Some(path),
+            path: Some(path.clone()),
+            needs_separator: false,
+            torn_tail: None,
+            append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
             active_leaf_id: None,
         };
 
-        for line in reader.lines() {
-            let line = line?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        let mut reader = reader;
+        let mut line = Vec::new();
+        let mut offset = 0u64;
+        let mut line_number = 0;
+        let mut pointers = HashSet::new();
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line)? as u64;
+            if n == 0 {
+                break;
             }
-            let Ok(entry) = serde_json::from_str::<SessionEntry>(trimmed) else {
-                // Skip malformed/torn trailing line after sudden power loss.
-                continue;
+            line_number += 1;
+            let corrupt = |detail| SessionTreeError::Corrupt {
+                path: path.clone(),
+                line: line_number,
+                byte_offset: offset,
+                detail,
             };
+            let terminated = line.ends_with(b"\n");
+            let mut entry = match serde_json::from_slice::<SessionEntry>(&line) {
+                Ok(entry) => entry,
+                Err(e) if !terminated && e.is_eof() && !tree.is_empty() => {
+                    tree.torn_tail = Some((offset, line));
+                    break;
+                }
+                Err(e) => return Err(corrupt(e.to_string())),
+            };
+            if tree.index.contains_key(&entry.id) || pointers.contains(&entry.id) {
+                return Err(corrupt(format!("duplicate entry id {}", entry.id)));
+            }
+            tree.validate_links(&entry).map_err(corrupt)?;
+            if matches!(entry.kind, SessionEntryKind::LeafPointer { .. }) {
+                pointers.insert(entry.id.clone());
+            }
+            if history_only {
+                if let SessionEntryKind::WireItem { wire, .. } = &mut entry.kind { *wire = Value::Null; }
+            }
             tree.ingest_entry(entry);
+            tree.needs_separator = !terminated;
+            offset += n;
+        }
+        if tree.is_empty() {
+            return Err(SessionTreeError::Corrupt {
+                path,
+                line: 1,
+                byte_offset: 0,
+                detail: "missing session header".into(),
+            });
         }
         Ok(tree)
+    }
+
+    // The JSONL is append-only: every parent must already have been committed.
+    // This also rules out cycles, without walking the full path on each ordinary append.
+    fn validate_links(&self, entry: &SessionEntry) -> Result<(), String> {
+        if let SessionEntryKind::LeafPointer { target_entry_id } = &entry.kind {
+            if entry.parent_id.is_some() || !self.index.contains_key(target_entry_id) {
+                return Err(format!(
+                    "invalid leaf pointer {} -> {target_entry_id}",
+                    entry.id
+                ));
+            }
+            return Ok(());
+        }
+        match entry.parent_id.as_deref() {
+            None if self.is_empty()
+                && matches!(entry.kind, SessionEntryKind::SessionHeader { .. }) =>
+            {
+                ()
+            }
+            Some(id) if self.index.contains_key(id) => (),
+            _ => {
+                return Err(format!(
+                    "missing or invalid parent {:?} for {}",
+                    entry.parent_id, entry.id
+                ))
+            }
+        }
+        if let SessionEntryKind::Compaction {
+            kept_from_entry_id: Some(anchor),
+            ..
+        } = &entry.kind
+        {
+            let mut parent = entry.parent_id.as_deref();
+            let mut checked_boundary = false;
+            while let Some(id) = parent {
+                let node = self.get(id).expect("validated parent");
+                if !checked_boundary {
+                    if let SessionEntryKind::Compaction {
+                        kept_from_entry_id, ..
+                    } = &node.kind
+                    {
+                        let floor = kept_from_entry_id
+                            .as_ref()
+                            .map_or(self.index[id] + 1, |id| self.index[id]);
+                        if self.index.get(anchor).is_none_or(|i| *i < floor) {
+                            return Err(format!(
+                                "compaction {} resurrects archived anchor {anchor}",
+                                entry.id
+                            ));
+                        }
+                        checked_boundary = true;
+                    }
+                }
+                if id == anchor {
+                    return Ok(());
+                }
+                parent = node.parent_id.as_deref();
+            }
+            return Err(format!(
+                "compaction {} retains non-ancestor {anchor}",
+                entry.id
+            ));
+        }
+        Ok(())
     }
 
     fn ingest_entry(&mut self, entry: SessionEntry) {
@@ -274,18 +423,47 @@ impl SessionTree {
         self.active_leaf_id = Some(id);
     }
 
-    fn persist_entry(&self, entry: &SessionEntry) -> Result<(), SessionTreeError> {
+    fn persist_entry(&mut self, entry: &SessionEntry) -> Result<(), SessionTreeError> {
         let Some(path) = &self.path else {
             return Ok(());
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        if self.append_failed {
+            return Err(
+                std::io::Error::other("previous session append failed; reopen the log").into(),
+            );
+        }
+        if let Some((valid, torn)) = &self.torn_tail {
+            let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+            if file.metadata()?.len() != valid + torn.len() as u64 {
+                return Err(
+                    std::io::Error::other("session changed since torn tail was read").into(),
+                );
+            }
+            // Remove only the proven incomplete last record. Appending a newline to it
+            // would turn a recoverable crash into permanent middle-of-file corruption.
+            file.seek(SeekFrom::Start(*valid))?;
+            let mut buf = [0; 8192];
+            for chunk in torn.chunks(buf.len()) {
+                file.read_exact(&mut buf[..chunk.len()])?;
+                if &buf[..chunk.len()] != chunk {
+                    return Err(std::io::Error::other("torn session suffix was replaced; reopen the log").into());
+                }
+            }
+            file.set_len(*valid)?;
+            self.torn_tail = None;
+        }
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        let line = serde_json::to_string(entry)?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
+        let mut line = serde_json::to_vec(entry)?;
+        line.push(b'\n');
+        self.append_failed = true;
+        if self.needs_separator { file.write_all(b"\n")?; }
+        file.write_all(&line)?;
         file.flush()?;
+        self.append_failed = false;
+        self.needs_separator = false;
         Ok(())
     }
 
@@ -318,6 +496,8 @@ impl SessionTree {
             turn_id,
             kind,
         };
+        self.validate_links(&entry)
+            .map_err(SessionTreeError::InvalidLink)?;
         self.persist_entry(&entry)?;
         let id = entry.id.clone();
         self.ingest_entry(entry);
@@ -353,8 +533,6 @@ impl SessionTree {
             return Err(SessionTreeError::EntryNotFound(target_entry_id.to_string()));
         }
         let prev_leaf = self.active_leaf_id.clone();
-        self.active_leaf_id = Some(target_entry_id.to_string());
-
         let ptr = SessionEntry {
             id: next_entry_id(),
             parent_id: None,
@@ -365,6 +543,7 @@ impl SessionTree {
             },
         };
         self.persist_entry(&ptr)?;
+        self.active_leaf_id = Some(target_entry_id.to_string());
 
         if let (Some(from_leaf_id), Some(summary)) = (prev_leaf, branch_summary) {
             if !summary.trim().is_empty() {
@@ -379,6 +558,9 @@ impl SessionTree {
         }
         Ok(target_entry_id.to_string())
     }
+
+    /// Iterate committed nodes (including inactive branches) in append order.
+    pub fn entries(&self) -> impl Iterator<Item = &SessionEntry> { self.entries.iter() }
 
     /// Current active leaf entry ID.
     pub fn active_leaf_id(&self) -> Option<&str> {
@@ -406,14 +588,8 @@ impl SessionTree {
     pub fn active_branch(&self) -> Vec<&SessionEntry> {
         let mut chain = Vec::new();
         let mut cursor = self.active_leaf_id.as_deref();
-        let mut visited = HashSet::new();
         while let Some(id) = cursor {
-            if !visited.insert(id) {
-                break;
-            }
-            let Some(entry) = self.get(id) else {
-                break;
-            };
+            let entry = self.get(id).expect("validated tree link");
             chain.push(entry);
             cursor = entry.parent_id.as_deref();
         }
@@ -428,45 +604,47 @@ impl SessionTree {
     /// changed wire formats mid-session.
     pub fn active_wire_items(&self, target_provider: ProviderKind) -> Vec<Value> {
         let branch = self.active_branch();
-        // Find the latest Compaction node on the active branch (if any).
-        let compaction_idx = branch
+        let (summary, start_idx) = Self::projection_boundary(&branch);
+        let mut out = Vec::new();
+        if let Some(summary) = summary {
+            out.push(
+                crate::providers::Provider::new(target_provider).user_message(&[
+                    serde_json::json!({"type":"input_text","text":format!("{}{summary}{}",
+                    crate::compaction::SUMMARY_PREFIX, crate::compaction::SUMMARY_SUFFIX)}),
+                ]),
+            );
+        }
+        Self::project_tail(&branch[start_idx..], target_provider, &mut out);
+        out
+    }
+
+    // Keep receipt preparation and every subsequent replay (including cold
+    // recovery) on the same validated branch window.
+    fn projection_boundary<'a>(branch: &[&'a SessionEntry]) -> (Option<&'a str>, usize) {
+        branch
             .iter()
-            .rposition(|e| matches!(e.kind, SessionEntryKind::Compaction { .. }));
-
-        let mut out: Vec<Value> = Vec::new();
-        let start_idx = if let Some(cidx) = compaction_idx {
-            if let SessionEntryKind::Compaction {
-                summary,
-                kept_from_entry_id,
-                ..
-            } = &branch[cidx].kind
-            {
-                let summary_msg = crate::providers::Provider::new(target_provider).user_message(&[
-                    serde_json::json!({
-                        "type": "input_text",
-                        "text": format!(
-                            "{}{summary}{}",
-                            crate::compaction::SUMMARY_PREFIX,
-                            crate::compaction::SUMMARY_SUFFIX
-                        )
-                    }),
-                ]);
-                out.push(summary_msg);
-                if let Some(kept_id) = kept_from_entry_id {
-                    branch
-                        .iter()
-                        .position(|e| &e.id == kept_id)
-                        .unwrap_or(cidx + 1)
-                } else {
-                    cidx + 1
+            .enumerate()
+            .rev()
+            .find_map(|(i, e)| match &e.kind {
+                SessionEntryKind::Compaction {
+                    summary,
+                    kept_from_entry_id,
+                    ..
+                } => {
+                    let start = kept_from_entry_id.as_ref().map_or(i + 1, |id| {
+                        branch[..i]
+                            .iter()
+                            .position(|entry| &entry.id == id)
+                            .expect("validated retained ancestor")
+                    });
+                    Some((Some(summary.as_str()), start))
                 }
-            } else {
-                0
-            }
-        } else {
-            0
-        };
+                _ => None,
+            })
+            .unwrap_or((None, 0))
+    }
 
+    fn project_tail(branch: &[&SessionEntry], target_provider: ProviderKind, out: &mut Vec<Value>) {
         let mut run_provider: Option<ProviderKind> = None;
         let mut run_items: Vec<Value> = Vec::new();
 
@@ -483,17 +661,17 @@ impl SessionTree {
             }
         };
 
-        for entry in &branch[start_idx..] {
+        for entry in branch {
             match &entry.kind {
                 SessionEntryKind::WireItem { provider, wire, .. } => {
                     if run_provider != Some(*provider) {
-                        flush_run(&mut out, &mut run_provider, &mut run_items);
+                        flush_run(out, &mut run_provider, &mut run_items);
                         run_provider = Some(*provider);
                     }
                     run_items.push(wire.clone());
                 }
                 SessionEntryKind::BranchSummary { summary, .. } => {
-                    flush_run(&mut out, &mut run_provider, &mut run_items);
+                    flush_run(out, &mut run_provider, &mut run_items);
                     let note = crate::providers::Provider::new(target_provider).user_message(&[
                         serde_json::json!({
                             "type": "input_text",
@@ -505,8 +683,36 @@ impl SessionTree {
                 _ => {}
             }
         }
-        flush_run(&mut out, &mut run_provider, &mut run_items);
-        out
+        flush_run(out, &mut run_provider, &mut run_items);
+    }
+
+    /// Resolve a cut in the *projected* context to a durable native entry. A model
+    /// switch can discard, merge or expand items; never guess from an array index.
+    pub fn retained_tail_anchor(&self, target: ProviderKind, kept: &[Value]) -> Option<EntryId> {
+        if kept.is_empty() { return None; }
+        let branch = self.active_branch();
+        let (_, start) = Self::projection_boundary(&branch);
+        let sources: Vec<_> = branch[start..].iter().copied().filter(|e| matches!(
+            e.kind, SessionEntryKind::WireItem { .. } | SessionEntryKind::BranchSummary { .. }
+        )).collect();
+        let project = |i: usize| {
+            let mut values = Vec::new();
+            Self::project_tail(&sources[i..], target, &mut values);
+            values
+        };
+        // Native items are 1:1. For mixed transcripts binary-search by projected
+        // length, then verify exact values (including tool ids/signatures).
+        let i = if sources.iter().all(|e| !matches!(e.kind, SessionEntryKind::WireItem { provider, .. } if provider != target)) {
+            sources.len().checked_sub(kept.len())?
+        } else {
+            let (mut lo, mut hi) = (0, sources.len());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if project(mid).len() > kept.len() { lo = mid + 1; } else { hi = mid; }
+            }
+            lo
+        };
+        (i < sources.len() && project(i) == kept).then(|| sources[i].id.clone())
     }
 
     /// Return a UI-friendly summary of every node in the tree with active-path flags.
@@ -639,6 +845,88 @@ mod tests {
     }
 
     #[test]
+    fn middle_corruption_and_broken_links_are_not_partial_histories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut tree = SessionTree::open_or_create(&path, "", "standard").unwrap();
+        tree.append_wire_item(None, ProviderKind::OpenAiChat, json!({"role":"user"}), None)
+            .unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let (head, entry) = raw.split_once('\n').unwrap();
+        let mut orphan: Value = serde_json::from_str(entry).unwrap();
+        orphan["parent_id"] = json!("missing");
+        let mut ptr = orphan.clone();
+        ptr["kind"] = json!("leaf_pointer");
+        ptr["target_entry_id"] = json!("missing");
+        ptr.as_object_mut().unwrap().remove("parent_id");
+        for bad in [
+            format!("{{bad\n{entry}"),
+            format!("{orphan}\n"),
+            format!("{ptr}\n"),
+            head.to_owned(),
+        ] {
+            let contents = format!("{head}\n{bad}");
+            fs::write(&path, &contents).unwrap();
+            for res in [
+                SessionTree::load(&path),
+                SessionTree::load_history_index(&path),
+            ] {
+                assert!(
+                    matches!(res, Err(SessionTreeError::Corrupt { line: 2, byte_offset, .. })
+                    if byte_offset == head.len() as u64 + 1)
+                );
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+        // A valid unterminated record is not torn; its separator must be supplied on append.
+        fs::write(&path, raw.trim_end()).unwrap();
+        let mut tree = SessionTree::load(&path).unwrap();
+        tree.append_wire_item(
+            None,
+            ProviderKind::OpenAiChat,
+            json!({"role":"assistant"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(SessionTree::load(&path).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_later_receipt_cannot_reintroduce_archived_wire_items() {
+        let mut tree = SessionTree::in_memory("/repo", "standard");
+        let old = tree
+            .append_wire_item(
+                None,
+                ProviderKind::OpenAiChat,
+                json!({"role":"user","content":"old"}),
+                None,
+            )
+            .unwrap();
+        let kept = tree
+            .append_wire_item(
+                None,
+                ProviderKind::OpenAiChat,
+                json!({"role":"user","content":"keep"}),
+                None,
+            )
+            .unwrap();
+        let cut = |anchor| SessionEntryKind::Compaction {
+            summary: "checkpoint".into(),
+            kept_from_entry_id: Some(anchor),
+            tokens_before: 100,
+            archive_ref: None,
+            receipt: None,
+        };
+        tree.append(None, cut(kept)).unwrap();
+        let active = tree.active_wire_items(ProviderKind::OpenAiChat);
+        assert!(matches!(
+            tree.append(None, cut(old)),
+            Err(SessionTreeError::InvalidLink(_))
+        ));
+        assert_eq!(tree.active_wire_items(ProviderKind::OpenAiChat), active);
+    }
+
+    #[test]
     fn compaction_node_bounds_active_wire_window() {
         let mut tree = SessionTree::in_memory("/repo", "standard");
         let _old = tree
@@ -664,6 +952,7 @@ mod tests {
                 kept_from_entry_id: Some(kept),
                 tokens_before: 120_000,
                 archive_ref: None,
+                receipt: None,
             },
         )
         .unwrap();

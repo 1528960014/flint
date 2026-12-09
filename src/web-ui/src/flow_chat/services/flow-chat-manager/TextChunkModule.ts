@@ -2,6 +2,7 @@
  * Handles streamed text chunks and thinking content.
  */
 
+import { indexOfDialogTurn } from '../../utils/flowChatTurnIdentity';
 import type { FlowChatContext, FlowTextItem } from './types';
 import { clearRuntimeStatus } from './RuntimeStatusModule';
 import { isAcpFlowSession } from '../../utils/acpSession';
@@ -56,14 +57,18 @@ function activeTextHasLaterRoundItem(
     return false;
   }
 
-  const turn = session?.dialogTurns.find(candidate => candidate.id === turnId);
+  const turn = session?.dialogTurns[indexOfDialogTurn(session.dialogTurns, turnId)];
   const round = turn?.modelRounds.find(candidate => candidate.id === roundId);
   if (!round) return false;
 
+  if (round.items.at(-1)?.id === textItemId) return false;
   const textItemIndex = round.items.findIndex(item => item.id === textItemId);
   if (textItemIndex === -1) return false;
 
-  return round.items.slice(textItemIndex + 1).some(item => item.type !== 'text');
+  for (let i = textItemIndex + 1; i < round.items.length; i++) {
+    if (round.items[i].type !== 'text') return true;
+  }
+  return false;
 }
 
 function closeActiveTextSegment(
@@ -97,7 +102,7 @@ function findRound(
   roundId: string
 ): import('../../types/flow-chat').ModelRound | undefined {
   const session = context.flowChatStore.getState().sessions.get(sessionId);
-  const turn = session?.dialogTurns.find(candidate => candidate.id === turnId);
+  const turn = session?.dialogTurns[indexOfDialogTurn(session.dialogTurns, turnId)];
   return turn?.modelRounds.find(candidate => candidate.id === roundId);
 }
 
@@ -187,7 +192,7 @@ export function processNormalTextChunkInternal(
       timestamp: Date.now(),
       attemptId,
       attemptIndex,
-    } as any);
+    } as any, 'narrative-delta');
   }
 }
 
@@ -297,7 +302,7 @@ export function processThinkingChunkInternal(
           timestamp: Date.now(),
           attemptId,
           attemptIndex,
-        } as any);
+        } as any, 'narrative-delta');
       }
     }
   }

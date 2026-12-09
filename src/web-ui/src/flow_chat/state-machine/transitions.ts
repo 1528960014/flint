@@ -30,6 +30,8 @@ export const STATE_TRANSITIONS: StateTransitionTable = {
     [SessionExecutionEvent.BACKEND_STREAM_COMPLETED]: SessionExecutionState.FINISHING,
     
     [SessionExecutionEvent.COMPACTION_STARTED]: SessionExecutionState.PROCESSING,
+    
+    [SessionExecutionEvent.COMPACTION_SETTLED]: SessionExecutionState.PROCESSING,
     [SessionExecutionEvent.MODEL_ROUND_START]: SessionExecutionState.PROCESSING,
     [SessionExecutionEvent.TEXT_CHUNK_RECEIVED]: SessionExecutionState.PROCESSING,
     [SessionExecutionEvent.TOOL_DETECTED]: SessionExecutionState.PROCESSING,
@@ -46,6 +48,7 @@ export const STATE_TRANSITIONS: StateTransitionTable = {
     [SessionExecutionEvent.ERROR_OCCURRED]: SessionExecutionState.ERROR,
     [SessionExecutionEvent.FINISHING_SETTLED]: SessionExecutionState.IDLE,
     [SessionExecutionEvent.COMPACTION_STARTED]: SessionExecutionState.FINISHING,
+    [SessionExecutionEvent.COMPACTION_SETTLED]: SessionExecutionState.FINISHING,
     [SessionExecutionEvent.MODEL_ROUND_START]: SessionExecutionState.FINISHING,
     [SessionExecutionEvent.TEXT_CHUNK_RECEIVED]: SessionExecutionState.FINISHING,
     [SessionExecutionEvent.TOOL_DETECTED]: SessionExecutionState.FINISHING,
@@ -69,6 +72,7 @@ export const STATE_TRANSITIONS: StateTransitionTable = {
 export const PHASE_TRANSITIONS: Record<SessionExecutionEvent, ProcessingPhase | null> = {
   [SessionExecutionEvent.START]: ProcessingPhase.STARTING,
   [SessionExecutionEvent.COMPACTION_STARTED]: ProcessingPhase.COMPACTING,
+  [SessionExecutionEvent.COMPACTION_SETTLED]: ProcessingPhase.THINKING,
   [SessionExecutionEvent.MODEL_ROUND_START]: ProcessingPhase.THINKING,
   [SessionExecutionEvent.TEXT_CHUNK_RECEIVED]: ProcessingPhase.STREAMING,
   [SessionExecutionEvent.TOOL_DETECTED]: ProcessingPhase.TOOL_CALLING,

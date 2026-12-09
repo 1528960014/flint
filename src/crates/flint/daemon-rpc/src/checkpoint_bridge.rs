@@ -1223,15 +1223,7 @@ mod tests {
                 OpenKernelSessionRequest {
                     session_id: "sess-rewind-1".to_string(),
                     workspace_path: Some(repo_dir.to_string_lossy().into_owned()),
-                    workspace_id: None,
-                    remote_connection_id: None,
-                    preset_id: None,
-                    model_id: None,
-                    permission_policy: None,
-                    assistant_id: None,
-                    is_assistant_workspace: None,
-                    inject_chief_context: None,
-                    legacy_session_dir: None,
+                    ..Default::default()
                 },
                 events.clone(),
             )
@@ -1338,15 +1330,7 @@ mod tests {
                 OpenKernelSessionRequest {
                     session_id: "sess-busy-1".to_string(),
                     workspace_path: Some(repo_dir.to_string_lossy().into_owned()),
-                    workspace_id: None,
-                    remote_connection_id: None,
-                    preset_id: None,
-                    model_id: None,
-                    permission_policy: None,
-                    assistant_id: None,
-                    is_assistant_workspace: None,
-                    inject_chief_context: None,
-                    legacy_session_dir: None,
+                    ..Default::default()
                 },
                 events.clone(),
             )

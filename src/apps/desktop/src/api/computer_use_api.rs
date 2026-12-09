@@ -29,6 +29,21 @@ pub struct SlipwingSetDefaultModeRequest {
     pub mode: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlipwingSetDefaultBrowserRequest {
+    pub browser: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SlipwingBrowserConnectRequest {
+    #[serde(default)]
+    pub cdp_url: Option<String>,
+    #[serde(default)]
+    pub set_as_default: bool,
+}
+
 #[tauri::command]
 pub async fn computer_use_get_status(
     state: State<'_, AppState>,
@@ -82,4 +97,39 @@ pub async fn slipwing_set_default_mode(
 #[tauri::command]
 pub async fn slipwing_open_data_dir() -> Result<String, String> {
     slipwing_runtime::open_slipwing_data_dir()
+}
+
+#[tauri::command]
+pub async fn slipwing_set_default_browser(
+    state: State<'_, AppState>,
+    request: SlipwingSetDefaultBrowserRequest,
+) -> Result<SlipwingStatusPayload, String> {
+    slipwing_runtime::set_slipwing_default_browser(&state.config_service, &request.browser).await?;
+    slipwing_runtime::get_slipwing_status(&state.config_service, state.mcp_service.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn slipwing_browser_connect(
+    state: State<'_, AppState>,
+    request: Option<SlipwingBrowserConnectRequest>,
+) -> Result<SlipwingStatusPayload, String> {
+    let req = request.unwrap_or_default();
+    slipwing_runtime::connect_slipwing_browser(
+        &state.config_service,
+        state.mcp_service.as_ref(),
+        req.cdp_url.as_deref(),
+        req.set_as_default,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn slipwing_browser_disconnect(
+    state: State<'_, AppState>,
+) -> Result<SlipwingStatusPayload, String> {
+    slipwing_runtime::disconnect_slipwing_browser(
+        &state.config_service,
+        state.mcp_service.as_ref(),
+    )
+    .await
 }

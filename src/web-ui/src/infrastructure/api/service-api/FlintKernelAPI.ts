@@ -16,6 +16,8 @@ export interface OpenKernelSessionRequest {
   remoteConnectionId?: string;
   presetId?: string;
   modelId?: string;
+  reasoningEffort?: string;
+  serviceTier?: string;
   permissionPolicy?: string;
   assistantId?: string;
   isAssistantWorkspace?: boolean;

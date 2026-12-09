@@ -22,3 +22,24 @@ pnpm run dev:web
 $env:FLINT_RENDERER_URL = "http://localhost:1420"
 pnpm --dir src/apps/electron dev
 ```
+
+## 本地真机回归门禁
+
+在仓库根目录运行：
+
+```powershell
+pnpm --dir src/apps/electron run regression
+```
+
+**前置条件**：Node 22.18+ 或 24、已安装的 Electron 依赖、已构建的默认桌面渲染器（仓库根目录 `dist/index.html`），以及匹配版本的本机 `flint-daemon`。可用 `FLINT_DAEMON_BIN` 显式指定可执行文件；否则优先使用壳内 `dist/bin`，再检查 Cargo target 的 release/debug。缺少产物会失败，不降级为 UI-only。命令仅重建壳的 main/preload，不构建前端、Rust 或安装包。
+
+门禁以隐藏的真实窗口运行，走生产 preload → Electron IPC → daemon stdio 链路：
+
+- 点击侧栏，在 ask、自动审批、完全访问、Chief 实际派发的只读会话和本地 ACP 会话之间切换，再切回原会话。检查活动会话 ID、可见权限文案、模型和推理标签，以及派发记录的 `max` / `priority`。
+- 在聊天输入框提交 `/compact`，将实际 RPC 回执的 turnId 与完成事件、模型摘要、恢复后的压缩记录对应起来；检查压缩配置读回及落盘。
+- 实测 OpenAI / Anthropic / Gemini 模型发现、连接成功及 401 失败、技能扫描、Spark 目录与表面、Slipwing 状态和 Super-Agent 概览。
+- 从首个文档开始采集 AppErrorBoundary、未捕获异常、控制台错误和后台 IPC 调用。只有两个故意构造的非法派活请求必须按指定原因拒绝；其它拒绝均失败。退出后验证 daemon 未重启、未被强杀、退出码为 0，且 daemon 和 ACP 夹具 PID 均已消失。
+
+每轮新建并清理临时目录，重定向 Flint、OpenBitFun、OS 用户目录及 Chromium profile，不继承用户模型凭据或开发服务器地址。模型和更新源仅使用随机端口的 loopback HTTP 服务，ACP 使用本地 stdio 夹具，不需要联网或登录。失败时命令非零退出并打印场景或错误明细。
+
+配套检查：`pnpm --dir src/apps/electron typecheck`、`pnpm --dir src/apps/electron test`、`pnpm --dir src/apps/electron smoke`。单测也使用隔离目录，有真实 daemon 时自动运行对应的可选用例；smoke 保留首屏探针，不能替代 regression。

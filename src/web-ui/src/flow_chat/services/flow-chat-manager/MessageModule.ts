@@ -1120,49 +1120,48 @@ export async function drainPendingQueue(
   }
 }
 
-let queueDrainListenerInstalled = false;
-let queueDrainContext: FlowChatContext | null = null;
-
-const scheduledQueueDrains = new Set<string>();
-
-function schedulePendingQueueDrain(sessionId: string): void {
-  const scope = getActiveSurfaceScope();
-  const key = JSON.stringify([scope.surfaceId, scope.epoch, sessionId]);
-  if (scheduledQueueDrains.has(key)) return;
-  scheduledQueueDrains.add(key);
-  queueMicrotask(() => {
-    scheduledQueueDrains.delete(key);
-    if (!scope.isCurrent() || !queueDrainContext) return;
-    if (pendingQueueManager.list(sessionId).length === 0) return;
-    void drainPendingQueue(queueDrainContext, sessionId);
-  });
-}
-
-/** Install (once) the state-machine listener that drains the queue when a session returns to IDLE. */
-export function installPendingQueueDrainListener(context: FlowChatContext): void {
-  queueDrainContext = context;
-  if (queueDrainListenerInstalled) {
-    return;
-  }
-  queueDrainListenerInstalled = true;
-  stateMachineManager.subscribeGlobal((sessionId, machine) => {
+/** Owned by one FlowChatManager, including microtasks queued before disposal. */
+export function installPendingQueueDrainListener(context: FlowChatContext): () => void {
+  let disposed = false;
+  const scheduled = new Set<string>();
+  const schedulePendingQueueDrain = (sessionId: string) => {
+    const scope = getActiveSurfaceScope();
+    const key = scope.key(scope.epoch, sessionId);
+    if (disposed || scheduled.has(key)) return;
+    scheduled.add(key);
+    queueMicrotask(() => {
+      scheduled.delete(key);
+      if (disposed || !scope.isCurrent() || !pendingQueueManager.list(sessionId).length) return;
+      void drainPendingQueue(context, sessionId);
+    });
+  };
+  const stopMachine = stateMachineManager.subscribeGlobal((sessionId, machine) => {
     if (machine.currentState !== SessionExecutionState.IDLE) return;
     schedulePendingQueueDrain(sessionId);
   });
-  subscribeRuntimeSessionAttachmentFinished((surfaceId, sessionId) => {
+  const stopAttachment = subscribeRuntimeSessionAttachmentFinished((surfaceId, sessionId) => {
     if (surfaceId === getActiveSurfaceId()) schedulePendingQueueDrain(sessionId);
   });
-  pendingQueueManager.subscribe(sessionId => schedulePendingQueueDrain(sessionId));
+  const stopQueue = pendingQueueManager.subscribe(sessionId => schedulePendingQueueDrain(sessionId));
   // Recovery can confirm an already-idle session without another state-machine
   // transition. Wake its queue when history becomes trustworthy again.
-  context.flowChatStore.subscribeSelector(
-    state => [...state.sessions.values()]
-      .filter(session => (isLocalSurface(getActiveSurfaceId())
-        ? isAcpFlowSession(session) : session.historyState === 'ready')
-        && pendingQueueManager.list(session.sessionId).length > 0)
-      .map(session => ({ id: session.sessionId, history: session.historyState, historical: session.isHistorical })),
+  const stopHistory = context.flowChatStore.subscribeSelector(
+    state => pendingQueueManager.sessionIdsForSurface(getActiveSurfaceId()).flatMap(id => {
+      const session = state.sessions.get(id);
+      return session && (isLocalSurface(getActiveSurfaceId()) ? isAcpFlowSession(session) : session.historyState === 'ready')
+        ? [{ id, history: session.historyState, historical: session.isHistorical }] : [];
+    }),
     sessions => sessions.forEach(session => schedulePendingQueueDrain(session.id)),
     { isEqual: (a, b) => a.length === b.length && a.every((item, index) =>
       item.id === b[index]?.id && item.history === b[index]?.history && item.historical === b[index]?.historical) },
   );
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    scheduled.clear();
+    stopHistory();
+    stopQueue();
+    stopAttachment();
+    stopMachine();
+  };
 }

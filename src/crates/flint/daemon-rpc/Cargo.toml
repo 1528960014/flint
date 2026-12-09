@@ -36,7 +36,7 @@ log = { workspace = true }
 notify = { workspace = true }
 openbitfun-acp = { path = "../../interfaces/acp", default-features = false, features = ["client"] }
 openbitfun-agent-runtime = { path = "../../execution/agent-runtime", default-features = false, features = ["session-event-journal"] }
-openbitfun-core = { path = "../../assembly/core", default-features = false, features = ["flint-checkpoint", "flint-memory2", "flint-orchestration", "flint-spark-runtime", "git", "local-storage", "process-runtime", "remote-connect", "remote-workspace", "runtime-services", "snapshot", "ssh-remote", "workspace-runtime"] }
+openbitfun-core = { path = "../../assembly/core", default-features = false, features = ["flint-checkpoint", "flint-memory2", "flint-orchestration", "flint-spark-runtime", "git", "local-storage", "process-runtime", "remote-connect", "remote-workspace", "runtime-services", "snapshot", "ssh-remote", "workspace-runtime", "workspace-search"] }
 openbitfun-core-types = { path = "../../contracts/core-types" }
 openbitfun-events = { path = "../../contracts/events" }
 portable-pty = { workspace = true }
@@ -44,11 +44,15 @@ reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider",
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tar = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true }
 url = { workspace = true }
+urlencoding = { workspace = true }
 uuid = { workspace = true }
 which = { workspace = true }
+xz2 = { workspace = true }
+zip = { workspace = true }
 
 [lints]
 workspace = true

@@ -7,6 +7,9 @@
 //! `system.rs`, `terminal.rs`, `extensions.rs`, `flint_native.rs`, `ai_tools.rs`,
 //! and `kernel.rs`.
 
+#[path = "chat_ai_streams.rs"]
+mod chat_ai_streams;
+
 use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request, ConfigStore};
 use crate::sessions::{
     compact_tool_results_for_session_view, validate_session_id, DialogTurnData, SessionMetadata,
@@ -21,7 +24,7 @@ use flint_harness::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -29,6 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const MODELS_DEV_BUNDLE_REVISION: &str = "flint-bundle-2026.1";
@@ -45,9 +49,11 @@ const MAX_STARTED_USER_QUESTIONS: usize = 256;
 const MAX_SUBAGENT_TIMEOUTS: usize = 256;
 const MAX_ACTIVE_BTW_REQUESTS: usize = 256;
 const MAX_ACTIVE_EDITOR_AI_REQUESTS: usize = 256;
+const MAX_CHANNEL_SYNC_CACHE: usize = 64;
 const MAX_STREAM_IDS: usize = 512;
 const MAX_TERMINAL_TURN_PROMPTS: usize = 200;
 const MAX_TERMINAL_WORKERS: usize = 200;
+const MAX_FINISHED_BACKGROUND_COMMANDS: usize = 64;
 
 /// Canonical list of all 111 command names registered by [`register_chat_ai_commands`].
 pub const CHAT_AI_COMMAND_NAMES: &[&str] = &[
@@ -1511,7 +1517,7 @@ struct DialogQueueItemRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
     #[serde(skip)]
-    payload: Option<DialogQueueExecutionPayload>,
+    payload: Option<Arc<DialogQueueExecutionPayload>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1534,7 +1540,10 @@ impl SessionDialogQueueState {
         }
     }
 
-    fn record_receipt(&mut self, item: DialogQueueItemRecord) {
+    fn record_receipt(&mut self, mut item: DialogQueueItemRecord) {
+        // Receipts serve display and idempotency only. Only an executable
+        // queued item may retain original input, Base64 images and metadata.
+        item.payload = None;
         self.history_receipts.insert_with_prefer_evict(
             item.turn_id.clone(),
             item,
@@ -1585,7 +1594,62 @@ pub(crate) struct BackgroundCommandActivityRecord {
     pub(crate) retained_limit_bytes: usize,
     pub(crate) truncated_from_start: bool,
     #[serde(skip)]
-    pub(crate) chunks: Vec<String>,
+    pub(crate) chunks: VecDeque<String>,
+    #[serde(skip)]
+    first_chunk: usize,
+    #[serde(skip)]
+    partial_first_chunk: bool,
+}
+
+impl BackgroundCommandActivityRecord {
+    fn trim_output(&mut self) {
+        // A byte budget alone does not bound the overhead of tiny strings.
+        while self.chunks.len() > 4096 || (self.retained_bytes > self.retained_limit_bytes && self.chunks.len() > 1) {
+            let removed = self.chunks.pop_front().expect("nonempty output");
+            self.retained_bytes -= removed.len();
+            self.first_chunk += 1;
+            self.partial_first_chunk = false;
+            self.truncated_from_start = true;
+        }
+        if let Some(chunk) = self.chunks.front_mut().filter(|s| s.len() > self.retained_limit_bytes) {
+            let mut start = chunk.len() - self.retained_limit_bytes;
+            while !chunk.is_char_boundary(start) { start += 1; }
+            // Allocate the suffix: drain() would retain the original oversized capacity.
+            *chunk = chunk[start..].to_owned();
+            self.retained_bytes = chunk.len();
+            self.partial_first_chunk = true;
+            self.truncated_from_start = true;
+        }
+    }
+
+    fn output_since(&self, cursor: usize) -> Value {
+        let next = self.first_chunk + self.chunks.len();
+        let reset = cursor < self.first_chunk || cursor > next
+            || (cursor == self.first_chunk && self.partial_first_chunk);
+        let from = if reset { 0 } else { cursor - self.first_chunk };
+        let chunks: Vec<_> = self.chunks.iter().skip(from).collect();
+        let snapshot = (cursor == 0 || reset).then(|| self.chunks.iter().map(String::as_str).collect::<String>());
+        json!({ "metadata": self, "cursor": next, "reset": reset, "snapshot": snapshot, "chunks": chunks })
+    }
+}
+
+/// Running commands are not a cache. Retire only completed output, for
+/// which read_background_command_output already has an explicit pruned reply.
+fn trim_finished_commands(commands: &mut HashMap<u64, BackgroundCommandActivityRecord>) {
+    if commands.len() <= MAX_FINISHED_BACKGROUND_COMMANDS {
+        return;
+    }
+    let mut finished: Vec<_> = commands.values()
+        .filter(|record| record.status != "running")
+        .filter_map(|record| Some((record.ended_at?, record.exec_session_id)))
+        .collect();
+    let excess = finished.len().saturating_sub(MAX_FINISHED_BACKGROUND_COMMANDS);
+    if excess > 0 {
+        finished.sort_unstable();
+        for (_, id) in finished.into_iter().take(excess) {
+            commands.remove(&id);
+        }
+    }
 }
 
 fn build_background_command_lifecycle_payload(record: &BackgroundCommandActivityRecord) -> Value {
@@ -1875,8 +1939,9 @@ struct ChatAiRuntimeState {
     turn_checkpoints: TurnCheckpointsFile,
     turn_queue: FlintTurnQueueFile,
     workers: FlintWorkersFile,
-    active_btw_requests: BoundedLruSet<String>,
-    active_editor_ai_requests: BoundedLruSet<String>,
+    active_btw_requests: BoundedLruMap<String, chat_ai_streams::ActiveBtwHandle>,
+    active_editor_ai_requests: BoundedLruMap<String, CancellationToken>,
+    channel_sync_models_cache: BoundedLruMap<String, Vec<chat_ai_streams::RemoteChannelModel>>,
     stream_ids: BoundedLruMap<String, String>,
 }
 
@@ -1959,8 +2024,9 @@ impl ChatAiStore {
             turn_checkpoints,
             turn_queue,
             workers,
-            active_btw_requests: BoundedLruSet::new(MAX_ACTIVE_BTW_REQUESTS),
-            active_editor_ai_requests: BoundedLruSet::new(MAX_ACTIVE_EDITOR_AI_REQUESTS),
+            active_btw_requests: BoundedLruMap::new(MAX_ACTIVE_BTW_REQUESTS),
+            active_editor_ai_requests: BoundedLruMap::new(MAX_ACTIVE_EDITOR_AI_REQUESTS),
+            channel_sync_models_cache: BoundedLruMap::new(MAX_CHANNEL_SYNC_CACHE),
             stream_ids: BoundedLruMap::new(MAX_STREAM_IDS),
         };
 
@@ -2018,6 +2084,77 @@ impl ChatAiStore {
 
     fn get_kernel_manager(&self) -> Option<Arc<crate::kernel::DaemonKernelManager>> {
         self.kernel_manager.lock().ok().and_then(|g| g.clone())
+    }
+
+    async fn collect_runtime_probe(&self) -> chat_ai_streams::RuntimeProbeSnapshot {
+        let km = self.get_kernel_manager();
+        let kernel_attached = km.is_some();
+        let extensions_attached = self
+            .extensions_store
+            .lock()
+            .ok()
+            .is_some_and(|slot| slot.is_some());
+        let kernel_sessions_root = km
+            .as_ref()
+            .map(|k| k.sessions_root().to_path_buf())
+            .unwrap_or_else(|| self.base_dir.join("kernel_sessions"));
+
+        let (
+            configured_models,
+            enabled_models,
+            config_file_exists,
+            config_readable,
+            filesystem_ready,
+            sessions_root_ready,
+            search_tools_ready,
+            persisted_sessions,
+            kernel_sessions,
+        ) = chat_ai_streams::probe_config_and_storage(
+            &self.config_store,
+            &self.base_dir,
+            self.sessions_store.root_dir(),
+            self.sessions_store.projects_root(),
+            &kernel_sessions_root,
+        )
+        .await;
+
+        let guard = self.state.lock().await;
+        let active_workers = guard
+            .workers
+            .workers
+            .iter()
+            .filter(|w| {
+                !matches!(
+                    w.status.as_str(),
+                    "completed" | "failed" | "stopped" | "cancelled"
+                )
+            })
+            .count();
+
+        chat_ai_streams::RuntimeProbeSnapshot {
+            ai_initialized: guard.ai_initialized,
+            configured_models,
+            enabled_models,
+            config_file_exists,
+            config_readable,
+            filesystem_ready,
+            sessions_root_ready,
+            search_tools_ready,
+            kernel_attached,
+            extensions_attached,
+            persisted_sessions,
+            kernel_sessions,
+            active_btw_requests: guard.active_btw_requests.len(),
+            active_editor_ai_requests: guard.active_editor_ai_requests.len(),
+            active_dialog_queues: guard.dialog_queues.len(),
+            active_workers,
+            background_commands: guard.background_commands.len(),
+            sessions_created_counter: guard.sessions_created,
+            messages_processed_counter: guard.messages_processed,
+            tools_executed_counter: guard.tools_executed,
+            client_refresh_epoch: guard.client_refresh_epoch,
+            uptime_seconds: self.started_at.elapsed().as_secs(),
+        }
     }
 
     fn ensure_queue_drain_watcher(self: &Arc<Self>, events: DaemonEventBus) {
@@ -2206,12 +2343,15 @@ impl ChatAiStore {
     ) {
         record.started_at = normalize_unix_secs(record.started_at);
         record.ended_at = record.ended_at.map(normalize_unix_secs);
+        record.retained_bytes = record.chunks.iter().map(String::len).sum();
+        record.trim_output();
         let snapshot = record.clone();
         {
             let mut guard = self.state.lock().await;
             guard
                 .background_commands
                 .insert(record.exec_session_id, record);
+            trim_finished_commands(&mut guard.background_commands);
         }
         emit_background_command_lifecycle(events, &snapshot);
     }
@@ -2234,7 +2374,9 @@ impl ChatAiStore {
             if status != "running" {
                 record.ended_at = Some(now_unix_secs());
             }
-            record.clone()
+            let updated = record.clone();
+            trim_finished_commands(&mut guard.background_commands);
+            updated
         };
         emit_background_command_lifecycle(events, &updated);
         Some(updated)
@@ -2300,11 +2442,8 @@ impl ChatAiStore {
             remote_connection_id: remote_connection_id.clone(),
             preset_id: preset_override,
             model_id,
-            permission_policy: None,
-            assistant_id: None,
-            is_assistant_workspace: None,
-            inject_chief_context: None,
             legacy_session_dir,
+            ..Default::default()
         };
         km.open_session(open_req, events.clone()).await?;
         km.prepare_turn_context(
@@ -2353,7 +2492,7 @@ impl ChatAiStore {
         let Some(mut item) = next_item else {
             return;
         };
-        let Some(payload) = item.payload.clone() else {
+        let Some(payload) = item.payload.take() else {
             return;
         };
         let dispatch_res = self
@@ -2738,138 +2877,6 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
     }
 }
 
-fn default_api_key_env_for_provider(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "claude" => "ANTHROPIC_API_KEY",
-        "gemini" | "google" | "gemini-native" => "GEMINI_API_KEY",
-        "deepseek" => "DEEPSEEK_API_KEY",
-        "openrouter" => "OPENROUTER_API_KEY",
-        _ => "OPENAI_API_KEY",
-    }
-}
-
-async fn run_ai_connection_check(config: &Value) -> Value {
-    let started = Instant::now();
-    let provider = get_non_empty_str(config, &["provider", "format"]).unwrap_or("openai");
-    let model_name = get_non_empty_str(config, &["model_name", "modelName", "model"])
-        .unwrap_or("default");
-    let base_url = get_non_empty_str(config, &["base_url", "baseUrl"])
-        .unwrap_or_else(|| default_base_url_for_provider(provider));
-    let api_key = get_non_empty_str(config, &["api_key", "apiKey"])
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            let env_name = get_non_empty_str(config, &["api_key_env", "apiKeyEnv"])
-                .unwrap_or_else(|| default_api_key_env_for_provider(provider));
-            std::env::var(env_name)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        });
-
-    let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
-        return json!({
-            "success": false,
-            "response_time_ms": started.elapsed().as_millis() as u64,
-            "message_code": "invalid_url",
-            "error_details": format!("Invalid base URL: '{base_url}'")
-        });
-    };
-
-    let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-    if api_key.is_none() && !is_local {
-        return json!({
-            "success": false,
-            "response_time_ms": started.elapsed().as_millis() as u64,
-            "message_code": "missing_api_key",
-            "error_details": format!("API key is required for provider '{provider}' at '{base_url}'")
-        });
-    }
-
-    match probe_tcp_endpoint(host, port, 2_000).await {
-        Ok(elapsed_ms) => json!({
-            "success": true,
-            "response_time_ms": elapsed_ms,
-            "model_response": format!("Endpoint reachable for model '{model_name}'"),
-            "message_code": "connection_successful"
-        }),
-        Err(err) => json!({
-            "success": false,
-            "response_time_ms": started.elapsed().as_millis() as u64,
-            "message_code": "network_error",
-            "error_details": err
-        }),
-    }
-}
-
-fn build_remote_models_for_config(config: &Value) -> Vec<Value> {
-    let provider = get_non_empty_str(config, &["provider", "format"])
-        .unwrap_or("openai")
-        .to_ascii_lowercase();
-    let base_url = get_non_empty_str(config, &["base_url", "baseUrl"])
-        .unwrap_or_else(|| default_base_url_for_provider(&provider));
-    let request_url = format!("{}/models", base_url.trim_end_matches('/'));
-    let catalog = builtin_provider_catalog();
-
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(configured_model) = get_non_empty_str(config, &["model_name", "modelName"]) {
-        seen.insert(configured_model.to_string());
-        let (efforts, _, _) = infer_reasoning_capabilities(configured_model);
-        out.push(json!({
-            "id": configured_model,
-            "display_name": configured_model,
-            "routing": {
-                "format": provider,
-                "base_url": base_url,
-                "request_url": request_url
-            },
-            "context_window": get_u64(config, &["context_window", "contextWindow"]).unwrap_or(128_000),
-            "supported_reasoning_efforts": efforts,
-            "is_embedding": configured_model.to_ascii_lowercase().contains("embed")
-        }));
-    }
-
-    if let Some(providers) = catalog["providers"].as_array() {
-        for p in providers {
-            let pid = p["id"].as_str().unwrap_or("");
-            let matches_provider = pid == provider
-                || (provider.contains("openai") && pid == "openai")
-                || (provider.contains("response") && pid == "openai")
-                || (provider.contains("claude") && pid == "anthropic")
-                || (provider.contains("google") && pid == "gemini");
-            if !matches_provider {
-                continue;
-            }
-            if let Some(models) = p["models"].as_array() {
-                for m in models {
-                    let Some(id) = m["id"].as_str() else {
-                        continue;
-                    };
-                    if !seen.insert(id.to_string()) {
-                        continue;
-                    }
-                    let (efforts, _, _) = infer_reasoning_capabilities(id);
-                    out.push(json!({
-                        "id": id,
-                        "display_name": m["display_name"].as_str().unwrap_or(id),
-                        "routing": {
-                            "format": provider,
-                            "base_url": base_url,
-                            "request_url": request_url
-                        },
-                        "context_window": m["limits"]["context"].as_u64().unwrap_or(128_000),
-                        "supported_reasoning_efforts": efforts,
-                        "is_embedding": false
-                    }));
-                }
-            }
-        }
-    }
-
-    out
-}
-
 fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
     {
         let store = Arc::clone(&store);
@@ -3093,17 +3100,29 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         });
     }
 
-    router.register("test_ai_connection", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
-        Ok(run_ai_connection_check(config).await)
-    });
+    {
+        let store = Arc::clone(&store);
+        router.register("test_ai_connection", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+                Ok(chat_ai_streams::http_test_ai_connection(&store.config_store, config).await)
+            }
+        });
+    }
 
-    router.register("test_ai_config_connection", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
-        Ok(run_ai_connection_check(config).await)
-    });
+    {
+        let store = Arc::clone(&store);
+        router.register("test_ai_config_connection", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+                Ok(chat_ai_streams::http_test_ai_connection(&store.config_store, config).await)
+            }
+        });
+    }
 
     router.register("test_image_generation_service", |params, _events| async move {
         let started = Instant::now();
@@ -3162,11 +3181,20 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         }
     });
 
-    router.register("list_ai_models_by_config", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
-        Ok(Value::Array(build_remote_models_for_config(config)))
-    });
+    {
+        let store = Arc::clone(&store);
+        router.register("list_ai_models_by_config", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let config = req.get("config").filter(|v| v.is_object()).unwrap_or(req);
+                let models =
+                    chat_ai_streams::http_list_ai_models_by_config(&store.config_store, config)
+                        .await?;
+                Ok(Value::Array(models))
+            }
+        });
+    }
 
     router.register("probe_magpie_gateway", |params, _events| async move {
         let req = unwrap_request(&params);
@@ -3227,27 +3255,8 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         router.register("get_health_status", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let ai_ready = store.state.lock().await.ai_initialized;
-                let mut services = BTreeMap::new();
-                services.insert("ai_client", ai_ready);
-                services.insert("workspace_service", true);
-                services.insert("config_service", true);
-                services.insert("filesystem_service", true);
-                services.insert("workspace_search_service", true);
-                services.insert("daemon_rpc", true);
-                let all_healthy = services.values().all(|&v| v);
-                let status = if all_healthy { "healthy" } else { "degraded" };
-                let message = if all_healthy {
-                    "All services are running normally"
-                } else {
-                    "One or more services are not initialized"
-                };
-                Ok(json!({
-                    "status": status,
-                    "message": message,
-                    "services": services,
-                    "uptime_seconds": store.started_at.elapsed().as_secs()
-                }))
+                let probe = store.collect_runtime_probe().await;
+                Ok(chat_ai_streams::build_health_status_response(&probe))
             }
         });
     }
@@ -3257,13 +3266,8 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         router.register("get_statistics", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let guard = store.state.lock().await;
-                Ok(json!({
-                    "sessions_created": guard.sessions_created,
-                    "messages_processed": guard.messages_processed,
-                    "tools_executed": guard.tools_executed,
-                    "uptime_seconds": store.started_at.elapsed().as_secs()
-                }))
+                let probe = store.collect_runtime_probe().await;
+                Ok(chat_ai_streams::build_statistics_response(&probe))
             }
         });
     }
@@ -4132,38 +4136,9 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
 }
 
 // Channel Sync (5 commands)
-fn resolve_channel_sync_targets(config_path: &Path) -> Vec<Value> {
-    let home = user_home_dir();
-    let specs: [(&str, PathBuf, &str); 5] = [
-        ("flint", config_path.to_path_buf(), "flint-config"),
-        ("omp", home.join(".omp").join("agent").join("models.yml"), "yaml"),
-        ("codex", home.join(".codex").join("config.toml"), "toml"),
-        (
-            "opencode",
-            home.join(".config").join("opencode").join("opencode.json"),
-            "json",
-        ),
-        (
-            "claude-code",
-            home.join(".claude").join("settings.json"),
-            "json",
-        ),
-    ];
-    specs
-        .into_iter()
-        .map(|(id, path, format)| {
-            let parent_exists = path.parent().is_some_and(Path::exists);
-            let available = id == "flint" || parent_exists;
-            let availability = if available { "ready" } else { "missing-parent" };
-            json!({
-                "id": id,
-                "filePath": path.to_string_lossy(),
-                "format": format,
-                "available": available,
-                "availability": availability,
-            })
-        })
-        .collect()
+fn resolve_channel_sync_targets(config_path: &Path, provider_id: Option<&str>) -> Vec<Value> {
+    let paths = chat_ai_streams::ChannelSyncPaths::from_env(config_path);
+    chat_ai_streams::resolve_channel_sync_targets_for_paths(&paths, provider_id)
 }
 
 fn channel_protocol_to_provider(protocol: &str) -> &'static str {
@@ -4178,77 +4153,66 @@ fn channel_protocol_to_provider(protocol: &str) -> &'static str {
 fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
     {
         let store = Arc::clone(&store);
-        router.register("flint_channel_sync_list_targets", move |_params, _events| {
+        router.register("flint_channel_sync_list_targets", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let targets = resolve_channel_sync_targets(store.config_store.path());
+                let req = unwrap_request(&params);
+                let channel = req.get("channel").filter(|v| v.is_object());
+                let provider_id = channel.map(|ch| {
+                    let id = get_str(ch, &["id"]).unwrap_or("");
+                    let name = get_str(ch, &["name"]).unwrap_or("");
+                    chat_ai_streams::derive_channel_provider_id(name, id)
+                });
+                let targets = resolve_channel_sync_targets(
+                    store.config_store.path(),
+                    provider_id.as_deref(),
+                );
                 Ok(json!({ "targets": targets }))
             }
         });
     }
 
-    router.register("flint_channel_sync_fetch_models", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let protocol = get_non_empty_str(req, &["protocol"]).unwrap_or("openai-compatible");
-        let base_url = get_non_empty_str(req, &["baseUrl", "base_url"])
-            .unwrap_or_else(|| default_base_url_for_provider(channel_protocol_to_provider(protocol)));
-        let provider = channel_protocol_to_provider(protocol);
-        let pseudo_cfg = json!({
-            "provider": provider,
-            "base_url": base_url
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_channel_sync_fetch_models", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let protocol = get_non_empty_str(req, &["protocol"])
+                    .ok_or_else(|| "invalid_channel: protocol is required".to_string())?;
+                let base_url = get_non_empty_str(req, &["baseUrl", "base_url"])
+                    .ok_or_else(|| "invalid_channel: baseUrl is required".to_string())?;
+                let api_key = get_str(req, &["apiKey", "api_key"]).unwrap_or("");
+                let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]);
+
+                let (parsed_protocol, models) = chat_ai_streams::http_fetch_channel_models(
+                    protocol, base_url, api_key, timeout_ms,
+                )
+                .await?;
+
+                let key = chat_ai_streams::channel_cache_key(parsed_protocol, base_url, api_key);
+                store
+                    .state
+                    .lock()
+                    .await
+                    .channel_sync_models_cache
+                    .insert(key, models.clone());
+
+                Ok(json!({ "models": models }))
+            }
         });
-        let models: Vec<Value> = build_remote_models_for_config(&pseudo_cfg)
-            .into_iter()
-            .map(|m| {
-                json!({
-                    "id": m["id"],
-                    "displayName": m["display_name"],
-                    "ownedBy": provider,
-                    "contextWindow": m["context_window"]
-                })
-            })
-            .collect();
-        Ok(json!({ "models": models }))
-    });
+    }
 
     router.register("flint_channel_sync_test_connection", |params, _events| async move {
-        let started = Instant::now();
         let req = unwrap_request(&params);
+        let protocol = get_non_empty_str(req, &["protocol"]).unwrap_or("openai-compatible");
         let base_url = get_str(req, &["baseUrl", "base_url"]).unwrap_or("").trim();
-        let api_key = get_non_empty_str(req, &["apiKey", "api_key"]);
-        let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]).unwrap_or(2_000);
-        let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
-            return Ok(json!({
-                "ok": false,
-                "latencyMs": started.elapsed().as_millis() as u64,
-                "errorCode": "invalid_channel",
-                "message": format!("Invalid channel baseUrl: '{base_url}'")
-            }));
-        };
-        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        if api_key.is_none() && !is_local {
-            return Ok(json!({
-                "ok": false,
-                "latencyMs": started.elapsed().as_millis() as u64,
-                "status": 401,
-                "errorCode": "unauthorized",
-                "message": "API key is required"
-            }));
-        }
-        match probe_tcp_endpoint(host, port, timeout_ms).await {
-            Ok(latency) => Ok(json!({
-                "ok": true,
-                "latencyMs": latency,
-                "status": 200,
-                "message": "Channel endpoint reachable"
-            })),
-            Err(err) => Ok(json!({
-                "ok": false,
-                "latencyMs": started.elapsed().as_millis() as u64,
-                "errorCode": "unreachable",
-                "message": err
-            })),
-        }
+        let api_key = get_str(req, &["apiKey", "api_key"]).unwrap_or("");
+        let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]);
+        Ok(chat_ai_streams::http_test_channel_connection(
+            protocol, base_url, api_key, timeout_ms,
+        )
+        .await)
     });
 
     {
@@ -4258,22 +4222,86 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
             async move {
                 let req = unwrap_request(&params);
                 let channel = req.get("channel").unwrap_or(&Value::Null);
-                let channel_id = get_non_empty_str(channel, &["id", "name"])
+                let channel_id = get_str(channel, &["id"]).unwrap_or("").trim();
+                let channel_name = get_non_empty_str(channel, &["name"])
+                    .or_else(|| (!channel_id.is_empty()).then_some(channel_id))
                     .unwrap_or("custom-channel");
-                let protocol =
+                let protocol_raw =
                     get_non_empty_str(channel, &["protocol"]).unwrap_or("openai-compatible");
+                let protocol = chat_ai_streams::ChannelSyncProtocol::parse(protocol_raw)?;
                 let base_url = get_str(channel, &["baseUrl", "base_url"]).unwrap_or("");
-                let selected_models: Vec<String> = req
+                let api_key = get_str(channel, &["apiKey", "api_key"]).unwrap_or("");
+
+                let selected_model_ids: Vec<String> = req
                     .get("selectedModelIds")
                     .or_else(|| req.get("selected_model_ids"))
                     .and_then(Value::as_array)
                     .map(|arr| {
                         arr.iter()
                             .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned)
                             .collect()
                     })
                     .unwrap_or_default();
+
+                let provided_models: Vec<chat_ai_streams::RemoteChannelModel> = req
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| {
+                                serde_json::from_value::<chat_ai_streams::RemoteChannelModel>(
+                                    v.clone(),
+                                )
+                                .ok()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let cached_models: Vec<chat_ai_streams::RemoteChannelModel> = if provided_models
+                    .is_empty()
+                {
+                    let key = chat_ai_streams::channel_cache_key(protocol, base_url, api_key);
+                    store
+                        .state
+                        .lock()
+                        .await
+                        .channel_sync_models_cache
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    provided_models
+                };
+
+                let resolved_models: Vec<chat_ai_streams::RemoteChannelModel> = if !selected_model_ids
+                    .is_empty()
+                {
+                    let mut out = Vec::with_capacity(selected_model_ids.len());
+                    for id in &selected_model_ids {
+                        let found = cached_models
+                            .iter()
+                            .find(|m| &m.id == id || m.id.eq_ignore_ascii_case(id))
+                            .cloned()
+                            .unwrap_or_else(|| chat_ai_streams::RemoteChannelModel {
+                                id: id.clone(),
+                                display_name: None,
+                                owned_by: None,
+                                context_window: None,
+                            });
+                        if !out.iter().any(|m: &chat_ai_streams::RemoteChannelModel| m.id == found.id)
+                        {
+                            out.push(found);
+                        }
+                    }
+                    out
+                } else {
+                    cached_models
+                };
+
                 let requested_targets: Vec<String> = req
                     .get("targets")
                     .and_then(Value::as_array)
@@ -4284,43 +4312,23 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                             .collect()
                     })
                     .unwrap_or_else(|| vec!["flint".to_string()]);
-                let known_targets = resolve_channel_sync_targets(store.config_store.path());
 
-                let mut previews = Vec::new();
-                for target_id in requested_targets {
-                    let meta = known_targets
-                        .iter()
-                        .find(|t| t["id"].as_str() == Some(target_id.as_str()));
-                    let file_path = meta
-                        .and_then(|t| t["filePath"].as_str())
-                        .map(ToOwned::to_owned);
-                    let format = meta
-                        .and_then(|t| t["format"].as_str())
-                        .unwrap_or("flint-config");
-                    let mut warnings: Vec<&str> = Vec::new();
-                    if target_id == "codex" {
-                        warnings.push("codex_env_key_required");
-                    } else if target_id == "claude-code" {
-                        warnings.push("claude_profile_uses_config_dir");
-                    }
-                    let redacted_after = serde_json::to_string_pretty(&json!({
-                        "provider": channel_id,
-                        "protocol": protocol,
-                        "baseUrl": base_url,
-                        "apiKey": "***",
-                        "models": selected_models,
-                    }))
-                    .unwrap_or_default();
-                    previews.push(json!({
-                        "targetId": target_id,
-                        "filePath": file_path,
-                        "format": format,
-                        "changed": !selected_models.is_empty(),
-                        "redactedBefore": "",
-                        "redactedAfter": redacted_after,
-                        "warnings": warnings,
-                    }));
-                }
+                let root = store.config_store.get_all().await;
+                let existing_flint_models = extract_models_array(&root);
+                let paths = chat_ai_streams::ChannelSyncPaths::from_env(store.config_store.path());
+
+                let previews = chat_ai_streams::preview_channel_sync_for_paths(
+                    &paths,
+                    &existing_flint_models,
+                    channel_id,
+                    channel_name,
+                    protocol,
+                    base_url,
+                    api_key,
+                    &resolved_models,
+                    &requested_targets,
+                )?;
+
                 Ok(json!({ "targets": previews }))
             }
         });
@@ -4365,7 +4373,12 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                             .collect()
                     })
                     .unwrap_or_else(|| vec!["flint".to_string()]);
-                let known_targets = resolve_channel_sync_targets(store.config_store.path());
+                let provider_id = chat_ai_streams::derive_channel_provider_id(
+                    channel_name,
+                    get_str(channel, &["id"]).unwrap_or(""),
+                );
+                let known_targets =
+                    resolve_channel_sync_targets(store.config_store.path(), Some(&provider_id));
 
                 let mut applied = Vec::new();
                 let mut partial_failures = Vec::new();
@@ -4957,7 +4970,7 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                 })
                                 .map(ToOwned::to_owned);
                             let images = crate::kernel::extract_image_parts(message);
-                            let exec_payload = DialogQueueExecutionPayload {
+                            let exec_payload = Arc::new(DialogQueueExecutionPayload {
                                 turn_id: Some(turn_id.clone()),
                                 content: content.to_string(),
                                 original_user_input: Some(raw_display.to_string()),
@@ -5005,7 +5018,7 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                     &["modelId", "model_id", "modelName", "model_name"],
                                 )
                                 .map(ToOwned::to_owned),
-                            };
+                            });
 
                             let mut item = DialogQueueItemRecord {
                                 turn_id: turn_id.clone(),
@@ -5216,6 +5229,7 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                     }
                                 } else if km.is_session_busy(&session_id) {
                                     if let Some(exec_payload) = payload {
+                                        let exec_payload = Arc::unwrap_or_clone(exec_payload);
                                         let steering_id = km.steer_turn(
                                             &session_id,
                                             exec_payload.content,
@@ -5382,14 +5396,13 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                 let filter_session =
                     get_non_empty_str(req, &["agentSessionId", "agent_session_id"]);
                 let guard = store.state.lock().await;
-                let mut activities: Vec<BackgroundCommandActivityRecord> = guard
+                let mut activities: Vec<_> = guard
                     .background_commands
                     .values()
                     .filter(|act| {
                         filter_session
                             .is_none_or(|sid| act.agent_session_id.as_deref() == Some(sid))
                     })
-                    .cloned()
                     .collect();
                 activities.sort_by_key(|a| a.started_at);
                 Ok(json!({ "activities": activities }))
@@ -5419,7 +5432,9 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                     if let Some(record) = guard.background_commands.get_mut(&exec_session_id) {
                         record.status = next_status.to_string();
                         record.ended_at = Some(now_unix_secs());
-                        Some(record.clone())
+                        let updated = record.clone();
+                        trim_finished_commands(&mut guard.background_commands);
+                        Some(updated)
                     } else {
                         None
                     }
@@ -5450,19 +5465,10 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                         if append_enter {
                             payload.push('\n');
                         }
-                        record.retained_bytes = record.retained_bytes.saturating_add(payload.len());
-                        record.chunks.push(payload);
-                        if record.retained_bytes > record.retained_limit_bytes
-                            && record.chunks.len() > 1
-                        {
-                            while record.retained_bytes > record.retained_limit_bytes
-                                && record.chunks.len() > 1
-                            {
-                                let removed = record.chunks.remove(0);
-                                record.retained_bytes =
-                                    record.retained_bytes.saturating_sub(removed.len());
-                                record.truncated_from_start = true;
-                            }
+                        if !payload.is_empty() {
+                            record.retained_bytes += payload.len();
+                            record.chunks.push_back(payload);
+                            record.trim_output();
                         }
                         Some(record.clone())
                     } else {
@@ -5490,21 +5496,7 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                 let cursor = get_usize(req, &["cursor"]).unwrap_or(0);
                 let guard = store.state.lock().await;
                 if let Some(record) = guard.background_commands.get(&exec_session_id) {
-                    let chunks: Vec<String> =
-                        record.chunks.iter().skip(cursor).cloned().collect();
-                    let next_cursor = record.chunks.len();
-                    let snapshot = if cursor == 0 {
-                        Some(record.chunks.concat())
-                    } else {
-                        None
-                    };
-                    return Ok(json!({
-                        "metadata": record,
-                        "cursor": next_cursor,
-                        "reset": false,
-                        "snapshot": snapshot,
-                        "chunks": chunks
-                    }));
+                    return Ok(record.output_since(cursor));
                 }
                 let now_secs = now_unix_secs();
                 let fallback_meta = BackgroundCommandActivityRecord {
@@ -5522,7 +5514,9 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                     retained_bytes: 0,
                     retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
                     truncated_from_start: false,
-                    chunks: Vec::new(),
+                    chunks: VecDeque::new(),
+                    first_chunk: 0,
+                    partial_first_chunk: false,
                 };
                 Ok(json!({
                     "metadata": fallback_meta,
@@ -5799,12 +5793,22 @@ fn build_turn_catalog(session_id: &str, turns: &[DialogTurnData]) -> Value {
 }
 
 fn build_session_info_value(meta: &SessionMetadata, total_turn_count: usize) -> Value {
+    let reasoning_preset = meta
+        .custom_metadata
+        .as_ref()
+        .and_then(|v| {
+            v.get("reasoningPreset")
+                .or_else(|| v.get("reasoning_preset"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     json!({
         "sessionId": meta.session_id,
         "sessionName": meta.session_name,
         "agentType": meta.agent_type,
         "modelName": (!meta.model_name.trim().is_empty()).then_some(meta.model_name.as_str()),
-        "reasoningPreset": Value::Null,
+        "reasoningPreset": reasoning_preset,
         "lastUserDialogAgentType": meta.last_user_dialog_agent_type,
         "lastSubmittedAgentType": meta.last_submitted_agent_type,
         "state": "Idle",
@@ -6432,17 +6436,21 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                         recover_interrupted_acp_turns_in_memory(&metadata, &mut all_turns);
                     }
                 }
+                let (manual, auto) = crate::sessions::compression_counts(&all_turns);
                 let total_turn_count = all_turns.len();
                 let turn_catalog = build_turn_catalog(&session_id, &all_turns);
                 let (mut turns, is_partial) = match tail_turn_count {
                     Some(tail) if tail > 0 && tail < total_turn_count => {
-                        (all_turns[total_turn_count - tail..].to_vec(), true)
+                        let turns = all_turns.split_off(total_turn_count - tail);
+                        drop(all_turns);
+                        (turns, true)
                     }
                     _ => (all_turns, false),
                 };
                 compact_tool_results_for_session_view(&mut turns);
                 let loaded_turn_count = turns.len();
                 let mut session_info = build_session_info_value(&metadata, total_turn_count);
+                session_info["compactionCount"] = json!(manual + auto);
                 let execution_projection = if is_acp {
                     Value::String("acp".to_string())
                 } else {
@@ -6644,6 +6652,7 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                     .await?
                     .map(|(_, turns)| turns)
                     .unwrap_or_default();
+                let (manual, auto) = crate::sessions::compression_counts(&turns);
                 let catalog = build_turn_catalog(session_id, &turns);
                 let catalog_rev = catalog["revision"].as_str().unwrap_or("").to_string();
 
@@ -6667,6 +6676,7 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                 let mut window_turns = turns[start..end].to_vec();
                 compact_tool_results_for_session_view(&mut window_turns);
                 Ok(json!({
+                    "compactionCount": manual + auto,
                     "status": "ready",
                     "catalogRevision": catalog_rev,
                     "totalTurnCount": turns.len(),
@@ -7830,29 +7840,143 @@ fn register_orchestration_and_stream_commands(
                     get_non_empty_str(req, &["childSessionId", "child_session_id"])
                         .ok_or_else(|| "childSessionId is required".to_string())?
                         .to_string();
+                let user_message_metadata = req
+                    .get("userMessageMetadata")
+                    .or_else(|| req.get("user_message_metadata"))
+                    .cloned();
+                let image_parts = chat_ai_streams::extract_btw_image_parts(req);
 
-                {
-                    let mut guard = store.state.lock().await;
-                    guard.active_btw_requests.insert(request_id.clone());
-                    guard.messages_processed = guard.messages_processed.saturating_add(1);
+                let km = store.get_kernel_manager();
+                let kernel_sessions_root = km
+                    .as_ref()
+                    .map(|k| k.sessions_root().to_path_buf())
+                    .unwrap_or_else(|| store.base_dir.join("kernel_sessions"));
+
+                let parent_meta = store
+                    .load_session_metadata_and_turns(req, &session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(meta, _)| meta);
+                let workdir = parent_meta
+                    .as_ref()
+                    .and_then(|m| m.workspace_path.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| store.base_dir.clone());
+                let parent_model_name = parent_meta
+                    .as_ref()
+                    .map(|m| m.model_name.as_str())
+                    .filter(|s| !s.trim().is_empty());
+
+                let (requested_model, reasoning_override) =
+                    chat_ai_streams::extract_btw_model_request(req, parent_model_name);
+                let resolved_model = chat_ai_streams::resolve_catalog_model(
+                    &store.config_store,
+                    km.as_ref(),
+                    &[requested_model.as_str(), "primary"],
+                )
+                .await;
+
+                let cancel = CancellationToken::new();
+
+                if let Some(resolved) = resolved_model {
+                    let seed_entries = tokio::task::spawn_blocking({
+                        let root = kernel_sessions_root.clone();
+                        let pid = session_id.clone();
+                        move || chat_ai_streams::load_parent_seed_entries(&root, &pid)
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                    let prepared = chat_ai_streams::prepare_ephemeral_btw_session(
+                        &child_session_id,
+                        &question,
+                        user_message_metadata,
+                        workdir,
+                        seed_entries,
+                        &resolved,
+                        reasoning_override,
+                        events.clone(),
+                    )?;
+
+                    let handle = chat_ai_streams::ActiveBtwHandle {
+                        child_session_id: child_session_id.clone(),
+                        queue: Some(prepared.queue.clone()),
+                        cancel: cancel.clone(),
+                    };
+                    {
+                        let mut guard = store.state.lock().await;
+                        guard.active_btw_requests.insert(request_id.clone(), handle);
+                        guard.messages_processed = guard.messages_processed.saturating_add(1);
+                    }
+
+                    let store_bg = Arc::clone(&store);
+                    let req_id_bg = request_id.clone();
+                    let mut session = prepared.session;
+                    let queue_bg = prepared.queue;
+                    tokio::spawn(async move {
+                        let cancel_watcher = {
+                            let cancel = cancel.clone();
+                            let queue = queue_bg.clone();
+                            tokio::spawn(async move {
+                                cancel.cancelled().await;
+                                queue.cancel();
+                            })
+                        };
+                        let _outcome = session.submit_turn(question, image_parts).await;
+                        cancel_watcher.abort();
+                        store_bg
+                            .state
+                            .lock()
+                            .await
+                            .active_btw_requests
+                            .remove(&req_id_bg);
+                    });
+
+                    Ok(json!({
+                        "ok": true,
+                        "modelTarget": prepared.model_target
+                    }))
+                } else {
+                    let handle = chat_ai_streams::ActiveBtwHandle {
+                        child_session_id: child_session_id.clone(),
+                        queue: None,
+                        cancel: cancel.clone(),
+                    };
+                    {
+                        let mut guard = store.state.lock().await;
+                        guard.active_btw_requests.insert(request_id.clone(), handle);
+                        guard.messages_processed = guard.messages_processed.saturating_add(1);
+                    }
+                    let turn_id = format!("btw-turn-{}", Uuid::new_v4().simple());
+                    events.emit(
+                        "agentic://dialog-turn-started",
+                        json!({
+                            "sessionId": child_session_id,
+                            "parentSessionId": session_id,
+                            "turnId": turn_id,
+                            "requestId": request_id,
+                            "userInput": question
+                        }),
+                    );
+                    events.emit(
+                        "agentic://dialog-turn-failed",
+                        json!({
+                            "sessionId": child_session_id,
+                            "turnId": turn_id,
+                            "requestId": request_id,
+                            "error": "No configured AI model available for /btw",
+                            "errorType": "configuration"
+                        }),
+                    );
+                    Ok(json!({
+                        "ok": true,
+                        "modelTarget": Value::Null
+                    }))
                 }
-
-                let turn_id = format!("btw-turn-{}", Uuid::new_v4().simple());
-                events.emit(
-                    "agentic://dialog-turn-started",
-                    json!({
-                        "sessionId": child_session_id,
-                        "parentSessionId": session_id,
-                        "turnId": turn_id,
-                        "requestId": request_id,
-                        "userInput": question
-                    }),
-                );
-
-                Ok(json!({
-                    "ok": true,
-                    "modelTarget": Value::Null
-                }))
             }
         });
     }
@@ -7866,7 +7990,18 @@ fn register_orchestration_and_stream_commands(
                 let req = unwrap_request(&params);
                 let request_id = get_non_empty_str(req, &["requestId", "request_id"])
                     .ok_or_else(|| "requestId is required".to_string())?;
-                store.state.lock().await.active_btw_requests.remove(request_id);
+                let removed = store
+                    .state
+                    .lock()
+                    .await
+                    .active_btw_requests
+                    .remove(request_id);
+                if let Some(handle) = removed {
+                    handle.cancel_now();
+                    if let Some(km) = store.get_kernel_manager() {
+                        let _ = km.cancel_turn(&handle.child_session_id);
+                    }
+                }
                 Ok(Value::Null)
             }
         });
@@ -7893,28 +8028,62 @@ fn register_orchestration_and_stream_commands(
                     );
                     return Err(error_msg);
                 };
+                let requested_model = get_non_empty_str(req, &["modelId", "model_id"])
+                    .unwrap_or("primary")
+                    .to_string();
+
+                let cancel = CancellationToken::new();
                 {
                     let mut guard = store.state.lock().await;
-                    guard.active_editor_ai_requests.insert(request_id.clone());
+                    guard
+                        .active_editor_ai_requests
+                        .insert(request_id.clone(), cancel.clone());
                     guard.messages_processed = guard.messages_processed.saturating_add(1);
                 }
-                let reply = format!("Processed editor prompt ({} chars).", prompt.chars().count());
-                events.emit(
-                    "editor-ai://text-chunk",
-                    json!({
-                        "requestId": request_id,
-                        "text": reply
-                    }),
-                );
-                events.emit(
-                    "editor-ai://completed",
-                    json!({
-                        "requestId": request_id,
-                        "fullText": reply,
-                        "finishReason": "stop"
-                    }),
-                );
-                store.state.lock().await.active_editor_ai_requests.remove(&request_id);
+
+                let store_bg = Arc::clone(&store);
+                let req_id_bg = request_id.clone();
+                let events_bg = events.clone();
+                tokio::spawn(async move {
+                    let km = store_bg.get_kernel_manager();
+                    let resolved = chat_ai_streams::resolve_catalog_model(
+                        &store_bg.config_store,
+                        km.as_ref(),
+                        &[requested_model.as_str(), "primary"],
+                    )
+                    .await;
+                    match resolved {
+                        Some(model_cfg) => {
+                            chat_ai_streams::run_editor_ai_stream_once(
+                                req_id_bg.clone(),
+                                prompt,
+                                model_cfg,
+                                store_bg.base_dir.clone(),
+                                cancel,
+                                events_bg,
+                            )
+                            .await;
+                        }
+                        None => {
+                            if !cancel.is_cancelled() {
+                                events_bg.emit(
+                                    "editor-ai://error",
+                                    json!({
+                                        "requestId": req_id_bg,
+                                        "error": "Failed to create AI client: no configured AI model available"
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    store_bg
+                        .state
+                        .lock()
+                        .await
+                        .active_editor_ai_requests
+                        .remove(&req_id_bg);
+                });
+
                 Ok(json!({ "ok": true }))
             }
         });
@@ -7929,12 +8098,15 @@ fn register_orchestration_and_stream_commands(
                 let req = unwrap_request(&params);
                 let request_id = get_non_empty_str(req, &["requestId", "request_id"])
                     .ok_or_else(|| "requestId is required".to_string())?;
-                store
+                if let Some(token) = store
                     .state
                     .lock()
                     .await
                     .active_editor_ai_requests
-                    .remove(request_id);
+                    .remove(request_id)
+                {
+                    token.cancel();
+                }
                 Ok(Value::Null)
             }
         });
@@ -7990,6 +8162,7 @@ fn register_orchestration_and_stream_commands(
 struct AnalyzedRepoChanges {
     title: String,
     body: Option<String>,
+    footer: Option<String>,
     full_message: String,
     commit_type: &'static str,
     scope: Option<String>,
@@ -8234,6 +8407,7 @@ async fn analyze_git_changes_for_commit(
     Ok(AnalyzedRepoChanges {
         title,
         body,
+        footer: None,
         full_message,
         commit_type,
         scope,
@@ -8244,6 +8418,35 @@ async fn analyze_git_changes_for_commit(
         affected_modules,
         change_patterns,
     })
+}
+
+async fn generate_commit_message_prefer_llm(
+    store: &ChatAiStore,
+    repo_path: &str,
+    options: Option<&Value>,
+) -> Result<AnalyzedRepoChanges, String> {
+    let mut analyzed = analyze_git_changes_for_commit(repo_path, options).await?;
+    let km = store.get_kernel_manager();
+    if let Some(llm) = chat_ai_streams::try_generate_commit_message_with_llm(
+        &store.config_store,
+        km.as_ref(),
+        Path::new(repo_path.trim()),
+        &analyzed.file_changes,
+        analyzed.total_additions as u64,
+        analyzed.total_deletions as u64,
+        options,
+    )
+    .await
+    {
+        analyzed.title = llm.title;
+        analyzed.body = llm.body;
+        analyzed.footer = llm.footer;
+        analyzed.full_message = llm.full_message;
+        analyzed.commit_type = llm.commit_type;
+        analyzed.scope = llm.scope;
+        analyzed.confidence = llm.confidence;
+    }
+    Ok(analyzed)
 }
 
 fn commit_message_to_json(analyzed: &AnalyzedRepoChanges) -> Value {
@@ -8264,48 +8467,69 @@ fn commit_message_to_json(analyzed: &AnalyzedRepoChanges) -> Value {
     if let Some(ref body) = analyzed.body {
         obj["body"] = Value::String(body.clone());
     }
+    if let Some(ref footer) = analyzed.footer {
+        obj["footer"] = Value::String(footer.clone());
+    }
     if let Some(ref scope) = analyzed.scope {
         obj["scope"] = Value::String(scope.clone());
     }
     obj
 }
 
-fn register_git_commit_commands(router: &mut DaemonRouter) {
-    router.register("generate_commit_message", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
-            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
-        let options = req.get("options").filter(|v| v.is_object());
-        let analyzed = analyze_git_changes_for_commit(repo_path, options).await?;
-        Ok(commit_message_to_json(&analyzed))
-    });
-
-    router.register("quick_commit_message", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
-            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
-        let analyzed = analyze_git_changes_for_commit(repo_path, None).await?;
-        Ok(commit_message_to_json(&analyzed))
-    });
-
-    router.register("preview_commit_message", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
-            .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
-        let analyzed = analyze_git_changes_for_commit(repo_path, None).await?;
-        let mut out = json!({
-            "title": analyzed.title,
-            "commitType": analyzed.commit_type,
-            "confidence": analyzed.confidence,
-            "filesChanged": analyzed.file_changes.len(),
-            "additions": analyzed.total_additions,
-            "deletions": analyzed.total_deletions
+fn register_git_commit_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
+    {
+        let store = Arc::clone(&store);
+        router.register("generate_commit_message", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+                    .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+                let options = req.get("options").filter(|v| v.is_object());
+                let analyzed = generate_commit_message_prefer_llm(&store, repo_path, options).await?;
+                Ok(commit_message_to_json(&analyzed))
+            }
         });
-        if let Some(scope) = analyzed.scope {
-            out["scope"] = Value::String(scope);
-        }
-        Ok(out)
-    });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("quick_commit_message", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+                    .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+                let analyzed = generate_commit_message_prefer_llm(&store, repo_path, None).await?;
+                Ok(commit_message_to_json(&analyzed))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("preview_commit_message", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let repo_path = get_non_empty_str(req, &["repoPath", "repo_path"])
+                    .ok_or_else(|| "Missing 'repoPath' parameter".to_string())?;
+                let analyzed = generate_commit_message_prefer_llm(&store, repo_path, None).await?;
+                let mut out = json!({
+                    "title": analyzed.title,
+                    "commitType": analyzed.commit_type,
+                    "confidence": analyzed.confidence,
+                    "filesChanged": analyzed.file_changes.len(),
+                    "additions": analyzed.total_additions,
+                    "deletions": analyzed.total_deletions
+                });
+                if let Some(scope) = analyzed.scope {
+                    out["scope"] = Value::String(scope);
+                }
+                Ok(out)
+            }
+        });
+    }
 }
 
 // ============================================================================
@@ -8320,8 +8544,8 @@ pub fn register_chat_ai_commands_with_store(router: &mut DaemonRouter, store: Ar
     register_queue_and_tools_commands(router, Arc::clone(&store));
     register_session_lifecycle_commands(router, Arc::clone(&store));
     register_permissions_and_checkpoints_commands(router, Arc::clone(&store));
-    register_orchestration_and_stream_commands(router, store);
-    register_git_commit_commands(router);
+    register_orchestration_and_stream_commands(router, Arc::clone(&store));
+    register_git_commit_commands(router, store);
 }
 
 /// Registers all 111 `chat_ai` daemon JSON-RPC commands backed by `config_store`
@@ -8395,6 +8619,7 @@ fn project_agentic_events_for_frontend(
 mod tests {
     use super::*;
     use crate::DaemonEventBus;
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -8445,6 +8670,16 @@ mod tests {
                 resp.error
             );
             resp.result.expect("expected result value")
+        }
+
+        async fn call_err(&self, method: &str, params: Value) -> String {
+            let resp = self
+                .router
+                .dispatch(method, params, self.events.clone())
+                .await;
+            resp.error
+                .unwrap_or_else(|| panic!("expected command '{method}' to fail, got {:?}", resp.result))
+                .message
         }
     }
 
@@ -9192,7 +9427,9 @@ mod tests {
                     retained_bytes: 0,
                     retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
                     truncated_from_start: false,
-                    chunks: vec!["compiling...\n".to_string()],
+                    chunks: VecDeque::from(["compiling...\n".to_string()]),
+                    first_chunk: 0,
+                    partial_first_chunk: false,
                 },
             );
         }
@@ -9400,6 +9637,63 @@ mod tests {
             .result
             .unwrap();
         assert_eq!(cleared, json!(1));
+    }
+
+    #[test]
+    fn command_retention_bounds_utf8_output_preserves_cursors_and_pins_running_jobs() {
+        let mut record: BackgroundCommandActivityRecord = serde_json::from_value(json!({
+            "execSessionId":0, "command":"test", "remote":false, "tty":false, "status":"running",
+            "startedAt":1, "retainedBytes":0, "retainedLimitBytes":5, "truncatedFromStart":false
+        })).unwrap();
+        record.chunks = ["old".to_string(), "a😀😀".to_string()].into();
+        record.retained_bytes = 12;
+        record.trim_output();
+        assert_eq!(record.retained_bytes, 4);
+        let reset = record.output_since(1);
+        assert_eq!(reset["cursor"], 2);
+        assert_eq!(reset["reset"], true);
+        assert_eq!(reset["snapshot"], "😀");
+        record.chunks.push_back("!".into());
+        record.retained_bytes += 1;
+        record.trim_output();
+        assert_eq!(record.output_since(2)["chunks"], json!(["!"]));
+
+        let mut commands = HashMap::from([(0, record.clone())]);
+        for id in 1..=MAX_FINISHED_BACKGROUND_COMMANDS as u64 + 2 {
+            record.exec_session_id = id;
+            record.ended_at = Some(id);
+            record.status = "completed".into();
+            commands.insert(id, record.clone());
+            trim_finished_commands(&mut commands);
+        }
+        assert!(commands.contains_key(&0));
+        assert!(!commands.contains_key(&1));
+        assert!(!commands.contains_key(&2));
+        assert_eq!(commands.len(), MAX_FINISHED_BACKGROUND_COMMANDS + 1);
+    }
+
+    #[test]
+    fn queue_receipts_release_execution_payload_without_changing_the_wire_receipt() {
+        let mut queue = SessionDialogQueueState::new();
+        let mut item: DialogQueueItemRecord = serde_json::from_value(json!({
+            "turnId":"t", "displayContent":"preview", "previewTruncated":true,
+            "attachmentCount":1, "agentType":"Standard", "createdAtMs":1, "status":"queued"
+        })).unwrap();
+        item.payload = Some(Arc::new(DialogQueueExecutionPayload {
+            turn_id: Some("t".into()), content: "original".into(), images: vec![json!("image")],
+            original_user_input: None, user_message_metadata: None, workspace_id: None,
+            workspace_path: None, remote_connection_id: None, model_id: None,
+        }));
+        let payload = Arc::downgrade(item.payload.as_ref().unwrap());
+        let wire = serde_json::to_value(&item).unwrap();
+        queue.items.push(item.clone());
+        queue.record_receipt(item);
+        let receipt = queue.history_receipts.get("t").unwrap();
+        assert_eq!(serde_json::to_value(receipt).unwrap(), wire);
+        assert!(receipt.payload.is_none());
+        assert!(payload.upgrade().is_some());
+        queue.items.clear();
+        assert!(payload.upgrade().is_none());
     }
 
     #[tokio::test]
@@ -10013,11 +10307,7 @@ mod tests {
                     remote_connection_id: None,
                     preset_id: None,
                     model_id: None,
-                    permission_policy: None,
-                    assistant_id: None,
-                    is_assistant_workspace: None,
-                    inject_chief_context: None,
-                    legacy_session_dir: None,
+                    ..Default::default()
                 },
                 events.clone(),
             )
@@ -10454,7 +10744,9 @@ mod tests {
                     retained_bytes: 0,
                     retained_limit_bytes: DEFAULT_RETAINED_LIMIT_BYTES,
                     truncated_from_start: false,
-                    chunks: vec!["Server listening\n".to_string()],
+                    chunks: VecDeque::from(["Server listening\n".to_string()]),
+                    first_chunk: 0,
+                    partial_first_chunk: false,
                 },
                 &h.events,
             )
@@ -10590,5 +10882,997 @@ mod tests {
             extract_acp_client_id_from_metadata(&standard_meta.session_id, &standard_meta),
             None
         );
+    }
+
+    async fn spawn_mock_openai_sse_server(
+        chunks: Vec<String>,
+        delay_ms: u64,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::body::Body;
+        use axum::http::header;
+        use axum::response::Response;
+        use axum::routing::post;
+        use axum::Router;
+
+        let chunks = Arc::new(chunks);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post({
+                let chunks = Arc::clone(&chunks);
+                move || {
+                    let chunks = Arc::clone(&chunks);
+                    async move {
+                        let stream = async_stream_sse(chunks, delay_ms);
+                        Response::builder()
+                            .status(200)
+                            .header(header::CONTENT_TYPE, "text/event-stream")
+                            .body(Body::from_stream(stream))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock sse server");
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    fn async_stream_sse(
+        chunks: Arc<Vec<String>>,
+        delay_ms: u64,
+    ) -> impl futures_util::Stream<Item = Result<String, std::io::Error>> {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(16);
+        tokio::spawn(async move {
+            for (idx, chunk) in chunks.iter().enumerate() {
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                let frame = json!({
+                    "id": format!("chatcmpl-mock-{idx}"),
+                    "object": "chat.completion.chunk",
+                    "model": "mock-gpt",
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "content": chunk },
+                        "finish_reason": Value::Null
+                    }]
+                });
+                if tx.send(Ok(format!("data: {frame}\n\n"))).await.is_err() {
+                    return;
+                }
+            }
+            let stop_frame = json!({
+                "id": "chatcmpl-mock-end",
+                "object": "chat.completion.chunk",
+                "model": "mock-gpt",
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
+                }],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 6
+                }
+            });
+            let _ = tx.send(Ok(format!("data: {stop_frame}\n\n"))).await;
+            let _ = tx.send(Ok("data: [DONE]\n\n".to_string())).await;
+        });
+
+        futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        })
+    }
+
+    async fn configure_mock_model(h: &TestHarness, base_url: &str, id: &str) {
+        h.config_store
+            .set_path(
+                "ai.models",
+                json!([{
+                    "id": id,
+                    "name": "Mock Chat",
+                    "provider": "openai",
+                    "model_name": "mock-gpt",
+                    "base_url": base_url,
+                    "api_key": "sk-mock-local-test-key",
+                    "enabled": true
+                }]),
+                &h.events,
+            )
+            .await
+            .unwrap();
+        h.config_store
+            .set_path(
+                "ai.default_models",
+                json!({
+                    "primary": id,
+                    "fast": id
+                }),
+                &h.events,
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn btw_ask_stream_streams_real_kernel_chunks_and_supports_cancel() {
+        let h = TestHarness::new("btw-real-stream");
+        let (base_url, server_handle) =
+            spawn_mock_openai_sse_server(vec!["Side ".to_string(), "answer!".to_string()], 0).await;
+        configure_mock_model(&h, &base_url, "mock-btw").await;
+
+        let mut rx = h.events.subscribe();
+        let resp = h
+            .call(
+                "btw_ask_stream",
+                json!({
+                    "request": {
+                        "requestId": "btw-real-1",
+                        "sessionId": "parent-sess-1",
+                        "childSessionId": "child-btw-1",
+                        "question": "Explain briefly?",
+                        "modelId": "mock-btw"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["modelTarget"]["sessionId"], "child-btw-1");
+        assert_eq!(resp["modelTarget"]["selection"]["kind"], "model");
+        assert_eq!(resp["modelTarget"]["selection"]["model_ref"], "mock-btw");
+
+        let mut saw_started = false;
+        let mut saw_completed = false;
+        let mut streamed_text = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && !saw_completed {
+            match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+                Ok(Ok(evt)) if evt.payload["sessionId"] == "child-btw-1" => match evt.event.as_str() {
+                    "agentic://dialog-turn-started" => saw_started = true,
+                    "agentic://text-chunk" => {
+                        if let Some(t) = evt.payload["text"].as_str() {
+                            streamed_text.push_str(t);
+                        }
+                    }
+                    "agentic://dialog-turn-completed" => saw_completed = true,
+                    _ => {}
+                },
+                Ok(Ok(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(saw_started, "expected agentic://dialog-turn-started on childSessionId");
+        assert!(saw_completed, "expected agentic://dialog-turn-completed on childSessionId");
+        assert_eq!(streamed_text, "Side answer!");
+        server_handle.abort();
+
+        // Verify live cancellation on a slow stream.
+        let (slow_url, slow_handle) = spawn_mock_openai_sse_server(
+            vec!["part1 ".into(), "part2 ".into(), "part3".into()],
+            400,
+        )
+        .await;
+        configure_mock_model(&h, &slow_url, "mock-btw-slow").await;
+        let mut rx_cancel = h.events.subscribe();
+        let resp2 = h
+            .call(
+                "btw_ask_stream",
+                json!({
+                    "request": {
+                        "requestId": "btw-cancel-1",
+                        "sessionId": "parent-sess-1",
+                        "childSessionId": "child-btw-cancel",
+                        "question": "Take your time"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(resp2["ok"], true);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = h
+            .call("btw_cancel", json!({ "request": { "requestId": "btw-cancel-1" } }))
+            .await;
+
+        let mut saw_cancelled = false;
+        let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < cancel_deadline && !saw_cancelled {
+            match tokio::time::timeout(Duration::from_millis(300), rx_cancel.recv()).await {
+                Ok(Ok(evt))
+                    if evt.payload["sessionId"] == "child-btw-cancel"
+                        && evt.event == "agentic://dialog-turn-cancelled" =>
+                {
+                    saw_cancelled = true;
+                }
+                Ok(Ok(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(saw_cancelled, "expected agentic://dialog-turn-cancelled after btw_cancel");
+        slow_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn editor_ai_stream_streams_real_model_chunks_and_never_emits_stub_text() {
+        let h = TestHarness::new("editor-ai-real");
+
+        // 1. Without any configured model, emits real editor-ai://error (never stub text).
+        let mut rx_unconf = h.events.subscribe();
+        let res_unconf = h
+            .call(
+                "editor_ai_stream",
+                json!({ "request": { "requestId": "ed-unconf", "prompt": "Continue sentence" } }),
+            )
+            .await;
+        assert_eq!(res_unconf["ok"], true);
+        let mut saw_unconf_err = false;
+        for _ in 0..10 {
+            if let Ok(Ok(evt)) = tokio::time::timeout(Duration::from_millis(500), rx_unconf.recv()).await {
+                if evt.payload["requestId"] == "ed-unconf" {
+                    assert_ne!(evt.event, "editor-ai://text-chunk");
+                    assert_ne!(evt.event, "editor-ai://completed");
+                    if evt.event == "editor-ai://error" {
+                        saw_unconf_err = true;
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(saw_unconf_err, "unconfigured editor_ai_stream must emit editor-ai://error");
+
+        // 2. With configured mock SSE model, streams real chunks + completed event.
+        let (base_url, server_handle) = spawn_mock_openai_sse_server(
+            vec!["fn add(a: i32, b: i32) ".to_string(), "{ a + b }".to_string()],
+            0,
+        )
+        .await;
+        configure_mock_model(&h, &base_url, "mock-editor").await;
+
+        let mut rx = h.events.subscribe();
+        let res = h
+            .call(
+                "editor_ai_stream",
+                json!({
+                    "request": {
+                        "requestId": "ed-real-1",
+                        "prompt": "Write Rust add fn",
+                        "modelId": "mock-editor"
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(res["ok"], true);
+
+        let mut chunks = Vec::new();
+        let mut completed_payload: Option<Value> = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && completed_payload.is_none() {
+            match tokio::time::timeout(Duration::from_millis(400), rx.recv()).await {
+                Ok(Ok(evt)) if evt.payload["requestId"] == "ed-real-1" => match evt.event.as_str() {
+                    "editor-ai://text-chunk" => {
+                        let txt = evt.payload["text"].as_str().unwrap_or("").to_string();
+                        assert!(!txt.contains("Processed editor prompt"));
+                        chunks.push(txt);
+                    }
+                    "editor-ai://completed" => {
+                        completed_payload = Some(evt.payload);
+                    }
+                    "editor-ai://error" => panic!("unexpected editor-ai://error: {}", evt.payload),
+                    _ => {}
+                },
+                Ok(Ok(_)) => {}
+                _ => break,
+            }
+        }
+        assert_eq!(chunks, vec!["fn add(a: i32, b: i32) ", "{ a + b }"]);
+        let done = completed_payload.expect("expected editor-ai://completed event");
+        assert_eq!(done["fullText"], "fn add(a: i32, b: i32) { a + b }");
+        assert_eq!(done["finishReason"], "stop");
+        server_handle.abort();
+
+        // 3. Cancellation suppresses completion on a slow stream.
+        let (slow_url, slow_handle) =
+            spawn_mock_openai_sse_server(vec!["slow1".into(), "slow2".into()], 400).await;
+        configure_mock_model(&h, &slow_url, "mock-editor-slow").await;
+        let mut rx_cancel = h.events.subscribe();
+        let _ = h
+            .call(
+                "editor_ai_stream",
+                json!({ "request": { "requestId": "ed-cancel-1", "prompt": "Slow prompt" } }),
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let _ = h
+            .call("editor_ai_cancel", json!({ "request": { "requestId": "ed-cancel-1" } }))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        while let Ok(evt) = rx_cancel.try_recv() {
+            if evt.payload["requestId"] == "ed-cancel-1" {
+                assert_ne!(evt.event, "editor-ai://completed");
+            }
+        }
+        slow_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn channel_sync_http_fetch_test_connection_and_redacted_preview_end_to_end() {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let expected_secret = "sk-live-channel-secret-987654";
+        let expected_auth = format!("Bearer {expected_secret}");
+        let app = Router::new().route(
+            "/v1/models",
+            get({
+                let expected_auth = expected_auth.clone();
+                move |headers: HeaderMap| {
+                    let expected_auth = expected_auth.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth != expected_auth {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({
+                                    "error": { "message": format!("Invalid token {auth}") }
+                                })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "data": [
+                                    {
+                                        "id": "custom-remote-pro",
+                                        "display_name": "Custom Remote Pro",
+                                        "owned_by": "acme",
+                                        "context_window": 128000
+                                    },
+                                    {
+                                        "id": "custom-remote-fast",
+                                        "owned_by": "acme"
+                                    }
+                                ]
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{addr}/v1");
+        let bad_path_url = format!("http://{addr}/does-not-exist");
+
+        let h = TestHarness::new("channel-sync-real");
+
+        // 1. Real HTTP fetch returns remote models (not static builtin list).
+        let fetched = h
+            .call(
+                "flint_channel_sync_fetch_models",
+                json!({
+                    "request": {
+                        "protocol": "openai-compatible",
+                        "baseUrl": base_url,
+                        "apiKey": expected_secret,
+                        "timeoutMs": 3000
+                    }
+                }),
+            )
+            .await;
+        let models = fetched["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "custom-remote-pro");
+        assert_eq!(models[0]["displayName"], "Custom Remote Pro");
+        assert_eq!(models[0]["contextWindow"], 128000);
+
+        // 2. Real HTTP connection test: 200 ok, 401 unauthorized (with secret redacted), 404 not_found.
+        let ok_probe = h
+            .call(
+                "flint_channel_sync_test_connection",
+                json!({
+                    "request": {
+                        "protocol": "openai-compatible",
+                        "baseUrl": base_url,
+                        "apiKey": expected_secret,
+                        "timeoutMs": 3000
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(ok_probe["ok"], true);
+        assert_eq!(ok_probe["status"], 200);
+
+        let bad_key = "sk-wrong-secret-000111222";
+        let unauth_probe = h
+            .call(
+                "flint_channel_sync_test_connection",
+                json!({
+                    "request": {
+                        "protocol": "openai-compatible",
+                        "baseUrl": base_url,
+                        "apiKey": bad_key,
+                        "timeoutMs": 3000
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(unauth_probe["ok"], false);
+        assert_eq!(unauth_probe["status"], 401);
+        assert_eq!(unauth_probe["errorCode"], "unauthorized");
+        assert!(
+            !unauth_probe["message"].as_str().unwrap_or("").contains(bad_key),
+            "connection error message must never leak API key"
+        );
+
+        let not_found_probe = h
+            .call(
+                "flint_channel_sync_test_connection",
+                json!({
+                    "request": {
+                        "protocol": "openai-compatible",
+                        "baseUrl": bad_path_url,
+                        "apiKey": expected_secret,
+                        "timeoutMs": 3000
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(not_found_probe["ok"], false);
+        assert_eq!(not_found_probe["status"], 404);
+        assert_eq!(not_found_probe["errorCode"], "not_found");
+
+        server_handle.abort();
+
+        // 3. Redacted preview reads real existing files and redacts both old and new secrets.
+        let sync_home = h.base_dir.join("sync-home");
+        let sync_cfg = h.base_dir.join("sync-cfg");
+        let paths = chat_ai_streams::ChannelSyncPaths {
+            home_dir: sync_home.clone(),
+            config_dir: sync_cfg.clone(),
+            flint_config_path: h.config_store.path().to_path_buf(),
+        };
+        let opencode_path = paths.opencode_path();
+        fs::create_dir_all(opencode_path.parent().unwrap()).unwrap();
+        let old_secret = "sk-old-opencode-secret-55555";
+        fs::write(
+            &opencode_path,
+            serde_json::to_string_pretty(&json!({
+                "provider": {
+                    "acme": {
+                        "name": "Acme Old",
+                        "options": {
+                            "baseURL": "https://old.example/v1",
+                            "apiKey": old_secret
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let existing_flint = vec![json!({
+            "id": "acme:old-model",
+            "name": "Acme / old-model",
+            "provider": "openai",
+            "model_name": "old-model",
+            "api_key": old_secret,
+            "metadata": { "flint_provider_id": "acme" }
+        })];
+
+        let previews = chat_ai_streams::preview_channel_sync_for_paths(
+            &paths,
+            &existing_flint,
+            "acme",
+            "Acme Gateway",
+            chat_ai_streams::ChannelSyncProtocol::OpenAiCompatible,
+            "https://new.example/v1",
+            expected_secret,
+            &[chat_ai_streams::RemoteChannelModel {
+                id: "custom-remote-pro".to_string(),
+                display_name: Some("Custom Remote Pro".to_string()),
+                owned_by: Some("acme".to_string()),
+                context_window: Some(128000),
+            }],
+            &["flint".to_string(), "opencode".to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(previews.len(), 2);
+        for preview in &previews {
+            let before = preview["redactedBefore"].as_str().unwrap();
+            let after = preview["redactedAfter"].as_str().unwrap();
+            assert!(!before.is_empty(), "redactedBefore must reflect existing content: {preview}");
+            assert!(!before.contains(old_secret), "redactedBefore must redact existing secret");
+            assert!(!after.contains(expected_secret), "redactedAfter must redact new secret");
+            assert_eq!(preview["changed"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn git_commit_message_prefers_llm_and_falls_back_to_heuristic_when_unconfigured() {
+        let h = TestHarness::new("git-commit-llm");
+        let repo_dir = h.base_dir.join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+
+        let run_git_sync = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(args).current_dir(&repo_dir);
+            let out = cmd.output().expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git_sync(&["init"]);
+        run_git_sync(&["config", "user.name", "Flint Test"]);
+        run_git_sync(&["config", "user.email", "test@flint.local"]);
+        run_git_sync(&["config", "commit.gpgsign", "false"]);
+        fs::write(repo_dir.join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+        run_git_sync(&["add", "lib.rs"]);
+        run_git_sync(&["commit", "-m", "initial"]);
+
+        fs::write(
+            repo_dir.join("lib.rs"),
+            "pub fn v() -> i32 { 2 }\npub fn w() -> i32 { 3 }\n",
+        )
+        .unwrap();
+        run_git_sync(&["add", "lib.rs"]);
+
+        // 1. No model configured => graceful heuristic fallback.
+        let fallback = h
+            .call(
+                "generate_commit_message",
+                json!({ "request": { "repoPath": repo_dir.to_string_lossy() } }),
+            )
+            .await;
+        assert_eq!(fallback["changesSummary"]["filesChanged"], 1);
+        assert!(fallback["title"].as_str().unwrap().contains("lib.rs"));
+
+        // 2. With configured mock LLM => uses LLM JSON output for generate/quick/preview.
+        let llm_json = json!({
+            "commit_type": "fix",
+            "scope": "daemon",
+            "title": "return updated version values",
+            "body": "Update v() and add w() helper.",
+            "footer": "Refs: #42",
+            "confidence": 0.94
+        })
+        .to_string();
+        let (base_url, server_handle) = spawn_mock_openai_sse_server(vec![llm_json], 0).await;
+        configure_mock_model(&h, &base_url, "mock-commit").await;
+
+        let generated = h
+            .call(
+                "generate_commit_message",
+                json!({
+                    "request": {
+                        "repoPath": repo_dir.to_string_lossy(),
+                        "options": {
+                            "format": "Conventional",
+                            "language": "English",
+                            "includeBody": true
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(generated["commitType"], "Fix");
+        assert_eq!(generated["scope"], "daemon");
+        assert_eq!(generated["title"], "fix(daemon): return updated version values");
+        assert_eq!(generated["body"], "Update v() and add w() helper.");
+        assert_eq!(generated["footer"], "Refs: #42");
+        assert_eq!(generated["changesSummary"]["filesChanged"], 1);
+
+        let preview = h
+            .call(
+                "preview_commit_message",
+                json!({ "request": { "repoPath": repo_dir.to_string_lossy() } }),
+            )
+            .await;
+        assert_eq!(preview["commitType"], "Fix");
+        assert_eq!(preview["title"], "fix(daemon): return updated version values");
+        assert_eq!(preview["filesChanged"], 1);
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn health_status_and_statistics_probe_real_storage_and_runtime_state() {
+        let h = TestHarness::new("health-stats-real");
+
+        // Seed a persisted session on disk so get_statistics discovers it.
+        let sess_dir = h
+            .base_dir
+            .join("sessions")
+            .join("workspaces")
+            .join("ws-probe")
+            .join("sess-disk-1");
+        fs::create_dir_all(&sess_dir).unwrap();
+        fs::write(
+            sess_dir.join("metadata.json"),
+            r#"{"sessionId":"sess-disk-1","sessionName":"Probe"}"#,
+        )
+        .unwrap();
+
+        // Write valid config file with one enabled model -> ai_client becomes true automatically.
+        configure_mock_model(&h, "http://127.0.0.1:9/v1", "probe-model").await;
+
+        let healthy = h.call("get_health_status", json!({})).await;
+        assert_eq!(healthy["status"], "healthy");
+        assert_eq!(healthy["services"]["ai_client"], true);
+        assert_eq!(healthy["services"]["config_service"], true);
+        assert_eq!(healthy["services"]["filesystem_service"], true);
+        assert_eq!(healthy["services"]["workspace_service"], true);
+        assert_eq!(healthy["details"]["enabledModels"], 1);
+        assert_eq!(healthy["details"]["persistedSessions"], 1);
+
+        let stats = h.call("get_statistics", json!({})).await;
+        assert_eq!(stats["persisted_sessions"], 1);
+        assert!(stats["sessions_created"].as_u64().unwrap() >= 1);
+        assert_eq!(stats["configured_models"], 1);
+        assert_eq!(stats["enabled_models"], 1);
+
+        // Corrupt config.json on disk -> config_service probe must genuinely report false/degraded.
+        fs::write(h.config_store.path(), "{not-valid-json").unwrap();
+        let degraded = h.call("get_health_status", json!({})).await;
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["services"]["config_service"], false);
+        assert_eq!(degraded["details"]["configReadable"], false);
+    }
+
+    #[tokio::test]
+    async fn list_ai_models_by_config_fetches_real_remote_models_across_protocols() {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let openai_secret = "sk-live-openai-discovery-999111";
+        let anthropic_secret = "sk-ant-discovery-888222";
+        let gemini_secret = "AIza-gemini-discovery-777333";
+
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get({
+                    let expected_openai = format!("Bearer {openai_secret}");
+                    let expected_anthropic = anthropic_secret.to_string();
+                    move |headers: HeaderMap| {
+                        let expected_openai = expected_openai.clone();
+                        let expected_anthropic = expected_anthropic.clone();
+                        async move {
+                            if let Some(x_api_key) =
+                                headers.get("x-api-key").and_then(|v| v.to_str().ok())
+                            {
+                                let ver = headers
+                                    .get("anthropic-version")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("");
+                                if x_api_key != expected_anthropic || ver != "2023-06-01" {
+                                    return (
+                                        StatusCode::UNAUTHORIZED,
+                                        Json(json!({ "error": { "message": "bad anthropic key" } })),
+                                    );
+                                }
+                                return (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "data": [
+                                            { "id": "claude-custom-sonnet", "display_name": "Claude Custom Sonnet" }
+                                        ]
+                                    })),
+                                );
+                            }
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let custom_hdr = headers
+                                .get("x-custom-tenant")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth != expected_openai {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    Json(json!({
+                                        "error": { "message": format!("Unauthorized token {auth}") }
+                                    })),
+                                );
+                            }
+                            let suffix = if custom_hdr == "tenant-42" { "-hdr" } else { "" };
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "data": [
+                                        {
+                                            "id": format!("my-private-qwen{suffix}"),
+                                            "display_name": "My Private Qwen",
+                                            "context_length": 262144,
+                                            "supported_reasoning_efforts": ["low", "high"]
+                                        },
+                                        {
+                                            "id": "bge-m3-embed",
+                                            "context_window": 8192
+                                        },
+                                        {
+                                            "id": format!("my-private-qwen{suffix}")
+                                        }
+                                    ]
+                                })),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1beta/models",
+                get({
+                    let expected_gemini = gemini_secret.to_string();
+                    move |headers: HeaderMap| {
+                        let expected_gemini = expected_gemini.clone();
+                        async move {
+                            let key = headers
+                                .get("x-goog-api-key")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if key != expected_gemini {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    Json(json!({ "error": { "message": "bad gemini key" } })),
+                                );
+                            }
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "models": [
+                                        {
+                                            "name": "models/gemini-custom-pro",
+                                            "displayName": "Gemini Custom Pro",
+                                            "inputTokenLimit": 1048576,
+                                            "supportedGenerationMethods": ["generateContent", "countTokens"]
+                                        },
+                                        {
+                                            "name": "models/embedding-001",
+                                            "displayName": "Embedding Only",
+                                            "supportedGenerationMethods": ["embedContent"]
+                                        }
+                                    ]
+                                })),
+                            )
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let h = TestHarness::new("list-models-real-http");
+
+        // 1. OpenAI with `/chat/completions#` suffix + custom header + placeholder `model-discovery`.
+        let openai_models = h
+            .call(
+                "list_ai_models_by_config",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "openai",
+                            "base_url": format!("http://{addr}/v1/chat/completions#"),
+                            "api_key": openai_secret,
+                            "model_name": "model-discovery",
+                            "custom_headers": { "X-Custom-Tenant": "tenant-42" }
+                        }
+                    }
+                }),
+            )
+            .await;
+        let openai_arr = openai_models.as_array().expect("openai array");
+        assert_eq!(openai_arr.len(), 2, "deduped real remote models only");
+        assert_eq!(openai_arr[0]["id"], "my-private-qwen-hdr");
+        assert_eq!(openai_arr[0]["display_name"], "My Private Qwen");
+        assert_eq!(openai_arr[0]["context_window"], 262144);
+        assert_eq!(openai_arr[0]["supported_reasoning_efforts"], json!(["low", "high"]));
+        assert_eq!(openai_arr[1]["id"], "bge-m3-embed");
+        assert_eq!(openai_arr[1]["is_embedding"], true);
+        assert!(
+            openai_arr
+                .iter()
+                .all(|m| m["id"] != "model-discovery" && m["id"] != "gpt-5.4"),
+            "must never inject placeholder or hardcoded builtin catalog models"
+        );
+
+        // 2. Bare origin `http://addr` (without `/v1`) falls back cleanly to `/v1/models` on 404.
+        let bare_models = h
+            .call(
+                "list_ai_models_by_config",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "openai",
+                            "base_url": format!("http://{addr}"),
+                            "api_key": openai_secret
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(bare_models.as_array().unwrap()[0]["id"], "my-private-qwen");
+
+        // 3. Anthropic `/v1/messages` strips to `/v1/models` with `x-api-key` + `anthropic-version`.
+        let ant_models = h
+            .call(
+                "list_ai_models_by_config",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "anthropic",
+                            "base_url": format!("http://{addr}/v1/messages"),
+                            "api_key": anthropic_secret
+                        }
+                    }
+                }),
+            )
+            .await;
+        let ant_arr = ant_models.as_array().unwrap();
+        assert_eq!(ant_arr.len(), 1);
+        assert_eq!(ant_arr[0]["id"], "claude-custom-sonnet");
+        assert_eq!(ant_arr[0]["display_name"], "Claude Custom Sonnet");
+
+        // 4. Gemini strips `models/` prefix and filters out non-generateContent models.
+        let gem_models = h
+            .call(
+                "list_ai_models_by_config",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "gemini",
+                            "base_url": format!("http://{addr}/v1beta"),
+                            "api_key": gemini_secret
+                        }
+                    }
+                }),
+            )
+            .await;
+        let gem_arr = gem_models.as_array().unwrap();
+        assert_eq!(gem_arr.len(), 1);
+        assert_eq!(gem_arr[0]["id"], "gemini-custom-pro");
+        assert_eq!(gem_arr[0]["context_window"], 1048576);
+
+        // 5. Invalid credentials propagate a real error with secret redacted (no fake fallback).
+        let bad_secret = "sk-bad-secret-value-555000";
+        let err = h
+            .call_err(
+                "list_ai_models_by_config",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "openai",
+                            "base_url": format!("http://{addr}/v1"),
+                            "api_key": bad_secret
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert!(err.contains("HTTP 401"), "unexpected error: {err}");
+        assert!(!err.contains(bad_secret), "secret leaked in error: {err}");
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_ai_config_connection_verifies_real_http_auth_and_completion() {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+        use axum::Router;
+
+        let valid_secret = "sk-live-conn-test-444333";
+        let expected_auth = format!("Bearer {valid_secret}");
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap| {
+                let expected_auth = expected_auth.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != expected_auth {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            format!(r#"{{"error":{{"message":"Invalid API key {auth}"}}}}"#),
+                        )
+                            .into_response();
+                    }
+                    let sse = concat!(
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        sse.to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let h = TestHarness::new("conn-test-real-http");
+
+        // 1. Valid credentials + working chat endpoint -> success with model reply.
+        let ok_res = h
+            .call(
+                "test_ai_config_connection",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "openai",
+                            "base_url": format!("http://{addr}/v1"),
+                            "api_key": valid_secret,
+                            "model_name": "test-chat-model"
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(ok_res["success"], true, "expected success: {ok_res}");
+        assert_eq!(ok_res["model_response"], "OK");
+
+        // 2. Wrong credentials -> real 401 failure (NOT false positive from TCP handshake!).
+        let wrong_secret = "sk-wrong-conn-secret-111222";
+        let fail_res = h
+            .call(
+                "test_ai_config_connection",
+                json!({
+                    "request": {
+                        "config": {
+                            "provider": "openai",
+                            "base_url": format!("http://{addr}/v1"),
+                            "api_key": wrong_secret,
+                            "model_name": "test-chat-model"
+                        }
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(fail_res["success"], false, "expected 401 failure: {fail_res}");
+        let err_details = fail_res["error_details"].as_str().unwrap_or("");
+        assert!(
+            err_details.contains("401"),
+            "expected HTTP 401 in error_details: {err_details}"
+        );
+        assert!(
+            !err_details.contains(wrong_secret),
+            "secret leaked in error_details: {err_details}"
+        );
+
+        server_handle.abort();
     }
 }

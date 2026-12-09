@@ -38,6 +38,7 @@ import {
   type ResumeWorkerRequest,
   type SuperAgentOverview,
   type UpdateAssistantProfileRequest,
+  type UpdateQueuedExecutionRequest,
   type UpsertWorkflowDraftRequest,
   type VectorModelConfig,
   type VectorModelConfigWrite,
@@ -226,6 +227,12 @@ export const superAgentApi = {
     });
   },
 
+  updateQueuedExecution(request: UpdateQueuedExecutionRequest): Promise<{ updated: boolean }> {
+    return withFallback('flint_super_agent_update_queued_execution', { request }, () => {
+      throw new Error('Updating a queued delegation requires a supporting host.');
+    });
+  },
+
   dispatchMission(request: DispatchMissionRequest): Promise<DispatchMissionResult> {
     return withFallback('flint_super_agent_dispatch_mission', { request }, () => {
       if (request.callerTier === 'chief') throw new Error('Chief delegation requires a running host.');
@@ -277,6 +284,13 @@ export const superAgentApi = {
             doneMeans: request.doneMeans ?? 'Verified and ready for review',
             isolateWorktree: tpl.usesWorktree,
             readonly: tpl.readonly,
+            modelId: request.modelId ?? null,
+            reasoningEffort: request.reasoningEffort ?? null,
+            serviceTier: request.serviceTier ?? null,
+            fastMode: request.fastMode ?? null,
+            presetId: request.presetId ?? null,
+            targetSessionId: request.targetSessionId ?? null,
+            sessionPolicy: request.sessionPolicy ?? null,
           },
           handoff: null,
           startedAt: now,
@@ -694,10 +708,10 @@ export const superAgentApi = {
     return withFallback('flint_worker_steer', { request: { workerId, content } }, () => false);
   },
 
-  listenUpdated(callback: () => void): () => void {
+  listenUpdated(callback: (payload?: unknown) => void): () => void {
     if (!isDesktopRuntime()) return () => {};
     try {
-      return api.listen(SUPER_AGENT_EVENTS.updated, (() => callback()) as never);
+      return api.listen<unknown>(SUPER_AGENT_EVENTS.updated, callback);
     } catch (error) {
       log.warn('Failed to subscribe to super-agent updated event', { error });
       return () => {};

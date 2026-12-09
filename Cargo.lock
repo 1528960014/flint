@@ -2349,6 +2349,7 @@ version = "1.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
@@ -2360,6 +2361,7 @@ dependencies = [
  "flint-items",
  "flint-kernel",
  "flint-memory2",
+ "flint-spark-runtime",
  "flint-super-agent",
  "futures-util",
  "hex",
@@ -2375,10 +2377,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tokio",
+ "tokio-util",
  "url",
+ "urlencoding",
  "uuid",
  "which",
+ "xz2",
+ "zip 4.6.1",
 ]
 
 [[package]]

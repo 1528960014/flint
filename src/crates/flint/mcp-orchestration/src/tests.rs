@@ -2029,4 +2029,58 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
         normalized["mission"]["workspacePath"],
         json!(resolved_project_dir)
     );
+
+    // Verify native reasoningEffort, serviceTier, fastMode, and presetId are advertised
+    // on both super_agent_dispatch and super_agent_propose_workflow schemas and round-trip.
+    let defs = tools_with_normalizer.list_tools();
+    let dispatch_def = defs
+        .iter()
+        .find(|d| d.name == "super_agent_dispatch")
+        .expect("super_agent_dispatch tool definition");
+    let dispatch_props = dispatch_def.input_schema["properties"]
+        .as_object()
+        .expect("dispatch properties");
+    for key in ["reasoningEffort", "serviceTier", "fastMode", "presetId"] {
+        assert!(
+            dispatch_props.contains_key(key),
+            "super_agent_dispatch missing schema property {key}"
+        );
+    }
+
+    let workflow_def = defs
+        .iter()
+        .find(|d| d.name == "super_agent_propose_workflow")
+        .expect("super_agent_propose_workflow tool definition");
+    let step_props = workflow_def.input_schema["properties"]["steps"]["items"]["properties"]
+        .as_object()
+        .expect("workflow step properties");
+    for key in ["reasoningEffort", "serviceTier", "fastMode", "presetId"] {
+        assert!(
+            step_props.contains_key(key),
+            "super_agent_propose_workflow step missing schema property {key}"
+        );
+    }
+
+    let with_overrides = call(
+        &tools_with_normalizer,
+        "super_agent_dispatch",
+        json!({
+            "callerTier": "assistant",
+            "leadAssistantId": "小熊",
+            "title": "Dispatch with max reasoning and ultra fast",
+            "kind": "solo",
+            "templateIds": ["researcher"],
+            "modelId": "gpt-6.2-astra-2",
+            "reasoningEffort": "max",
+            "serviceTier": "ultra_fast",
+            "fastMode": true,
+            "presetId": "freehand"
+        }),
+    );
+    let mandate = &with_overrides["workers"][0]["mandate"];
+    assert_eq!(mandate["modelId"], json!("gpt-6.2-astra-2"));
+    assert_eq!(mandate["reasoningEffort"], json!("max"));
+    assert_eq!(mandate["serviceTier"], json!("priority"));
+    assert_eq!(mandate["fastMode"], json!(true));
+    assert_eq!(mandate["presetId"], json!("freehand"));
 }

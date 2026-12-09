@@ -15,6 +15,7 @@ import {
   ensureChiefAssistantWorkspace,
   findChiefAssistantWorkspace,
   isChiefAssistantWorkspace,
+  pickExecutionOptions,
   resolveChiefDisplayName,
   useSuperAgentStore,
   type ApprovalItem,
@@ -37,6 +38,7 @@ import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeC
 import { useWorkbenchSnapStore } from '@/app/workbench/snap/workbenchSnapStore';
 import { useNurseryStore } from '@/app/scenes/profile/nurseryStore';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
+import type { DispatchSettingsSeed } from './ExecutionSettings';
 import DispatchMissionModal, {
   type AssistantDispatchOption,
   type PlaybookDispatchPlan,
@@ -134,6 +136,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const [chatArtifactVersion, setChatArtifactVersion] = useState(0);
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [dispatchSeed, setDispatchSeed] = useState<DispatchSettingsSeed>();
   const [steerDrafts, setSteerDrafts] = useState<Partial<Record<string, string>>>({});
   const [ensuredChiefWorkspace, setEnsuredChiefWorkspace] = useState<{
     id: string;
@@ -151,6 +154,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   // Reload persisted Chief session, hidden mission list & pinned previews when surface switches
   useEffect(() => {
+    setDispatchOpen(false);
+    setDispatchSeed(undefined);
     setChiefSessionId(loadPersistedChiefSessionId(surfaceId));
     setHiddenMissionIds(loadHiddenMissionIds(surfaceId));
     setPinnedPreviews(loadPinnedPreviews(surfaceId));
@@ -647,6 +652,16 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     }
   }, [cancelMission]);
 
+  const handleConfigureDispatch = useCallback((seed: DispatchSettingsSeed) => {
+    const owner = assistants.find((a) => matchesAssistantId(seed.leadAssistantId, a));
+    if (!owner) {
+      notificationService.warning(t('superAgent.execution.ownerUnavailable'));
+      return;
+    }
+    setDispatchSeed({ ...seed, leadAssistantId: owner.id });
+    setDispatchOpen(true);
+  }, [assistants, t]);
+
   const handleRetryMission = useCallback(async (mission: MissionRecord) => {
     try {
       const targetAssistant =
@@ -656,7 +671,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         notificationService.error('暂无可用助理承接重派任务');
         return;
       }
+      const prior = overview?.delegations?.find((d) => d.missionId === mission.id)
+        ?? overview?.workers.find((w) => w.missionId === mission.id && !w.supersededBy)?.mandate;
       const result = await dispatchMission({
+        ...pickExecutionOptions(prior),
         callerTier: 'chief',
         leadAssistantId: targetAssistant.id,
         title: mission.title,
@@ -674,7 +692,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         notificationService.error(actionErrorMessage(error, '重新派发失败'));
       }
     }
-  }, [assistants, dispatchMission]);
+  }, [assistants, dispatchMission, overview]);
 
   const handleRunPatrol = useCallback(async () => {
     try {
@@ -781,6 +799,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           .map((idx) => createdMissionIds[idx])
           .filter((id): id is string => Boolean(id));
         const res = await dispatchMission({
+          ...plan.execution,
           callerTier: 'chief',
           leadAssistantId: step.leadAssistantId,
           title: step.title,
@@ -1011,7 +1030,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         type="button"
         className="sa2-top-btn sa2-top-btn--dispatch"
         data-testid="sa-open-dispatch-btn"
-        onClick={() => setDispatchOpen(true)}
+        onClick={() => { setDispatchSeed(undefined); setDispatchOpen(true); }}
         title="向助理派发新任务"
       >
         <Send size={13} />
@@ -1166,6 +1185,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onSteerWorker={handleSteerWorker}
               onResumeWorker={(workerId) => handleResumeWorker(workerId)}
               onCancelMission={(missionId) => void handleCancelMission(missionId)}
+              onConfigureDispatch={handleConfigureDispatch}
               onRetryMission={(mission) => void handleRetryMission(mission)}
             />
           ) : (
@@ -1218,6 +1238,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onResumeWorker={(workerId, overrideEngine) => void handleResumeWorker(workerId, overrideEngine)}
               onSteerWorker={handleSteerWorker}
               onCancelMission={(missionId) => void handleCancelMission(missionId)}
+              onConfigureDispatch={handleConfigureDispatch}
               onRetryMission={(mission) => void handleRetryMission(mission)}
               onDispatchFollowUp={handleDispatchFollowUp}
               onUpsertWorkflowDraft={handleUpsertWorkflowDraft}
@@ -1256,8 +1277,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         assistants={dispatchAssistants}
         projectRepos={projectRepos}
         upstreamMissions={upstreamMissionOptions}
-        defaultLeadId={activeLiveAssistantId ?? assistants[0]?.id ?? 'assistant-default'}
-        defaultCallerTier={activeLiveAssistantId ? 'assistant' : 'chief'}
+        defaultLeadId={dispatchSeed?.leadAssistantId ?? activeLiveAssistantId ?? assistants[0]?.id ?? 'assistant-default'}
+        defaultCallerTier={dispatchSeed?.callerTier ?? (activeLiveAssistantId ? 'assistant' : 'chief')}
+        initialExecution={dispatchSeed?.execution}
         templates={templates}
         poolHint={poolHint}
         submitting={busyAction === 'dispatch'}

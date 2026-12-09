@@ -1,3 +1,5 @@
+/// <reference types="vitest/importMeta" />
+// @vitest-environment jsdom
 import { invokePrepared } from './invokePrepared';
 import { workspaceScopedRequest } from './legacyWorkspaceCompatibility';
  
@@ -212,6 +214,38 @@ function mapWorkspaceSearchIndexTaskHandle(
   };
 }
 
+/** A captured connection is an assertion about the owner, not a fallback.
+ * Old peers that project IDs to paths must agree before receiving file IO. */
+async function fileWorkspaceRequest(workspaceId: string, connectionId?: string) {
+  if (connectionId !== undefined && !connectionId.trim()) throw new Error('Missing SSH connection ID');
+  const surface = getActiveSurfaceScope();
+  const ref = await workspaceIdRequest(workspaceId, 'workspacePath');
+  surface.assertCurrent('resolve file owner');
+  if ('workspaceId' in ref) {
+    return connectionId === undefined ? ref : { ...ref, remoteConnectionId: connectionId };
+  }
+  if ((connectionId !== undefined && ref.remoteConnectionId !== connectionId)
+      || (ref.remoteSshHost && ref.remoteSshHost !== 'localhost' && !ref.remoteConnectionId?.trim())) {
+    throw new Error('Missing or conflicting SSH connection for legacy workspace file operation');
+  }
+  if (!ref.remoteConnectionId) {
+    // Pre-ID projection omits workspaceKind. A missing connection must not
+    // turn an incomplete remote record into a path-only write on an old host.
+    type Owner = { id: string; rootPath: string; workspaceKind?: string; connectionId?: string };
+    const [opened, recent] = await Promise.all([
+      api.invoke<Owner[]>('get_opened_workspaces'), api.invoke<Owner[]>('get_recent_workspaces'),
+    ]);
+    surface.assertCurrent('verify legacy local file owner');
+    const owners = [...opened, ...recent].filter(owner => owner.id === workspaceId);
+    if (!owners.length || owners.some(owner => owner.rootPath !== ref.workspacePath || owner.connectionId
+        || (owner.workspaceKind !== 'normal' && owner.workspaceKind !== 'assistant'))) {
+      throw new Error('Cannot verify local ownership for legacy file operation');
+    }
+    return { ...ref, remote: false };
+  }
+  return ref;
+}
+
 export class WorkspaceAPI {
    
   async closeWorkspace(): Promise<void> {
@@ -225,21 +259,21 @@ export class WorkspaceAPI {
   }
 
    
-  async readWorkspaceFile(workspaceId: string, filePath: string, encoding?: string): Promise<string> {
+  async readWorkspaceFile(workspaceId: string, filePath: string, encoding?: string, connectionId?: string): Promise<string> {
     return invokePrepared<string>('read_file_content', async () => ({
-      request: { ...await workspaceIdRequest(workspaceId, 'workspacePath'), filePath, encoding },
+      request: { ...await fileWorkspaceRequest(workspaceId, connectionId), filePath, encoding },
     }));
   }
 
   async workspacePathExists(workspaceId: string, path: string): Promise<boolean> {
     return invokePrepared('check_path_exists', async () => ({
-      request: { ...await workspaceIdRequest(workspaceId, 'workspacePath'), path },
+      request: { ...await fileWorkspaceRequest(workspaceId), path },
     }));
   }
 
-  async writeWorkspaceFile(workspaceId: string, filePath: string, content: string): Promise<void> {
+  async writeWorkspaceFile(workspaceId: string, filePath: string, content: string, connectionId?: string): Promise<void> {
     await invokePrepared('write_file_content', async () => ({
-      request: { ...await workspaceIdRequest(workspaceId, 'workspacePath'), filePath, content },
+      request: { ...await fileWorkspaceRequest(workspaceId, connectionId), filePath, content },
     }));
   }
 
@@ -256,7 +290,7 @@ export class WorkspaceAPI {
   ): Promise<T> {
     try {
       return await invokePrepared<T>(command, async () => ({
-        request: { ...await workspaceIdRequest(workspaceId, 'workspacePath'), ...request },
+        request: { ...await fileWorkspaceRequest(workspaceId), ...request },
       }), config);
     } catch (error) {
       throw createTauriCommandError(command, error, { workspaceId, ...request });
@@ -302,7 +336,7 @@ export class WorkspaceAPI {
 
   async getWorkspaceFileMetadata(workspaceId: string, path: string): Promise<FileMetadata> {
     const raw = await invokePrepared<Record<string, unknown>>('get_file_metadata', async () => ({
-      request: { ...await workspaceIdRequest(workspaceId, 'workspacePath'), path },
+      request: { ...await fileWorkspaceRequest(workspaceId), path },
     }));
     return this.fileMetadataFromRaw(raw, path);
   }
@@ -362,8 +396,9 @@ export class WorkspaceAPI {
    
   async createDirectory(path: string, remoteConnectionId?: string): Promise<void> {
     try {
+      if (remoteConnectionId !== undefined && !remoteConnectionId.trim()) throw new Error('Missing SSH connection ID');
       await api.invoke('create_directory', {
-        request: { path, remoteConnectionId }
+        request: { path, remoteConnectionId, remote: remoteConnectionId !== undefined }
       });
     } catch (error) {
       throw createTauriCommandError('create_directory', error, { path });
@@ -473,10 +508,11 @@ export class WorkspaceAPI {
     filePath: string,
     encoding?: string,
     remoteConnectionId?: string,
+    workspacePath?: string,
   ): Promise<string> {
     try {
       return await api.invoke('read_file_content', { 
-        request: { filePath, encoding, remoteConnectionId }
+        request: { filePath, encoding, remoteConnectionId, ...(workspacePath ? { workspacePath } : {}) }
       });
     } catch (error) {
       throw createTauriCommandError('read_file_content', error, {
@@ -1194,3 +1230,48 @@ export class WorkspaceAPI {
 
 
 export const workspaceAPI = new WorkspaceAPI();
+
+if (import.meta.env.DEV && import.meta.vitest) {
+  const { it, expect, vi } = import.meta.vitest;
+
+  it('preserves both ID and SSH assertions and explicitly scopes project directory creation', async () => {
+    const { activateSurface } = await import('@/infrastructure/peer-device/deviceSurface');
+    const previous = getActiveSurfaceId();
+    const invoke = vi.spyOn(api, 'invoke').mockResolvedValue(undefined);
+    try {
+      activateSurface('local');
+      await workspaceAPI.writeWorkspaceFile('project', '/same/plan.md', 'draft', 'ssh-a');
+      expect(invoke).toHaveBeenCalledWith('write_file_content', { request: {
+        workspaceId: 'project', remoteConnectionId: 'ssh-a', filePath: '/same/plan.md', content: 'draft',
+      } });
+      await workspaceAPI.createDirectory('/same/local');
+      expect(invoke).toHaveBeenLastCalledWith('create_directory', { request: {
+        path: '/same/local', remote: false, remoteConnectionId: undefined,
+      } });
+      await workspaceAPI.createDirectory('/same/remote', 'ssh-a');
+      expect(invoke).toHaveBeenLastCalledWith('create_directory', { request: {
+        path: '/same/remote', remote: true, remoteConnectionId: 'ssh-a',
+      } });
+    } finally {
+      invoke.mockRestore();
+      activateSurface(previous);
+    }
+  });
+
+  it('does not send a path-only write when an old peer omits both SSH connection and hostname', async () => {
+    const { activateSurface } = await import('@/infrastructure/peer-device/deviceSurface');
+    const previous = getActiveSurfaceId();
+    const invoke = vi.spyOn(api, 'invoke').mockResolvedValue([
+      { id: 'remote-project', rootPath: '/same', workspaceKind: 'remote' },
+    ]);
+    try {
+      activateSurface('legacy-file-test');
+      await expect(workspaceAPI.writeWorkspaceFile('remote-project', '/same/plan.md', 'draft'))
+        .rejects.toThrow('Cannot verify local ownership');
+      expect(invoke.mock.calls.some(([command]) => command === 'write_file_content')).toBe(false);
+    } finally {
+      invoke.mockRestore();
+      activateSurface(previous);
+    }
+  });
+}

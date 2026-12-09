@@ -145,7 +145,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
         remoteConnectionId: remote ? target.connectionId : undefined,
         remoteSshHost: remote ? target.sshHost : undefined,
         config: { modelName: session.config.modelName, reasoningPreset: session.config.reasoningPreset,
-          enableTools: true, safeMode: true, autoCompact: true, enableContextCompression: true,
+          enableTools: true, safeMode: true, autoCompact: session.config.autoCompact ?? true, enableContextCompression: session.config.enableContextCompression ?? true,
           remoteConnectionId: remote ? target.connectionId : undefined,
           remoteSshHost: remote ? target.sshHost : undefined },
       });

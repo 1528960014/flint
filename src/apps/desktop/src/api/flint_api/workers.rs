@@ -398,12 +398,14 @@ pub async fn flint_worker_dispatch(
                 }
             }
         }
+        let readonly = request.mandate.as_ref().is_some_and(|m| m.readonly);
         if let Err(error) = launch(
             &app,
             &mut worker,
             workspace.id,
             root,
             request.isolate,
+            readonly,
             request.reused_worktree,
             request.claim_key,
             prompt,
@@ -771,6 +773,7 @@ async fn launch(
     mut workspace_id: String,
     mut root: String,
     isolate: bool,
+    readonly: bool,
     reused_worktree: Option<WorktreeSummary>,
     claim_key: Option<String>,
     prompt: String,
@@ -868,7 +871,7 @@ async fn launch(
         None
     };
     let session_id = if let Some(client) = worker.view.engine.strip_prefix("acp:") {
-        create_acp_flow_session_for_host(
+        let sid = create_acp_flow_session_for_host(
             app.state::<AppState>().inner(),
             app.clone(),
             CreateAcpFlowSessionRequest {
@@ -884,7 +887,21 @@ async fn launch(
             target,
         )
         .await?
-        .session_id
+        .session_id;
+        // Background L0 workers have no interactive FlowChat approval card; apply
+        // deterministic ReadOnly gating for read-only workers and AllowOnce for
+        // isolated worktree write workers.
+        if let Some(acp_service) = app.state::<AppState>().acp_client_service.as_ref() {
+            acp_service.set_session_permission_mode(
+                &sid,
+                Some(if readonly {
+                    openbitfun_acp::client::AcpClientPermissionMode::ReadOnly
+                } else {
+                    openbitfun_acp::client::AcpClientPermissionMode::AllowOnce
+                }),
+            );
+        }
+        sid
     } else {
         runtime(app)
             .create_session(AgentSessionCreateRequest {
@@ -1214,10 +1231,14 @@ pub(super) async fn on_event(app: &AppHandle, name: &str, event: &Value) {
                             .filter(|text| !text.is_empty())
                             .map(|text| truncate_report(text, 1600))
                     });
-                (
-                    WorkerStatus::Completed,
-                    report.unwrap_or_else(|| "Worker turn completed".into()),
-                )
+                let report_text = report.unwrap_or_else(|| "Worker turn completed".into());
+                if openbitfun_core::flint_super_agent::detect_terminal_provider_error(&report_text)
+                    .is_some()
+                {
+                    (WorkerStatus::Failed, report_text)
+                } else {
+                    (WorkerStatus::Completed, report_text)
+                }
             }
             "agentic://dialog-turn-cancelled" => {
                 (WorkerStatus::Stopped, "Worker turn cancelled".into())
@@ -1296,6 +1317,11 @@ async fn finish(app: &AppHandle, worker: &mut Worker, status: WorkerStatus, repo
     }
     let is_super_agent_worker = worker.view.id.starts_with("wrk_");
     let mut keep_claim = false;
+    if let Some(session_id) = worker.view.session_id.as_deref() {
+        if let Some(acp_service) = app.state::<AppState>().acp_client_service.as_ref() {
+            acp_service.set_session_permission_mode(session_id, None);
+        }
+    }
     if is_super_agent_worker {
         let id = &worker.view.id;
         match status {

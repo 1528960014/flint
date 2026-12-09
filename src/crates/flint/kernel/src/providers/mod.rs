@@ -1,6 +1,11 @@
 //! Native wire-protocol LLM provider abstraction, error classification, HTTP/SSE helpers,
 //! and unified dispatch across OpenAI Responses, Anthropic Messages, and OpenAI Chat Completions.
 
+mod openai_compat;
+mod replay;
+pub(crate) use replay::StreamReplay;
+mod transport;
+
 pub mod anthropic;
 pub mod gemini;
 pub mod openai_chat;
@@ -23,7 +28,7 @@ use crate::config::{FreehandConfig, ProviderKind, FREEHAND_VERSION};
 use crate::pricing::TurnUsage;
 
 /// Events emitted live while streaming a single model call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
     TextDelta(String),
     ReasoningPartAdded,
@@ -43,6 +48,49 @@ pub struct ExtractedToolCall {
     pub arguments: String,
     /// If present, the call was malformed or truncated (e.g. cut off at `max_tokens`) and must not execute.
     pub invalid: Option<String>,
+}
+
+/// OpenAI encodes arguments as a JSON string; Anthropic and Gemini send a
+/// native object. Never turn a missing, cut-off or wrong-shaped input into a
+/// valid zero-argument invocation. An explicit empty object remains valid.
+enum WireArguments<'a> {
+    Encoded(Option<&'a Value>),
+    Object(Option<&'a Value>),
+}
+
+impl ExtractedToolCall {
+    fn checked(id: &str, name: &str, input: WireArguments<'_>, cut: bool) -> Self {
+        let (arguments, valid) = match input {
+            WireArguments::Encoded(v) => {
+                let raw = v.and_then(Value::as_str).unwrap_or("");
+                (
+                    raw.to_owned(),
+                    serde_json::from_str::<Value>(raw).is_ok_and(|v| v.is_object()),
+                )
+            }
+            WireArguments::Object(v) => (
+                v.map(Value::to_string).unwrap_or_default(),
+                v.is_some_and(Value::is_object),
+            ),
+        };
+        let invalid = if cut {
+            Some("the tool call was truncated or refused; it was not run")
+        } else if !valid {
+            Some("missing or malformed tool arguments: expected a complete JSON object; the tool was not run")
+        } else if id.trim().is_empty() {
+            Some("missing tool call ID; the tool was not run")
+        } else if name.trim().is_empty() {
+            Some("missing tool name; the tool was not run")
+        } else {
+            None
+        };
+        Self {
+            call_id: id.into(),
+            name: name.into(),
+            arguments,
+            invalid: invalid.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,14 +134,14 @@ pub type BeforeSendCallback<'a> = &'a mut (dyn FnMut(&OutgoingRequestInfo<'_>) +
 
 pub(super) fn encode_and_trace(
     ctx: &mut SendContext<'_>,
-    mut body: Value,
+    body: &mut Value,
     items_key: &'static str,
     cache_points: &[usize],
 ) -> Result<Vec<u8>, ProviderError> {
-    let wire_bytes = encode_request(&mut body, items_key, cache_points)
+    let wire_bytes = encode_request(body, items_key, cache_points)
         .map_err(|err| ProviderError::RequestEncoding(err.to_string()))?;
     (ctx.before_send)(&OutgoingRequestInfo {
-        body: &body,
+        body,
         items_key,
         cache_points,
         wire_bytes: &wire_bytes,
@@ -111,6 +159,8 @@ pub struct SendContext<'a> {
     pub api_key: Option<&'a str>,
     pub request_ends: &'a mut Vec<usize>,
     pub no_stream_options: &'a mut bool,
+    /// Session-local rejected optional request fields (including service_tier).
+    /// The historical public name is retained for existing SendContext literals.
     pub unsupported_reasoning_fields: &'a mut HashSet<String>,
     pub cancel: CancellationToken,
     pub before_send: BeforeSendCallback<'a>,
@@ -242,6 +292,11 @@ pub const NON_RETRYABLE_CODES: &[&str] = &[
     "quota_exceeded",
     "usage_limit_reached",
     "billing_hard_limit_reached",
+    "INVALID_ARGUMENT",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "NOT_FOUND",
+    "FAILED_PRECONDITION",
     "invalid_api_key",
     "authentication_error",
     "permission_error",
@@ -280,41 +335,8 @@ pub fn is_image_input_error(body: &str) -> bool {
 /// Detect when an OpenAI-compatible gateway rejects one of our reasoning/thinking request fields
 /// (HTTP 400/422) so the adapter can drop only that field and retry cleanly.
 pub fn detect_unsupported_reasoning_field(body: &str) -> Option<&'static str> {
-    let lower = body.to_ascii_lowercase();
-    let looks_rejected = lower.contains("unknown")
-        || lower.contains("unrecognized")
-        || lower.contains("unexpected")
-        || lower.contains("not allowed")
-        || lower.contains("not supported")
-        || lower.contains("unsupported")
-        || lower.contains("extra inputs are not permitted")
-        || lower.contains("invalid parameter")
-        || lower.contains("invalid field")
-        || lower.contains("forbidden");
-    if !looks_rejected {
-        return None;
-    }
-    for field in [
-        "reasoning_effort",
-        "enable_thinking",
-        "reasoning_split",
-        "thinking",
-        "reasoning",
-    ] {
-        let quoted = format!("\"{field}\"");
-        let single_quoted = format!("'{field}'");
-        let backticked = format!("`{field}`");
-        let spaced = format!(" {field}");
-        if lower.contains(&quoted)
-            || lower.contains(&single_quoted)
-            || lower.contains(&backticked)
-            || lower.contains(&spaced)
-            || lower.starts_with(field)
-        {
-            return Some(field);
-        }
-    }
-    None
+    openai_compat::rejected_field(body)
+        .filter(|field| !matches!(*field, "service_tier" | "stream_options"))
 }
 
 fn content_schema_re() -> &'static Regex {
@@ -425,19 +447,27 @@ fn innermost_error(message: &str) -> String {
 }
 
 pub fn parse_retry_after(headers: &HeaderMap) -> Option<f64> {
-    let raw = headers
+    if let Some(raw) = headers
         .get("retry-after")
-        .or_else(|| headers.get("Retry-After"))
-        .and_then(|v| v.to_str().ok())?
-        .trim();
-    if let Ok(secs) = raw.parse::<f64>() {
-        return secs.is_finite().then_some(secs.max(0.0));
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        if let Ok(secs) = raw.parse::<f64>() {
+            if secs.is_finite() && secs >= 0.0 {
+                return Some(secs);
+            }
+        } else if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
+            return Some((dt.timestamp() as f64 - crate::config::unix_now_secs()).max(0.0));
+        }
     }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
-        let diff = dt.timestamp() as f64 - crate::config::unix_now_secs();
-        return diff.is_finite().then_some(diff.max(0.0));
-    }
-    None
+    let ms = headers
+        .get("retry-after-ms")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (ms.is_finite() && ms >= 0.0).then_some(ms / 1000.0)
 }
 
 pub fn parse_retry_after_ms_from_body(body: &str) -> Option<f64> {
@@ -456,8 +486,12 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 pub fn is_loopback_url(url_str: &str) -> bool {
     url::Url::parse(url_str)
         .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|h| h == "localhost" || h == "::1" || h == "0.0.0.0" || h.starts_with("127."))
+        .is_some_and(|u| match u.host() {
+            Some(url::Host::Domain(h)) => h.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        })
 }
 
 /// Resolve an endpoint URL cleanly whether the user configured a base URL (`https://host/v1`)
@@ -566,6 +600,13 @@ impl StreamWatchdog {
     /// Record meaningful content/protocol progress (resets stall timer).
     pub(crate) fn mark_progress(&mut self) {
         self.last_progress_at = tokio::time::Instant::now();
+    }
+
+    /// Start (or restart) the tool-call argument assembly timer for a new tool call.
+    pub(crate) fn begin_tool_input(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.last_progress_at = now;
+        self.tool_input_started_at = Some(now);
     }
 
     /// Record tool-call argument assembly progress (starts/keeps tool-input duration timer).
@@ -771,8 +812,8 @@ pub fn build_http_client(
     if is_loopback_url(target_url) {
         builder = builder.no_proxy();
     } else if let Some(p) = proxy {
-        let mut req_proxy = reqwest::Proxy::all(p.url).map_err(|err| ProviderError::Network {
-            message: format!("invalid proxy URL '{}': {err}", p.url),
+        let mut req_proxy = reqwest::Proxy::all(p.url).map_err(|_| ProviderError::Network {
+            message: "invalid model HTTP proxy URL".into(),
             is_connection_failure: false,
             is_localhost_refused: false,
             is_ssl_cert: false,
@@ -815,7 +856,9 @@ pub fn classify_reqwest_error(err: &reqwest::Error, target_url: &str) -> Provide
         || lower.contains("os error 61")
         || lower.contains("os error 10061");
     let is_localhost_refused = is_refused && is_loopback_url(target_url);
-    let is_connection_failure = err.is_connect()
+    let is_connection_failure = err.is_request()
+        || err.is_timeout()
+        || err.is_connect()
         || is_refused
         || lower.contains("dns error")
         || lower.contains("failed to lookup")
@@ -889,10 +932,9 @@ where
         });
     }
     if !is_complete(&data) {
-        return Err(ProviderError::StreamInterrupted(format!(
-            "the API returned an unfinished response: {}",
-            truncate_chars(&data.to_string(), 500)
-        )));
+        return Err(ProviderError::StreamInterrupted(
+            "the API returned an unfinished JSON response".into(),
+        ));
     }
     Ok(data)
 }
@@ -1008,6 +1050,7 @@ impl Provider {
             ProviderKind::OpenAiChat => openai_chat::send_with_pool(ctx, http).await,
             ProviderKind::GeminiNative => gemini::send_with_pool(ctx, http).await,
         }
+        .map_err(|err| transport::redact_error(err, ctx))
     }
 }
 
@@ -1118,6 +1161,19 @@ mod model_http_pool_tests {
         assert!(wd.check_expired().is_none());
         tokio::time::advance(Duration::from_millis(1_600)).await;
         let err = wd.check_expired().expect("should trigger tool-input timeout");
+        assert!(err.to_string().contains("tool-input assembly timed out"));
+
+        // Starting a new tool call resets the per-tool assembly budget while keeping idle tracking.
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        wd.begin_tool_input();
+        tokio::time::advance(Duration::from_millis(1_800)).await;
+        assert!(wd.check_expired().is_none());
+        wd.begin_tool_input();
+        tokio::time::advance(Duration::from_millis(1_800)).await;
+        assert!(wd.check_expired().is_none());
+        wd.mark_tool_input_progress();
+        tokio::time::advance(Duration::from_millis(1_300)).await;
+        let err = wd.check_expired().expect("second tool call should eventually expire");
         assert!(err.to_string().contains("tool-input assembly timed out"));
 
         // Completing tool input clears the tool guard; max_duration still caps endless streams.

@@ -101,6 +101,8 @@ export function deriveRestoredCurrentTokenUsage(value: unknown): TokenUsage | un
   }
   return {
     inputTokens,
+    ...(record.estimated === true ? { estimated: true } : {}),
+    ...(typeof record.maxContextTokens === 'number' && record.maxContextTokens > 0 ? { maxContextTokens: record.maxContextTokens } : {}),
     outputTokens,
     totalTokens,
     timestamp,

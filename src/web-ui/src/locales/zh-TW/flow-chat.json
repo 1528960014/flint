@@ -1074,6 +1074,10 @@
         "label": "完全存取",
         "description": "預設允許工具執行，無需確認。"
       },
+      "readOnly": {
+        "label": "唯讀模式",
+        "description": "僅允許唯讀檢查與搜尋，禁止寫入檔案或修改狀態。"
+      },
       "reject": {
         "label": "拒絕要求",
         "description": "任務需要確認時停止並回報。"
@@ -2830,6 +2834,7 @@
       "tokenChange": "{{before}} → {{after}} tokens",
       "savingsTag": "節省 {{saved}} · 壓縮率 {{ratio}}%",
       "resultSummary": "壓縮後上下文長度 {{length}}（壓縮比例 {{ratio}}%）",
+      "savingSummary": "正在儲存摘要…",
       "compressingContext": "正在壓縮上下文...",
       "compressionCount": "第 {{count}} 次壓縮",
       "remainingTokens": "{{formattedCount}} tokens"

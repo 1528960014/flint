@@ -42,12 +42,12 @@ use flint_memory2::{
 use flint_super_agent::{
     select_reusable_assistant_session, AgentTier, ApprovalDecision, ApprovalStatus,
     AssistantSessionSummary, CancelMissionDetailedResult, ChiefConfigPatch, ChiefMemoryBridge,
-    DelegationBinding, DelegationRecord, DelegationStatus, DispatchMissionRequest,
-    DistillCooldownRequest, HandoffOutcome, LaunchWorkflowDraftRequest,
+    DelegationBinding, DelegationPhase, DelegationProgress, DelegationRecord, DelegationStatus,
+    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, LaunchWorkflowDraftRequest,
     ListAssistantSessionsRequest, ListAssistantSessionsResponse, MergeExecutor, MergeOutcome,
     MergeRequest, MergeReview, MissionStatus, ProactiveAlertKind, ReinforceSquadRequest,
     ResumeWorkerRequest, SessionReusePolicy, SuperAgentCoordinator, SuperAgentStore,
-    UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest, VectorModelConfigWrite,
+    UpdateAssistantProfileRequest, UpdateQueuedExecutionRequest, UpsertWorkflowDraftRequest, VectorModelConfigWrite,
     WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
     DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
 };
@@ -1826,12 +1826,166 @@ async fn resolve_assistant_workspace_info(
         })
 }
 
+// Batch the many text/tool deltas into one durable snapshot. A timer only
+// flushes observed work; neither a busy session nor an idle tick renews a lease.
+const DELEGATION_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+
+struct DelegationActivity<'a> {
+    store: &'a SuperAgentStore,
+    events: &'a DaemonEventBus,
+    record: &'a DelegationRecord,
+    session_id: &'a str,
+    turn_id: &'a str,
+    acp: bool,
+    progress: DelegationProgress,
+    dirty: bool,
+}
+
+impl DelegationActivity<'_> {
+    fn owns(&self, payload: &Value) -> bool {
+        payload["sessionId"].as_str() == Some(self.session_id)
+            && payload["turnId"].as_str() == Some(self.turn_id)
+    }
+
+    fn observe(&mut self, env: &crate::HostEventEnvelope) {
+        if self.owns(&env.payload) {
+            self.observe_owned(env);
+        }
+    }
+
+    fn observe_owned(&mut self, env: &crate::HostEventEnvelope) {
+        let p = &env.payload;
+        match env.event.as_str() {
+            "agentic://model-round-started" => {
+                if let Some(index) = p["roundIndex"].as_u64() {
+                    // ACP starts at zero; kernel round numbers start at one.
+                    self.progress.round_index = Some(index.saturating_add(u64::from(self.acp)));
+                }
+                self.progress.phase = Some(DelegationPhase::Model);
+            }
+            "agentic://tool-event" => {
+                let tool = &p["toolEvent"];
+                if let Some(name) = tool["effective_tool_name"]
+                    .as_str()
+                    .or_else(|| tool["tool_name"].as_str())
+                    .filter(|name| !name.is_empty())
+                {
+                    if self.progress.last_tool_name.as_deref() != Some(name) {
+                        self.progress.last_tool_name = Some(name.chars().take(120).collect());
+                    }
+                }
+                self.progress.phase = Some(DelegationPhase::Tool);
+            }
+            "agentic://text-chunk" if p["text"].as_str().is_some_and(|s| !s.is_empty()) => {
+                self.progress.phase = Some(if p["contentType"] == "thinking" {
+                    DelegationPhase::Thinking
+                } else {
+                    DelegationPhase::Responding
+                });
+            }
+            "agentic://token-usage-updated" => {
+                let Some(input) = p["inputTokens"].as_u64() else {
+                    return;
+                };
+                if !p["tokenDetails"]["estimatedContextTokens"].is_null() {
+                    return;
+                }
+                // Always replace the pair; missing cache telemetry is not zero
+                // and must not be combined with a previous response's count.
+                self.progress.input_tokens = Some(input);
+                self.progress.cached_tokens = p["cachedTokens"].as_u64();
+            }
+            "agentic://acp-context-usage-updated" => {
+                let Some(used) = p["used"].as_u64() else {
+                    return;
+                };
+                if self.progress.context_tokens == Some(used) {
+                    return;
+                }
+                self.progress.context_tokens = Some(used);
+            }
+            "agentic://acp-plan-updated" => self.progress.phase = Some(DelegationPhase::Planning),
+            _ => return,
+        }
+        self.dirty = true;
+    }
+
+    async fn flush(&mut self) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        let store = self.store.clone();
+        let id = self.record.delegation_id.clone();
+        let sid = self.session_id.to_owned();
+        let turn = self.turn_id.to_owned();
+        let progress = self.progress.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.record_delegation_activity(&id, &sid, &turn, &progress)
+        })
+        .await
+        {
+            Ok(Ok(Some(receipt))) => self.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "kind": "delegation_progress",
+                    "updatedAt": receipt.updated_at,
+                    "clearedStall": receipt.cleared_stall,
+                    "missionId": self.record.mission_id,
+                    "delegationId": self.record.delegation_id,
+                    "sessionId": self.session_id,
+                    "turnId": self.turn_id,
+                    "progress": self.progress,
+                }),
+            ),
+            Ok(Ok(None)) => {} // Waiting, cancelled, or already settled.
+            Ok(Err(e)) => log::warn!("Could not persist delegation activity: {e:#}"),
+            Err(e) => log::warn!("Delegation activity writer failed: {e}"),
+        }
+    }
+
+    // The bridge owns the ACP stream. Observe the same host events alongside
+    // its future without spawning a detached heartbeat task.
+    async fn wait_for_acp<T>(&mut self, turn: impl std::future::Future<Output = T>) -> T {
+        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        let mut rx = self.events.subscribe();
+        let mut tick = delegation_progress_timer();
+        tokio::pin!(turn);
+        loop {
+            tokio::select! {
+                result = &mut turn => {
+                    // The bridge can publish several events and settle in one poll.
+                    for _ in 0..rx.len() {
+                        match rx.try_recv() {
+                            Ok(env) => self.observe(&env),
+                            Err(TryRecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    return result;
+                }
+                event = rx.recv() => match event {
+                    Ok(env) => self.observe(&env),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return turn.await,
+                },
+                _ = tick.tick() => self.flush().await,
+            }
+        }
+    }
+}
+
+fn delegation_progress_timer() -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(DELEGATION_PROGRESS_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
+}
+
 async fn wait_for_kernel_turn(
     kernel: &crate::kernel::DaemonKernelManager,
     session_id: &str,
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
 ) -> Result<String, String> {
-    wait_for_kernel_turn_with_sink(kernel, session_id, rx, None).await
+    wait_for_kernel_turn_with_sink(kernel, session_id, rx, None, None).await
 }
 
 async fn wait_for_kernel_turn_with_sink(
@@ -1839,7 +1993,9 @@ async fn wait_for_kernel_turn_with_sink(
     session_id: &str,
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
     transcript_sink: Option<(&DaemonWorkerRuntime, &str)>,
+    mut activity: Option<&mut DelegationActivity<'_>>,
 ) -> Result<String, String> {
+    let mut tick = delegation_progress_timer();
     let mut collected = String::new();
     let mut turn_seen = false;
     loop {
@@ -1850,6 +2006,12 @@ async fn wait_for_kernel_turn_with_sink(
                         let sid = env.payload.get("sessionId").and_then(Value::as_str);
                         if sid != Some(session_id) {
                             continue;
+                        }
+                        if let Some(sink) = activity.as_deref_mut() {
+                            if env.payload["turnId"].as_str() != Some(sink.turn_id) {
+                                continue;
+                            }
+                            sink.observe_owned(&env);
                         }
                         match env.event.as_str() {
                             "agentic://dialog-turn-started" => {
@@ -1905,6 +2067,11 @@ async fn wait_for_kernel_turn_with_sink(
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         return Err("Daemon event bus closed".to_string());
                     }
+                }
+            }
+            _ = tick.tick(), if activity.is_some() => {
+                if let Some(sink) = activity.as_deref_mut() {
+                    sink.flush().await;
                 }
             }
             _ = tokio::time::sleep(Duration::from_secs(2)) => {
@@ -1982,13 +2149,15 @@ fn is_delegation_cancelled_or_terminal(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn persist_new_session_record(
+pub(super) async fn persist_new_session_record(
     sessions: &crate::sessions::SessionStore,
     events: &DaemonEventBus,
     session_id: &str,
     session_name: &str,
     agent_type: &str,
     model_name: Option<&str>,
+    reasoning_preset: Option<&str>,
+    service_tier: Option<&str>,
     workspace_id: Option<&str>,
     workspace_path: Option<&str>,
     project_workspace_id: Option<&str>,
@@ -2055,6 +2224,27 @@ async fn persist_new_session_record(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let clean_reasoning_preset = reasoning_preset
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_service_tier = service_tier
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let custom_metadata = if clean_reasoning_preset.is_some() || clean_service_tier.is_some() {
+        let mut map = serde_json::Map::new();
+        if let Some(preset) = clean_reasoning_preset {
+            map.insert("reasoningPreset".to_string(), Value::String(preset));
+        }
+        if let Some(tier) = clean_service_tier {
+            map.insert("serviceTier".to_string(), Value::String(tier));
+        }
+        Some(Value::Object(map))
+    } else {
+        None
+    };
+
     let metadata = crate::sessions::SessionMetadata {
         session_id: session_id.to_string(),
         session_name: clean_name,
@@ -2072,7 +2262,7 @@ async fn persist_new_session_record(
         tool_call_count: 0,
         status: crate::sessions::SessionStatus::Active,
         tags: Vec::new(),
-        custom_metadata: None,
+        custom_metadata,
         current_context_usage: None,
         relationship: None,
         todos: None,
@@ -2100,12 +2290,22 @@ async fn persist_new_session_record(
         .await
         .map_err(|err| format!("Session metadata persist task failed: {err}"))??;
 
+    let event_reasoning_preset = metadata
+        .custom_metadata
+        .as_ref()
+        .and_then(|v| v.get("reasoningPreset"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     events.emit(
         "agentic://session-created",
         json!({
             "sessionId": metadata.session_id,
             "sessionName": metadata.session_name,
             "agentType": metadata.agent_type,
+            "modelName": metadata.model_name,
+            "reasoningPreset": event_reasoning_preset,
+            "serviceTier": metadata.custom_metadata.as_ref().and_then(|m| m.get("serviceTier")),
+            "customMetadata": metadata.custom_metadata,
             "workspacePath": metadata.workspace_path,
             "projectWorkspacePath": metadata.project_workspace_path,
             "executionTarget": Value::Null,
@@ -2117,17 +2317,110 @@ async fn persist_new_session_record(
     Ok(())
 }
 
+pub(super) async fn persist_reused_native_selection(
+    sessions: &crate::sessions::SessionStore,
+    events: &DaemonEventBus,
+    dir: PathBuf,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    sid: &str,
+    applied: &crate::kernel::NativeExecutionSelection,
+) -> Result<(), String> {
+    let selection = applied.clone();
+    let custom = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let path = dir.join("metadata.json");
+        // Re-read at write time. Never serialize the old sidebar/list snapshot over
+        // turn counters, relationships or fields introduced by a newer version.
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let obj = doc
+            .as_object_mut()
+            .ok_or("Invalid session metadata object")?;
+        obj.remove("agent_type");
+        obj.insert("agentType".into(), json!(selection.preset));
+        let legacy_custom = obj.remove("custom_metadata").unwrap_or(Value::Null);
+        let custom = obj.entry("customMetadata").or_insert(legacy_custom);
+        if custom.is_null() {
+            *custom = json!({});
+        }
+        let map = custom
+            .as_object_mut()
+            .ok_or("Invalid custom session metadata")?;
+        for (key, alias, value) in [
+            ("reasoningPreset", "reasoning_preset", selection.reasoning),
+            ("serviceTier", "service_tier", selection.tier),
+        ] {
+            map.remove(alias);
+            if let Some(value) = value {
+                map.insert(key.into(), json!(value));
+            } else {
+                map.remove(key);
+            }
+        }
+        let custom = custom.clone();
+        obj.remove("model_name");
+        obj.insert(
+            "modelName".into(),
+            json!(selection.model.unwrap_or_default()),
+        );
+        atomic_write_json(&path, &doc)?;
+        Ok(custom)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // Refresh the authoritative catalog/index through its existing serialized writer.
+    if !sessions
+        .persist_session_model_selection(
+            crate::sessions::SessionScope {
+                workspace_id: workspace_id.map(str::to_owned),
+                workspace_path: workspace_path.map(str::to_owned),
+                ..Default::default()
+            },
+            sid,
+            applied.model.as_deref().unwrap_or(""),
+            None,
+            None,
+        )
+        .await?
+    {
+        return Err(format!(
+            "Session disappeared while persisting execution configuration: {sid}"
+        ));
+    }
+    events.emit("agentic://session-history-changed", json!({
+        "sessionId": sid, "agentType": applied.preset, "modelName": applied.model,
+        "reasoningPreset": applied.reasoning, "serviceTier": applied.tier, "customMetadata": custom,
+    }));
+    Ok(())
+}
+
+pub(super) fn resolve_native_selection(
+    meta: Option<&crate::sessions::SessionMetadata>,
+    mandate: &WorkerMandate,
+) -> crate::kernel::NativeExecutionSelection {
+    let mut selection = crate::kernel::NativeExecutionSelection::from_metadata(meta);
+    if mandate.readonly {
+        selection.preset = "research".into();
+    } else if let Some(preset) = mandate.effective_preset_id() {
+        selection.preset = crate::kernel::map_agent_type_to_preset(&preset);
+    }
+    selection.model = mandate.model_id.clone().or(selection.model);
+    selection.reasoning = mandate.effective_reasoning_effort().or(selection.reasoning);
+    selection.tier = mandate.effective_service_tier().or(selection.tier);
+    selection
+}
+
 async fn resolve_delegation_session(
     rt: &NativeRuntimeHandles,
     assistant_ws: Option<&crate::workspace::WorkspaceInfoDto>,
     delegation: &DelegationRecord,
     workspace_path: Option<&str>,
     mandate: &WorkerMandate,
-) -> Result<(String, bool), String> {
+) -> Result<(String, Option<crate::sessions::SessionMetadata>), String> {
     let fresh_id = || format!("flint-delegation-{}", delegation.delegation_id);
     let policy = mandate.session_policy;
     if policy == Some(SessionReusePolicy::New) {
-        return Ok((fresh_id(), false));
+        return Ok((fresh_id(), None));
     }
 
     let explicit_sid = mandate
@@ -2147,42 +2440,32 @@ async fn resolve_delegation_session(
         remote_ssh_host: None,
     };
 
-    if let Some(sid) = explicit_sid {
-        let loaded = rt.sessions.load_session_for_view(scope.clone(), sid).await;
-        match policy {
-            Some(SessionReusePolicy::Reuse) => match loaded {
-                Ok(Some((meta, _))) if meta.status != crate::sessions::SessionStatus::Archived => {
-                    return Ok((sid.to_string(), true));
-                }
-                Ok(Some(_)) => {
-                    return Err(format!(
-                        "Cannot reuse target session '{sid}': session is archived"
-                    ));
-                }
-                Ok(None) => {
-                    return Err(format!(
-                        "Cannot reuse target session '{sid}': session not found in assistant workspace"
-                    ));
-                }
-                Err(err) => {
-                    return Err(format!("Cannot reuse target session '{sid}': {err}"));
-                }
-            },
-            Some(SessionReusePolicy::Auto) | None => {
-                if let Ok(Some((meta, _))) = loaded {
-                    if meta.status == crate::sessions::SessionStatus::Archived {
-                        return Ok((fresh_id(), false));
-                    }
-                }
-                return Ok((sid.to_string(), true));
-            }
-            Some(SessionReusePolicy::New) => unreachable!(),
+    let validate = async |sid: &str| match rt
+        .sessions
+        .load_session_for_view(scope.clone(), sid)
+        .await
+        .map_err(|e| format!("Cannot load target session '{sid}': {e}"))?
+    {
+        Some((meta, _)) if meta.status != crate::sessions::SessionStatus::Archived => {
+            Ok((sid.to_owned(), Some(meta)))
         }
+        Some(_) if policy == Some(SessionReusePolicy::Reuse) => {
+            Err(format!("Cannot reuse archived session '{sid}'"))
+        }
+        None if policy == Some(SessionReusePolicy::Reuse) => {
+            Err(format!("Target session '{sid}' was not found"))
+        }
+        _ => Ok((fresh_id(), None)),
+    };
+
+    if let Some(sid) = explicit_sid {
+        return validate(sid).await;
     }
 
     // No explicit target_session_id provided.
     if matches!(policy, Some(SessionReusePolicy::Auto | SessionReusePolicy::Reuse)) {
-        if let Ok(mut metas) = rt.sessions.list_sessions_for_scope(scope).await {
+        {
+            let mut metas = rt.sessions.list_sessions_for_scope(scope.clone()).await?;
             metas.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at));
             let ws_id = assistant_ws
                 .map(|ws| ws.id.clone())
@@ -2214,7 +2497,7 @@ async fn resolve_delegation_session(
             if let Some(matched) =
                 select_reusable_assistant_session(&candidates, &delegation.title, &delegation.summary)
             {
-                return Ok((matched.session_id.clone(), true));
+                return validate(&matched.session_id).await;
             }
         }
         if policy == Some(SessionReusePolicy::Reuse) {
@@ -2225,7 +2508,7 @@ async fn resolve_delegation_session(
         }
     }
 
-    Ok((fresh_id(), false))
+    Ok((fresh_id(), None))
 }
 
 /// Resolves which ACP harness (or built-in `flint-kernel` when `None`) should
@@ -2572,8 +2855,20 @@ fn spawn_daemon_worker(
         }
 
         let prompt = worker.mandate.execution_prompt();
-        let acp_client_id = worker
-            .engine
+        let effective_engine = if worker.engine.trim().is_empty()
+            || worker.engine.eq_ignore_ascii_case("readonly")
+        {
+            let configured = assistant_ws
+                .as_ref()
+                .and_then(crate::acp_bridge::DaemonAcpBridge::external_acp_harness_id)
+                .map(|client| format!("acp:{client}"));
+            coord
+                .inherited_worker_engine(&worker.lead_assistant_id, configured.as_deref())
+                .unwrap_or_else(|_| worker.engine.clone())
+        } else {
+            worker.engine.clone()
+        };
+        let acp_client_id = effective_engine
             .strip_prefix("acp:")
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2601,9 +2896,13 @@ fn spawn_daemon_worker(
                             profile_dir: assistant_ws
                                 .as_ref()
                                 .and_then(|ws| ws.harness_profile_dir.clone()),
-                            reasoning_preset: None,
+                            reasoning_preset: worker.mandate.effective_reasoning_effort(),
+                            fast_mode: worker.mandate.effective_fast_mode(),
                             session_name: Some(worker.title.clone()),
                             timeout_seconds: None,
+                            permission_ceiling: Some(if worker.mandate.readonly {
+                                openbitfun_acp::client::AcpClientPermissionMode::ReadOnly
+                            } else { openbitfun_acp::client::AcpClientPermissionMode::AllowOnce }),
                             is_worker_session: true,
                         },
                         &rt.workspaces,
@@ -2622,8 +2921,20 @@ fn spawn_daemon_worker(
                 workspace_path: target_dir.clone(),
                 workspace_id: None,
                 remote_connection_id: None,
-                preset_id: Some(map_worker_template_to_preset(&worker.template_id).to_string()),
+                preset_id: Some(if worker.mandate.readonly {
+                    "research".to_string()
+                } else {
+                    worker
+                        .mandate
+                        .effective_preset_id()
+                        .map(|p| crate::kernel::map_agent_type_to_preset(&p))
+                        .unwrap_or_else(|| {
+                            map_worker_template_to_preset(&worker.template_id).to_string()
+                        })
+                }),
                 model_id: worker.mandate.model_id.clone(),
+                reasoning_effort: worker.mandate.effective_reasoning_effort(),
+                service_tier: worker.mandate.effective_service_tier(),
                 permission_policy: Some(if worker.mandate.readonly {
                     "read_only".to_string()
                 } else {
@@ -2659,10 +2970,22 @@ fn spawn_daemon_worker(
                     &session_id,
                     &mut rx,
                     Some((&ctx.worker_runtime, &worker.id)),
+                    None,
                 )
                 .await
             }
             .await
+        };
+
+        // Reclassify standalone fatal provider/quota error banners (e.g. Antigravity
+        // `⚠ Individual quota reached...`) as failures rather than succeeded handoffs.
+        let turn_res = match turn_res {
+            Ok(output)
+                if flint_super_agent::detect_terminal_provider_error(&output).is_some() =>
+            {
+                Err(output)
+            }
+            other => other,
         };
 
         ctx.tracked_worker_sessions.remove(&worker.id);
@@ -2884,7 +3207,7 @@ fn spawn_daemon_delegation(
         let assistant_ws =
             resolve_assistant_workspace_info(&rt.workspaces, &delegation.target_assistant_id)
                 .await;
-        let (session_id, reused_session) = match resolve_delegation_session(
+        let (session_id, reused_meta) = match resolve_delegation_session(
             &rt,
             assistant_ws.as_ref(),
             &delegation,
@@ -2941,10 +3264,15 @@ fn spawn_daemon_delegation(
             .map(ToString::to_string)
             .or_else(|| assistant_ws.as_ref().map(|ws| ws.root_path.clone()));
         let turn_id = format!("dlg_turn_{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let engine_label = delegation
-            .engine
-            .clone()
-            .unwrap_or_else(|| "Standard".to_string());
+        let reused_session = reused_meta.is_some();
+        let acp_client_id = resolve_delegation_acp_client_id(
+            &session_id, reused_meta.as_ref(), assistant_ws.as_ref(), delegation.engine.as_deref(),
+        );
+        let execution = resolve_native_selection(reused_meta.as_ref(), &mandate);
+        let engine_label = acp_client_id
+            .as_ref()
+            .map(|id| format!("acp:{id}"))
+            .unwrap_or_else(|| execution.preset.clone());
 
         let _ = coord.store().bind_delegation(
             &delegation.delegation_id,
@@ -2994,34 +3322,16 @@ fn spawn_daemon_delegation(
         }
 
         let prompt = mandate.execution_prompt();
-        let reused_meta = if reused_session {
-            let scope = crate::sessions::SessionScope {
-                workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
-                workspace_path: assistant_ws
-                    .as_ref()
-                    .map(|ws| ws.root_path.clone())
-                    .or_else(|| target_dir.clone()),
-                project_workspace_id: delegation.project_workspace_id.clone(),
-                project_workspace_path: workspace_path.clone(),
-                remote_connection_id: None,
-                remote_ssh_host: None,
-            };
-            rt.sessions
-                .load_session_for_view(scope, &session_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|(meta, _)| meta)
-        } else {
-            None
+        let mut activity = DelegationActivity {
+            store: &ctx.super_agent_store,
+            events: &rt.events,
+            record: &delegation,
+            session_id: &session_id,
+            turn_id: &turn_id,
+            acp: acp_client_id.is_some(),
+            progress: DelegationProgress::default(),
+            dirty: false,
         };
-
-        let acp_client_id = resolve_delegation_acp_client_id(
-            &session_id,
-            reused_meta.as_ref(),
-            assistant_ws.as_ref(),
-            delegation.engine.as_deref(),
-        );
 
         let turn_res: Result<String, String> = if let Some(client_id) = acp_client_id {
             if is_delegation_cancelled_or_terminal(
@@ -3034,106 +3344,37 @@ fn spawn_daemon_delegation(
             {
                 Err("cancelled".to_string())
             } else {
-                rt.acp_bridge
-                    .run_delegated_acp_turn(
-                        crate::acp_bridge::DelegatedAcpTurnRequest {
-                            client_id,
-                            session_id: session_id.clone(),
-                            turn_id: turn_id.clone(),
-                            prompt,
-                            original_prompt: Some(mandate.goal.clone()),
-                            workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
-                            workspace_path: target_dir.clone(),
-                            model_id: mandate.model_id.clone(),
-                            profile_dir: assistant_ws
-                                .as_ref()
-                                .and_then(|ws| ws.harness_profile_dir.clone()),
-                            reasoning_preset: None,
-                            session_name: Some(delegation.title.clone()),
-                            timeout_seconds: None,
-                            is_worker_session: false,
-                        },
-                        &rt.workspaces,
-                        &rt.events,
-                    )
-                    .await
+                let turn = rt.acp_bridge.run_delegated_acp_turn(
+                    crate::acp_bridge::DelegatedAcpTurnRequest {
+                        client_id,
+                        session_id: session_id.clone(),
+                        turn_id: turn_id.clone(),
+                        prompt,
+                        original_prompt: Some(mandate.goal.clone()),
+                        workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
+                        workspace_path: target_dir.clone(),
+                        model_id: mandate.model_id.clone(),
+                        profile_dir: assistant_ws
+                            .as_ref()
+                            .and_then(|ws| ws.harness_profile_dir.clone()),
+                        reasoning_preset: mandate.effective_reasoning_effort(),
+                        fast_mode: mandate.effective_fast_mode(),
+                        session_name: Some(delegation.title.clone()),
+                        timeout_seconds: None,
+                        permission_ceiling: Some(if mandate.readonly {
+                            openbitfun_acp::client::AcpClientPermissionMode::ReadOnly
+                        } else { openbitfun_acp::client::AcpClientPermissionMode::AllowOnce }),
+                        is_worker_session: false,
+                    },
+                    &rt.workspaces,
+                    &rt.events,
+                );
+                activity.wait_for_acp(turn).await
             }
         } else {
-            // When Chief reuses an existing historical Standard session, resolve its stored
-            // legacy session directory (from the assistant's own workspace first, then target_dir)
-            // and persisted model_id so flint-kernel lazily imports prior turns and keeps model continuity.
-            let mut resolved_legacy_dir: Option<String> = None;
-            let mut resolved_model_id = mandate.model_id.clone();
-            if reused_session {
-                let asst_ws_id = assistant_ws.as_ref().map(|ws| ws.id.as_str());
-                let asst_root = assistant_ws.as_ref().map(|ws| ws.root_path.as_str());
-                if let Ok(dir) = rt
-                    .sessions
-                    .resolve_storage_directory(asst_ws_id, asst_root, Some(&session_id))
-                    .await
-                {
-                    resolved_legacy_dir = Some(dir.to_string_lossy().into_owned());
-                } else if let Ok(dir) = rt
-                    .sessions
-                    .resolve_storage_directory(asst_ws_id, target_dir.as_deref(), Some(&session_id))
-                    .await
-                {
-                    resolved_legacy_dir = Some(dir.to_string_lossy().into_owned());
-                }
-                if resolved_model_id.is_none() {
-                    if let Some(meta) = reused_meta.as_ref() {
-                        let persisted = meta.model_name.trim();
-                        if !persisted.is_empty() && !persisted.eq_ignore_ascii_case("primary") {
-                            resolved_model_id = Some(persisted.to_string());
-                        }
-                    }
-                }
-            } else {
-                // Persist initial SessionMetadata for brand-new kernel delegation sessions
-                // and notify the UI so they appear in the assistant's sidebar immediately.
-                let _ = persist_new_session_record(
-                    &rt.sessions,
-                    &rt.events,
-                    &session_id,
-                    &delegation.title,
-                    "Standard",
-                    resolved_model_id.as_deref(),
-                    assistant_ws.as_ref().map(|ws| ws.id.as_str()),
-                    assistant_ws
-                        .as_ref()
-                        .map(|ws| ws.root_path.as_str())
-                        .or(target_dir.as_deref()),
-                    delegation.project_workspace_id.as_deref(),
-                    workspace_path.as_deref(),
-                    None,
-                    None,
-                )
-                .await;
-            }
-
+            let ws_id = assistant_ws.as_ref().map(|ws| ws.id.as_str());
+            let owner = assistant_ws.as_ref().map(|ws| ws.root_path.as_str()).or(target_dir.as_deref());
             let mut rx = rt.events.subscribe();
-            let open_req = crate::kernel::OpenKernelSessionRequest {
-                session_id: session_id.clone(),
-                workspace_path: target_dir.clone(),
-                workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
-                remote_connection_id: None,
-                preset_id: Some(if mandate.readonly {
-                    "research".to_string()
-                } else {
-                    "standard".to_string()
-                }),
-                model_id: resolved_model_id,
-                permission_policy: Some(if mandate.readonly {
-                    "read_only".to_string()
-                } else {
-                    "full_access".to_string()
-                }),
-                assistant_id: Some(delegation.target_assistant_id.clone()),
-                is_assistant_workspace: Some(workspace_path.is_none() && assistant_ws.is_some()),
-                inject_chief_context: Some(false),
-                legacy_session_dir: resolved_legacy_dir,
-            };
-
             async {
                 if is_delegation_cancelled_or_terminal(
                     &coord,
@@ -3145,7 +3386,58 @@ fn spawn_daemon_delegation(
                 {
                     return Err("cancelled".to_string());
                 }
-                rt.kernel.open_session(open_req, rt.events.clone()).await?;
+                let legacy_dir = if reused_session {
+                    Some(rt.sessions.resolve_storage_directory(ws_id, owner, Some(&session_id)).await?)
+                } else { None };
+                let open_req = crate::kernel::OpenKernelSessionRequest {
+                    session_id: session_id.clone(),
+                    workspace_path: target_dir.clone(),
+                    workspace_id: ws_id.map(str::to_owned),
+                    permission_policy: Some(if mandate.readonly { "read_only" } else { "full_access" }.into()),
+                    assistant_id: Some(delegation.target_assistant_id.clone()),
+                    is_assistant_workspace: Some(workspace_path.is_none() && assistant_ws.is_some()),
+                    inject_chief_context: Some(false),
+                    legacy_session_dir: legacy_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    ..execution.open_fields()
+                };
+                let applied = rt
+                    .kernel
+                    .open_delegated_session(open_req, rt.events.clone())
+                    .await?;
+                if let Some(dir) = legacy_dir {
+                    if crate::kernel::NativeExecutionSelection::from_metadata(reused_meta.as_ref())
+                        != applied
+                    {
+                        persist_reused_native_selection(
+                            &rt.sessions,
+                            &rt.events,
+                            dir,
+                            ws_id,
+                            owner,
+                            &session_id,
+                            &applied,
+                        )
+                        .await?;
+                    }
+                } else {
+                    persist_new_session_record(
+                        &rt.sessions,
+                        &rt.events,
+                        &session_id,
+                        &delegation.title,
+                        &applied.preset,
+                        applied.model.as_deref(),
+                        applied.reasoning.as_deref(),
+                        applied.tier.as_deref(),
+                        ws_id,
+                        owner,
+                        delegation.project_workspace_id.as_deref(),
+                        workspace_path.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
                 if is_delegation_cancelled_or_terminal(
                     &coord,
                     &delegation.delegation_id,
@@ -3179,11 +3471,13 @@ fn spawn_daemon_delegation(
                     &session_id,
                     &mut rx,
                     Some((&ctx.worker_runtime, &delegation.delegation_id)),
+                    Some(&mut activity),
                 )
                 .await
             }
             .await
         };
+        activity.flush().await;
 
         ctx.tracked_delegation_sessions
             .remove(&delegation.delegation_id);
@@ -3197,6 +3491,11 @@ fn spawn_daemon_delegation(
         }
 
         let (final_status, report) = match turn_res {
+            Ok(output)
+                if flint_super_agent::detect_terminal_provider_error(&output).is_some() =>
+            {
+                (DelegationStatus::Failed, output)
+            }
             Ok(output) => (
                 DelegationStatus::Completed,
                 if output.trim().is_empty() {
@@ -3242,6 +3541,7 @@ fn spawn_daemon_delegation(
 /// L2 Chief, Automations, Cron Jobs, Background Jobs, and Sparks.
 pub struct FlintNativeStore {
     base_dir: PathBuf,
+    product_home_dir: PathBuf,
     memory_roots: MemoryRoots,
     items_store: ItemStore,
     super_agent_store: SuperAgentStore,
@@ -3279,6 +3579,7 @@ impl FlintNativeStore {
     #[allow(clippy::too_many_arguments)]
     fn with_explicit_paths(
         base_dir: PathBuf,
+        product_home_dir: PathBuf,
         memory_home: PathBuf,
         credential_dir: PathBuf,
         items_db_path: PathBuf,
@@ -3334,6 +3635,7 @@ impl FlintNativeStore {
             worktrees: DaemonWorktreeManager::new(Some(base_dir.clone())),
             worker_runtime: Arc::new(DaemonWorkerRuntime::new()),
             base_dir,
+            product_home_dir,
             memory_roots,
             items_store,
             super_agent_store,
@@ -3370,8 +3672,10 @@ impl FlintNativeStore {
         let cron_path = base_dir.join("cron_jobs.json");
         let bg_jobs_dir = base_dir.join("bg_jobs");
         let sparks_dir = base_dir.join("sparks");
+        let product_home_dir = base_dir.clone();
         Self::with_explicit_paths(
             base_dir,
+            product_home_dir,
             memory_home,
             credential_dir,
             items_db_path,
@@ -3386,6 +3690,7 @@ impl FlintNativeStore {
     /// Creates a native store wired to Tauri Flint's exact authoritative storage roots.
     pub fn with_roots(roots: FlintStorageRoots) -> Self {
         let base_dir = roots.user_root.clone();
+        let product_home_dir = roots.product_home_dir.clone();
         let memory_home = roots.memory_home_dir();
         let credential_dir = roots.memory_credentials_dir();
         let items_db_path = roots.items_db_file();
@@ -3396,6 +3701,7 @@ impl FlintNativeStore {
         let sparks_dir = roots.sparks_dir();
         Self::with_explicit_paths(
             base_dir,
+            product_home_dir,
             memory_home,
             credential_dir,
             items_db_path,
@@ -3418,6 +3724,10 @@ impl FlintNativeStore {
         acp_bridge: Arc<crate::acp_bridge::DaemonAcpBridge>,
         events: DaemonEventBus,
     ) {
+        crate::spark_runtime_bridge::spark_surface_bridge::install_global_host(
+            self.sparks_dir.clone(),
+            events.clone(),
+        );
         let mut guard = self
             .runtime
             .lock()
@@ -4489,6 +4799,8 @@ impl FlintNativeStore {
                 &session_title,
                 &persisted_agent,
                 model_id.as_deref(),
+                None,
+                None,
                 ws_id.as_deref(),
                 ws_path.as_deref(),
                 None,
@@ -4512,8 +4824,10 @@ impl FlintNativeStore {
                 model_id,
                 profile_dir: ws_info.and_then(|ws| ws.harness_profile_dir),
                 reasoning_preset: None,
+                fast_mode: None,
                 session_name: Some(session_title),
                 timeout_seconds: None,
+                permission_ceiling: None,
                 is_worker_session: false,
             };
             let acp_bridge = Arc::clone(&rt.acp_bridge);
@@ -4537,6 +4851,8 @@ impl FlintNativeStore {
             remote_connection_id: workspace.remote_connection_id.clone(),
             preset_id,
             model_id,
+            reasoning_effort: None,
+            service_tier: None,
             permission_policy: Some("full_access".to_string()),
             assistant_id: ws_info
                 .as_ref()
@@ -5378,8 +5694,10 @@ async fn start_unified_standalone_worker(
                                 model_id: model.clone(),
                                 profile_dir: None,
                                 reasoning_preset: None,
+                                fast_mode: None,
                                 session_name: Some(bg_title.clone()),
                                 timeout_seconds: None,
+                                permission_ceiling: Some(openbitfun_acp::client::AcpClientPermissionMode::AllowOnce),
                                 is_worker_session: true,
                             },
                             &rt.workspaces,
@@ -5399,6 +5717,8 @@ async fn start_unified_standalone_worker(
                         remote_connection_id: None,
                         preset_id: Some("standard".to_string()),
                         model_id: model.clone(),
+                        reasoning_effort: None,
+                        service_tier: None,
                         permission_policy: Some("full_access".to_string()),
                         assistant_id: None,
                         is_assistant_workspace: Some(false),
@@ -5430,6 +5750,7 @@ async fn start_unified_standalone_worker(
                             &exec_session_id,
                             &mut rx,
                             Some((&bg_store.worker_runtime, &bg_worker_id)),
+                            None,
                         )
                         .await
                     }
@@ -5444,6 +5765,11 @@ async fn start_unified_standalone_worker(
                 ("stopped", "Worker stopped".to_string())
             } else {
                 match turn_res {
+                    Ok(output)
+                        if flint_super_agent::detect_terminal_provider_error(&output).is_some() =>
+                    {
+                        ("failed", output)
+                    }
                     Ok(output) => (
                         "completed",
                         if output.trim().is_empty() {
@@ -6554,7 +6880,11 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
             async move {
                 let coord = store.coordinator();
                 let overview = coord.overview().await.map_err(|err| err.to_string())?;
-                to_json_value(overview)
+                // Only a host exposing the guarded mutation advertises it. Other/older
+                // hosts can still show records and configure a fresh dispatch.
+                let mut wire = to_json_value(overview)?;
+                wire["supportsQueuedExecutionEdits"] = Value::Bool(true);
+                Ok(wire)
             }
         });
     }
@@ -6819,6 +7149,25 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                 }
             },
         );
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_super_agent_update_queued_execution", move |params, events| {
+            let ledger = store.super_agent_store.clone();
+            async move {
+                let request: UpdateQueuedExecutionRequest = parse_request(&params)?;
+                let id = request.delegation_id.clone();
+                let updated = tokio::task::spawn_blocking(move || ledger.update_queued_execution(&request))
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| err.to_string())?;
+                if updated {
+                    events.emit(SUPER_AGENT_UPDATED_EVENT, json!({ "delegationId": id }));
+                }
+                Ok(json!({ "updated": updated }))
+            }
+        });
     }
 
     {
@@ -7926,8 +8275,205 @@ fn register_automations_and_cron_commands(
     }
 
     {
-        router.register("dispatch_list_targets", move |_params, _events| async move {
-            Ok(Value::Array(Vec::new()))
+        let store = Arc::clone(&store);
+        router.register("dispatch_list_targets", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let ssh_only = req
+                    .get("sshOnly")
+                    .or_else(|| req.get("ssh_only"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let base_dir = store.base_dir().to_path_buf();
+                let product_home_dir = store.product_home_dir.clone();
+
+                let (mut targets, disk_device_id, disk_account_devices) =
+                    tokio::task::spawn_blocking(move || {
+                        let mut targets: Vec<Value> = vec![json!({
+                            "kind": "local",
+                            "displayName": "Local",
+                        })];
+
+                        // Saved SSH connections from `ssh_connections.json`.
+                        let ssh_path = base_dir.join("ssh_connections.json");
+                        if let Ok(raw) = std::fs::read_to_string(&ssh_path) {
+                            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                                let conns = val
+                                    .get("connections")
+                                    .and_then(Value::as_array)
+                                    .or_else(|| val.as_array());
+                                if let Some(conns) = conns {
+                                    for conn in conns {
+                                        let Some(id) = conn
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        else {
+                                            continue;
+                                        };
+                                        let host = conn
+                                            .get("host")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .trim();
+                                        let name = conn
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or(host);
+                                        let username = conn
+                                            .get("username")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .trim();
+                                        let port = conn
+                                            .get("port")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(22);
+                                        let desc = if username.is_empty() {
+                                            format!("{host}:{port}")
+                                        } else {
+                                            format!("{username}@{host}:{port}")
+                                        };
+                                        targets.push(json!({
+                                            "kind": "ssh",
+                                            "connectionId": id,
+                                            "displayName": if name.is_empty() { id } else { name },
+                                            "description": desc,
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+
+                        // Resolve local device identity for self-filtering.
+                        let mut local_device_id: Option<String> = None;
+                        for candidate in [
+                            product_home_dir.join("device_identity.json"),
+                            base_dir.join("device_identity.json"),
+                        ] {
+                            if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                                    if let Some(id) = val
+                                        .get("device_id")
+                                        .or_else(|| val.get("deviceId"))
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        local_device_id = Some(id.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Fallback persisted account devices from `account_devices.json`.
+                        let mut persisted_devices: Vec<Value> = Vec::new();
+                        let devices_path = base_dir.join("account_devices.json");
+                        if let Ok(raw) = std::fs::read_to_string(&devices_path) {
+                            if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
+                                persisted_devices = items;
+                            }
+                        }
+
+                        (targets, local_device_id, persisted_devices)
+                    })
+                    .await
+                    .map_err(|err| format!("dispatch_list_targets task failed: {err}"))?;
+
+                if ssh_only {
+                    return Ok(Value::Array(targets));
+                }
+
+                // Prefer live authenticated Relay account devices; fall back to persisted cache.
+                let mut current_device_id = disk_device_id;
+                let mut live_added = false;
+                if let Some(relay) = crate::remote_spark_voice::live_relay_bridge() {
+                    let snap = relay.snapshot().await;
+                    if let Some(auth_id) = snap.authenticated_device_id {
+                        if !auth_id.trim().is_empty() {
+                            current_device_id = Some(auth_id);
+                        }
+                    }
+                    if let Ok(Some(devices)) = relay.list_devices_if_live().await {
+                        live_added = true;
+                        for device in devices {
+                            if current_device_id.as_deref() == Some(device.device_id.as_str()) {
+                                continue;
+                            }
+                            let display_name = device
+                                .device_alias
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(device.device_name.as_str())
+                                .to_string();
+                            let mut entry = json!({
+                                "kind": "device",
+                                "deviceId": device.device_id,
+                                "displayName": display_name,
+                                "online": device.online,
+                            });
+                            if device.compatible == Some(false) {
+                                entry["incompatible"] = Value::Bool(true);
+                            }
+                            targets.push(entry);
+                        }
+                    }
+                }
+
+                if !live_added {
+                    for dev in disk_account_devices {
+                        let Some(device_id) = dev
+                            .get("device_id")
+                            .or_else(|| dev.get("deviceId"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        if current_device_id.as_deref() == Some(device_id) {
+                            continue;
+                        }
+                        let alias = dev
+                            .get("device_alias")
+                            .or_else(|| dev.get("deviceAlias"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let name = dev
+                            .get("device_name")
+                            .or_else(|| dev.get("deviceName"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(device_id);
+                        let online = dev
+                            .get("online")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let compatible = dev.get("compatible").and_then(Value::as_bool);
+                        let mut entry = json!({
+                            "kind": "device",
+                            "deviceId": device_id,
+                            "displayName": alias.unwrap_or(name),
+                            "online": online,
+                        });
+                        if compatible == Some(false) {
+                            entry["incompatible"] = Value::Bool(true);
+                        }
+                        targets.push(entry);
+                    }
+                }
+
+                Ok(Value::Array(targets))
+            }
         });
     }
 
@@ -7985,7 +8531,10 @@ fn register_automations_and_cron_commands(
     }
 
     {
-        router.register("flint_spark_surface_mark_ready", move |_params, _events| async move {
+        router.register("flint_spark_surface_mark_ready", move |params, _events| async move {
+            let req: crate::spark_runtime_bridge::spark_surface_bridge::SparkSurfaceReadyRequest =
+                parse_request(&params)?;
+            let _ = crate::spark_runtime_bridge::spark_surface_bridge::mark_ready(req.ready);
             Ok(Value::Null)
         });
     }
@@ -7993,7 +8542,17 @@ fn register_automations_and_cron_commands(
     {
         router.register(
             "flint_spark_surface_report_result",
-            move |_params, _events| async move { Ok(Value::Null) },
+            move |params, _events| async move {
+                let req: crate::spark_runtime_bridge::spark_surface_bridge::SparkSurfaceResultReport =
+                    parse_request(&params)?;
+                let _ = crate::spark_runtime_bridge::spark_surface_bridge::report_result(
+                    &req.request_id,
+                    req.success,
+                    req.result,
+                    req.error,
+                );
+                Ok(Value::Null)
+            },
         );
     }
 }
@@ -9165,20 +9724,26 @@ mod tests {
             .unwrap();
         assert!(spark_worker.is_array());
 
-        assert!(
-            router
-                .dispatch("flint_spark_surface_mark_ready", json!({}), events.clone())
-                .await
-                .error
-                .is_none()
-        );
-        assert!(
-            router
-                .dispatch("flint_spark_surface_report_result", json!({}), events.clone())
-                .await
-                .error
-                .is_none()
-        );
+        {
+            let _surface_guard =
+                crate::spark_runtime_bridge::spark_surface_bridge::global_test_lock()
+                    .lock()
+                    .await;
+            assert!(
+                router
+                    .dispatch("flint_spark_surface_mark_ready", json!({}), events.clone())
+                    .await
+                    .error
+                    .is_none()
+            );
+            assert!(
+                router
+                    .dispatch("flint_spark_surface_report_result", json!({}), events.clone())
+                    .await
+                    .error
+                    .is_none()
+            );
+        }
 
         // 5. memory_workbench_consolidate + consolidation_diff
         assert!(
@@ -10201,6 +10766,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegation_activity_coalesces_owned_events_and_never_pulses_for_idle_ticks() {
+        let (dir, store, _, events) = setup_router("delegation-progress");
+        let coord = store
+            .coordinator()
+            .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "lead".into(),
+                title: "observe".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        let ledger = coord.store();
+        ledger
+            .bind_delegation(
+                &d.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: "s",
+                    turn_id: "t",
+                    engine: "ACP",
+                    reused_session: true,
+                },
+            )
+            .unwrap();
+        coord
+            .transition_delegation(&d.delegation_id, DelegationStatus::Running, None)
+            .unwrap();
+        let mut sink = DelegationActivity {
+            store: ledger,
+            events: &events,
+            record: &d,
+            session_id: "s",
+            turn_id: "t",
+            acp: true,
+            progress: Default::default(),
+            dirty: false,
+        };
+        // A short ACP turn can publish the whole burst and finish in one poll.
+        sink.wait_for_acp(async {
+            events.emit("agentic://model-round-started", json!({"sessionId":"s","turnId":"t","roundIndex":0}));
+            events.emit("agentic://tool-event", json!({"sessionId":"s","turnId":"t","toolEvent":{
+                "tool_name":"CallDeferredTool","effective_tool_name":"Read","params":{"not":"public"}
+            }}));
+            events.emit("agentic://model-round-started", json!({"sessionId":"s","turnId":"old","roundIndex":99}));
+            events.emit("agentic://acp-context-usage-updated", json!({"sessionId":"s","turnId":"t","used":600}));
+            events.emit("agentic://token-usage-updated", json!({"sessionId":"elsewhere","turnId":"t","inputTokens":42}));
+        }).await;
+        let mut updates = events.subscribe();
+        sink.flush().await;
+        let evt = updates.try_recv().unwrap();
+        assert_eq!(evt.event, SUPER_AGENT_UPDATED_EVENT);
+        assert_eq!(
+            evt.payload["progress"],
+            json!({
+                "roundIndex":1,"contextTokens":600,"lastToolName":"Read","phase":"tool"
+            })
+        );
+        sink.flush().await;
+        assert!(updates.try_recv().is_err());
+        // Same projection for kernel usage, with a missing cache count replacing
+        // the previous sample rather than reusing its cache hit rate.
+        sink.acp = false;
+        for (input, cached) in [(800, Some(600)), (900, None)] {
+            sink.observe(&crate::HostEventEnvelope {
+                event: "agentic://token-usage-updated".into(),
+                payload: json!({"sessionId":"s","turnId":"t","inputTokens":input,"cachedTokens":cached}),
+            });
+            assert_eq!(sink.progress.cached_tokens, cached);
+        }
+        sink.flush().await;
+        assert_eq!(
+            updates.try_recv().unwrap().payload["progress"]["inputTokens"],
+            900
+        );
+        assert!(updates.try_recv().is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn delegation_queued_settings_command_returns_a_guarded_host_receipt() {
+        let (dir, store, router, events) = setup_router("queued-execution");
+        let coord = store
+            .coordinator()
+            .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+        let dispatch = |title: &str, deps| {
+            coord
+                .dispatch_mission(DispatchMissionRequest {
+                    caller_tier: Some(AgentTier::Chief),
+                    lead_assistant_id: "lead".into(),
+                    title: title.into(),
+                    depends_on_mission_ids: deps,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let upstream = dispatch("Prepare", vec![]);
+        let queued = dispatch("Review", vec![upstream.mission.id])
+            .delegation
+            .unwrap();
+        let overview = router
+            .dispatch("flint_super_agent_overview", json!({}), events.clone())
+            .await;
+        assert_eq!(
+            overview.result.unwrap()["supportsQueuedExecutionEdits"],
+            true
+        );
+        let args = json!({"request": {
+            "delegationId": queued.delegation_id, "expected": {}, "execution": {"fastMode": false}
+        }});
+        let mut rx = events.subscribe();
+        let command = "flint_super_agent_update_queued_execution";
+        let accepted = router.dispatch(command, args.clone(), events.clone()).await;
+        assert_eq!(accepted.result.unwrap(), json!({"updated": true}));
+        assert_eq!(rx.try_recv().unwrap().event, SUPER_AGENT_UPDATED_EVENT);
+        let stale = router.dispatch(command, args, events).await;
+        assert_eq!(stale.result.unwrap(), json!({"updated": false}));
+        assert!(rx.try_recv().is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn delegation_session_policy_and_session_persistence_work_as_specified() {
         let (base, store, _router, events, ws, sessions, _kernel) =
             setup_router_with_runtime("sa-session-policy").await;
@@ -10219,6 +10910,8 @@ mod tests {
             "Relay Server Deployment",
             "Standard",
             Some("gpt-5"),
+            Some("max"),
+            Some("priority"),
             Some(&assistant_ws.id),
             Some(&assistant_ws.root_path),
             None,
@@ -10232,6 +10925,8 @@ mod tests {
         let evt = rx.try_recv().expect("expected session-created event");
         assert_eq!(evt.event, "agentic://session-created");
         assert_eq!(evt.payload["sessionId"], "sess-relay");
+        assert_eq!(evt.payload["customMetadata"]["reasoningPreset"], "max");
+        assert_eq!(evt.payload["customMetadata"]["serviceTier"], "priority");
 
         // Write an archived session metadata file directly for policy testing.
         let bucket = sessions
@@ -10271,6 +10966,8 @@ mod tests {
             engine: Some("Standard".to_string()),
             reused_session: false,
             status: DelegationStatus::Starting,
+            execution: Default::default(),
+            progress: None,
             title: title.to_string(),
             summary: summary.to_string(),
             last_report: None,
@@ -10293,7 +10990,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sid_new, "flint-delegation-dlg_1");
-        assert!(!reused_new);
+        assert!(reused_new.is_none());
 
         // 2. policy = Reuse validates existence & non-archived
         let (sid_reuse, reused_ok) = resolve_delegation_session(
@@ -10310,7 +11007,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sid_reuse, "sess-relay");
-        assert!(reused_ok);
+        assert!(reused_ok.is_some());
 
         assert!(
             resolve_delegation_session(
@@ -10345,6 +11042,38 @@ mod tests {
             "reuse policy must reject missing session"
         );
 
+        // An explicit auto target is a suggestion, never proof of reuse.
+        let auto = |sid: &str| WorkerMandate {
+            target_session_id: Some(sid.into()),
+            session_policy: Some(SessionReusePolicy::Auto),
+            ..Default::default()
+        };
+        let (fresh, absent) = resolve_delegation_session(
+            &rt,
+            Some(&assistant_ws),
+            &make_delegation("Continue", ""),
+            None,
+            &auto("absent"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fresh, "flint-delegation-dlg_1");
+        assert!(absent.is_none());
+        let bad = bucket.join("broken");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("metadata.json"), "{broken").unwrap();
+        assert!(resolve_delegation_session(
+            &rt,
+            Some(&assistant_ws),
+            &make_delegation("Continue", ""),
+            None,
+            &auto("broken")
+        )
+        .await
+        .unwrap_err()
+        .contains("Cannot load target session"));
+        fs::remove_dir_all(bad).unwrap();
+
         // 3. policy = Auto searches recent sessions when targetSessionId is omitted
         let (sid_auto_hit, reused_auto_hit) = resolve_delegation_session(
             &rt,
@@ -10360,7 +11089,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sid_auto_hit, "sess-relay");
-        assert!(reused_auto_hit);
+        assert!(reused_auto_hit.is_some());
 
         let (sid_auto_miss, reused_auto_miss) = resolve_delegation_session(
             &rt,
@@ -10376,7 +11105,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sid_auto_miss, "flint-delegation-dlg_1");
-        assert!(!reused_auto_miss);
+        assert!(reused_auto_miss.is_none());
 
         store.shutdown_background_scheduler();
         let _ = fs::remove_dir_all(&base);
@@ -10471,6 +11200,8 @@ mod tests {
             "sess-acp-cron",
             "ACP Session",
             "acp:antigravity",
+            None,
+            None,
             None,
             Some(&opened.id),
             Some(&opened.root_path),
@@ -10983,5 +11714,185 @@ mod tests {
             .as_deref(),
             Some("antigravity")
         );
+    }
+
+    #[tokio::test]
+    async fn dispatch_list_targets_enumerates_local_ssh_and_remote_account_devices() {
+        let (dir, _store, router, events) = setup_router("dispatch-targets");
+
+        fs::write(
+            dir.join("ssh_connections.json"),
+            json!({
+                "connections": [{
+                    "id": "ssh-build-box",
+                    "name": "Remote Build Box",
+                    "host": "10.0.0.5",
+                    "port": 2222,
+                    "username": "builder"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("device_identity.json"),
+            json!({ "device_id": "dev-self", "device_name": "My Desktop" }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("account_devices.json"),
+            json!([
+                {
+                    "device_id": "dev-self",
+                    "device_name": "My Desktop",
+                    "online": true
+                },
+                {
+                    "device_id": "dev-mac",
+                    "device_name": "MacBook",
+                    "device_alias": "Studio Mac",
+                    "online": true,
+                    "compatible": true
+                },
+                {
+                    "device_id": "dev-old",
+                    "device_name": "Legacy Laptop",
+                    "online": false,
+                    "compatible": false
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        // Full target list includes Local, saved SSH, and remote account devices (excluding self).
+        let all = router
+            .dispatch("dispatch_list_targets", json!({}), events.clone())
+            .await
+            .result
+            .unwrap();
+        let list = all.as_array().unwrap();
+        assert_eq!(list.len(), 4, "targets={list:?}");
+        assert_eq!(list[0]["kind"], "local");
+        assert_eq!(list[0]["displayName"], "Local");
+        assert_eq!(list[1]["kind"], "ssh");
+        assert_eq!(list[1]["connectionId"], "ssh-build-box");
+        assert_eq!(list[1]["displayName"], "Remote Build Box");
+        assert_eq!(list[1]["description"], "builder@10.0.0.5:2222");
+        assert_eq!(list[2]["kind"], "device");
+        assert_eq!(list[2]["deviceId"], "dev-mac");
+        assert_eq!(list[2]["displayName"], "Studio Mac");
+        assert_eq!(list[2]["online"], true);
+        assert!(list[2].get("incompatible").is_none());
+        assert_eq!(list[3]["kind"], "device");
+        assert_eq!(list[3]["deviceId"], "dev-old");
+        assert_eq!(list[3]["online"], false);
+        assert_eq!(list[3]["incompatible"], true);
+
+        // sshOnly=true omits account devices.
+        let ssh_only = router
+            .dispatch(
+                "dispatch_list_targets",
+                json!({ "request": { "sshOnly": true } }),
+                events,
+            )
+            .await
+            .result
+            .unwrap();
+        let ssh_list = ssh_only.as_array().unwrap();
+        assert_eq!(ssh_list.len(), 2);
+        assert_eq!(ssh_list[0]["kind"], "local");
+        assert_eq!(ssh_list[1]["kind"], "ssh");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn spark_surface_rpc_commands_drive_real_bridge_roundtrip_and_detach() {
+        use crate::spark_runtime_bridge::spark_surface_bridge::{
+            self, SPARK_WEB_REQUEST_EVENT,
+        };
+        use openbitfun_core::service::host_bridges::miniapp_surface::MiniAppWebCommand;
+
+        let _surface_guard = spark_surface_bridge::global_test_lock().lock().await;
+        let (dir, store, router, events) = setup_router("spark-surface-rpc");
+        spark_surface_bridge::install_global_host(
+            store.sparks_dir().to_path_buf(),
+            events.clone(),
+        );
+
+        // Mark ready via RPC command
+        let ready_res = router
+            .dispatch(
+                "flint_spark_surface_mark_ready",
+                json!({ "request": { "ready": true } }),
+                events.clone(),
+            )
+            .await;
+        assert!(ready_res.error.is_none());
+        assert!(spark_surface_bridge::is_ready());
+
+        // Start a real bridge execute request and complete it via `flint_spark_surface_report_result`
+        let mut rx = events.subscribe();
+        let exec_task = tokio::spawn(async move {
+            spark_surface_bridge::global()
+                .execute_command(MiniAppWebCommand::new("demo-spark", None, "inspect", None))
+                .await
+        });
+
+        let emitted = rx.recv().await.expect("receive spark-web-request event");
+        assert_eq!(emitted.event, SPARK_WEB_REQUEST_EVENT);
+        let req_id = emitted.payload["requestId"]
+            .as_str()
+            .expect("requestId")
+            .to_string();
+
+        let report_res = router
+            .dispatch(
+                "flint_spark_surface_report_result",
+                json!({
+                    "request": {
+                        "requestId": req_id,
+                        "success": true,
+                        "result": { "title": "Demo Spark", "nodeCount": 5 }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(report_res.error.is_none());
+
+        let outcome = exec_task.await.unwrap().expect("execute resolved");
+        assert_eq!(outcome["title"], "Demo Spark");
+        assert_eq!(outcome["nodeCount"], 5);
+
+        // Detaching via `flint_spark_surface_mark_ready(false)` fails pending waiters
+        let inflight = tokio::spawn(async move {
+            spark_surface_bridge::global()
+                .execute_command(MiniAppWebCommand::new("demo-spark", None, "read", None))
+                .await
+        });
+        let _ = rx.recv().await.expect("receive second request");
+
+        let detach_res = router
+            .dispatch(
+                "flint_spark_surface_mark_ready",
+                json!({ "request": { "ready": false } }),
+                events,
+            )
+            .await;
+        assert!(detach_res.error.is_none());
+        assert!(!spark_surface_bridge::is_ready());
+
+        let detached_err = inflight
+            .await
+            .unwrap()
+            .expect_err("inflight call must fail on detach");
+        assert!(
+            detached_err.starts_with("SURFACE_UNAVAILABLE:"),
+            "err={detached_err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

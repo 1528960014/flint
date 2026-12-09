@@ -4,7 +4,8 @@ import { createSessionVirtualItemProjector } from './modernFlowChatStore';
 import { getTurnOutputDurationMs, getTurnUsageMetrics } from '../utils/turnUsageMetrics';
 import { buildModelRoundItemGroups } from '../components/modern/modelRoundItemGrouping';
 import { getVirtualItemFlowGroups } from '../grouping/selectors';
-import { convertDialogTurnToBackendFormat } from '../services/flow-chat-manager/PersistenceModule';
+import { convertDialogTurnToBackendFormat, saveDialogTurnConfirmed } from '../services/flow-chat-manager/PersistenceModule';
+import type { FlowChatContext } from '../services/flow-chat-manager/types';
 import { sessionActivityStore } from './sessionActivityStore';
 import { sessionComposerStore } from './sessionComposerStore';
 import {
@@ -13,7 +14,7 @@ import {
   activateSurface,
   isSurfaceChangedError,
 } from '@/infrastructure/peer-device/deviceSurface';
-import type { FlowChatState, ModelRound, Session } from '../types/flow-chat';
+import type { DialogTurn, FlowChatState, ModelRound, Session } from '../types/flow-chat';
 import { startupTrace } from '@/shared/utils/startupTrace';
 import { projectEffectiveToolItem } from '../utils/toolInvocationIdentity';
 import { SessionRecordReplica } from '../session-stream/SessionRecordReplica';
@@ -134,6 +135,7 @@ vi.mock('../services/hostDialogQueue', () => ({
 
 vi.mock('@/infrastructure/api/service-api/SessionAPI', () => ({
   sessionAPI: {
+    saveSessionMetadata: vi.fn(),
     listSessions: apiMocks.listSessions,
     loadSessionMetadata: apiMocks.loadSessionMetadata,
     listSessionsPage: apiMocks.listSessionsPage,
@@ -10044,6 +10046,17 @@ describe('FlowChatStore reconstructable history residency', () => {
     expect((flowChatStore as any).sessionTurnWindowProtections.size).toBe(0);
   });
 
+  it('drops a removed session from the budget without waiting for the next sweep', () => {
+    const baseline = resourceBudget.byteSize;
+    const session = createSession({ sessionId: 'history-1', historyState: 'ready',
+      dialogTurns: (flowChatStore as any).convertToDialogTurns([createPersistedTurn(0)]) });
+    flowChatStore.setState(() => ({ sessions: new Map([[session.sessionId, session]]), activeSessionId: null }));
+    (flowChatStore as any).updateHistoryResidency();
+    expect(resourceBudget.byteSize).toBeGreaterThan(baseline);
+    flowChatStore.removeSession(session.sessionId);
+    expect(resourceBudget.byteSize).toBe(baseline);
+  });
+
   it('drops resource accounting immediately when a device is explicitly discarded', () => {
     activateSurface('retired-device');
     flowChatStore.setState(() => ({ sessions: new Map([['history-1', createSession({
@@ -10053,9 +10066,111 @@ describe('FlowChatStore reconstructable history residency', () => {
     (flowChatStore as any).updateHistoryResidency();
     const before = resourceBudget.byteSize;
     expect(before).toBeGreaterThan(0);
+    const close = vi.fn();
+    (flowChatStore as any).activeSurface.relaySessionHistory.set('history-1', { close });
     flowChatStore.discardSurfaceState('retired-device');
+    expect(close).toHaveBeenCalledOnce();
     expect(resourceBudget.byteSize).toBeLessThan(before);
   });
+
+  it('reweighs a replaced terminal body even when id, status, round count and end time are unchanged', () => {
+    const [turn] = (flowChatStore as any).convertToDialogTurns([createPersistedTurn(0)]);
+    const larger = { ...turn, userMessage: { ...turn.userMessage,
+      images: [{ id: 'img', name: 'image.png', dataUrl: 'x'.repeat(32 * 1024) }] } };
+    const store = flowChatStore as any;
+    const before = store.estimateTurnBytesCached(turn, 's');
+    expect(store.estimateTurnBytesCached(larger, 's')).toBeGreaterThan(before + 60 * 1024);
+
+    const withToolResult = (result: string): DialogTurn => ({ ...turn, modelRounds: [{
+      id: 'round', index: 0, startTime: 1, status: 'completed', isComplete: true, isStreaming: false,
+      items: [{ id: 'tool', type: 'tool', toolName: 'Read', timestamp: 1, status: 'completed',
+        toolCall: { id: 'tool', input: {} }, toolResult: { success: true, result } }],
+    }] });
+    const smallTool = store.estimateTurnBytesCached(withToolResult('ok'), 's');
+    expect(store.estimateTurnBytesCached(withToolResult('x'.repeat(32 * 1024)), 's'))
+      .toBeGreaterThan(smallTool + 60 * 1024);
+  });
+
+  it('measures equal active turn IDs independently in different sessions', () => {
+    const [turn] = (flowChatStore as any).convertToDialogTurns([createPersistedTurn(0)]);
+    const first = { ...turn, status: 'processing', sessionId: 'first' };
+    const second = { ...first, sessionId: 'second',
+      userMessage: { ...first.userMessage, content: 'x'.repeat(32 * 1024) } };
+    const store = flowChatStore as any;
+    const before = store.estimateTurnBytesCached(first, 'first');
+    expect(store.estimateTurnBytesCached(second, 'second')).toBeGreaterThan(before + 60 * 1024);
+  });
+
+  it('does not reweigh an unchanged inactive 100-turn body on unrelated store writes', () => {
+    const turns: DialogTurn[] = (flowChatStore as any).convertToDialogTurns(
+      Array.from({ length: 100 }, (_, i) => createPersistedTurn(i)));
+    const resident = createSession({ sessionId: 'cold', historyState: 'ready', dialogTurns: turns });
+    flowChatStore.setState(() => ({ activeSessionId: null, sessions: new Map([['cold', resident]]) }));
+    const weigh = vi.spyOn(flowChatStore as any, 'estimateTurnBytesCached');
+    try {
+      (flowChatStore as any).updateHistoryResidency();
+      expect(weigh.mock.calls.filter(([turn]) => turns.includes(turn as DialogTurn))).toHaveLength(100);
+      weigh.mockClear();
+      flowChatStore.setState(state => ({ ...state, sessions: new Map(state.sessions) }));
+      (flowChatStore as any).updateHistoryResidency();
+      expect(weigh).not.toHaveBeenCalled();
+    } finally { weigh.mockRestore(); }
+  });
+
+  it.each(['processing', 'completed'] as const)(
+    'does not evict on a late %s checkpoint; reloads the exact saved body from its owning project',
+    async initialStatus => {
+      const sid = 'local-saved';
+      const raw = createPersistedTurn(0, sid);
+      const turn: DialogTurn = {
+        id: raw.turnId, sessionId: sid, userMessage: raw.userMessage, status: initialStatus,
+        modelRounds: [], startTime: raw.startTime, storageTurnIndex: 0,
+      };
+      const projectId = fixtureWorkspaceId('/work/project');
+      const session = createSession({
+        sessionId: sid, historyState: 'new', dialogTurns: [turn], projectWorkspaceId: projectId,
+        workspacePath: '/work/tree', config: { agentType: 'Standard', executionTarget: {
+          kind: 'managedWorktree', rootPath: '/work/tree', worktreeId: 'tree',
+        } },
+      });
+      flowChatStore.setState(() => ({ sessions: new Map([[sid, session]]), activeSessionId: null }));
+      const context = { flowChatStore, saveDebouncers: new Map(), turnSaveInFlight: new Map(),
+        turnSavePending: new Set<string>() } as FlowChatContext;
+
+      // Replace the turn after serialization, before the first host receipt.
+      apiMocks.saveSessionTurn.mockImplementationOnce(async () => {
+        flowChatStore.updateDialogTurn(sid, turn.id, current => ({ ...current, status: 'completed',
+          userMessage: { ...current.userMessage, content: 'final body' } }));
+      });
+      await saveDialogTurnConfirmed(context, sid, turn.id);
+      flowChatStore.markDialogTurnPersisted(sid, turn.id); // An ID alone is not a body receipt.
+      (flowChatStore as any).updateHistoryResidency();
+      withHistoryBudgetPressure(() => resourceBudget.trim());
+      expect(flowChatStore.getState().sessions.get(sid)?.dialogTurns[0]?.userMessage.content).toBe('final body');
+
+      apiMocks.saveSessionTurn.mockResolvedValueOnce(undefined);
+      await saveDialogTurnConfirmed(context, sid, turn.id);
+      expect(apiMocks.saveSessionTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+        turnId: turn.id, userMessage: expect.objectContaining({ content: 'final body' }),
+      }), projectId);
+      const [storedTurn] = apiMocks.saveSessionTurn.mock.lastCall!;
+      withHistoryBudgetPressure(() => resourceBudget.trim());
+      expect(flowChatStore.getState().sessions.get(sid)).toMatchObject({
+        dialogTurns: [], historyState: 'metadata-only', totalTurnCount: 1, loadedTurnCount: 0,
+      });
+      apiMocks.restoreSessionView.mockResolvedValueOnce({
+        session: { sessionId: sid, agentType: 'Standard', state: 'Idle', turnCount: 1 },
+        turns: [storedTurn], contextRestoreState: 'ready',
+      });
+      await flowChatStore.loadSessionHistory(sid);
+      expect(apiMocks.restoreSessionView).toHaveBeenLastCalledWith(sid, projectId, expect.any(String),
+        undefined, expect.any(Number));
+      expect(flowChatStore.getState().sessions.get(sid)).toMatchObject({
+        historyState: 'ready', totalTurnCount: 1, loadedTurnCount: 1,
+        dialogTurns: [{ id: turn.id, userMessage: { content: 'final body' } }],
+      });
+    },
+  );
 
   it('keeps history warm below budget, then reclaims both body owners under pressure without losing drafts', () => {
     const turns = (flowChatStore as any).convertToDialogTurns([createPersistedTurn(0)]);
@@ -10094,7 +10209,9 @@ describe('FlowChatStore reconstructable history residency', () => {
     // Under continued pressure the tail goes too.
     (flowChatStore as any).updateHistoryResidency();
     withHistoryBudgetPressure(() => resourceBudget.trim());
-    expect(flowChatStore.getState().sessions.get(session.sessionId)?.historyState).toBe('metadata-only');
+    expect(flowChatStore.getState().sessions.get(session.sessionId)).toMatchObject({
+      historyState: 'metadata-only', totalTurnCount: 10, loadedTurnCount: 0,
+    });
   });
 
   it('protects a visible child and never evicts a newly edited or streaming projection', () => {

@@ -5,6 +5,7 @@ packages:
   - "design-system/packages/*"
   - "design-system/tooling/*"
   - "src/web-ui"
+  - "src/web-ui-next"
   - "OpenBitFun-Installer"
   - "tests/e2e"
 

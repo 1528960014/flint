@@ -125,7 +125,7 @@ class PendingQueueManager {
     return STORAGE_PREFIX + encodeURIComponent(JSON.stringify([surfaceId, sessionId]));
   }
 
-  private sessionIdsForSurface(surfaceId: DeviceSurfaceId): string[] {
+  sessionIdsForSurface(surfaceId: DeviceSurfaceId): string[] {
     const sessionIds: string[] = [];
     for (const key of this.queues.keys()) {
       try {

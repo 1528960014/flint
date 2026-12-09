@@ -32,11 +32,15 @@ import { notificationService } from '@/shared/notification-system';
 import type {
   ApprovalItem,
   DispatchMissionRequest,
+  ExecutionOptions,
   MissionRecord,
   UpsertWorkflowDraftRequest,
   WorkflowDraftRecord,
   WorkflowDraftStep,
 } from '@/core/super-agent';
+import { pickExecutionOptions } from '@/core/super-agent/types';
+import { DelegationProgressLine } from './DelegationProgressLine';
+import { ExecutionSettings, MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
 import type { ProjectRepoOption } from './DispatchMissionModal';
 import {
   matchesAssistantId,
@@ -87,6 +91,7 @@ export interface SuperAgentMissionCanvasProps {
   onSteerWorker?: (workerId: string, content: string) => Promise<boolean>;
   onCancelMission?: (missionId: string) => void;
   onRetryMission?: (mission: MissionRecord) => void;
+  onConfigureDispatch?: (seed: DispatchSettingsSeed) => void;
   onDispatchFollowUp?: (request: DispatchMissionRequest) => Promise<void>;
   onUpsertWorkflowDraft?: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
   onDiscardWorkflowDraft?: (draftId: string) => Promise<boolean>;
@@ -299,6 +304,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   onSteerWorker,
   onCancelMission,
   onRetryMission,
+  onConfigureDispatch,
   onDispatchFollowUp,
   onUpsertWorkflowDraft,
   onDiscardWorkflowDraft,
@@ -336,6 +342,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   const [followUpTitle, setFollowUpTitle] = useState('');
   const [followUpSummary, setFollowUpSummary] = useState('');
   const [followUpReadonly, setFollowUpReadonly] = useState(false);
+  const [followUpExecution, setFollowUpExecution] = useState<ExecutionOptions>({});
 
   // Virtual camera state (pan + zoom)
   const [zoom, setZoom] = useState(1);
@@ -434,9 +441,10 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     }
   }, [activeScope?.id]);
 
+  const remoteDraft = activeScope?.kind === 'draft' ? activeScope.draft : undefined;
   useEffect(() => {
-    if (activeScope?.kind === 'draft' && activeScope.draft) {
-      const remote = activeScope.draft;
+    if (remoteDraft) {
+      const remote = remoteDraft;
       setLocalDraft((prev) => {
         if (!prev || prev.id !== remote.id) return remote;
         if (!dirtyDraftRef.current || dirtyDraftRef.current.id !== remote.id) {
@@ -447,7 +455,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     } else {
       setLocalDraft(null);
     }
-  }, [activeScope]);
+  }, [remoteDraft]);
 
   const effectiveScope = useMemo<CanvasScope | null>(() => {
     if (!activeScope) return null;
@@ -581,7 +589,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       }
       const target = draftToSave ?? dirtyDraftRef.current;
       if (!target || !onUpsertWorkflowDraft) return target;
-      dirtyDraftRef.current = null;
       const saved = await onUpsertWorkflowDraft({
         id: target.id,
         title: target.title.trim() || '未命名规划',
@@ -591,6 +598,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         projectWorkspaceId: target.projectWorkspaceId ?? undefined,
         steps: target.steps,
       });
+      // Until the host acknowledges this very edit, an overview refresh may
+      // still contain the old draft. Never wipe a newer edit on acknowledgement.
+      if (dirtyDraftRef.current === target) {
+        dirtyDraftRef.current = null;
+        setLocalDraft((prev) => prev === target ? saved : prev);
+      }
       return saved;
     },
     [onUpsertWorkflowDraft],
@@ -830,6 +843,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       setFollowUpTitle(`接力审查 · ${mission.title}`);
       setFollowUpSummary(`承接「${mission.title}」的成果继续推进或独立验收。`);
       setFollowUpReadonly(false);
+      setFollowUpExecution({});
     },
     [assistantLookup, assistants],
   );
@@ -841,6 +855,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       const wfId = parentMission.workflowId?.trim() || `wf_relay_${parentMission.id.slice(0, 8)}`;
       try {
         await onDispatchFollowUp({
+          ...pickExecutionOptions(followUpExecution),
           callerTier: 'chief',
           leadAssistantId: followUpAssistantId,
           title: followUpTitle.trim(),
@@ -858,7 +873,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         // Error surfaced by parent handler
       }
     },
-    [followUpAssistantId, followUpReadonly, followUpSummary, followUpTitle, onDispatchFollowUp],
+    [followUpAssistantId, followUpExecution, followUpReadonly, followUpSummary, followUpTitle, onDispatchFollowUp],
   );
 
   const clientToStage = useCallback((clientX: number, clientY: number) => {
@@ -1782,7 +1797,9 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     {node.title}
                   </div>
                   <div className="sa2-mc-node__sub" title={node.subtitle}>
-                    {node.subtitle}
+                    {node.delegation?.progress && node.tone === 'running'
+                      ? <DelegationProgressLine progress={node.delegation.progress} compact />
+                      : node.subtitle}
                   </div>
 
                   <div className="sa2-mc-node__chips">
@@ -2017,6 +2034,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               />
             </div>
 
+            <ExecutionSettings value={selectedDraftStep} onPatch={(patch) => mutateDraft((prev) => ({
+              ...prev,
+              steps: prev.steps.map((step) => step.id === selectedDraftStep.id ? { ...step, ...patch } : step),
+            }))} />
+
             <div className="sa2-mc-inspector__row-between">
               <label className="sa2-mc-readonly-toggle">
                 <input
@@ -2090,6 +2112,13 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             </div>
 
             <p className="sa2-mc-inspector__desc">{selectedNode.subtitle}</p>
+            {selectedNode.delegation?.progress && <DelegationProgressLine progress={selectedNode.delegation.progress} />}
+            {selectedNode.mission && (selectedNode.kind === 'mission' || selectedNode.kind === 'worker') && (
+              <MissionExecutionSettings mission={selectedNode.mission} delegation={selectedNode.delegation}
+                worker={selectedWorker ?? effectiveScope?.entries.find((e) => e.mission.id === selectedNode.mission?.id)?.workers[0]}
+                onConfigure={onConfigureDispatch}
+              />
+            )}
 
             <div className="sa2-mc-inspector__actions">
               {selectedNode.mission && (
@@ -2243,6 +2272,9 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   value={followUpSummary}
                   onChange={(e) => setFollowUpSummary(e.target.value)}
                   placeholder="下游执行要求…"
+                />
+                <ExecutionSettings value={followUpExecution}
+                  onPatch={(patch) => setFollowUpExecution((prev) => ({ ...prev, ...patch }))}
                 />
                 <div className="sa2-mc-inspector__row-between">
                   <label className="sa2-mc-readonly-toggle">

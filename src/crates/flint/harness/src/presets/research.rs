@@ -33,6 +33,25 @@ You are strictly read-only: you may inspect files, search codebases, fetch publi
 - Ground every claim in exact file paths, line numbers, symbols, or cited URLs.
 Present structured, concise findings and clear recommendations.";
 
+// The native read-only view is the sole source of memory tools in research.
+struct ResearchMcp(Arc<dyn crate::extensions::McpToolInvoker>);
+
+#[async_trait]
+impl crate::extensions::McpToolInvoker for ResearchMcp {
+    async fn list_tools(&self) -> Vec<crate::extensions::McpToolDescriptor> {
+        let mut tools = self.0.list_tools().await;
+        tools.retain(|t| Memory2Extension::canonical_tool(&t.tool_name).is_none());
+        tools
+    }
+
+    async fn call_tool(&self, server: &str, tool: &str, args: Value) -> Result<Value, String> {
+        if Memory2Extension::canonical_tool(tool).is_some() {
+            return Err("Use the native read-only memory view".into());
+        }
+        self.0.call_tool(server, tool, args).await
+    }
+}
+
 /// Promotes `WebFetchTool` to `ToolExposure::Eager` inside `ResearchPreset`.
 struct EagerWebFetchTool(WebFetchTool);
 
@@ -153,7 +172,7 @@ impl HarnessPreset for ResearchPreset {
         let mut exts: Vec<Arc<dyn KernelExtension>> = vec![
             Arc::new(ReadOnlyGuardExtension::new("research")),
             Arc::new(ProgressReminderExtension),
-            Arc::new(Memory2Extension::new(memory_cfg)),
+            Arc::new(Memory2Extension::search_only(memory_cfg)),
             Arc::new(SuperAgentExtension::new(inject_chief)),
             Arc::new(SkillsExtension::for_workspace(&workdir)),
             {
@@ -177,9 +196,82 @@ impl HarnessPreset for ResearchPreset {
         ];
 
         if let Some(invoker) = &self.options.mcp_invoker {
-            exts.push(Arc::new(McpExtension::deferred_native(Arc::clone(invoker))));
+            exts.push(Arc::new(McpExtension::deferred_native(Arc::new(
+                ResearchMcp(Arc::clone(invoker)),
+            ))));
         }
 
         exts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flint_kernel::{HostPorts, KernelConfig, ScopeId};
+
+    #[tokio::test]
+    async fn mounted_research_preset_registers_search_but_not_memory_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = KernelConfig {
+            workdir: dir.path().to_owned(),
+            ..Default::default()
+        };
+        let ports = HostPorts::local_default(dir.path());
+        let sdir = dir.path().join("session");
+        let session = KernelSession::open(&sdir, "research", "", cfg, ports).unwrap();
+        let scope = ScopeId::new();
+        struct Tools;
+        #[async_trait]
+        impl crate::extensions::McpToolInvoker for Tools {
+            async fn list_tools(&self) -> Vec<crate::extensions::McpToolDescriptor> {
+                ["memory_search", "memory_forget", "memory_remember", "docs"]
+                    .into_iter()
+                    .map(|name| crate::extensions::McpToolDescriptor {
+                        server_name: "host".into(),
+                        tool_name: name.into(),
+                        description: String::new(),
+                        input_schema: serde_json::json!({}),
+                    })
+                    .collect()
+            }
+            async fn call_tool(&self, _: &str, _: &str, _: Value) -> Result<Value, String> {
+                unreachable!()
+            }
+        }
+        let preset = ResearchPreset::with_options(StandardPresetOptions {
+            mcp_invoker: Some(Arc::new(Tools)),
+            ..Default::default()
+        });
+        for ext in preset.build_extensions(&session) {
+            session
+                .extensions()
+                .mount(
+                    scope,
+                    ext,
+                    session.tools(),
+                    session.session_id(),
+                    &sdir,
+                    session.config(),
+                    session.ports(),
+                )
+                .await
+                .unwrap();
+        }
+        assert!(session.tools().get("mcp_host_docs").is_some());
+        assert!(session.tools().get("mcp_host_memory_forget").is_none());
+        assert!(session.tools().get("mcp_host_memory_remember").is_none());
+        assert!(session
+            .tools()
+            .get(flint_memory2::TOOL_MEMORY_SEARCH)
+            .is_some());
+        assert!(session
+            .tools()
+            .get(flint_memory2::TOOL_MEMORY_REMEMBER)
+            .is_none());
+        assert!(session
+            .tools()
+            .get(flint_memory2::TOOL_MEMORY_FORGET)
+            .is_none());
     }
 }

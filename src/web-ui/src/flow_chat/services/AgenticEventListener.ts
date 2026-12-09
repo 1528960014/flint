@@ -75,6 +75,7 @@ export interface AgenticEventCallbacks {
   onTokenUsageUpdated?: (event: AgenticEvent) => void;
   onAcpContextUsageUpdated?: (event: AcpContextUsageUpdatedEvent) => void;
   onContextCompressionStarted?: (event: AgenticEvent) => void;
+  onContextCompressionProgress?: (event: AgenticEvent) => void;
   onContextCompressionCompleted?: (event: AgenticEvent) => void;
   onContextCompressionFailed?: (event: AgenticEvent) => void;
   onThreadGoalUpdated?: (event: { sessionId: string; goal?: Record<string, unknown> | null }) => void;
@@ -279,9 +280,13 @@ export class AgenticEventListener {
         this.unlistenFunctions.push(unlisten);
       }
 
+      if (callbacks.onContextCompressionProgress) {
+        this.unlistenFunctions.push(agentAPI.onContextCompressionProgress(callbacks.onContextCompressionProgress));
+      }
+
       if (callbacks.onContextCompressionCompleted) {
         const unlisten = agentAPI.onContextCompressionCompleted((event) => {
-          logger.debug('Context compression completed:', event);
+          logger.debug('Context compression completed', { sessionId: event.sessionId, compressionId: event.compressionId });
           callbacks.onContextCompressionCompleted?.(event);
         });
         this.unlistenFunctions.push(unlisten);
@@ -448,6 +453,9 @@ export class AgenticEventListener {
       case 'agentic://context-compression-started':
         callbacks.onContextCompressionStarted?.(payload as AgenticEvent);
         break;
+      case 'agentic://context-compression-progress':
+        callbacks.onContextCompressionProgress?.(payload as AgenticEvent);
+        break;
       case 'agentic://context-compression-completed':
         callbacks.onContextCompressionCompleted?.(payload as AgenticEvent);
         break;
@@ -493,7 +501,9 @@ export class AgenticEventListener {
   }
 
   async stopListening(): Promise<void> {
-    if (!this.isListening) {
+    // Registration may have thrown before setting isListening. Its earlier
+    // callbacks still own subscriptions and must not survive the retry.
+    if (!this.callbacks && this.unlistenFunctions.length === 0 && !this.isListening) {
       return;
     }
 

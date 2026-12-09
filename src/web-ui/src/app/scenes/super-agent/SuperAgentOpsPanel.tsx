@@ -12,6 +12,7 @@ import type {
   WorkflowDraftRecord,
 } from '@/core/super-agent';
 import { notificationService } from '@/shared/notification-system';
+import type { DispatchSettingsSeed } from './ExecutionSettings';
 import type { ProjectRepoOption } from './DispatchMissionModal';
 import SuperAgentPreviewPane from './SuperAgentPreviewPane';
 import SuperAgentApprovalsSection from './SuperAgentApprovalsSection';
@@ -76,6 +77,7 @@ export interface SuperAgentOpsPanelProps {
   onSteerWorker?: (workerId: string, content: string) => Promise<boolean>;
   onCancelMission?: (missionId: string) => void;
   onRetryMission?: (mission: MissionRecord) => void;
+  onConfigureDispatch?: (seed: DispatchSettingsSeed) => void;
   onDispatchFollowUp?: (request: DispatchMissionRequest) => Promise<void>;
   onUpsertWorkflowDraft?: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
   onDiscardWorkflowDraft?: (draftId: string) => Promise<boolean>;
@@ -128,6 +130,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onSteerWorker,
   onCancelMission,
   onRetryMission,
+  onConfigureDispatch,
   onDispatchFollowUp,
   onUpsertWorkflowDraft,
   onDiscardWorkflowDraft,
@@ -583,6 +586,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             onSteerWorker={onSteerWorker}
             onCancelMission={onCancelMission}
             onRetryMission={onRetryMission}
+            onConfigureDispatch={onConfigureDispatch}
             onDispatchFollowUp={onDispatchFollowUp}
             onUpsertWorkflowDraft={onUpsertWorkflowDraft}
             onDiscardWorkflowDraft={onDiscardWorkflowDraft}

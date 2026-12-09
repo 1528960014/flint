@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@import "./fonts.css";
+@import "./motion.css";
+
+/*
+ * Default CSS custom properties bridge seamlessly from preload bootstrap vars
+ * (--openbitfun-color-*) before React mounts, eliminating cold-start flicker.
+ */
+:root {
+  --flint-canvas: var(--openbitfun-color-surface-canvas, #1e1d1b);
+  --flint-sidebar: var(--openbitfun-color-surface-chrome, #171614);
+  --flint-surface: var(--openbitfun-color-surface-panel, #23221f);
+  --flint-surface-elevated: var(--openbitfun-color-surface-raised, #282724);
+  --flint-text: var(--openbitfun-color-content-primary, #eceae6);
+  --flint-text-muted: var(--openbitfun-color-content-muted, #aba69e);
+  --flint-border: #32302c;
+  --flint-border-strong: #635e57;
+  --flint-accent: var(--openbitfun-color-accent-default, #e89b52);
+  --flint-accent-fg: #1e140a;
+  --flint-msg-surface: var(--openbitfun-color-surface-scene, #1e1d1b);
+  --flint-user-msg-surface: #2f2c29;
+  --flint-code-bg: #171614;
+  --flint-code-border: #32302c;
+  --flint-term-bg: #171614;
+  --flint-term-fg: #eceae6;
+  --flint-selection: #3b3228;
+  --flint-success: #73dc99;
+  --flint-warning: #ebb96a;
+  --flint-danger: #f28c86;
+  --flint-info: #8eb8fa;
+
+  --flint-hairline: 1px;
+  --flint-scrim: color-mix(in srgb, var(--flint-canvas) 72%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  :root {
+    --flint-hairline: 0.5px;
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--flint-canvas);
+  --color-sidebar: var(--flint-sidebar);
+  --color-surface: var(--flint-surface);
+  --color-surface-elevated: var(--flint-surface-elevated);
+  --color-text: var(--flint-text);
+  --color-text-muted: var(--flint-text-muted);
+  --color-border: var(--flint-border);
+  --color-border-strong: var(--flint-border-strong);
+  --color-accent: var(--flint-accent);
+  --color-accent-fg: var(--flint-accent-fg);
+  --color-msg-surface: var(--flint-msg-surface);
+  --color-user-msg-surface: var(--flint-user-msg-surface);
+  --color-code-bg: var(--flint-code-bg);
+  --color-code-border: var(--flint-code-border);
+  --color-term-bg: var(--flint-term-bg);
+  --color-term-fg: var(--flint-term-fg);
+  --color-selection: var(--flint-selection);
+  --color-success: var(--flint-success);
+  --color-warning: var(--flint-warning);
+  --color-danger: var(--flint-danger);
+  --color-info: var(--flint-info);
+
+  --font-sans: var(--flint-font-sans);
+  --font-mono: var(--flint-font-mono);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--flint-canvas);
+    color: var(--flint-text);
+    font-family: var(--flint-font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: var(--flint-selection);
+    color: var(--flint-text);
+  }
+}

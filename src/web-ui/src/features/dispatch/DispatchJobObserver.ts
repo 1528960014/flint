@@ -97,6 +97,7 @@ const RAW_EVENT_NAMES: Record<string, string> = {
   DialogTurnCancelled: 'agentic://dialog-turn-cancelled',
   TokenUsageUpdated: 'agentic://token-usage-updated',
   ContextCompressionStarted: 'agentic://context-compression-started',
+  ContextCompressionProgress: 'agentic://context-compression-progress',
   ContextCompressionCompleted: 'agentic://context-compression-completed',
   ContextCompressionFailed: 'agentic://context-compression-failed',
   ThreadGoalUpdated: 'agentic://thread-goal-updated',

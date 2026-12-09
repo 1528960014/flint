@@ -711,16 +711,45 @@ function applyBootstrapDomAttributes(bootstrap: StartupBootstrapPayload): void {
   }
 }
 
-if (
-  typeof process !== 'undefined' &&
-  process.versions?.electron &&
-  contextBridge &&
-  typeof contextBridge.exposeInMainWorld === 'function'
-) {
+/** Second line of defense: never expose the bridge in a child or a different document. */
+export function desktopPreloadRole(argv: readonly string[], mainFrame: boolean, href: string) {
+  if (!mainFrame) return null;
+  const argument = (prefix: string) => argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length);
+  const role = argument('--flint-window-role=');
+  if (role !== 'main' && role !== 'desktop-card') return null;
+  try {
+    const url = new URL(href);
+    if (url.username || url.password) return null;
+    url.search = url.hash = '';
+    let site: string;
+    if (url.protocol === 'file:') site = url.href;
+    else if (url.protocol === 'flint:' && url.host === 'app') site = 'flint://app';
+    else if (url.protocol === 'http:' || url.protocol === 'https:') site = url.origin;
+    else return null;
+    return site === argument('--flint-bridge-site=') ? role : null;
+  } catch {
+    return null;
+  }
+}
+
+const role = typeof process !== 'undefined' && process.versions?.electron && typeof location !== 'undefined'
+  ? desktopPreloadRole(process.argv, process.isMainFrame, location.href)
+  : null;
+
+if (role && contextBridge && typeof contextBridge.exposeInMainWorld === 'function') {
   const desktopHostBridge = createDesktopHostBridge({
     ipc: ipcRenderer as unknown as PreloadIpcLike,
   });
-  contextBridge.exposeInMainWorld('__FLINT_DESKTOP_HOST__', desktopHostBridge);
+  const { host, platform, protocolVersion, transport, opener, log, window: controls } = desktopHostBridge;
+  contextBridge.exposeInMainWorld('__FLINT_DESKTOP_HOST__', role === 'main' ? desktopHostBridge : {
+    host, platform, protocolVersion, log,
+    transport: { invoke: transport.invoke, listen: transport.listen, emit: transport.emit },
+    opener: { openUrl: opener.openUrl },
+    window: {
+      label: controls.label, supportsNativeControls: true,
+      startDragging: controls.startDragging, startResizeDragging: controls.startResizeDragging,
+    },
+  });
 
   const bootstrap = decodeBootstrapArg(process.argv);
   if (bootstrap) {

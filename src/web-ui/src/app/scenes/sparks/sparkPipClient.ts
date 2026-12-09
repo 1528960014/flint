@@ -1,5 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { isDesktopRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime, isElectronRuntime } from '@/infrastructure/runtime';
 import { useSparkSurfaceStore, type SparkPipCorner } from './sparkSurfaceStore';
 
 export interface OpenSparkPipOptions {
@@ -13,7 +13,7 @@ export interface OpenSparkPipOptions {
 
 function defaultSparkPipUrl(appId: string): string {
   const isWindowsHttpHost =
-    typeof window !== 'undefined' && window.location?.protocol === 'http:';
+    !isElectronRuntime() && typeof window !== 'undefined' && window.location?.protocol === 'http:';
   const base = isWindowsHttpHost
     ? `http://spark.${appId}.localhost/`
     : `spark://${appId}.localhost/`;

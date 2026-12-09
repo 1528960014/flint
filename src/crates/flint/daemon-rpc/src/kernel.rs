@@ -22,7 +22,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+
+use crate::chat_ai::BoundedLruMap;
+use openbitfun_agent_runtime::session_event_journal::{SessionEventBackfill, SessionEventJournal};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -430,7 +433,8 @@ impl DaemonModelCatalog {
                         })
                         .map(ToString::to_string)
                         .collect::<Vec<_>>()
-                });
+                })
+                .filter(|list| !list.is_empty());
 
             let provider_label = item
                 .get("metadata")
@@ -716,12 +720,24 @@ struct StreamState {
     round_ttft_ms: Option<u64>,
     pending_turn_meta: Option<TurnStartMetadata>,
     next_pending_token: u64,
-    pending_turns: Vec<(u64, Option<String>)>,
+    pending_turns: Vec<PendingTurn>,
     active_compression_id: Option<String>,
-    compression_started_at: Option<Instant>,
-    compression_count: usize,
     deferred_tools: HashMap<String, String>,
     active_exec_commands: HashMap<String, ActiveExecCommand>,
+}
+
+struct PendingTurn {
+    token: u64,
+    id: Option<String>,
+    cancelled: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DialogCancelStatus {
+    Cancelled,
+    AlreadySettled,
+    StaleTurn,
 }
 
 /// RAII guard tracking an enqueued-but-not-yet-started turn on [`DaemonEventBridge`].
@@ -792,6 +808,7 @@ pub struct DaemonEventBridge {
     journal: Option<Arc<openbitfun_agent_runtime::session_event_journal::SessionEventJournal>>,
     subagent_parent_info: Option<SubagentParentInfo>,
     state: StdMutex<StreamState>,
+    execution_queue: std::sync::OnceLock<DualInputQueue>,
 }
 
 impl DaemonEventBridge {
@@ -809,6 +826,7 @@ impl DaemonEventBridge {
             journal: None,
             subagent_parent_info: None,
             state: StdMutex::new(StreamState::default()),
+            execution_queue: Default::default(),
         }
     }
 
@@ -823,6 +841,7 @@ impl DaemonEventBridge {
             journal: Some(journal),
             subagent_parent_info: None,
             state: StdMutex::new(StreamState::default()),
+            execution_queue: Default::default(),
         }
     }
 
@@ -860,7 +879,31 @@ impl DaemonEventBridge {
         }
         st.pending_turns
             .first()
-            .and_then(|(_, tid)| tid.clone())
+            .and_then(|p| p.id.clone())
+    }
+
+    // Compare and signal while holding the same lock that publishes start/settle.
+    // Never bump the session cancel epoch for a targeted stop: another submit may
+    // already have captured that epoch while waiting for the executor mutex.
+    fn cancel_if_current(&self, turn: &str, on_active: impl FnOnce()) -> DialogCancelStatus {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.active_turn_id.is_empty() {
+            if st.active_turn_id != turn {
+                return DialogCancelStatus::StaleTurn;
+            }
+            if let Some(queue) = self.execution_queue.get() {
+                queue.current_token().cancel();
+            }
+            on_active();
+        } else if let Some(p) = st.pending_turns.first_mut() {
+            if p.id.as_deref() != Some(turn) {
+                return DialogCancelStatus::StaleTurn;
+            }
+            p.cancelled = true;
+        } else {
+            return DialogCancelStatus::AlreadySettled;
+        }
+        DialogCancelStatus::Cancelled
     }
 
     pub fn active_round_id(&self) -> Option<String> {
@@ -893,7 +936,7 @@ impl DaemonEventBridge {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            st.pending_turns.push((tok, tid));
+            st.pending_turns.push(PendingTurn { token: tok, id: tid, cancelled: false });
             tok
         } else {
             0
@@ -906,7 +949,7 @@ impl DaemonEventBridge {
 
     fn finish_pending_turn(&self, token: u64) {
         if let Ok(mut st) = self.state.lock() {
-            st.pending_turns.retain(|(t, _)| *t != token);
+            st.pending_turns.retain(|p| p.token != token);
         }
     }
 
@@ -949,6 +992,32 @@ fn kernel_payload_to_agentic_event(
     let session_id = payload.get("sessionId").and_then(Value::as_str)?.to_string();
     let turn_id = payload.get("turnId").and_then(Value::as_str)?.to_string();
     match event_name {
+        "agentic://context-compression-started" => Some(AgenticEvent::ContextCompressionStarted {
+            session_id, turn_id, compression_id: payload["compressionId"].as_str()?.into(),
+            trigger: payload["trigger"].as_str()?.into(), tokens_before: payload["tokensBefore"].as_u64()? as usize,
+            context_window: payload["contextWindow"].as_u64()? as usize,
+        }),
+        "agentic://context-compression-progress" => Some(AgenticEvent::ContextCompressionProgress {
+            session_id, turn_id, compression_id: payload["compressionId"].as_str()?.into(), stage:payload["stage"].as_str()?.into(),
+        }),
+        "agentic://context-compression-completed" => Some(AgenticEvent::ContextCompressionCompleted {
+            session_id, turn_id, compression_id: payload["compressionId"].as_str()?.into(),
+            compression_count: payload["compressionCount"].as_u64()? as usize, tokens_before: payload["tokensBefore"].as_u64()? as usize,
+            tokens_after: payload["tokensAfter"].as_u64()? as usize, compression_ratio: payload["compressionRatio"].as_f64()?,
+            duration_ms: payload["durationMs"].as_u64()?, has_summary: payload["hasSummary"].as_bool()?,
+            summary_source: payload["summarySource"].as_str()?.into(), summary_content: payload["summaryContent"].as_str().map(str::to_owned),
+            applied: payload["applied"].as_bool()?,
+        }),
+        "agentic://context-compression-failed" => Some(AgenticEvent::ContextCompressionFailed {
+            session_id, turn_id, compression_id: payload["compressionId"].as_str()?.into(), error: payload["error"].as_str()?.into(),
+        }),
+        "agentic://token-usage-updated" => Some(AgenticEvent::TokenUsageUpdated {
+            session_id, turn_id, model_config_id: String::new(), effective_model_name: payload["effectiveModelName"].as_str()?.into(),
+            input_tokens: payload["inputTokens"].as_u64()? as usize, output_tokens: payload["outputTokens"].as_u64().map(|t| t as usize),
+            total_tokens: payload["totalTokens"].as_u64()? as usize, max_context_tokens: payload["maxContextTokens"].as_u64().map(|t| t as usize),
+            cached_tokens: payload["cachedTokens"].as_u64().map(|t| t as usize), is_subagent: payload["isSubagent"].as_bool().unwrap_or(false),
+            token_details: payload.get("tokenDetails").cloned(),
+        }),
         "agentic://dialog-turn-started" => Some(AgenticEvent::DialogTurnStarted {
             session_id,
             turn_id,
@@ -1151,6 +1220,7 @@ impl EventSinkPort for DaemonEventBridge {
 
         match event {
             KernelEvent::TurnStarted {
+                manual_compaction,
                 session_id: _,
                 turn_id,
                 turn_index,
@@ -1160,8 +1230,10 @@ impl EventSinkPort for DaemonEventBridge {
                 // to FlowChat's 0-based `turnIndex` storage convention.
                 let effective_sid = self.session_id.clone();
                 let zero_based_turn_index = turn_index.saturating_sub(1);
-                if !st.pending_turns.is_empty() {
-                    st.pending_turns.remove(0);
+                if let Some(i) = st.pending_turns.iter().position(|p| p.id.as_deref() == Some(&turn_id)) {
+                    if st.pending_turns.remove(i).cancelled {
+                        if let Some(queue) = self.execution_queue.get() { queue.current_token().cancel(); }
+                    }
                 }
                 st.active_turn_id = turn_id.clone();
                 st.active_round_id.clear();
@@ -1170,10 +1242,15 @@ impl EventSinkPort for DaemonEventBridge {
                 st.round_started_at = None;
                 st.round_ttft_ms = None;
                 st.active_compression_id = None;
-                st.compression_started_at = None;
                 st.deferred_tools.clear();
                 st.active_exec_commands.clear();
-                let meta = st.pending_turn_meta.take().unwrap_or_default();
+                let meta = if manual_compaction {
+                    TurnStartMetadata {
+                        user_input: "/compact".to_string(),
+                        user_message_metadata: Some(json!({ "kind": "manual_compaction" })),
+                        ..Default::default()
+                    }
+                } else { st.pending_turn_meta.take().unwrap_or_default() };
                 if meta.workspace_id.is_some() {
                     st.active_workspace_id = meta.workspace_id.clone();
                 }
@@ -1542,6 +1619,7 @@ impl EventSinkPort for DaemonEventBridge {
                 output_tokens,
                 context_tokens,
                 context_window,
+                compression_threshold,
                 ..
             } => {
                 self.emit_raw(
@@ -1552,8 +1630,10 @@ impl EventSinkPort for DaemonEventBridge {
                         "effectiveModelName": st.model_name,
                         "inputTokens": input_tokens,
                         "outputTokens": output_tokens,
-                        "totalTokens": context_tokens.max(input_tokens + output_tokens),
+                        "totalTokens": input_tokens.saturating_add(output_tokens),
                         "maxContextTokens": context_window,
+                        "tokenDetails": { "compressionTriggerTokens": compression_threshold,
+                            "estimatedContextTokens": (input_tokens == 0).then_some(context_tokens) },
                         "cachedTokens": cached_tokens,
                         "isSubagent": self.is_subagent(),
                     }),
@@ -1571,75 +1651,34 @@ impl EventSinkPort for DaemonEventBridge {
                     }),
                 );
             }
-            KernelEvent::CompactionStarted {
-                tokens_before,
-                reason,
-            } => {
-                let compression_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
+            KernelEvent::CompactionStarted { compression_id, tokens_before, reason, context_window } => {
                 st.active_compression_id = Some(compression_id.clone());
-                st.compression_started_at = Some(Instant::now());
-                self.emit_raw(
-                    "agentic://context-compression-started",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "compressionId": compression_id,
-                        "trigger": reason,
-                        "tokensBefore": tokens_before,
-                    }),
-                );
+                self.emit_raw("agentic://context-compression-started", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": compression_id,
+                    "trigger": reason, "tokensBefore": tokens_before, "contextWindow": context_window,
+                }));
             }
-            KernelEvent::CompactionCompleted {
-                tokens_before,
-                tokens_after_est,
-            } => {
-                let compression_id = st
-                    .active_compression_id
-                    .take()
-                    .unwrap_or_else(|| format!("cmp_{}", uuid::Uuid::new_v4().simple()));
-                let duration_ms = st
-                    .compression_started_at
-                    .take()
-                    .map(|t| t.elapsed().as_millis() as u64)
-                    .unwrap_or(0);
-                st.compression_count = st.compression_count.saturating_add(1);
-                let compression_ratio = if tokens_before > 0 {
-                    tokens_after_est as f64 / tokens_before as f64
-                } else {
-                    1.0
-                };
-                self.emit_raw(
-                    "agentic://context-compression-completed",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "compressionId": compression_id,
-                        "compressionCount": st.compression_count,
-                        "tokensBefore": tokens_before,
-                        "tokensAfter": tokens_after_est,
-                        "compressionRatio": compression_ratio,
-                        "durationMs": duration_ms,
-                        "hasSummary": true,
-                        "summarySource": "model",
-                        "applied": true,
-                    }),
-                );
+            KernelEvent::CompactionProgress { stage } => {
+                self.emit_raw("agentic://context-compression-progress", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": st.active_compression_id, "stage": stage,
+                }));
+            }
+            KernelEvent::CompactionCompleted { tokens_before, tokens_after_est, summary, receipt, count } => {
+                st.active_compression_id = None;
+                self.emit_raw("agentic://context-compression-completed", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": receipt.id,
+                    "compressionCount": count, "tokensBefore": tokens_before, "tokensAfter": tokens_after_est,
+                    "compressionRatio": tokens_after_est as f64 / tokens_before.max(1) as f64,
+                    "contextWindow": receipt.context_window, "durationMs": receipt.duration_ms,
+                    "trigger": receipt.trigger, "hasSummary": true, "summarySource": receipt.summary_source,
+                    "summaryContent": summary, "applied": true,
+                }));
             }
             KernelEvent::CompactionFailed { error } => {
-                let compression_id = st
-                    .active_compression_id
-                    .take()
-                    .unwrap_or_else(|| format!("cmp_{}", uuid::Uuid::new_v4().simple()));
-                st.compression_started_at = None;
-                self.emit_raw(
-                    "agentic://context-compression-failed",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "compressionId": compression_id,
-                        "error": error,
-                    }),
-                );
+                self.emit_raw("agentic://context-compression-failed", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id,
+                    "compressionId": st.active_compression_id.take(), "error": error,
+                }));
             }
             KernelEvent::BranchSwitched { new_leaf_id } => {
                 self.emit_raw(
@@ -1700,12 +1739,11 @@ impl EventSinkPort for DaemonEventBridge {
                     .turn_started_at
                     .take()
                     .map(|t| t.elapsed().as_millis() as u64);
-                if turn_duration_ms.is_none() && !st.pending_turns.is_empty() {
-                    st.pending_turns.remove(0);
+                if turn_duration_ms.is_none() {
+                    st.pending_turns.retain(|p| p.id.as_deref() != Some(&turn_id));
                 }
                 st.active_turn_id.clear();
                 st.active_compression_id = None;
-                st.compression_started_at = None;
                 st.deferred_tools.clear();
                 let dangling_execs: Vec<ActiveExecCommand> = st
                     .active_exec_commands
@@ -2064,13 +2102,7 @@ impl DaemonPermissionBroker {
     pub fn clear_active_turn_mode(&self, session_id: &str, expected_turn_id: Option<&str>) {
         match expected_turn_id {
             Some(turn_id) => {
-                let matches = self
-                    .active_turn_modes
-                    .get(session_id)
-                    .is_some_and(|e| e.value().0 == turn_id);
-                if matches {
-                    self.active_turn_modes.remove(session_id);
-                }
+                self.active_turn_modes.remove_if(session_id, |_, entry| entry.0 == turn_id);
             }
             None => {
                 self.active_turn_modes.remove(session_id);
@@ -2720,7 +2752,7 @@ pub fn map_agent_type_to_preset(agent_type: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenKernelSessionRequest {
     #[serde(alias = "session_id")]
@@ -2735,6 +2767,15 @@ pub struct OpenKernelSessionRequest {
     pub preset_id: Option<String>,
     #[serde(default, alias = "model_id")]
     pub model_id: Option<String>,
+    #[serde(
+        default,
+        alias = "reasoning_effort",
+        alias = "reasoningPreset",
+        alias = "reasoning_preset"
+    )]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, alias = "service_tier")]
+    pub service_tier: Option<String>,
     #[serde(default, alias = "permission_policy")]
     pub permission_policy: Option<String>,
     #[serde(default, alias = "assistant_id")]
@@ -2745,6 +2786,59 @@ pub struct OpenKernelSessionRequest {
     pub inject_chief_context: Option<bool>,
     #[serde(default, alias = "legacy_session_dir")]
     pub legacy_session_dir: Option<String>,
+}
+
+/// The four native execution choices carried through admission, sidebar metadata
+/// and cold recovery. Model ids are catalog selectors, not deployment names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NativeExecutionSelection {
+    pub preset: String,
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    pub tier: Option<String>,
+}
+
+impl NativeExecutionSelection {
+    pub(crate) fn from_metadata(meta: Option<&crate::sessions::SessionMetadata>) -> Self {
+        let custom = |camel: &str, snake: &str| {
+            let data = meta?.custom_metadata.as_ref()?;
+            data.get(camel)
+                .or_else(|| data.get(snake))?
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            preset: map_agent_type_to_preset(meta.map_or("standard", |m| &m.agent_type)),
+            model: meta
+                .map(|m| m.model_name.trim())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("primary"))
+                .map(str::to_owned),
+            reasoning: custom("reasoningPreset", "reasoning_preset"),
+            tier: custom("serviceTier", "service_tier"),
+        }
+    }
+
+    pub(crate) fn open_fields(&self) -> OpenKernelSessionRequest {
+        OpenKernelSessionRequest {
+            preset_id: Some(self.preset.clone()),
+            model_id: self.model.clone(),
+            reasoning_effort: self.reasoning.clone(),
+            service_tier: self.tier.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn applied(session: &KernelSession) -> Self {
+        let cfg = session.config();
+        Self {
+            preset: session.preset_id().to_owned(),
+            model: cfg.metadata.get("catalog_model_id").cloned(),
+            reasoning: cfg.reasoning_effort.clone(),
+            tier: cfg.service_tier.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2765,6 +2859,8 @@ struct SessionModelSelectionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     routing_mode: Option<String>,
 }
 
@@ -2777,6 +2873,48 @@ struct SessionPermissionModeResponse {
 }
 
 pub const MAX_IDLE_CACHED_SESSIONS: usize = 32;
+const RECENT_REPLAY_JOURNALS: usize = 16;
+
+/// Producers pin their own stream. Only a small reconnect window is pinned
+/// beyond those producers (including independently spawned child sessions).
+/// Retiring the whole journal frees its buffers AND its cursor tombstone.
+/// A new journal gets a new stream_id, so old cursors cannot alias it.
+struct KernelJournalDirectory {
+    known: HashMap<String, Weak<SessionEventJournal>>,
+    recent: BoundedLruMap<String, Arc<SessionEventJournal>>,
+}
+
+impl KernelJournalDirectory {
+    fn new() -> Self {
+        Self {
+            known: HashMap::new(),
+            recent: BoundedLruMap::new(RECENT_REPLAY_JOURNALS),
+        }
+    }
+
+    fn lookup(&self, sid: &str) -> Option<Arc<SessionEventJournal>> {
+        self.known.get(sid).and_then(Weak::upgrade)
+    }
+
+    fn acquire(&mut self, sid: &str) -> Arc<SessionEventJournal> {
+        let journal = self.lookup(sid).unwrap_or_else(|| {
+            // Sweep weak keys on cold access, never on token delivery.
+            self.known.retain(|_, entry| entry.strong_count() != 0);
+            let fresh = Arc::new(SessionEventJournal::new());
+            self.known.insert(sid.to_owned(), Arc::downgrade(&fresh));
+            fresh
+        });
+        self.recent.insert(sid.to_owned(), Arc::clone(&journal));
+        journal
+    }
+
+    fn release_cached(&mut self, sid: &str) {
+        self.recent.remove(sid);
+        if self.lookup(sid).is_none() {
+            self.known.remove(sid);
+        }
+    }
+}
 
 /// Descriptor for a host-injected Super-Agent / orchestration tool exposed inside
 /// built-in `flint-kernel` sessions (e.g. `super_agent_*`, `memory_*`, `item_*`,
@@ -2822,6 +2960,11 @@ impl KernelTool for OrchestrationKernelTool {
 
     fn concurrency_safe(&self, _input: &Value) -> bool {
         self.def.concurrency_safe
+    }
+
+    fn permission_intents(&self, input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
+        flint_harness::extensions::Memory2Extension::mutation_intent(&self.def.name, input)
+            .into_iter().collect()
     }
 
     async fn execute(
@@ -2872,6 +3015,7 @@ impl KernelExtension for DaemonChiefContextExtension {
 pub struct DaemonKernelManager {
     base_dir: PathBuf,
     sessions_root: PathBuf,
+    cold_open: [Mutex<()>; 32],
     #[allow(dead_code)]
     config_store: Arc<ConfigStore>,
     workspace_store: Arc<WorkspaceStore>,
@@ -2887,7 +3031,7 @@ pub struct DaemonKernelManager {
     access_seq: AtomicU64,
     permission_broker: DaemonPermissionBroker,
     user_input_broker: DaemonUserInputBroker,
-    event_journal: Arc<openbitfun_agent_runtime::session_event_journal::SessionEventJournal>,
+    event_journals: Arc<StdMutex<KernelJournalDirectory>>,
     event_bus: Arc<StdMutex<Option<DaemonEventBus>>>,
     extensions_store: StdMutex<Option<Arc<crate::extensions::ExtensionsStore>>>,
     acp_bridge: StdMutex<Option<Arc<crate::acp_bridge::DaemonAcpBridge>>>,
@@ -2907,16 +3051,15 @@ impl DaemonKernelManager {
         session_store: Arc<SessionStore>,
     ) -> Self {
         let sessions_root = base_dir.join("kernel_sessions");
+        let _ = session_store.kernel_sessions_root.set(sessions_root.clone());
         let checkpoint_service = Arc::new(TurnCheckpointService::new(
             base_dir.join("turn_checkpoints"),
         ));
         let catalog = Arc::new(DaemonModelCatalog::new(Arc::clone(&config_store)));
-        let event_journal = Arc::new(
-            openbitfun_agent_runtime::session_event_journal::SessionEventJournal::new(),
-        );
+        let event_journals = Arc::new(StdMutex::new(KernelJournalDirectory::new()));
         let event_bus: Arc<StdMutex<Option<DaemonEventBus>>> = Arc::new(StdMutex::new(None));
         let sink_bus = Arc::clone(&event_bus);
-        let sink_journal = Arc::clone(&event_journal);
+        let sink_journals = Arc::clone(&event_journals);
         let child_sink_factory: flint_harness::extensions::ChildEventSinkFactory =
             Arc::new(move |parent_session_id, child_session_id| {
                 let maybe_bus = sink_bus
@@ -2936,7 +3079,7 @@ impl DaemonKernelManager {
                         DaemonEventBridge::with_publisher_and_journal(
                             child_session_id,
                             publisher,
-                            Arc::clone(&sink_journal),
+                            sink_journals.lock().unwrap_or_else(|e| e.into_inner()).acquire(child_session_id),
                         )
                         .with_subagent_parent(parent_info),
                     )
@@ -2975,6 +3118,7 @@ impl DaemonKernelManager {
         ));
         Self {
             base_dir,
+            cold_open: std::array::from_fn(|_| Mutex::new(())),
             sessions_root,
             config_store,
             workspace_store,
@@ -2990,7 +3134,7 @@ impl DaemonKernelManager {
             access_seq: AtomicU64::new(1),
             permission_broker: DaemonPermissionBroker::new(),
             user_input_broker: DaemonUserInputBroker::new(),
-            event_journal,
+            event_journals,
             event_bus,
             extensions_store: StdMutex::new(None),
             acp_bridge: StdMutex::new(None),
@@ -3058,6 +3202,11 @@ impl DaemonKernelManager {
             return;
         };
         for def in defs {
+            if session.preset_id() == "research"
+                && flint_harness::extensions::Memory2Extension::canonical_tool(&def.name).is_some()
+            {
+                continue;
+            }
             if def.name.trim().is_empty() {
                 continue;
             }
@@ -3226,7 +3375,7 @@ impl DaemonKernelManager {
             DaemonEventBridge::with_publisher_and_journal(
                 child_session_id,
                 publisher,
-                Arc::clone(&self.event_journal),
+                self.journal_for_session(child_session_id),
             )
             .with_subagent_parent(parent_info),
         )
@@ -3330,14 +3479,25 @@ impl DaemonKernelManager {
         let removed_queue = self.queues.remove(sid).is_some();
         let removed_bridge = self.bridges.remove(sid).is_some();
         let removed_lru = self.session_last_used.remove(sid).is_some();
-        existing.is_some() || removed_queue || removed_bridge || removed_lru
+        let removed = existing.is_some() || removed_queue || removed_bridge || removed_lru;
+        drop(existing);
+        self.release_cached_journal(sid);
+        removed
+    }
+
+    fn journal_for_session(&self, sid: &str) -> Arc<SessionEventJournal> {
+        self.event_journals.lock().unwrap_or_else(|e| e.into_inner()).acquire(sid)
+    }
+
+    fn release_cached_journal(&self, sid: &str) {
+        self.event_journals.lock().unwrap_or_else(|e| e.into_inner()).release_cached(sid);
     }
 
     pub fn session_event_snapshot(
         &self,
         session_id: &str,
     ) -> openbitfun_agent_runtime::session_event_journal::SessionEventProjectionSnapshot {
-        self.event_journal.snapshot(session_id)
+        self.journal_for_session(session_id).snapshot(session_id)
     }
 
     pub fn session_events_since(
@@ -3346,8 +3506,10 @@ impl DaemonKernelManager {
         stream_id: &str,
         cursor: u64,
     ) -> openbitfun_agent_runtime::session_event_journal::SessionEventBackfill {
-        self.event_journal
-            .events_since(session_id, stream_id, cursor)
+        let journal = self.event_journals.lock().unwrap_or_else(|e| e.into_inner()).lookup(session_id);
+        journal.map_or(SessionEventBackfill::SnapshotRequired, |j| {
+            j.events_since(session_id, stream_id, cursor)
+        })
     }
 
     pub fn attach_extensions_store(&self, extensions: Arc<crate::extensions::ExtensionsStore>) {
@@ -3505,6 +3667,11 @@ impl DaemonKernelManager {
         };
         let tools = ext.collect_kernel_tools().await;
         for tool in tools {
+            if session.preset_id() == "research"
+                && flint_harness::extensions::Memory2Extension::canonical_tool(tool.name()).is_some()
+            {
+                continue;
+            }
             session.tools().register(scope, tool);
         }
     }
@@ -3538,19 +3705,14 @@ impl DaemonKernelManager {
         let queued = self.queues.get(session_id).is_some_and(|q| {
             q.pending_steering_count() > 0 || q.pending_follow_up_count() > 0
         });
-        let pending_perm = !self
-            .permission_broker
-            .pending_requests(Some(session_id))
-            .is_empty();
-        let pending_input = !self
-            .user_input_broker
-            .pending_questions(Some(session_id))
-            .is_empty();
-        let active_bridge_turn = self
-            .bridges
-            .get(session_id)
-            .is_some_and(|bridge| bridge.is_turn_active());
-        queued || pending_perm || pending_input || active_bridge_turn
+        // Match the broker list APIs: trim the filter, and treat an empty filter as "all".
+        // Queue and bridge lookups still use the original session key.
+        let filter = session_id.trim();
+        let matches = |sid: &str| filter.is_empty() || sid == filter;
+        queued
+            || self.bridges.get(session_id).is_some_and(|bridge| bridge.is_turn_active())
+            || self.permission_broker.pending.iter().any(|entry| matches(&entry.metadata.session_id))
+            || self.user_input_broker.pending.iter().any(|entry| matches(&entry.entry.session_id))
     }
 
     pub fn is_session_busy(&self, session_id: &str) -> bool {
@@ -3578,10 +3740,12 @@ impl DaemonKernelManager {
 
         let removed_session = self.sessions.remove(sid).is_some();
         let removed_queue = self.queues.remove(sid).is_some();
-        self.event_journal
-            .record(&openbitfun_events::AgenticEvent::SessionDeleted {
-                session_id: sid.to_string(),
-            });
+        {
+            // Detach even a late producer from the deleted stream.
+            let mut journals = self.event_journals.lock().unwrap_or_else(|e| e.into_inner());
+            journals.recent.remove(sid);
+            journals.known.remove(sid);
+        }
         let removed_bridge = self.bridges.remove(sid).is_some();
         let removed_model = self.session_model_selections.remove(sid).is_some();
         let removed_mode = self.session_mode_selections.remove(sid).is_some();
@@ -3612,6 +3776,9 @@ impl DaemonKernelManager {
         max_idle: usize,
         keep_session_id: Option<&str>,
     ) -> usize {
+        if self.sessions.len() <= max_idle {
+            return 0;
+        }
         let mut idle_candidates: Vec<(u64, String)> = self
             .sessions
             .iter()
@@ -3620,7 +3787,7 @@ impl DaemonKernelManager {
                 if keep_session_id.is_some_and(|keep| keep == sid) {
                     return None;
                 }
-                if entry.value().try_lock().is_err() || self.has_busy_side_state(sid) {
+                if Arc::strong_count(entry.value()) > 1 || entry.value().try_lock().is_err() || self.has_busy_side_state(sid) {
                     return None;
                 }
                 let last_used = self
@@ -3646,7 +3813,7 @@ impl DaemonKernelManager {
             let removed = self
                 .sessions
                 .remove_if(&sid, |_, sess| {
-                    sess.try_lock().is_ok() && !self.has_busy_side_state(&sid)
+                    Arc::strong_count(sess) == 1 && sess.try_lock().is_ok() && !self.has_busy_side_state(&sid)
                 })
                 .is_some();
             if removed {
@@ -3655,6 +3822,7 @@ impl DaemonKernelManager {
                 self.session_model_selections.remove(&sid);
                 self.session_mode_selections.remove(&sid);
                 self.session_last_used.remove(&sid);
+                self.release_cached_journal(&sid);
                 evicted += 1;
             }
         }
@@ -3746,7 +3914,7 @@ impl DaemonKernelManager {
             remote_connection_id: None,
             remote_ssh_host: None,
         };
-        if let Ok(Some((meta, _))) = self.session_store.load_session_for_view(scope, session_id).await {
+        if let Ok(Some(meta)) = self.session_store.load_session_metadata(scope, session_id).await {
             let bound_exec_root = meta
                 .extra
                 .get("executionTarget")
@@ -3789,6 +3957,7 @@ impl DaemonKernelManager {
     }
 
     fn apply_resolved_model(cfg: &mut KernelConfig, resolved: ResolvedModelConfig) {
+        cfg.metadata.insert("catalog_model_id".into(), resolved.id.clone());
         cfg.model = resolved.model_name;
         cfg.provider = resolved.provider;
         cfg.api_base = resolved.api_base;
@@ -3828,6 +3997,21 @@ impl DaemonKernelManager {
         req: OpenKernelSessionRequest,
         events: DaemonEventBus,
     ) -> Result<KernelSessionSummary, String> {
+        self.open_session_inner(req, events, false).await.map(|(summary, _)| summary)
+    }
+
+    pub(crate) async fn open_delegated_session(
+        &self,
+        req: OpenKernelSessionRequest,
+        events: DaemonEventBus,
+    ) -> Result<NativeExecutionSelection, String> {
+        self.open_session_inner(req, events, false)
+            .await
+            .map(|(_, applied)| applied)
+    }
+
+    async fn open_session_inner(&self, req: OpenKernelSessionRequest, events: DaemonEventBus,
+        for_compaction: bool) -> Result<(KernelSessionSummary, NativeExecutionSelection), String> {
         let session_id = req.session_id.trim().to_string();
         validate_session_id(&session_id)?;
 
@@ -3866,13 +4050,42 @@ impl DaemonKernelManager {
             })
             .unwrap_or_else(|| "standard".to_string());
 
-        // Idempotent open: if already live in memory, optionally hot-swap preset or model.
+        let requested_reasoning = req
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let requested_service_tier = req
+            .service_tier
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        // Two cold requests must not create independent in-memory writers for one JSONL.
+        let cold_guard = if !self.has_session(&session_id) {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::hash::DefaultHasher::new();
+            session_id.hash(&mut hash);
+            Some(self.cold_open[hash.finish() as usize % self.cold_open.len()].lock().await)
+        } else { None };
+        // Idempotent open: if already live in memory, optionally hot-swap preset, model, reasoning, or service_tier.
         if let Some(existing) = self.sessions.get(&session_id).map(|e| Arc::clone(e.value())) {
+            drop(cold_guard);
+            if for_compaction {
+                let guard = existing.try_lock().map_err(|_| "Session is busy; cannot compact during another operation")?;
+                return Ok((summarize(&session_id, &guard), NativeExecutionSelection::applied(&guard)));
+            }
             self.touch_session(&session_id);
             let mut guard = existing.lock().await;
             if guard.preset_id() != preset_id {
                 self.registry.apply_to_session(&mut guard, &preset_id).await?;
             }
+            let mut active_model_id_for_check = self
+                .session_model_selections
+                .get(&session_id)
+                .map(|e| e.value().model_id.clone());
             if let Some(model_id) = req.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
             {
                 let (resolved, fell_back_from) = self.resolve_model_with_fallback(model_id).await?;
@@ -3881,6 +4094,7 @@ impl DaemonKernelManager {
                 let model_name = resolved.model_name.clone();
                 Self::apply_resolved_model(guard.config_mut(), resolved);
                 guard.switch_model(provider, model_name);
+                active_model_id_for_check = Some(resolved_id.clone());
                 if let Some(prev) = fell_back_from {
                     self.emit_session_model_fallback_applied(
                         &events,
@@ -3892,22 +4106,61 @@ impl DaemonKernelManager {
                         ),
                     );
                 }
-                if let Some(active_preset) = guard.config().reasoning_effort.clone() {
-                    let support = self.catalog.reasoning_preset_support(&resolved_id).await;
-                    if !support.supports(&active_preset) {
-                        guard.config_mut().reasoning_effort = None;
-                        if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                            sel.reasoning_preset = None;
-                        }
-                        self.emit_session_reasoning_preset_auto_cleared(
-                            &events,
-                            &session_id,
-                            &active_preset,
-                            &format!(
-                                "Reasoning preset `{active_preset}` is not supported by model `{resolved_id}`"
-                            ),
-                        );
+            }
+            if let Some(effort) = requested_reasoning.clone() {
+                guard.config_mut().reasoning_effort = Some(effort.clone());
+                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
+                    sel.reasoning_preset = Some(effort);
+                } else {
+                    self.session_model_selections.insert(
+                        session_id.clone(),
+                        SessionModelSelectionState {
+                            model_id: active_model_id_for_check
+                                .clone()
+                                .unwrap_or_else(|| guard.config().model.clone()),
+                            reasoning_preset: Some(effort),
+                            service_tier: requested_service_tier.clone(),
+                            routing_mode: None,
+                        },
+                    );
+                }
+            }
+            if let Some(tier) = requested_service_tier.clone() {
+                guard.config_mut().service_tier = Some(tier.clone());
+                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
+                    sel.service_tier = Some(tier);
+                } else {
+                    self.session_model_selections.insert(
+                        session_id.clone(),
+                        SessionModelSelectionState {
+                            model_id: active_model_id_for_check
+                                .clone()
+                                .unwrap_or_else(|| guard.config().model.clone()),
+                            reasoning_preset: guard.config().reasoning_effort.clone(),
+                            service_tier: Some(tier),
+                            routing_mode: None,
+                        },
+                    );
+                }
+            }
+            if let (Some(model_key), Some(active_preset)) = (
+                active_model_id_for_check.as_deref(),
+                guard.config().reasoning_effort.clone(),
+            ) {
+                let support = self.catalog.reasoning_preset_support(model_key).await;
+                if !support.supports(&active_preset) {
+                    guard.config_mut().reasoning_effort = None;
+                    if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
+                        sel.reasoning_preset = None;
                     }
+                    self.emit_session_reasoning_preset_auto_cleared(
+                        &events,
+                        &session_id,
+                        &active_preset,
+                        &format!(
+                            "Reasoning preset `{active_preset}` is not supported by model `{model_key}`"
+                        ),
+                    );
                 }
             }
             let attached_orch = self.orchestration_hook.lock().ok().and_then(|g| g.clone());
@@ -3916,7 +4169,9 @@ impl DaemonKernelManager {
                 self.orchestration_tool_scope,
                 &mut guard,
             );
-            return Ok(summarize(&session_id, &guard));
+            let prefs = self.config_store.get_path(Some("ai.compaction")).await.ok();
+            guard.apply_desktop_compaction(prefs.as_ref(), None)?;
+            return Ok((summarize(&session_id, &guard), NativeExecutionSelection::applied(&guard)));
         }
 
         let explicit_model = req
@@ -3971,12 +4226,42 @@ impl DaemonKernelManager {
             }
         }
 
-        if let Some(effort) = self
-            .session_model_selections
-            .get(&session_id)
-            .and_then(|sel| sel.value().reasoning_preset.clone())
-        {
+        if let Some(effort) = requested_reasoning.clone().or_else(|| {
+            self.session_model_selections
+                .get(&session_id)
+                .and_then(|sel| sel.value().reasoning_preset.clone())
+        }) {
             cfg.reasoning_effort = Some(effort);
+        }
+
+        if let Some(tier) = requested_service_tier.clone().or_else(|| {
+            self.session_model_selections
+                .get(&session_id)
+                .and_then(|sel| sel.value().service_tier.clone())
+        }) {
+            cfg.service_tier = Some(tier);
+        }
+
+        if requested_reasoning.is_some() || requested_service_tier.is_some() {
+            let model_for_state = resolved_model_id
+                .clone()
+                .unwrap_or_else(|| cfg.model.clone());
+            self.session_model_selections
+                .entry(session_id.clone())
+                .and_modify(|sel| {
+                    if let Some(effort) = requested_reasoning.clone() {
+                        sel.reasoning_preset = Some(effort);
+                    }
+                    if let Some(tier) = requested_service_tier.clone() {
+                        sel.service_tier = Some(tier);
+                    }
+                })
+                .or_insert_with(|| SessionModelSelectionState {
+                    model_id: model_for_state,
+                    reasoning_preset: requested_reasoning.clone(),
+                    service_tier: requested_service_tier.clone(),
+                    routing_mode: None,
+                });
         }
 
         if let (Some(model_id_for_check), Some(active_preset)) = (
@@ -4003,7 +4288,6 @@ impl DaemonKernelManager {
             }
         }
 
-        cfg.compaction.enabled = preset_id != "freehand";
         if let Some(policy_str) = req.permission_policy.as_deref() {
             if let Some(parsed) = BashPermissionPolicy::parse(policy_str) {
                 cfg.permission_policy = parsed;
@@ -4062,7 +4346,7 @@ impl DaemonKernelManager {
         let events_bridge = Arc::new(DaemonEventBridge::with_publisher_and_journal(
             &session_id,
             Arc::clone(&publisher),
-            Arc::clone(&self.event_journal),
+            self.journal_for_session(&session_id),
         ));
         let event_sink: Arc<dyn EventSinkPort> = events_bridge.clone();
         let mut perm_port = DaemonPermissionPort::new(
@@ -4125,7 +4409,15 @@ impl DaemonKernelManager {
                 .await
                 .ok(),
         };
+        let mut auto_allowed = true;
         if let Some(legacy_path) = legacy_dir {
+            for (name, state) in [("metadata.json", false), ("state.json", true)] {
+                if let Ok(bytes) = tokio::fs::read(legacy_path.join(name)).await {
+                    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid session {name}: {e}"))?;
+                    let config = if state { doc.get("config").unwrap_or(&Value::Null) } else { &doc };
+                    auto_allowed &= flint_kernel::compaction::session_allows_automatic(config);
+                }
+            }
             let target_jsonl = session_dir.join("session.jsonl");
             if !target_jsonl.exists() && legacy_path.join("turns").is_dir() {
                 let _ = lazy_import_legacy_session_into_tree(
@@ -4151,6 +4443,9 @@ impl DaemonKernelManager {
         self.registry
             .apply_to_session(&mut session, &preset_id)
             .await?;
+
+        let prefs = self.config_store.get_path(Some("ai.compaction")).await.ok();
+        session.apply_desktop_compaction(prefs.as_ref(), Some(auto_allowed))?;
 
         let attached_extensions = self
             .extensions_store
@@ -4190,8 +4485,9 @@ impl DaemonKernelManager {
             }
         }
 
-        let summary = summarize(&session_id, &session);
+        let summary = (summarize(&session_id, &session), NativeExecutionSelection::applied(&session));
         let queue = session.queue();
+        let _ = events_bridge.execution_queue.set(queue.clone());
         self.queues.insert(session_id.clone(), queue);
         self.bridges.insert(session_id.clone(), events_bridge);
         self.sessions
@@ -4237,6 +4533,8 @@ impl DaemonKernelManager {
         // so:
         // 1. Concurrent queue submits immediately see `is_session_busy() == true` (no double-start).
         // 2. Clicking Stop while waiting on `sess.lock()` or MCP tool sync is never swallowed.
+        let turn_id = Some(turn_id.filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("turn_{}", uuid::Uuid::new_v4().simple())));
         let submitted_cancel_epoch = queue.cancel_epoch();
         let pending_guard = bridge
             .as_ref()
@@ -4257,6 +4555,7 @@ impl DaemonKernelManager {
             .lock()
             .ok()
             .and_then(|g| g.clone());
+        let configs = Arc::clone(&self.config_store);
         tokio::spawn(async move {
             let pending_guard = pending_guard;
             let mut guard = sess.lock().await;
@@ -4272,6 +4571,11 @@ impl DaemonKernelManager {
             }
             Self::sync_mcp_tools_into_session(&attached_extensions, mcp_scope, &mut guard).await;
             Self::sync_orchestration_tools_into_session(&attached_orch, orch_scope, &mut guard);
+            let prefs = configs.get_path(Some("ai.compaction")).await.ok();
+            if let Err(error) = guard.apply_desktop_compaction(prefs.as_ref(), None) {
+                guard.config_mut().compaction.enabled = false;
+                log::warn!("{error}; automatic compaction disabled");
+            }
             let outcome = guard
                 .submit_turn_with_id_and_cancel_epoch(
                     turn_id.clone(),
@@ -4359,7 +4663,7 @@ impl DaemonKernelManager {
         &self,
         session_id: &str,
         turn_id: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         let sess = self
             .sessions
             .get(session_id)
@@ -4369,17 +4673,29 @@ impl DaemonKernelManager {
         let accepted_turn_id = turn_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| format!("compact_{}", uuid::Uuid::new_v4().simple()));
+        if self.active_turn_id(session_id).as_deref() == Some(accepted_turn_id.as_str()) {
+            return Ok((accepted_turn_id, false));
+        }
+        if self.is_session_busy(session_id) {
+            return Err("Session is busy; cannot compact during another operation".into());
+        }
+        let mut guard = sess.try_lock_owned().map_err(|_| "Session is busy; cannot compact during another operation")?;
+        if guard.tree().active_branch().iter().any(|e| e.turn_id.as_deref() == Some(&accepted_turn_id)
+            && matches!(e.kind, flint_kernel::SessionEntryKind::Compaction { .. })) {
+            return Ok((accepted_turn_id, true));
+        }
+        let epoch = guard.queue().cancel_epoch();
         let task_turn_id = accepted_turn_id.clone();
-        let sid = session_id.to_string();
+        let pending = self.bridges.get(session_id).map(|b| b.begin_pending_turn(Some(&task_turn_id)));
+        let configs = Arc::clone(&self.config_store);
         tokio::spawn(async move {
-            let mut guard = sess.lock().await;
-            if let Err(err) = guard.compact_now(Some(task_turn_id), "manual").await {
-                eprintln!(
-                    "[flint-daemon] flint-kernel manual compaction failed: session_id={sid}, error={err}"
-                );
-            }
+            let _pending = pending;
+            let prefs = configs.get_path(Some("ai.compaction")).await.ok();
+            if let Err(e) = guard.apply_desktop_compaction(prefs.as_ref(), None) { log::warn!("{e}"); }
+            // The kernel always publishes terminal events (including a no-op or rejection).
+            let _ = guard.compact_with_epoch(task_turn_id, "manual", epoch).await;
         });
-        Ok(accepted_turn_id)
+        Ok((accepted_turn_id, false))
     }
 
     pub async fn switch_preset(
@@ -4594,6 +4910,8 @@ impl DaemonKernelManager {
                     remote_connection_id: None,
                     preset_id,
                     model_id: resolvable_model,
+                    reasoning_effort: None,
+                    service_tier: None,
                     permission_policy: None,
                     assistant_id: None,
                     is_assistant_workspace: None,
@@ -4852,6 +5170,7 @@ impl DaemonKernelManager {
             .unwrap_or(SessionModelSelectionState {
                 model_id: clean_model.clone(),
                 reasoning_preset: None,
+                service_tier: None,
                 routing_mode: None,
             });
         next_state.model_id = clean_model.clone();
@@ -5372,6 +5691,8 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     remote_connection_id: remote_connection_id.clone(),
                     preset_id: preset_override,
                     model_id,
+                    reasoning_effort: None,
+                    service_tier: None,
                     permission_policy: None,
                     assistant_id,
                     is_assistant_workspace,
@@ -5401,107 +5722,36 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         });
     }
 
-    {
+    for command in ["cancel_dialog_turn", "interrupt_dialog_turn"] {
         let mgr = Arc::clone(&manager);
-        router.register("cancel_dialog_turn", move |params, events| {
+        router.register(command, move |params, _events| {
             let mgr = Arc::clone(&mgr);
             async move {
                 let req = unwrap_request(&params);
-                let session_id = value_str(req, &["sessionId", "session_id"])
+                let sid = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
-                let requested_turn_id =
-                    value_str(req, &["dialogTurnId", "dialog_turn_id", "turnId", "turn_id"])
-                        .map(ToString::to_string);
-                let was_busy = if mgr.has_session(session_id) {
-                    let busy = mgr.is_session_busy(session_id);
-                    mgr.cancel_turn(session_id)?;
-                    busy
+                let turn = value_str(
+                    req,
+                    &["dialogTurnId", "dialog_turn_id", "turnId", "turn_id"],
+                )
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("Missing dialogTurnId; use cancel_session for a session-wide stop")?;
+                let status = if let Some(bridge) = mgr.bridges.get(sid) {
+                    bridge.cancel_if_current(turn, || {
+                        mgr.permission_broker
+                            .clear_active_turn_mode(sid, Some(turn));
+                        mgr.permission_broker
+                            .cancel_session_pending(sid, "cancelled by user");
+                        mgr.user_input_broker.cancel_session_pending(sid);
+                    })
+                } else if let Some(acp) = mgr.session_store.get_acp_bridge() {
+                    acp.cancel_dialog_turn(sid, turn).await?
                 } else {
-                    let acp_cancelled = if let Some(acp_bridge) = mgr.session_store.get_acp_bridge()
-                    {
-                        acp_bridge.cancel_session(session_id).await?
-                    } else {
-                        false
-                    };
-                    mgr.permission_broker
-                        .cancel_session_pending(session_id, "cancelled by user");
-                    mgr.user_input_broker.cancel_session_pending(session_id);
-                    acp_cancelled
+                    DialogCancelStatus::AlreadySettled
                 };
-                if !was_busy {
-                    if let Some(turn_id) = requested_turn_id {
-                        events.emit(
-                            "agentic://dialog-turn-cancelled",
-                            json!({
-                                "sessionId": session_id,
-                                "turnId": turn_id,
-                            }),
-                        );
-                        events.emit(
-                            "agentic://session-state-changed",
-                            json!({
-                                "sessionId": session_id,
-                                "newState": "Idle",
-                            }),
-                        );
-                    }
-                }
-                Ok(Value::Null)
-            }
-        });
-    }
-
-    {
-        let mgr = Arc::clone(&manager);
-        router.register("interrupt_dialog_turn", move |params, events| {
-            let mgr = Arc::clone(&mgr);
-            async move {
-                let req = unwrap_request(&params);
-                let session_id = value_str(req, &["sessionId", "session_id"])
-                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
-                let requested_turn_id =
-                    value_str(req, &["dialogTurnId", "dialog_turn_id", "turnId", "turn_id"])
-                        .map(ToString::to_string);
-                let was_busy = if mgr.has_session(session_id) {
-                    let busy = mgr.is_session_busy(session_id);
-                    mgr.cancel_turn(session_id)?;
-                    busy
-                } else {
-                    let acp_cancelled = if let Some(acp_bridge) = mgr.session_store.get_acp_bridge()
-                    {
-                        acp_bridge.cancel_session(session_id).await?
-                    } else {
-                        false
-                    };
-                    mgr.permission_broker
-                        .cancel_session_pending(session_id, "interrupted by user");
-                    mgr.user_input_broker.cancel_session_pending(session_id);
-                    acp_cancelled
-                };
-                // Never emit a malformed `agentic://dialog-turn-interrupted` missing
-                // `executionGeneration`. When a turn is actively running, cancelling it emits
-                // the authoritative `agentic://dialog-turn-cancelled` + `Idle` events; when no
-                // turn is active and a `dialogTurnId` was supplied, settle the UI gracefully so
-                // it never strands in `FINISHING`.
-                if !was_busy {
-                    if let Some(turn_id) = requested_turn_id {
-                        events.emit(
-                            "agentic://dialog-turn-cancelled",
-                            json!({
-                                "sessionId": session_id,
-                                "turnId": turn_id,
-                            }),
-                        );
-                        events.emit(
-                            "agentic://session-state-changed",
-                            json!({
-                                "sessionId": session_id,
-                                "newState": "Idle",
-                            }),
-                        );
-                    }
-                }
-                Ok(Value::Null)
+                // A synthetic Idle or terminal event for a retired turn can race
+                // a new admission. Only the owning executor emits lifecycle events.
+                Ok(json!({"status": status, "dialogTurnId": turn}))
             }
         });
     }
@@ -5579,31 +5829,31 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     .to_string();
                 let turn_id = value_str(req, &["turnId", "turn_id"]).map(ToString::to_string);
                 if !mgr.has_session(&session_id) {
+                    let meta = mgr.session_store.load_session_metadata(crate::sessions::SessionScope::from_value(req), &session_id).await?;
+                    if crate::chat_ai::is_acp_session_id_prefix(&session_id) || meta.as_ref().is_some_and(|m| crate::chat_ai::is_acp_session_metadata(&session_id, m)) {
+                        return Err("Native compaction is not supported for an external ACP session".into());
+                    }
                     let open_req = OpenKernelSessionRequest {
                         session_id: session_id.clone(),
                         workspace_path: value_str(req, &["workspacePath", "workspace_path"])
-                            .map(ToString::to_string),
+                            .map(ToString::to_string)
+                            .or_else(|| meta.as_ref().and_then(|m| m.project_workspace_path.clone().or_else(|| m.workspace_path.clone()))),
                         workspace_id: value_str(req, &["workspaceId", "workspace_id"])
-                            .map(ToString::to_string),
+                            .map(ToString::to_string).or_else(|| meta.as_ref()?.workspace_id.clone()),
                         remote_connection_id: value_str(
                             req,
                             &["remoteConnectionId", "remote_connection_id"],
                         )
-                        .map(ToString::to_string),
-                        preset_id: None,
-                        model_id: None,
-                        permission_policy: None,
-                        assistant_id: None,
-                        is_assistant_workspace: None,
-                        inject_chief_context: None,
-                        legacy_session_dir: None,
+                        .map(ToString::to_string).or_else(|| meta.as_ref()?.remote_connection_id.clone()),
+                        ..NativeExecutionSelection::from_metadata(meta.as_ref()).open_fields()
                     };
-                    mgr.open_session(open_req, events).await?;
+                    mgr.open_session_inner(open_req, events, true).await?;
                 }
-                let accepted_turn_id = mgr.compact_session(&session_id, turn_id)?;
+                let (accepted_turn_id, already_applied) = mgr.compact_session(&session_id, turn_id)?;
                 Ok(json!({
                     "success": true,
-                    "message": "Compaction started",
+                    "message": if already_applied { "Compaction already applied" } else { "Compaction accepted" },
+                    "alreadyApplied": already_applied,
                     "turnId": accepted_turn_id,
                 }))
             }
@@ -5633,6 +5883,18 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     preset_id: value_str(req, &["presetId", "preset_id", "agentType", "agent_type"])
                         .map(map_agent_type_to_preset),
                     model_id: value_str(req, &["modelId", "model_id", "modelName", "model_name"])
+                        .map(ToString::to_string),
+                    reasoning_effort: value_str(
+                        req,
+                        &[
+                            "reasoningEffort",
+                            "reasoning_effort",
+                            "reasoningPreset",
+                            "reasoning_preset",
+                        ],
+                    )
+                    .map(ToString::to_string),
+                    service_tier: value_str(req, &["serviceTier", "service_tier"])
                         .map(ToString::to_string),
                     permission_policy: None,
                     assistant_id: None,
@@ -5986,6 +6248,9 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 if let Some(tid) = turn_id {
                     mgr.permission_broker
                         .clear_active_turn_mode(session_id, Some(tid));
+                    if let Some(bridge) = mgr.acp_bridge.lock().ok().and_then(|slot| slot.clone()) {
+                        bridge.set_user_turn_mode(session_id, tid, None);
+                    }
                 }
                 to_json_value(mgr.permission_mode_response(session_id, turn_id))
             }
@@ -6012,8 +6277,9 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 };
                 mgr.permission_broker
                     .set_active_turn_mode(session_id, turn_id, mode);
-                let effective_acp = mode.or_else(|| mgr.permission_broker.session_mode(session_id));
-                mgr.sync_acp_session_permission_mode(session_id, effective_acp);
+                if let Some(bridge) = mgr.acp_bridge.lock().ok().and_then(|slot| slot.clone()) {
+                    bridge.set_user_turn_mode(session_id, turn_id, crate::acp_bridge::map_daemon_permission_mode_to_acp(mode));
+                }
                 to_json_value(SessionPermissionModeResponse {
                     mode: mgr.permission_broker.session_mode(session_id),
                     turn_mode: mgr.permission_broker.active_turn_mode(session_id, turn_id),
@@ -6479,6 +6745,7 @@ mod tests {
         });
 
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sess-bridge".into(),
             turn_id: "turn-1".into(),
             turn_index: 1,
@@ -6530,6 +6797,7 @@ mod tests {
             reasoning_tokens: 10,
             context_tokens: 125,
             context_window: Some(200_000),
+            compression_threshold: Some(160_000),
             total_cost_usd: 0.001,
             cost_known: true,
         });
@@ -6538,12 +6806,17 @@ mod tests {
             text: "adjust plan".into(),
         });
         bridge.emit(KernelEvent::CompactionStarted {
+            compression_id: "cmp-a".into(), context_window: 200_000,
             tokens_before: 180_000,
             reason: "auto".into(),
         });
         bridge.emit(KernelEvent::CompactionCompleted {
             tokens_before: 180_000,
-            tokens_after_est: 40_000,
+            tokens_after_est: 40_000, summary: "summary".into(), count: 1,
+            receipt: flint_kernel::session_tree::CompactionReceipt {
+                id: "cmp-a".into(), trigger: "threshold".into(), turn_index: 0, context_window: 200_000,
+                tokens_after: 40_000, summary_source: "model".into(), duration_ms: 1,
+            },
         });
         bridge.emit(KernelEvent::BranchSwitched {
             new_leaf_id: "e_leaf".into(),
@@ -7062,6 +7335,22 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn retired_streams_require_snapshot_but_live_producers_keep_their_cursor() {
+        let mut journals = KernelJournalDirectory::new();
+        let live = journals.acquire("child");
+        let retired = journals.acquire("retired").snapshot("retired").stream_id;
+        for i in 0..3 * RECENT_REPLAY_JOURNALS {
+            journals.acquire(&format!("short-{i}"));
+        }
+        assert!(Arc::ptr_eq(&live, &journals.acquire("child")));
+        assert!(journals.lookup("retired").is_none());
+        assert!(journals.known.len() <= RECENT_REPLAY_JOURNALS + 2);
+        let fresh = journals.acquire("retired");
+        assert_ne!(fresh.snapshot("retired").stream_id, retired);
+        assert!(matches!(fresh.events_since("retired", &retired, 0), SessionEventBackfill::SnapshotRequired));
+    }
+
     #[tokio::test]
     async fn kernel_close_session_and_idle_lru_eviction_preserve_busy_sessions() {
         let base = make_temp_base("lru-evict");
@@ -7080,21 +7369,16 @@ mod tests {
                     OpenKernelSessionRequest {
                         session_id: sid.clone(),
                         workspace_path: Some(workdir.to_string_lossy().into_owned()),
-                        workspace_id: None,
-                        remote_connection_id: None,
-                        preset_id: None,
-                        model_id: None,
-                        permission_policy: None,
-                        assistant_id: None,
-                        is_assistant_workspace: None,
-                        inject_chief_context: None,
-                        legacy_session_dir: None,
+                        ..Default::default()
                     },
                     events.clone(),
                 )
                 .await
                 .unwrap();
 
+            manager.bridges.get(&sid).unwrap().emit_raw_event("agentic://text-chunk", json!({
+                "sessionId": sid, "turnId": "turn", "roundId": "round", "text": "streamed"
+            }));
             if idx == 0 {
                 manager
                     .steer_turn(&sid, "keep-busy".to_string(), Vec::new())
@@ -7111,6 +7395,10 @@ mod tests {
         assert!(manager.has_session("sess-lru-03"));
         assert!(manager.has_session("sess-lru-34"));
         assert_eq!(manager.sessions.len(), MAX_IDLE_CACHED_SESSIONS + 1);
+
+        assert!(!manager.session_event_snapshot("sess-lru-00").events.is_empty());
+        assert!(manager.event_journals.lock().unwrap().lookup("sess-lru-01").is_none());
+        assert!(manager.session_event_snapshot("sess-lru-01").events.is_empty());
 
         // `list_sessions` still discovers evicted sessions persisted on disk via spawn_blocking.
         let listed = manager.list_sessions().await;
@@ -7272,6 +7560,8 @@ mod tests {
             .unwrap();
         assert_eq!(mailbox["permissions"]["requests"].as_array().unwrap().len(), 1);
         assert_eq!(mailbox["userQuestions"]["questions"].as_array().unwrap().len(), 1);
+        assert!(manager.is_session_busy("  sess-other ")); // Permission only.
+        assert!(!manager.is_session_busy("  missing "));
 
         // New subscriber reconnects after prompts were already issued -> `subscribe_permission_requests`
         // replays pending requests over the event bus.
@@ -7318,6 +7608,8 @@ mod tests {
         let batch_ids: Vec<String> = serde_json::from_value(resp_batch.result.unwrap()).unwrap();
         assert_eq!(batch_ids, vec!["call-other"]);
         assert!(matches!(p2.await.unwrap(), ApprovalDecision::Allow));
+        assert!(manager.is_session_busy(" sess-k ")); // Question only.
+        assert!(manager.is_session_busy(" "));
 
         let ans = router
             .dispatch(
@@ -7328,6 +7620,7 @@ mod tests {
             .await;
         assert_eq!(ans.result.unwrap()["resolved"], true);
         assert!(!q_task.await.unwrap().unwrap().cancelled);
+        assert!(!manager.is_session_busy(" "));
 
         // `compact_session` & `cancel_session`
         let compact = router
@@ -7380,6 +7673,8 @@ mod tests {
                     remote_connection_id: Some("ssh-dev@devbox-01".to_string()),
                     preset_id: None,
                     model_id: None,
+                    reasoning_effort: None,
+                    service_tier: None,
                     permission_policy: None,
                     assistant_id: None,
                     is_assistant_workspace: None,
@@ -7415,6 +7710,7 @@ mod tests {
             remote_connection_id: None,
         });
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "internal-random-uuid-that-must-not-leak".to_string(),
             turn_id: "dialog_custom_turn_1".to_string(),
             turn_index: 1,
@@ -7476,6 +7772,7 @@ mod tests {
         );
 
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sess-journal".into(),
             turn_id: "t-1".into(),
             turn_index: 1,
@@ -7615,6 +7912,7 @@ mod tests {
             Arc::clone(&publisher),
         ));
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sess-batch".into(),
             turn_id: "t-batch".into(),
             turn_index: 1,
@@ -7754,6 +8052,215 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_delegation_selection_roundtrips_through_tier_only_reuse_and_cold_compact() {
+        use crate::flint_native::{
+            persist_new_session_record, persist_reused_native_selection, resolve_native_selection,
+        };
+        use flint_super_agent::WorkerMandate;
+        let base = make_temp_base("delegation-config");
+        let (cfg, mgr) = build_test_manager(&base);
+        let events = DaemonEventBus::new(64);
+        seed_test_config(&cfg, &events).await;
+        let sid = "native-selection-roundtrip";
+        let root = base.join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let ws = root.to_str().unwrap();
+        let scope = crate::sessions::SessionScope {
+            workspace_path: Some(ws.into()),
+            ..Default::default()
+        };
+        let fields = |selection: &NativeExecutionSelection| OpenKernelSessionRequest {
+            session_id: sid.into(),
+            workspace_path: Some(ws.into()),
+            ..selection.open_fields()
+        };
+        let new = WorkerMandate {
+            readonly: true,
+            model_id: Some("gpt-primary".into()),
+            ..Default::default()
+        };
+        let selected = resolve_native_selection(None, &new);
+        let applied = mgr
+            .open_delegated_session(fields(&selected), events.clone())
+            .await
+            .unwrap();
+        assert_eq!(applied.preset, "research");
+        assert_eq!(applied.model.as_deref(), Some("gpt-primary"));
+        let mut rx = events.subscribe();
+        persist_new_session_record(
+            &mgr.session_store,
+            &events,
+            sid,
+            "fixture",
+            &applied.preset,
+            applied.model.as_deref(),
+            applied.reasoning.as_deref(),
+            applied.tier.as_deref(),
+            None,
+            Some(ws),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rx.try_recv().unwrap().payload["agentType"], "research");
+        let meta = mgr
+            .session_store
+            .load_session_metadata(scope.clone(), sid)
+            .await
+            .unwrap()
+            .unwrap();
+        let tier_only = WorkerMandate {
+            service_tier: Some("priority".into()),
+            ..Default::default()
+        };
+        let requested = resolve_native_selection(Some(&meta), &tier_only);
+        assert_eq!(requested.preset, applied.preset);
+        assert_eq!(requested.reasoning, applied.reasoning);
+        let applied = mgr
+            .open_delegated_session(fields(&requested), events.clone())
+            .await
+            .unwrap();
+        assert_eq!(applied.tier.as_deref(), Some("priority"));
+        let dir = mgr
+            .session_store
+            .resolve_storage_directory(None, Some(ws), Some(sid))
+            .await
+            .unwrap();
+        persist_reused_native_selection(
+            &mgr.session_store,
+            &events,
+            dir,
+            None,
+            Some(ws),
+            sid,
+            &applied,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rx.try_recv().unwrap().payload["serviceTier"], "priority");
+        drop(mgr);
+
+        // New manager and SessionStore, not just a cold JSON serde helper.
+        let (_, cold) = build_test_manager(&base);
+        let reloaded = cold
+            .session_store
+            .load_session_metadata(scope, sid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            NativeExecutionSelection::from_metadata(Some(&reloaded)),
+            applied
+        );
+        let mut router = DaemonRouter::new();
+        register_kernel_commands(&mut router, cold.clone());
+        let result = router
+            .dispatch(
+                "compact_session",
+                json!({"sessionId":sid, "workspacePath":ws, "turnId":"cmp-test"}),
+                events,
+            )
+            .await;
+        assert!(result.error.is_none(), "{:?}", result.error);
+        let session = cold.sessions.get(sid).unwrap().value().clone();
+        assert_eq!(
+            NativeExecutionSelection::applied(&*session.lock().await),
+            applied
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn stale_cancel_and_interrupt_cannot_signal_another_turn_or_its_mailbox() {
+        let base = make_temp_base("turn-id-cancel");
+        let (_cfg, mgr) = build_test_manager(&base);
+        let events = DaemonEventBus::new(64);
+        let mut router = DaemonRouter::new();
+        register_kernel_commands(&mut router, mgr.clone());
+        let sid = "cancel-generations";
+        mgr.open_session(
+            OpenKernelSessionRequest {
+                session_id: sid.into(),
+                ..Default::default()
+            },
+            events.clone(),
+        )
+        .await
+        .unwrap();
+        let bridge = mgr.bridges.get(sid).unwrap().value().clone();
+        let q = bridge.execution_queue.get().unwrap();
+        let epoch = q.cancel_epoch();
+        let started = |turn: &str| {
+            bridge.emit(KernelEvent::TurnStarted {
+                session_id: sid.into(),
+                turn_id: turn.into(),
+                turn_index: 1,
+                manual_compaction: false,
+            })
+        };
+        let settle = |turn: &str| {
+            bridge.emit(KernelEvent::TurnCompleted {
+                session_id: sid.into(),
+                turn_id: turn.into(),
+                status: "completed".into(),
+                summary: "".into(),
+            })
+        };
+        let _a = bridge.begin_pending_turn(Some("a"));
+        started("a");
+        let _b = bridge.begin_pending_turn(Some("b"));
+        settle("a");
+        let live = q.reset_cancel_since(epoch);
+        mgr.permission_broker
+            .set_active_turn_mode(sid, "b", Some(DaemonPermissionMode::ReadOnly));
+        let req = |id: &str| json!({"sessionId":sid, "dialogTurnId":id});
+        for pending in [true, false] {
+            if !pending {
+                started("b");
+            }
+            for command in ["cancel_dialog_turn", "interrupt_dialog_turn"] {
+                let mut rx = events.subscribe();
+                let resp = router.dispatch(command, req("a"), events.clone()).await;
+                assert_eq!(resp.result.unwrap()["status"], "stale_turn");
+                assert!(!live.is_cancelled());
+                assert_eq!(q.cancel_epoch(), epoch);
+                assert!(rx.try_recv().is_err());
+                assert_eq!(
+                    mgr.permission_broker.active_turn_mode(sid, "b"),
+                    Some(DaemonPermissionMode::ReadOnly)
+                );
+            }
+        }
+        let resp = router
+            .dispatch("cancel_dialog_turn", req("b"), events.clone())
+            .await;
+        assert_eq!(resp.result.unwrap()["status"], "cancelled");
+        assert!(live.is_cancelled());
+        settle("b");
+
+        let _c = bridge.begin_pending_turn(Some("c"));
+        let resp = router
+            .dispatch("interrupt_dialog_turn", req("c"), events.clone())
+            .await;
+        assert_eq!(resp.result.unwrap()["status"], "cancelled");
+        let next = q.reset_cancel_since(epoch);
+        started("c");
+        assert!(
+            next.is_cancelled(),
+            "a matching stop during startup must not be lost"
+        );
+        settle("c");
+        let resp = router
+            .dispatch("cancel_dialog_turn", req("b"), events)
+            .await;
+        assert_eq!(resp.result.unwrap()["status"], "already_settled");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
     async fn extract_image_parts_reads_metadata_and_interrupt_never_emits_malformed_event() {
         let base = make_temp_base("img-and-interrupt");
         let png_path = base.join("tiny.png");
@@ -7779,8 +8286,7 @@ mod tests {
             .as_str()
             .is_some_and(|u| u.starts_with("data:image/png;base64,")));
 
-        // `interrupt_dialog_turn` on an idle session with a `dialogTurnId` emits
-        // `dialog-turn-cancelled` + `Idle` instead of malformed `dialog-turn-interrupted`.
+        // An already settled turn is acknowledged without synthetic lifecycle events.
         let (_cfg, manager) = build_test_manager(&base);
         let events = DaemonEventBus::new(32);
         let mut rx = events.subscribe();
@@ -7800,8 +8306,8 @@ mod tests {
             emitted.push(env.event);
         }
         assert!(!emitted.contains(&"agentic://dialog-turn-interrupted".to_string()));
-        assert!(emitted.contains(&"agentic://dialog-turn-cancelled".to_string()));
-        assert!(emitted.contains(&"agentic://session-state-changed".to_string()));
+        assert_eq!(resp.result.unwrap()["status"], "already_settled");
+        assert!(emitted.is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -8076,6 +8582,7 @@ mod tests {
         // 1. ExecCommand tool start + completion emit `backend-event-backgroundcommandlifecycle`.
         let bridge = DaemonEventBridge::new("sess-exec-bg", events.clone());
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sess-exec-bg".into(),
             turn_id: "t-exec".into(),
             turn_index: 1,
@@ -8114,6 +8621,7 @@ mod tests {
             "Explore",
         );
         child_sink.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sub_explore_1".into(),
             turn_id: "subturn-1".into(),
             turn_index: 1,
@@ -8268,6 +8776,8 @@ mod tests {
                     remote_connection_id: None,
                     preset_id: Some("standard".to_string()),
                     model_id: Some("gpt-primary".to_string()),
+                    reasoning_effort: None,
+                    service_tier: None,
                     permission_policy: None,
                     assistant_id: None,
                     is_assistant_workspace: None,
@@ -8392,6 +8902,28 @@ mod tests {
             Some(openbitfun_acp::client::AcpClientPermissionMode::Ask)
         );
 
+        // 2b. Switching to `read_only` maps to `AcpClientPermissionMode::ReadOnly`.
+        let ro_resp = router
+            .dispatch(
+                "update_session_permission_mode",
+                json!({
+                    "request": {
+                        "sessionId": sid,
+                        "mode": "read_only",
+                        "workspacePath": ws_path_str,
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("update_session_permission_mode read_only result");
+        assert_eq!(ro_resp["mode"], "read_only");
+        assert_eq!(
+            acp_bridge.cached_session_permission_mode(sid),
+            Some(openbitfun_acp::client::AcpClientPermissionMode::ReadOnly)
+        );
+
         // 3. Re-setting `full_access`, then simulating a daemon restart (clearing in-memory caches)
         //    verifies `get_session_permission_mode` reloads `state.json` and re-syncs ACP.
         let full_resp = router
@@ -8436,4 +8968,86 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[tokio::test]
+    async fn open_session_applies_explicit_reasoning_effort_and_service_tier_with_empty_auto_presets() {
+        let base = make_temp_base("open-reasoning-tier");
+        let workdir = base.join("ws");
+        fs::create_dir_all(&workdir).unwrap();
+        let (config_store, manager) = build_test_manager(&base);
+        let events = DaemonEventBus::new(64);
+
+        let ai_cfg = json!({
+            "models": [
+                {
+                    "id": "gpt-6.2-astra-2",
+                    "name": "GPT",
+                    "model_name": "gpt-6.2-astra",
+                    "provider": "openai",
+                    "base_url": "https://gateway.example.com/v1",
+                    "api_key": "sk-test",
+                    "enabled": true,
+                    "reasoning": {
+                        "catalog": { "source": "auto" },
+                        "presets": []
+                    }
+                }
+            ],
+            "default_models": {
+                "primary": "gpt-6.2-astra-2"
+            }
+        });
+        config_store.set_path("ai", ai_cfg, &events).await.unwrap();
+
+        let summary = manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: "sess-delegated-max".to_string(),
+                    workspace_path: Some(workdir.to_string_lossy().into_owned()),
+                    model_id: Some("gpt-6.2-astra-2".to_string()),
+                    reasoning_effort: Some("MAX".to_string()),
+                    service_tier: Some("priority".to_string()),
+                    ..Default::default()
+                },
+                events.clone(),
+            )
+            .await
+            .expect("open_session with reasoning_effort + service_tier");
+        assert_eq!(summary.model, "gpt-6.2-astra");
+
+        {
+            let sess = manager.sessions.get("sess-delegated-max").unwrap();
+            let guard = sess.value().lock().await;
+            assert_eq!(guard.config().reasoning_effort.as_deref(), Some("max"));
+            assert_eq!(guard.config().service_tier.as_deref(), Some("priority"));
+        }
+
+        // Re-opening an already-live session hot-swaps reasoning_effort & service_tier.
+        manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: "sess-delegated-max".to_string(),
+                    workspace_path: Some(workdir.to_string_lossy().into_owned()),
+                    reasoning_effort: Some("high".to_string()),
+                    service_tier: Some("flex".to_string()),
+                    ..Default::default()
+                },
+                events.clone(),
+            )
+            .await
+            .expect("hot-swap open_session reasoning + tier");
+
+        {
+            let sess = manager.sessions.get("sess-delegated-max").unwrap();
+            let guard = sess.value().lock().await;
+            assert_eq!(guard.config().reasoning_effort.as_deref(), Some("high"));
+            assert_eq!(guard.config().service_tier.as_deref(), Some("flex"));
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
+
+#[cfg(test)]
+#[path = "compaction_rpc_tests.rs"]
+mod compaction_rpc_tests;

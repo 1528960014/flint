@@ -533,7 +533,9 @@ fn find_managed_command_path(runtime_root: &Path, command: &str) -> Option<PathB
     let component_root = runtime_root.join(spec.component).join("current");
 
     for rel in spec.candidates {
-        let candidate = component_root.join(rel);
+        let candidate = rel
+            .split('/')
+            .fold(component_root.clone(), |acc, segment| acc.join(segment));
         if candidate.is_file() {
             return Some(candidate);
         }

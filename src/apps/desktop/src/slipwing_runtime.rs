@@ -11,8 +11,9 @@
 //! own user data directory via `AGENT_DESKTOP_HOME`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use log::{info, warn};
 use openbitfun_acp::client::{AcpClientService, AcpExtraStdioMcpServer};
@@ -31,6 +32,23 @@ pub const SLIPWING_MCP_SERVER_NAME: &str = "slipwing";
 pub const SLIPWING_MIN_NODE_MAJOR: u32 = 22;
 
 const VALID_MODES: [&str; 4] = ["background", "watch", "record", "direct"];
+const VALID_BROWSERS: [&str; 3] = ["clean", "chrome", "space"];
+const SLIPWING_WEB_SESSION: &str = "agent-desktop-web";
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SlipwingBrowserConnectionStatus {
+    pub status: String,
+    pub connected: bool,
+    pub route_saved: bool,
+    pub session: Option<String>,
+    pub cdp_url: Option<String>,
+    pub tabs: Option<usize>,
+    pub chrome_installed: bool,
+    pub chrome_running: bool,
+    pub remote_debugging_ready: bool,
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,9 +64,215 @@ pub struct SlipwingStatusPayload {
     pub status: String,
     pub tool_count: usize,
     pub default_mode: String,
+    pub default_browser: String,
     pub share_with_acp: bool,
     pub data_dir: String,
     pub error: Option<String>,
+    pub browser_connection: SlipwingBrowserConnectionStatus,
+}
+
+fn web_route_file(data_dir: &Path) -> PathBuf {
+    let mut os = data_dir.as_os_str().to_os_string();
+    os.push("-web-route.json");
+    PathBuf::from(os)
+}
+
+fn read_saved_web_route(data_dir: &Path) -> Option<(String, Option<String>)> {
+    let raw = std::fs::read_to_string(web_route_file(data_dir)).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let session = json
+        .get("session")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(SLIPWING_WEB_SESSION)
+        .to_string();
+    let cdp_url = json
+        .get("flags")
+        .and_then(|v| v.as_array())
+        .and_then(|flags| {
+            let mut iter = flags.iter().filter_map(|v| v.as_str());
+            while let Some(flag) = iter.next() {
+                if flag == "--cdp" {
+                    return iter.next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                }
+            }
+            None
+        });
+    Some((session, cdp_url))
+}
+
+fn read_slipwing_prefs_browser(data_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("preferences.json")).ok()?;
+    let trimmed = raw.trim_start_matches('\u{feff}');
+    let json: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let browser = json
+        .get("everywhere")
+        .and_then(|v| v.get("browser"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)?;
+    if VALID_BROWSERS.contains(&browser) {
+        Some(browser.to_string())
+    } else {
+        None
+    }
+}
+
+fn probe_local_chrome_environment() -> (bool, bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                if !base.is_empty() {
+                    candidates.push(
+                        PathBuf::from(base)
+                            .join("Google")
+                            .join("Chrome")
+                            .join("Application")
+                            .join("chrome.exe"),
+                    );
+                }
+            }
+        }
+        let chrome_installed = candidates.iter().any(|p| p.is_file());
+        let remote_debugging_ready = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|local| {
+                PathBuf::from(local)
+                    .join("Google")
+                    .join("Chrome")
+                    .join("User Data")
+                    .join("DevToolsActivePort")
+            })
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|content| !content.trim().is_empty());
+        let chrome_running = process_manager::create_command("tasklist")
+            .args(["/FI", "IMAGENAME eq chrome.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .to_ascii_lowercase()
+                    .contains("chrome.exe")
+            });
+        (chrome_installed, chrome_running, remote_debugging_ready)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (false, false, false)
+    }
+}
+
+async fn run_command_with_timeout(
+    std_cmd: std::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err(format!("Command timed out after {}s", timeout.as_secs())),
+    }
+}
+
+async fn probe_browser_connection(
+    data_dir: &Path,
+    root: Option<&Path>,
+) -> SlipwingBrowserConnectionStatus {
+    let dir_clone = data_dir.to_path_buf();
+    let saved = tokio::task::spawn_blocking(move || read_saved_web_route(&dir_clone))
+        .await
+        .ok()
+        .flatten();
+    let (chrome_installed, chrome_running, remote_debugging_ready) =
+        tokio::task::spawn_blocking(probe_local_chrome_environment)
+            .await
+            .unwrap_or((false, false, false));
+
+    let Some((session, cdp_url)) = saved else {
+        return SlipwingBrowserConnectionStatus {
+            status: "disconnected".to_string(),
+            connected: false,
+            route_saved: false,
+            session: None,
+            cdp_url: None,
+            tabs: None,
+            chrome_installed,
+            chrome_running,
+            remote_debugging_ready,
+            error: None,
+        };
+    };
+
+    let mut status = SlipwingBrowserConnectionStatus {
+        status: "stale".to_string(),
+        connected: false,
+        route_saved: true,
+        session: Some(session.clone()),
+        cdp_url,
+        tabs: None,
+        chrome_installed,
+        chrome_running,
+        remote_debugging_ready,
+        error: None,
+    };
+
+    #[cfg(target_os = "windows")]
+    if let Some(ab) = root
+        .map(|r| r.join("browser").join("bin").join("agent-browser-win32-x64.exe"))
+        .filter(|p| p.is_file())
+    {
+        let mut list_cmd = process_manager::create_command(&ab);
+        list_cmd.args(["--json", "session", "list"]);
+        if let Ok(out) = run_command_with_timeout(list_cmd, Duration::from_secs(3)).await {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let has_session = serde_json::from_str::<serde_json::Value>(stdout.trim())
+                .ok()
+                .and_then(|j| j.get("data").and_then(|d| d.get("sessions")).and_then(|s| s.as_array()).cloned())
+                .is_some_and(|arr| {
+                    arr.iter().any(|entry| {
+                        entry
+                            .as_str()
+                            .or_else(|| entry.get("name").and_then(|v| v.as_str()))
+                            .or_else(|| entry.get("session").and_then(|v| v.as_str()))
+                            .is_some_and(|name| name == session)
+                    })
+                });
+            if has_session {
+                let mut tab_cmd = process_manager::create_command(&ab);
+                tab_cmd.args(["--session", &session, "--json", "tab", "list"]);
+                if let Ok(tab_out) = run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await {
+                    let tab_stdout = String::from_utf8_lossy(&tab_out.stdout);
+                    if let Ok(j) = serde_json::from_str::<serde_json::Value>(tab_stdout.trim()) {
+                        let ok = j
+                            .get("success")
+                            .or_else(|| j.get("ok"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if ok {
+                            if let Some(tabs) = j
+                                .get("data")
+                                .and_then(|d| d.get("tabs"))
+                                .and_then(|t| t.as_array())
+                            {
+                                status.connected = true;
+                                status.status = "connected".to_string();
+                                status.tabs = Some(tabs.len());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = root;
+
+    status
 }
 
 #[derive(Debug, Clone)]
@@ -386,6 +610,25 @@ pub async fn get_slipwing_status(
         "background".to_string()
     };
 
+    let data_dir_path = resolve_slipwing_data_dir();
+    let prefs_browser = {
+        let dir = data_dir_path.clone();
+        tokio::task::spawn_blocking(move || read_slipwing_prefs_browser(&dir))
+            .await
+            .ok()
+            .flatten()
+    };
+    let default_browser = prefs_browser
+        .filter(|b| VALID_BROWSERS.contains(&b.as_str()))
+        .unwrap_or_else(|| {
+            if VALID_BROWSERS.contains(&ai.slipwing_default_browser.as_str()) {
+                ai.slipwing_default_browser
+            } else {
+                "clean".to_string()
+            }
+        });
+    let browser_connection = probe_browser_connection(&data_dir_path, root.as_deref()).await;
+
     Ok(SlipwingStatusPayload {
         supported,
         engine: if supported {
@@ -402,9 +645,11 @@ pub async fn get_slipwing_status(
         status,
         tool_count,
         default_mode,
+        default_browser,
         share_with_acp: ai.slipwing_share_with_acp,
         data_dir,
         error,
+        browser_connection,
     })
 }
 
@@ -454,6 +699,168 @@ pub async fn set_slipwing_default_mode(
     }
 
     Ok(())
+}
+
+/// Persists Slipwing's default browser target in both Flint config and Slipwing's isolated prefs.
+pub async fn set_slipwing_default_browser(
+    config_service: &Arc<ConfigService>,
+    browser: &str,
+) -> Result<(), String> {
+    if !VALID_BROWSERS.contains(&browser) {
+        return Err(format!("Unsupported Slipwing browser target: {}", browser));
+    }
+
+    config_service
+        .set_config("ai.slipwing_default_browser", browser.to_string())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let (Some(root), Some(node)) = (
+        resolve_slipwing_root(),
+        tokio::task::spawn_blocking(probe_node_runtime)
+            .await
+            .ok()
+            .flatten(),
+    ) {
+        if node.major >= SLIPWING_MIN_NODE_MAJOR {
+            let workflow_js = root.join("bin").join("workflow.js");
+            let data_dir = resolve_slipwing_data_dir();
+            let _ = std::fs::create_dir_all(&data_dir);
+            let browser_arg = format!("browser={}", browser);
+            let _ = tokio::task::spawn_blocking(move || {
+                let output = process_manager::create_command(&node.command)
+                    .arg(&workflow_js)
+                    .args(["prefs", "set", &browser_arg, "--always"])
+                    .env("AGENT_DESKTOP_HOME", &data_dir)
+                    .output();
+                if let Ok(out) = output {
+                    if !out.status.success() {
+                        warn!(
+                            "Slipwing prefs set browser returned non-zero: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        );
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn connect_slipwing_browser(
+    config_service: &Arc<ConfigService>,
+    mcp_service: Option<&Arc<MCPService>>,
+    cdp_url: Option<&str>,
+    set_as_default: bool,
+) -> Result<SlipwingStatusPayload, String> {
+    let Some(root) = resolve_slipwing_root() else {
+        return Err("Bundled Slipwing resources were not found.".to_string());
+    };
+    let Some(node) = tokio::task::spawn_blocking(probe_node_runtime)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Err("Node.js 22 or later is required for Slipwing browser connection.".to_string());
+    };
+    if node.major < SLIPWING_MIN_NODE_MAJOR {
+        return Err(format!("Node.js 22 or later is required (found {}).", node.version));
+    }
+
+    let workflow_js = root.join("bin").join("workflow.js");
+    let data_dir = resolve_slipwing_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+
+    let mut cmd = process_manager::create_command(&node.command);
+    cmd.arg(&workflow_js)
+        .arg("connect")
+        .env("AGENT_DESKTOP_HOME", &data_dir);
+    if let Some(url) = cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--cdp", url]);
+    }
+
+    let output = run_command_with_timeout(cmd, Duration::from_secs(125)).await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&stdout).ok();
+    let ok = parsed
+        .as_ref()
+        .and_then(|v| v.get("ok").or_else(|| v.get("success")).and_then(|b| b.as_bool()))
+        .unwrap_or(output.status.success());
+
+    if !ok || !output.status.success() {
+        let err_msg = parsed
+            .as_ref()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!stderr.is_empty()).then_some(stderr))
+            .or_else(|| (!stdout.is_empty()).then_some(stdout))
+            .unwrap_or_else(|| "Chrome did not accept the remote debugging connection.".to_string());
+        return Err(err_msg);
+    }
+
+    let reported_tabs = parsed
+        .as_ref()
+        .and_then(|v| v.get("data"))
+        .and_then(|d| d.get("tabs"))
+        .and_then(|n| n.as_u64())
+        .map(|n| n as usize);
+
+    if set_as_default {
+        let _ = set_slipwing_default_browser(config_service, "chrome").await;
+    }
+
+    let mut status = get_slipwing_status(config_service, mcp_service).await?;
+    status.browser_connection.connected = true;
+    status.browser_connection.status = "connected".to_string();
+    status.browser_connection.route_saved = true;
+    if status.browser_connection.tabs.is_none() {
+        status.browser_connection.tabs = reported_tabs;
+    }
+    status.browser_connection.error = None;
+    Ok(status)
+}
+
+pub async fn disconnect_slipwing_browser(
+    config_service: &Arc<ConfigService>,
+    mcp_service: Option<&Arc<MCPService>>,
+) -> Result<SlipwingStatusPayload, String> {
+    let data_dir = resolve_slipwing_data_dir();
+    let route_path = web_route_file(&data_dir);
+    if route_path.exists() {
+        let _ = std::fs::remove_file(&route_path);
+    }
+
+    if let (Some(root), Some(node)) = (
+        resolve_slipwing_root(),
+        tokio::task::spawn_blocking(probe_node_runtime)
+            .await
+            .ok()
+            .flatten(),
+    ) {
+        if node.major >= SLIPWING_MIN_NODE_MAJOR {
+            let workflow_js = root.join("bin").join("workflow.js");
+            let mut cmd = process_manager::create_command(&node.command);
+            cmd.arg(&workflow_js)
+                .arg("disconnect")
+                .env("AGENT_DESKTOP_HOME", &data_dir);
+            let _ = run_command_with_timeout(cmd, Duration::from_secs(10)).await;
+        }
+    }
+
+    let current = get_slipwing_status(config_service, mcp_service).await?;
+    if current.default_browser == "chrome" {
+        let _ = set_slipwing_default_browser(config_service, "clean").await;
+    }
+
+    get_slipwing_status(config_service, mcp_service).await
 }
 
 /// Opens the isolated Slipwing data directory in the OS file manager.

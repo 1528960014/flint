@@ -185,7 +185,7 @@ impl HarnessRegistry {
         // Toggle compaction default according to preset policy (`freehand` disables auto-compaction
         // to preserve its editable transcript projection; all other presets keep compaction on).
         let info = preset.info();
-        session.config_mut().compaction.enabled = !info.editable_transcript_projection;
+        session.set_preset_auto_compaction(!info.editable_transcript_projection);
 
         session.set_base_system_prompt(prompt);
         if let Some(prev_scope) = session.set_active_preset_scope(info.id, new_scope) {

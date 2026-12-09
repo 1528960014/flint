@@ -178,9 +178,9 @@ export interface ChatInputWorkspaceStripProps {
   };
 }
 
-export type ChatInputPermissionMode = 'ask' | 'auto' | 'full_access' | 'reject' | 'acp';
+export type ChatInputPermissionMode = 'ask' | 'auto' | 'full_access' | 'read_only' | 'reject' | 'acp';
 
-const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'reject'>> = [
+const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'reject' | 'read_only'>> = [
   'ask',
   'auto',
   'full_access',
@@ -295,6 +295,7 @@ export const ChatInputWorkspaceStrip: React.FC<ChatInputWorkspaceStripProps> = (
     ask: t('chatInput.permissionMode.ask.label'),
     auto: t('chatInput.permissionMode.auto.label'),
     full_access: t('chatInput.permissionMode.fullAccess.label'),
+    read_only: t('chatInput.permissionMode.readOnly.label'),
     reject: t('chatInput.permissionMode.reject.label'),
     acp: t('chatInput.permissionMode.acp.label'),
   } satisfies Record<ChatInputPermissionMode, string>;
@@ -310,6 +311,10 @@ export const ChatInputWorkspaceStrip: React.FC<ChatInputWorkspaceStripProps> = (
     full_access: {
       label: permissionModeLabels.full_access,
       description: t('chatInput.permissionMode.fullAccess.description'),
+    },
+    read_only: {
+      label: permissionModeLabels.read_only,
+      description: t('chatInput.permissionMode.readOnly.description'),
     },
     reject: {
       label: permissionModeLabels.reject,
@@ -487,7 +492,7 @@ export const ChatInputWorkspaceStrip: React.FC<ChatInputWorkspaceStripProps> = (
   // The trigger reports what the active turn (or the next submission while
   // idle) runs with, so a one-off outranks the session mode there.
   const permissionDisplayMode = permissionNextTurnMode ?? permissionMode;
-  const permissionModeLabel = permissionCopy[permissionDisplayMode].label;
+  const permissionModeLabel = (permissionCopy[permissionDisplayMode] ?? permissionCopy.ask).label;
   const permissionTooltip = permissionMode === 'acp'
     ? t('chatInput.permissionMode.acp.tooltip')
     : permissionNextTurnArmed
@@ -502,7 +507,7 @@ export const ChatInputWorkspaceStrip: React.FC<ChatInputWorkspaceStripProps> = (
       : permissionUnread
         ? t('chatInput.permissionMode.unreadTooltip', { mode: permissionModeLabel })
       : t('chatInput.permissionMode.current', { mode: permissionModeLabel });
-  const PermissionIcon = PERMISSION_MODE_ICONS[permissionDisplayMode];
+  const PermissionIcon = PERMISSION_MODE_ICONS[permissionDisplayMode] ?? PERMISSION_MODE_ICONS.ask;
   const permissionSessionScopeLabel = permissionControl?.scopeLabel
     ?? t('chatInput.permissionMode.globalScope');
   const permissionMenuScopeLabel = permissionSessionScopeLabel;

@@ -352,6 +352,13 @@ pub enum AgenticEvent {
         context_window: usize,
     },
 
+    ContextCompressionProgress {
+        session_id: String,
+        turn_id: String,
+        compression_id: String,
+        stage: String,
+    },
+
     ContextCompressionCompleted {
         session_id: String,
         turn_id: String,
@@ -363,6 +370,8 @@ pub enum AgenticEvent {
         duration_ms: u64,
         has_summary: bool,
         summary_source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_content: Option<String>,
         #[serde(default = "context_compression_applied_by_default")]
         applied: bool,
     },
@@ -786,6 +795,7 @@ impl AgenticEvent {
             | Self::DialogTurnCompleted { session_id, .. }
             | Self::TokenUsageUpdated { session_id, .. }
             | Self::ContextCompressionStarted { session_id, .. }
+            | Self::ContextCompressionProgress { session_id, .. }
             | Self::ContextCompressionCompleted { session_id, .. }
             | Self::ContextCompressionFailed { session_id, .. }
             | Self::ThreadGoalUpdated { session_id, .. }
@@ -820,6 +830,7 @@ impl AgenticEvent {
             | Self::DialogTurnFailed { turn_id, .. }
             | Self::TokenUsageUpdated { turn_id, .. }
             | Self::ContextCompressionStarted { turn_id, .. }
+            | Self::ContextCompressionProgress { turn_id, .. }
             | Self::ContextCompressionCompleted { turn_id, .. }
             | Self::ContextCompressionFailed { turn_id, .. }
             | Self::ModelRoundStarted { turn_id, .. }
@@ -865,6 +876,7 @@ impl AgenticEvent {
             | Self::TokenUsageUpdated { .. }
             | Self::DialogTurnCompleted { .. }
             | Self::ContextCompressionStarted { .. }
+            | Self::ContextCompressionProgress { .. }
             | Self::ThreadGoalUpdated { .. }
             | Self::UserSteeringInjected { .. }
             | Self::PromptSuggestionGenerated { .. }

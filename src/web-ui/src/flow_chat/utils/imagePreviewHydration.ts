@@ -1,3 +1,4 @@
+import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { getMimeTypeFromFilename } from './imageUtils';
 
@@ -321,7 +322,9 @@ export class ImagePreviewHydrationCache {
       .then((base64Content) => {
         const mime = resolveMimeType(base64Content, normalizedPath, options.mimeType);
         const dataUrl = `data:${mime};base64,${base64Content}`;
-        this.set(normalizedPath, options.surfaceEpoch, dataUrl);
+        // A clear (or a replacement read) retired this request. Its caller
+        // still gets its result; the obsolete URL must not regain residency.
+        if (this.inflight.get(key) === promise) this.set(normalizedPath, options.surfaceEpoch, dataUrl);
         return dataUrl;
       })
       .finally(() => {
@@ -350,6 +353,10 @@ export class ImagePreviewHydrationCache {
 }
 
 const defaultImagePreviewCache = new ImagePreviewHydrationCache();
+// Keys include the activation epoch: old previews become unreachable to all
+// future lookups on a switch, even when returning to the same device.
+const stopPreviewReset = onSurfaceActivated(() => defaultImagePreviewCache.clear());
+if (import.meta.hot) import.meta.hot.dispose(stopPreviewReset);
 
 export function getCachedImagePreviewDataUrl(path: string, surfaceEpoch: number): string | undefined {
   return defaultImagePreviewCache.get(path, surfaceEpoch);

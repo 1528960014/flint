@@ -118,6 +118,7 @@ import {
 import { resolveSessionDriverId } from '../session-drivers/resolve';
 import {
   isProvisionalUsageReportTurn,
+  indexOfDialogTurn,
   isProjectedSessionEmpty,
   canonicalSessionTurns,
   lastUserDialogTurn,
@@ -329,9 +330,13 @@ export class FlowChatStore {
   private readonly persistedHistoryTurns = new WeakSet<DialogTurn>();
   private readonly persistedHistoryTurnIds = new Map<string, Set<string>>();
   private readonly historyTurnBytes = new WeakMap<DialogTurn, number>();
-  private readonly historyTurnBytesByKey = new Map<string, number>();
   private readonly liveTurnBytesCache = new Map<string, { bytes: number; measuredAt: number }>();
-  private readonly historyResidency = new Map<string, { key: object; turns: Set<DialogTurn>; lastUsedAt: number }>();
+  private readonly historyResidency = new Map<string, {
+    key: object;
+    dialogTurns: DialogTurn[];
+    ranges: SessionHistoryViewState['loadedRanges'] | undefined;
+    lastUsedAt: number;
+  }>();
   private readonly historyLeases = new Map<string, number>();
   private historyBudgetTimer: ReturnType<typeof setTimeout> | undefined;
   private sessionTurnWindowRequests = new Map<string, Promise<LoadSessionTurnWindowResponse>>();
@@ -499,8 +504,17 @@ export class FlowChatStore {
     });
   }
 
-  public markDialogTurnPersisted(sessionId: string, turnId: string): void {
+  public markDialogTurnPersisted(sessionId: string, turnId: string, savedTurn?: DialogTurn): void {
     if (!sessionId || !turnId) return;
+    if (savedTurn) {
+      const turns = this.state.sessions.get(sessionId)?.dialogTurns;
+      // An acknowledgement of an older (or partial) checkpoint cannot make a
+      // newer body with the same id safe to unload.
+      if (!isTerminalRelayTurnStatus(savedTurn.status) || !turns
+        || turns[indexOfDialogTurn(turns, turnId)] !== savedTurn) return;
+      this.persistedHistoryTurns.add(savedTurn);
+      this.scheduleHistoryBudget();
+    }
     const key = this.surfaceKey(sessionId);
     let ids = this.persistedHistoryTurnIds.get(key);
     if (!ids) {
@@ -530,23 +544,18 @@ export class FlowChatStore {
     return false;
   }
 
-  private estimateTurnBytesCached(turn: DialogTurn): number {
+  private estimateTurnBytesCached(turn: DialogTurn, sessionKey: string): number {
     let size = this.historyTurnBytes.get(turn);
     if (size !== undefined) return size;
     const isTerminal = turn.status === 'completed' || turn.status === 'cancelled' || turn.status === 'error';
-    const cacheKey = isTerminal
-      ? `${turn.id}:${turn.status}:${turn.modelRounds.length}:${turn.endTime ?? 0}`
-      : null;
-    if (cacheKey) {
-      this.liveTurnBytesCache.delete(turn.id);
-      const cached = this.historyTurnBytesByKey.get(cacheKey);
-      if (cached !== undefined) {
-        this.historyTurnBytes.set(turn, cached);
-        return cached;
-      }
+    const liveKey = JSON.stringify([sessionKey, turn.id]);
+    if (isTerminal) {
+      // Equal IDs/status/round counts do not imply equal attachment or tool
+      // bodies. Only the WeakMap's exact immutable object is a size receipt.
+      this.liveTurnBytesCache.delete(liveKey);
     } else {
       const now = Date.now();
-      const liveCached = this.liveTurnBytesCache.get(turn.id);
+      const liveCached = this.liveTurnBytesCache.get(liveKey);
       if (liveCached && now - liveCached.measuredAt < 5000) {
         this.historyTurnBytes.set(turn, liveCached.bytes);
         return liveCached.bytes;
@@ -554,18 +563,12 @@ export class FlowChatStore {
     }
     size = estimateRetainedBytes(turn);
     this.historyTurnBytes.set(turn, size);
-    if (cacheKey) {
-      if (this.historyTurnBytesByKey.size >= 2000) {
-        const firstKey = this.historyTurnBytesByKey.keys().next().value;
-        if (firstKey !== undefined) this.historyTurnBytesByKey.delete(firstKey);
-      }
-      this.historyTurnBytesByKey.set(cacheKey, size);
-    } else {
+    if (!isTerminal) {
       if (this.liveTurnBytesCache.size >= 256) {
         const firstKey = this.liveTurnBytesCache.keys().next().value;
         if (firstKey !== undefined) this.liveTurnBytesCache.delete(firstKey);
       }
-      this.liveTurnBytesCache.set(turn.id, { bytes: size, measuredAt: Date.now() });
+      this.liveTurnBytesCache.set(liveKey, { bytes: size, measuredAt: Date.now() });
     }
     return size;
   }
@@ -575,6 +578,8 @@ export class FlowChatStore {
     this.historyBudgetTimer = setTimeout(() => {
       this.historyBudgetTimer = undefined;
       this.updateHistoryResidency();
+      // Lease/hydration eligibility can change without either body array changing.
+      resourceBudget.trim();
     }, 500);
   }
 
@@ -582,23 +587,28 @@ export class FlowChatStore {
     const present = new Set<string>();
     for (const surface of this.surfaceContainers.values()) {
       for (const [sessionId, session] of surface.state.sessions) {
-        const id = surfaceScopedKey(surface.surfaceId, sessionId);
         const view = surface.sessionHistoryViews.get(sessionId);
-        // Canonical tail and ranges alias the same Turns. Count their union.
-        const turns = new Set([...session.dialogTurns, ...(view?.loadedRanges.flatMap(range => range.turns) ?? [])]);
-        if (turns.size === 0) continue;
-        present.add(id);
-        let resident = this.historyResidency.get(id);
-        if (!resident) {
-          resident = { key: {}, turns, lastUsedAt: Date.now() };
-          this.historyResidency.set(id, resident);
-        } else if (turns.size !== resident.turns.size || [...turns].some(turn => !resident!.turns.has(turn))) {
-          resident.lastUsedAt = Date.now();
-          resident.turns = turns;
+        const ranges = view?.loadedRanges;
+        if (!session.dialogTurns.length && !ranges?.length) continue;
+        const id = surfaceScopedKey(surface.surfaceId, sessionId);
+        const prior = this.historyResidency.get(id);
+        if (prior && prior.dialogTurns === session.dialogTurns && prior.ranges === ranges) {
+          present.add(id);
+          continue;
         }
+        // Both owners are immutable. Recount their union only when a body
+        // owner changed, not for every cold transcript on every streaming tick.
+        const turns = new Set(session.dialogTurns);
+        for (const range of ranges ?? []) {
+          for (const turn of range.turns) turns.add(turn);
+        }
+        if (!turns.size) continue;
+        present.add(id);
+        const resident = { key: prior?.key ?? {}, dialogTurns: session.dialogTurns, ranges, lastUsedAt: Date.now() };
+        this.historyResidency.set(id, resident);
         let bytes = 0;
         for (const turn of turns) {
-          bytes += this.estimateTurnBytesCached(turn);
+          bytes += this.estimateTurnBytesCached(turn, id);
         }
         resourceBudget.set(resident.key, {
           kind: 'history', bytes, lastUsedAt: resident.lastUsedAt,
@@ -610,7 +620,14 @@ export class FlowChatStore {
             // Relay replicas and dispatch observers own live cursors, revisions
             // and mailboxes. Their optional prefetch is bounded separately.
             if (surface.surfaceId !== 'local' || dispatchObserverOwnsSession(sessionId, current)) return 'remote-owner';
-            if (current.historyState !== 'ready') return 'hydration';
+            if (current.historyState !== 'ready') {
+              // A locally created session stays "new" even after every turn is
+              // on disk. Require exact body receipts, not inferred IDs/status.
+              if (current.historyState !== 'new' || current.status !== 'idle' || current.isTransient
+                || current.draft || current.externalPlaceholder || current.isPartial
+                || !sessionOwningWorkspaceId(current) || !current.dialogTurns.length
+                || !current.dialogTurns.every(turn => this.persistedHistoryTurns.has(turn))) return 'hydration';
+            }
             const activity = sessionActivityStore.get(sessionId, surface.surfaceId)?.summary;
             if (activity && (activity.execution !== 'idle' || activity.pendingApprovals > 0
               || activity.pendingQuestions > 0)) return 'runtime-interaction';
@@ -665,7 +682,7 @@ export class FlowChatStore {
             const hasMoreThanTail = current.dialogTurns.length > tail.length
               || (view?.loadedRanges.some(range => range.turns.length > 0 && range.startOrdinal < total - tail.length) ?? false);
             const catalog = view?.catalog ?? current.turnCatalog ?? null;
-            if (view && catalog && tail.length > 0 && total >= tail.length && hasMoreThanTail) {
+            if (current.historyState === 'ready' && view && catalog && tail.length > 0 && total >= tail.length && hasMoreThanTail) {
               surface.sessionHistoryViews.set(sessionId, {
                 catalog,
                 loadedRanges: [{
@@ -680,14 +697,19 @@ export class FlowChatStore {
               const sessions = new Map(surface.state.sessions);
               sessions.set(sessionId, { ...current, dialogTurns: tail, isPartial: true, loadedTurnCount: tail.length });
               surface.state = { ...surface.state, sessions };
+              // ResourceBudget removed the full body before this callback;
+              // account the retained tail even if no more events ever arrive.
+              this.scheduleHistoryBudget();
               if (surface.surfaceId === getActiveSurfaceId()) this.notifyListeners();
               return;
             }
+            this.persistedHistoryTurnIds.delete(id);
             surface.sessionHistoryViews.delete(sessionId);
             surface.sessionHistoryTurnAccessTimes.delete(sessionId);
             const sessions = new Map(surface.state.sessions);
             sessions.set(sessionId, { ...current, dialogTurns: [], isHistorical: true,
-              historyState: 'metadata-only', isPartial: true, loadedTurnCount: 0 });
+              historyState: 'metadata-only', isPartial: true, loadedTurnCount: 0,
+              ...(current.historyState === 'new' ? { totalTurnCount: total } : {}) });
             surface.state = { ...surface.state, sessions };
             if (surface.surfaceId === getActiveSurfaceId()) this.notifyListeners();
           },
@@ -1693,7 +1715,13 @@ export class FlowChatStore {
       this.sessionHistoryViews.delete(sessionId);
       this.sessionHistoryTurnAccessTimes.delete(sessionId);
       this.userQuestionSnapshotRevisions.delete(sessionId);
-      this.persistedHistoryTurnIds.delete(this.surfaceKey(sessionId));
+      const key = this.surfaceKey(sessionId);
+      this.persistedHistoryTurnIds.delete(key);
+      const resident = this.historyResidency.get(key);
+      if (resident) {
+        resourceBudget.delete(resident.key);
+        this.historyResidency.delete(key);
+      }
       useCheckpointStore.getState().resetSession(sessionId);
     }
 
@@ -3056,6 +3084,7 @@ export class FlowChatStore {
       projectWorkspaceId?: string;
       executionTarget?: Session['config']['executionTarget'];
       workspaceId?: string;
+      modelName?: string;
     },
     remoteConnectionId?: string,
     remoteSshHost?: string
@@ -3088,6 +3117,7 @@ export class FlowChatStore {
           executionTarget: meta?.executionTarget,
           workspaceId: meta?.workspaceId,
           projectWorkspaceId: meta?.projectWorkspaceId,
+          ...(meta?.modelName?.trim() ? { modelName: meta.modelName.trim() } : {}),
         } as any,
         createdAt: Date.now(),
         lastActiveAt: Date.now(),
@@ -4425,7 +4455,10 @@ export class FlowChatStore {
     const removedSessionIds = container
       ? Array.from(container.state.sessions.keys())
       : [];
+    for (const subscription of container?.relaySessionHistory.values() ?? []) subscription.close();
+    container?.relaySessionHistory.clear();
     this.surfaceContainers.delete(surfaceId);
+    for (const id of removedSessionIds) this.persistedHistoryTurnIds.delete(surfaceScopedKey(surfaceId, id));
     for (const [id, resident] of this.historyResidency) {
       if (surfaceOfScopedKey(id) !== surfaceId) continue;
       resourceBudget.delete(resident.key);
@@ -5265,9 +5298,13 @@ export class FlowChatStore {
       const session = prev.sessions.get(sessionId);
       if (!session) return prev;
 
-      const updatedDialogTurns = session.dialogTurns.map(turn => 
-        turn.id === dialogTurnId ? updater(turn) : turn
-      );
+      const turns = session.dialogTurns;
+      const index = indexOfDialogTurn(turns, dialogTurnId);
+      if (index < 0) return prev;
+      const updated = updater(turns[index]);
+      if (updated === turns[index]) return prev;
+      const updatedDialogTurns = turns.slice();
+      updatedDialogTurns[index] = updated;
 
       const updatedSession = {
         ...session,
@@ -5527,13 +5564,21 @@ export class FlowChatStore {
    * Silent update ModelRound item (does not trigger listeners)
    * Used for batch update scenarios
    */
-  public updateModelRoundItemSilent(sessionId: string, dialogTurnId: string, itemId: string, updates: Partial<FlowItem>): boolean {
+  public updateModelRoundItemSilent(
+    sessionId: string, dialogTurnId: string, itemId: string, updates: Partial<FlowItem>,
+    source?: 'narrative-delta',
+  ): boolean {
+    // TextChunkModule also stamps time, retry identity and thinking UI flags.
+    // Unlike a generic tool status patch, continuing that item cannot change
+    // turn lifecycle, pending tools or any navigation fact.
+    if (source === 'narrative-delta') this.streamingNavSkipDepth += 1;
     const prevSilentMode = this.silentMode;
     this.silentMode = true;
     try {
       return this.updateModelRoundItem(sessionId, dialogTurnId, itemId, updates);
     } finally {
       this.silentMode = prevSilentMode;
+      if (source === 'narrative-delta') this.streamingNavSkipDepth -= 1;
     }
   }
 
@@ -5556,7 +5601,8 @@ export class FlowChatStore {
       TokenUsage,
       'inputTokens' | 'outputTokens' | 'cachedTokens' | 'totalTokens' | 'turnId' | 'source'
     >,
-    dialogTurnId?: string
+    dialogTurnId?: string,
+    estimatedContextTokens?: number
   ): void {
     this.setState(prev => {
       const session = prev.sessions.get(sessionId);
@@ -5604,7 +5650,9 @@ export class FlowChatStore {
 
       const updatedSession = {
         ...session,
-        currentTokenUsage: nextTokenUsage,
+        currentTokenUsage: estimatedContextTokens !== undefined
+          ? { ...nextTokenUsage, inputTokens: estimatedContextTokens, totalTokens: estimatedContextTokens, estimated: true }
+          : nextTokenUsage,
         dialogTurns
       };
 
@@ -5664,16 +5712,18 @@ export class FlowChatStore {
   public rollbackTokenUsage(): void {
   }
 
-  public updateSessionMaxContextTokens(sessionId: string, maxContextTokens: number | undefined): void {
+  public updateSessionMaxContextTokens(sessionId: string, maxContextTokens: number | undefined, budget?: Session['reportedCompactionBudget']): void {
     this.setState(prev => {
       const session = prev.sessions.get(sessionId);
       if (!session) return prev;
 
-      if (session.maxContextTokens === maxContextTokens) return prev;
+      if (session.maxContextTokens === maxContextTokens && (!budget ||
+        (session.reportedCompactionBudget?.model === budget.model && session.reportedCompactionBudget.threshold === budget.threshold))) return prev;
 
       const updatedSession = {
         ...session,
-        maxContextTokens
+        maxContextTokens,
+        ...(budget ? { reportedCompactionBudget: budget } : {}),
       };
 
       const newSessions = new Map(prev.sessions);
@@ -6259,6 +6309,10 @@ export class FlowChatStore {
           && !(existingSession?.sessionKind === 'subagent' && existingSession.continuationPolicy === undefined)
           && !existingSession?.externalHistory && !existingSession?.externalBranchOf
           && !metadata.customMetadata?.externalHistoryMode && !metadata.customMetadata?.externalBranchOf) {
+          const persistedModel = typeof metadata.modelName === 'string' ? metadata.modelName.trim() : '';
+          if (persistedModel && !existingSession.config.modelName?.trim()) {
+            this.updateSessionModelName(metadata.sessionId, persistedModel);
+          }
           return;
         }
         if (!includeArchived && metadata.status === 'archived') {

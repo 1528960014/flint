@@ -22,7 +22,7 @@ import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
 import { LazyPrismContextVialGlyph as PrismContextVialGlyph } from '@/features/prism-suite/lazy';
 import { resolveContextUsageRing } from '../usage/contextUsageRing';
 
-const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'reject'>> = [
+const NATIVE_PERMISSION_MODES: Array<Exclude<ChatInputPermissionMode, 'acp' | 'reject' | 'read_only'>> = [
   'ask',
   'auto',
   'full_access',
@@ -55,6 +55,7 @@ export const PERMISSION_MODE_ICONS: Record<ChatInputPermissionMode, LucideIcon> 
   ask: ShieldAlert,
   auto: ShieldCheck,
   full_access: ShieldZapIcon,
+  read_only: Shield,
   reject: Shield,
   acp: Shield,
 };
@@ -178,6 +179,10 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
       label: t('chatInput.permissionMode.fullAccess.label'),
       description: t('chatInput.permissionMode.fullAccess.description'),
     },
+    read_only: {
+      label: t('chatInput.permissionMode.readOnly.label'),
+      description: t('chatInput.permissionMode.readOnly.description'),
+    },
     reject: {
       label: t('chatInput.permissionMode.reject.label'),
       description: t('chatInput.permissionMode.reject.description'),
@@ -203,7 +208,7 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
   const permissionNextTurnArmed = permissionNextTurnMode !== null;
   const permissionActiveTurn = permissionMode !== 'acp' && Boolean(permissionControl.activeTurn);
   const permissionDisplayMode = permissionNextTurnMode ?? permissionMode;
-  const permissionModeLabel = permissionCopy[permissionDisplayMode].label;
+  const permissionModeLabel = (permissionCopy[permissionDisplayMode] ?? permissionCopy.ask).label;
   const permissionTooltip = permissionNextTurnArmed
     ? t(
         permissionActiveTurn
@@ -216,7 +221,7 @@ export const ComposerEngineOrPermissionBadge: React.FC<ComposerEngineOrPermissio
       : permissionUnread
         ? t('chatInput.permissionMode.unreadTooltip', { mode: permissionModeLabel })
         : t('chatInput.permissionMode.current', { mode: permissionModeLabel });
-  const PermissionIcon = PERMISSION_MODE_ICONS[permissionDisplayMode];
+  const PermissionIcon = PERMISSION_MODE_ICONS[permissionDisplayMode] ?? PERMISSION_MODE_ICONS.ask;
   const permissionScopeLabel = permissionControl.scopeLabel ?? t('chatInput.permissionMode.globalScope');
 
   const dockMode = engineBadge ? 'twin' : 'single';

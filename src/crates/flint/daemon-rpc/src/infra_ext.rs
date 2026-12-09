@@ -8,11 +8,13 @@
 
 use crate::chat_ai::{BoundedLruMap, BoundedLruSet};
 use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request, ConfigStore};
+use crate::search_bridge::SearchIndexBridge;
 use crate::system::check_command;
 use crate::workspace::{ExplorerNodeDto, WorkspaceInfoDto, WorkspaceStore};
 use crate::{DaemonEventBus, DaemonRouter};
 use chrono::Utc;
 use dashmap::DashMap;
+use futures_util::StreamExt;
 use notify::{
     event::{ModifyKind, RenameMode},
     Config as NotifyConfig, Event as NotifyEvent, EventKind as NotifyEventKind, RecommendedWatcher,
@@ -20,9 +22,10 @@ use notify::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -46,7 +49,6 @@ const WORKSPACE_CATALOG_CHANGED_EVENT: &str = "workspace-catalog-changed";
 const MAX_BROWSER_DROP_FILES: usize = 4096;
 const MAX_UPLOADED_IMAGES: usize = 64;
 const MAX_DROPPED_FILES: usize = 128;
-const MAX_SEARCH_INDEXES: usize = 64;
 const MAX_ACTIVE_SEARCHES: usize = 128;
 const MAX_ACP_SESSIONS: usize = 64;
 const MAX_ACP_CANCELLED_TURNS: usize = 128;
@@ -844,15 +846,6 @@ impl FileWatchState {
 }
 
 #[derive(Debug, Clone)]
-struct SearchRepoIndexRecord {
-    repo_id: String,
-    repo_path: String,
-    phase: String,
-    last_rebuild_unix_secs: Option<u64>,
-    last_probe_unix_secs: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
 struct AcpSessionState {
     client_id: String,
     remote_session_id: Option<String>,
@@ -1377,27 +1370,63 @@ fn select_electron_platform_release(
     None
 }
 
+fn select_electron_platform_release_for_tag(
+    releases: Vec<GitHubReleaseDto>,
+    target_os: &str,
+    target_arch: &str,
+    requested_tag: Option<&str>,
+) -> Option<RemoteReleaseInfoDto> {
+    let wanted = requested_tag.map(str::trim).filter(|s| !s.is_empty());
+    let filtered: Vec<GitHubReleaseDto> = match wanted {
+        Some(tag) => releases
+            .into_iter()
+            .filter(|r| !r.draft && r.tag_name.trim() == tag)
+            .collect(),
+        None => releases,
+    };
+    select_electron_platform_release(filtered, target_os, target_arch)
+}
+
+fn ensure_updater_tls_provider() {
+    openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
+    flint_host_paths::ensure_ring_crypto_provider();
+}
+
+fn build_updater_http_client(app_version: &str, timeout: Option<Duration>) -> Result<reqwest::Client, String> {
+    ensure_updater_tls_provider();
+    let mut builder = reqwest::Client::builder()
+        .user_agent(format!("Flint-Updater/{app_version}"))
+        .connect_timeout(Duration::from_secs(15));
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client for update operation: {e}"))
+}
+
 async fn fetch_latest_github_release(
     api_base: &str,
     repo: &str,
     app_version: &str,
 ) -> Result<Option<RemoteReleaseInfoDto>, String> {
-    flint_host_paths::ensure_ring_crypto_provider();
+    fetch_github_release_for_tag(api_base, repo, app_version, None).await
+}
+
+async fn fetch_github_release_for_tag(
+    api_base: &str,
+    repo: &str,
+    app_version: &str,
+    requested_tag: Option<&str>,
+) -> Result<Option<RemoteReleaseInfoDto>, String> {
     let url = format!(
         "{}/repos/{}/releases?per_page=15",
         api_base.trim_end_matches('/'),
         repo.trim()
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client for update check: {e}"))?;
+    let client = build_updater_http_client(app_version, Some(Duration::from_secs(15)))?;
     let mut req = client
         .get(&url)
-        .header(
-            reqwest::header::USER_AGENT,
-            format!("Flint-Updater/{app_version}"),
-        )
         .header(reqwest::header::ACCEPT, "application/vnd.github+json");
     if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
         let trimmed = token.trim();
@@ -1420,11 +1449,213 @@ async fn fetch_latest_github_release(
         .json()
         .await
         .map_err(|e| format!("Failed to parse GitHub Releases payload: {e}"))?;
-    Ok(select_electron_platform_release(
+    Ok(select_electron_platform_release_for_tag(
         releases,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        requested_tag,
     ))
+}
+
+fn is_update_dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(
+        ".flint-update-write-probe-{}-{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    match File::create(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn parse_sha256_for_asset(checksums_text: &str, asset_name: &str) -> Option<String> {
+    let cleaned = checksums_text.trim_start_matches('\u{feff}');
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(file_part) = parts.next() else {
+            continue;
+        };
+        let candidate_name = file_part.trim_start_matches('*');
+        if hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+            && candidate_name.eq_ignore_ascii_case(asset_name)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn sanitize_update_asset_filename(asset_name: &str) -> Result<String, String> {
+    let trimmed = asset_name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("Unsafe update asset filename: '{asset_name}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn classify_update_artifact(asset_name: &str) -> (&'static str, &'static str) {
+    let lower = asset_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".msi")
+        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
+    {
+        ("nsis-installer", "launch-installer")
+    } else if lower.ends_with(".exe") {
+        ("portable-exe", "reveal-package")
+    } else if lower.ends_with(".dmg") {
+        ("dmg", "open-package")
+    } else if lower.ends_with(".appimage") {
+        ("appimage", "reveal-package")
+    } else if lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        ("archive", "open-package")
+    } else {
+        ("unknown", "reveal-package")
+    }
+}
+
+fn file_sha256_and_size(path: &Path) -> Result<(String, u64), String> {
+    let mut file = File::open(path)
+        .map_err(|e| format!("Failed to open {} for SHA-256 verification: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((format!("{:x}", hasher.finalize()), total))
+}
+
+fn validate_downloaded_artifact_file(path: &Path, asset_name: &str) -> Result<(), String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Failed to inspect downloaded artifact: {e}"))?;
+    if meta.len() == 0 {
+        return Err("Downloaded update artifact is empty".to_string());
+    }
+    let lower = asset_name.to_ascii_lowercase();
+    if lower.ends_with(".exe") {
+        let mut file = File::open(path)
+            .map_err(|e| format!("Failed to open downloaded executable: {e}"))?;
+        let mut magic = [0u8; 2];
+        file.read_exact(&mut magic)
+            .map_err(|_| "Downloaded executable is truncated or unreadable".to_string())?;
+        if &magic != b"MZ" {
+            return Err(
+                "Downloaded executable failed PE header check (expected MZ magic bytes)".to_string(),
+            );
+        }
+    } else if lower.ends_with(".zip") {
+        let file = File::open(path)
+            .map_err(|e| format!("Failed to open downloaded ZIP archive: {e}"))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("Downloaded update ZIP archive is invalid: {e}"))?;
+        for idx in 0..archive.len() {
+            let entry = archive
+                .by_index(idx)
+                .map_err(|e| format!("Failed to inspect ZIP entry #{idx}: {e}"))?;
+            if entry.enclosed_name().is_none() {
+                return Err(format!(
+                    "Unsafe path detected inside update archive: {}",
+                    entry.name()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn path_is_within_dir(base_dir: &Path, candidate: &Path) -> bool {
+    let Ok(canon_base) = dunce::canonicalize(base_dir) else {
+        return false;
+    };
+    let Ok(canon_candidate) = dunce::canonicalize(candidate) else {
+        return false;
+    };
+    canon_candidate.starts_with(&canon_base)
+}
+
+fn inspect_staged_electron_update(stage_root: &Path) -> Option<Value> {
+    let stage_dir = stage_root.join("staged");
+    let manifest_path = stage_dir.join("staged-update.json");
+    if !manifest_path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let manifest: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let asset_path_str = manifest.get("assetPath")?.as_str()?;
+    let asset_path = Path::new(asset_path_str);
+    if !asset_path.is_file() || !path_is_within_dir(&stage_dir, asset_path) {
+        return None;
+    }
+    let expected_bytes = manifest.get("binaryBytes")?.as_u64()?;
+    let actual_bytes = fs::metadata(asset_path).ok()?.len();
+    if actual_bytes == 0 || actual_bytes != expected_bytes {
+        return None;
+    }
+    Some(manifest)
+}
+
+fn revalidate_staged_update_for_apply(stage_root: &Path, staged: &Value) -> Result<Value, String> {
+    let stage_dir = stage_root.join("staged");
+    let asset_path_str = staged
+        .get("assetPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Staged update manifest is missing assetPath".to_string())?;
+    let asset_path = Path::new(asset_path_str);
+    if !asset_path.is_file() {
+        return Err(format!(
+            "Staged update file no longer exists: {}",
+            asset_path.display()
+        ));
+    }
+    if !path_is_within_dir(&stage_dir, asset_path) {
+        return Err("Staged update file path escapes the update staging directory".to_string());
+    }
+    let expected_sha = staged
+        .get("binarySha256")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 64)
+        .ok_or_else(|| "Staged update manifest is missing valid binarySha256".to_string())?;
+    let (actual_sha, actual_bytes) = file_sha256_and_size(asset_path)?;
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        return Err(format!(
+            "Staged update integrity check failed (expected SHA-256 {expected_sha}, got {actual_sha})"
+        ));
+    }
+    if let Some(expected_bytes) = staged.get("binaryBytes").and_then(Value::as_u64) {
+        if actual_bytes != expected_bytes {
+            return Err(format!(
+                "Staged update size mismatch (expected {expected_bytes} bytes, got {actual_bytes})"
+            ));
+        }
+    }
+    Ok(staged.clone())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1436,6 +1667,8 @@ struct AppUpdateRuntimeState {
     installed_frontend_revision: Option<String>,
     install_mode: Option<String>,
     install_dir: String,
+    #[serde(skip)]
+    stage_root: PathBuf,
     can_self_update: bool,
     repo: String,
     api_base: String,
@@ -1449,10 +1682,12 @@ struct AppUpdateRuntimeState {
     percent: Option<f64>,
     download_error: Option<String>,
     last_checked_at_utc: Option<String>,
+    #[serde(skip)]
+    in_flight_tag: Option<String>,
 }
 
 impl AppUpdateRuntimeState {
-    fn new(app_version: &str, install_dir: String) -> Self {
+    fn new(app_version: &str, install_dir: String, base_dir: &Path) -> Self {
         let installed = detect_installed_release_metadata(Path::new(&install_dir), app_version);
         let repo = std::env::var("FLINT_UPDATE_REPO")
             .ok()
@@ -1464,6 +1699,15 @@ impl AppUpdateRuntimeState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_GITHUB_API_BASE.to_string());
+        let stage_root = base_dir.join("updates");
+        let is_unpacked_direct = installed.install_mode.as_deref() == Some("unpacked-direct");
+        let can_self_update = !is_unpacked_direct && is_update_dir_writable(&stage_root);
+        let staged = if is_unpacked_direct {
+            None
+        } else {
+            inspect_staged_electron_update(&stage_root)
+        };
+        let update_available = staged.is_some();
         Self {
             current_version: app_version.to_string(),
             installed_release_tag: installed.release_tag,
@@ -1471,12 +1715,13 @@ impl AppUpdateRuntimeState {
             installed_frontend_revision: installed.frontend_revision,
             install_mode: installed.install_mode,
             install_dir,
-            can_self_update: false,
+            stage_root,
+            can_self_update,
             repo,
             api_base,
-            staged: None,
+            staged,
             latest_release: None,
-            update_available: false,
+            update_available,
             download_phase: "idle".to_string(),
             download_release_tag: None,
             downloaded_bytes: 0,
@@ -1484,6 +1729,7 @@ impl AppUpdateRuntimeState {
             percent: None,
             download_error: None,
             last_checked_at_utc: None,
+            in_flight_tag: None,
         }
     }
 
@@ -1510,6 +1756,190 @@ impl AppUpdateRuntimeState {
             "lastCheckedAtUtc": self.last_checked_at_utc,
         })
     }
+}
+
+async fn download_verify_and_stage_electron_update(
+    store: &InfraExtStore,
+    events: &DaemonEventBus,
+    stage_root: &Path,
+    release: &RemoteReleaseInfoDto,
+    app_version: &str,
+) -> Result<Value, String> {
+    let client = build_updater_http_client(app_version, None)?;
+    let safe_asset_name = sanitize_update_asset_filename(&release.asset_name)?;
+
+    // 1. Fetch optional SHA256SUMS.txt before downloading the binary.
+    let expected_sha256 = if let Some(checksums_url) = release.checksums_url.as_deref() {
+        let resp = client
+            .get(checksums_url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
+        if resp.status().is_success() {
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
+            parse_sha256_for_asset(&text, &release.asset_name)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    fs::create_dir_all(stage_root)
+        .map_err(|e| format!("Failed to create update staging root: {e}"))?;
+    let temp_part = stage_root.join(format!(
+        "_download-{}-{}.part",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+
+    // 2. Stream release asset to disk while hashing incrementally.
+    let response = client
+        .get(&release.asset_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download update asset '{}': {e}", release.asset_name))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Update download failed with HTTP {} for '{}'",
+            response.status().as_u16(),
+            release.asset_name
+        ));
+    }
+
+    let total_bytes = response
+        .content_length()
+        .or_else(|| (release.asset_size > 0).then_some(release.asset_size));
+    let mut out_file = File::create(&temp_part)
+        .map_err(|e| format!("Failed to create temporary update file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    let mut last_percent = 0u8;
+    let mut stream = response.bytes_stream();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| {
+            let _ = fs::remove_file(&temp_part);
+            format!("Update download stream interrupted: {e}")
+        })?;
+        out_file.write_all(&chunk).map_err(|e| {
+            let _ = fs::remove_file(&temp_part);
+            format!("Failed writing downloaded update asset: {e}")
+        })?;
+        hasher.update(&chunk);
+        downloaded += chunk.len() as u64;
+
+        let percent = total_bytes
+            .filter(|t| *t > 0)
+            .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+        if percent.unwrap_or(0) >= last_percent.saturating_add(2)
+            || downloaded == total_bytes.unwrap_or(0)
+        {
+            last_percent = percent.unwrap_or(last_percent);
+            let progress = {
+                let mut guard = store.app_update.lock().await;
+                guard.downloaded_bytes = downloaded;
+                guard.total_bytes = total_bytes;
+                guard.percent = percent.map(f64::from);
+                guard.to_status_json()["download"].clone()
+            };
+            events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+        }
+    }
+    out_file.flush().map_err(|e| {
+        let _ = fs::remove_file(&temp_part);
+        format!("Failed flushing downloaded update asset: {e}")
+    })?;
+    drop(out_file);
+
+    // 3. Verify SHA-256 checksum & artifact header safety.
+    {
+        let progress = {
+            let mut guard = store.app_update.lock().await;
+            guard.download_phase = "verifying".to_string();
+            guard.downloaded_bytes = downloaded;
+            guard.total_bytes = total_bytes.or(Some(downloaded));
+            guard.percent = Some(100.0);
+            guard.to_status_json()["download"].clone()
+        };
+        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+    }
+
+    let actual_sha256 = format!("{:x}", hasher.finalize());
+    let checksum_verified = if let Some(expected) = expected_sha256 {
+        if !actual_sha256.eq_ignore_ascii_case(&expected) {
+            let _ = fs::remove_file(&temp_part);
+            return Err(format!(
+                "Downloaded update SHA-256 verification failed (expected {expected}, got {actual_sha256})"
+            ));
+        }
+        true
+    } else {
+        false
+    };
+
+    if let Err(err) = validate_downloaded_artifact_file(&temp_part, &safe_asset_name) {
+        let _ = fs::remove_file(&temp_part);
+        return Err(err);
+    }
+
+    // 4. Atomically move into `<stage_root>/staged` with manifest.
+    let stage_tmp = stage_root.join(format!("staged.tmp-{}", Uuid::new_v4().simple()));
+    let stage_dir = stage_root.join("staged");
+    fs::create_dir_all(&stage_tmp)
+        .map_err(|e| format!("Failed to create temporary update stage dir: {e}"))?;
+
+    let staged_asset_tmp = stage_tmp.join(&safe_asset_name);
+    if let Err(err) = fs::rename(&temp_part, &staged_asset_tmp) {
+        let copy_res = fs::copy(&temp_part, &staged_asset_tmp)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to stage downloaded update ({err}; copy failed: {e})"));
+        let _ = fs::remove_file(&temp_part);
+        if let Err(copy_err) = copy_res {
+            let _ = fs::remove_dir_all(&stage_tmp);
+            return Err(copy_err);
+        }
+    }
+
+    let final_stage_dir_display = strip_windows_verbatim(stage_dir.clone());
+    let final_asset_path_display = strip_windows_verbatim(stage_dir.join(&safe_asset_name));
+    let (artifact_kind, apply_mode) = classify_update_artifact(&safe_asset_name);
+    let staged_manifest = serde_json::json!({
+        "stageDir": final_stage_dir_display,
+        "source": "github",
+        "releaseTag": release.tag_name,
+        "sourceRevision": release.tag_name,
+        "frontendRevision": Value::Null,
+        "binarySha256": actual_sha256,
+        "binaryBytes": downloaded,
+        "stagedAtUtc": now_iso_utc(),
+        "assetName": safe_asset_name,
+        "assetPath": final_asset_path_display,
+        "artifactKind": artifact_kind,
+        "applyMode": apply_mode,
+        "checksumVerified": checksum_verified,
+        "releaseUrl": release.html_url,
+    });
+    let manifest_bytes = serde_json::to_string_pretty(&staged_manifest)
+        .map_err(|e| format!("Failed to serialize staged update manifest: {e}"))?;
+    if let Err(err) = fs::write(stage_tmp.join("staged-update.json"), format!("{manifest_bytes}\n")) {
+        let _ = fs::remove_dir_all(&stage_tmp);
+        return Err(format!("Failed to write staged-update.json: {err}"));
+    }
+
+    if stage_dir.exists() {
+        fs::remove_dir_all(&stage_dir)
+            .map_err(|e| format!("Failed to replace previous staged update directory: {e}"))?;
+    }
+    if let Err(err) = fs::rename(&stage_tmp, &stage_dir) {
+        let _ = fs::remove_dir_all(&stage_tmp);
+        return Err(format!("Failed to finalize staged update directory: {err}"));
+    }
+
+    Ok(staged_manifest)
 }
 
 #[derive(Debug, Clone)]
@@ -1621,7 +2051,7 @@ pub struct InfraExtStore {
     dropped_files: Mutex<BoundedLruMap<String, Vec<String>>>,
     drop_preview_target: Mutex<Option<Value>>,
     file_watch: Mutex<FileWatchState>,
-    search_indexes: Mutex<BoundedLruMap<String, SearchRepoIndexRecord>>,
+    search_index: SearchIndexBridge,
     active_searches: Mutex<BoundedLruMap<String, Arc<AtomicBool>>>,
     acp_runtime: Mutex<AcpRuntimeState>,
     acp_live: Arc<AcpLiveCoordinator>,
@@ -1668,6 +2098,7 @@ impl InfraExtStore {
             .map(strip_windows_verbatim)
             .unwrap_or_else(|| strip_windows_verbatim(base_dir.clone()));
 
+        let app_update = AppUpdateRuntimeState::new(app_version, install_dir, &base_dir);
         Self {
             base_dir,
             config_store,
@@ -1683,11 +2114,11 @@ impl InfraExtStore {
             dropped_files: Mutex::new(BoundedLruMap::new(MAX_DROPPED_FILES)),
             drop_preview_target: Mutex::new(None),
             file_watch: Mutex::new(FileWatchState::new()),
-            search_indexes: Mutex::new(BoundedLruMap::new(MAX_SEARCH_INDEXES)),
+            search_index: SearchIndexBridge::new(),
             active_searches: Mutex::new(BoundedLruMap::new(MAX_ACTIVE_SEARCHES)),
             acp_runtime: Mutex::new(AcpRuntimeState::default()),
             acp_live: Arc::new(AcpLiveCoordinator::new()),
-            app_update: Mutex::new(AppUpdateRuntimeState::new(app_version, install_dir)),
+            app_update: Mutex::new(app_update),
             prevent_sleep: AtomicBool::new(false),
             clipboard_image: Mutex::new(ClipboardImageCache::default()),
             last_picked_element: Mutex::new(None),
@@ -1718,6 +2149,9 @@ impl InfraExtStore {
             watch_guard.watches.clear();
             watch_guard.shutdown_watcher();
         }
+
+        // 1b. Shut down any managed flashgrep workspace search daemons.
+        self.search_index.shutdown().await;
 
         // 2. Kill all live ACP client subprocesses & fail pending waiters.
         let client_ids: Vec<String> = self
@@ -1784,6 +2218,22 @@ impl InfraExtStore {
 
     fn external_control_path(&self) -> PathBuf {
         self.base_dir.join("desktop_external_control.json")
+    }
+
+    async fn is_remote_workspace_id(&self, workspace_id: Option<&str>) -> bool {
+        let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        if self
+            .workspace_ext
+            .lock()
+            .await
+            .remote_workspaces
+            .contains_key(ws_id)
+        {
+            return true;
+        }
+        false
     }
 
     async fn resolve_workspace_root(
@@ -2459,81 +2909,6 @@ fn image_ext_from_mime_or_name(mime: Option<&str>, name: &str) -> &'static str {
 }
 
 // ─── Section 2 Implementations: Search Index, Streams & External Sources ─────
-
-fn build_repo_status_json(record: &SearchRepoIndexRecord, base_dir: &Path) -> Value {
-    let storage_root = strip_windows_verbatim(base_dir.join("search_index").join(&record.repo_id));
-    let base_snapshot_root = strip_windows_verbatim(
-        base_dir
-            .join("search_index")
-            .join(&record.repo_id)
-            .join("base"),
-    );
-    let overlay_root = strip_windows_verbatim(
-        base_dir
-            .join("search_index")
-            .join(&record.repo_id)
-            .join("overlay"),
-    );
-    serde_json::json!({
-        "repoId": record.repo_id,
-        "repoPath": record.repo_path,
-        "storageRoot": storage_root,
-        "baseSnapshotRoot": base_snapshot_root,
-        "workspaceOverlayRoot": overlay_root,
-        "phase": record.phase,
-        "snapshotKey": Value::Null,
-        "baseHeadCommit": Value::Null,
-        "workspaceHeadCommit": Value::Null,
-        "baseAdvanceInProgress": false,
-        "baseAdvanceTargetHead": Value::Null,
-        "baseDeltaDepth": 0,
-        "baseCompactionRecommended": false,
-        "lastProbeUnixSecs": record.last_probe_unix_secs,
-        "lastRebuildUnixSecs": record.last_rebuild_unix_secs,
-        "dirtyFiles": {
-            "modified": 0,
-            "deleted": 0,
-            "new": 0,
-        },
-        "activeTaskId": Value::Null,
-        "probeHealthy": true,
-        "workspaceProbePending": false,
-        "lastError": Value::Null,
-        "lastMaintenanceError": Value::Null,
-        "overlay": Value::Null,
-    })
-}
-
-fn count_indexable_files_sync(root: &Path) -> (usize, bool) {
-    let is_git = root.join(".git").exists();
-    let mut count = 0usize;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if count >= MAX_SCAN_FILES {
-            break;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if ft.is_dir() {
-                if !SEARCH_SKIPPED_DIRS.contains(&name.as_str()) {
-                    stack.push(entry.path());
-                }
-            } else if ft.is_file() {
-                count += 1;
-            }
-        }
-    }
-    (count, is_git)
-}
 
 fn pattern_matches(text: &str, pattern: &str, case_sensitive: bool, whole_word: bool) -> Option<(usize, usize)> {
     if pattern.is_empty() {
@@ -4921,6 +5296,33 @@ fn handle_session_update_notification(
     }
 }
 
+fn is_readonly_acp_permission_params(params: &Value) -> bool {
+    let tool_call = params.get("toolCall");
+    let kind = tool_call
+        .and_then(|tc| tc.get("kind"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    match kind.as_deref() {
+        Some("read" | "search" | "fetch" | "think") => return true,
+        Some("edit" | "delete" | "move") => return false,
+        _ => {}
+    }
+    if let Some(cmd) = tool_call
+        .and_then(|tc| tc.get("rawInput"))
+        .and_then(|ri| {
+            ["command", "cmd", "commandLine", "CommandLine"]
+                .iter()
+                .find_map(|k| ri.get(*k).and_then(Value::as_str))
+        })
+    {
+        return matches!(
+            flint_kernel::shell::classify_command_safety(cmd),
+            flint_kernel::shell::CommandSafety::SafeReadOnly
+        );
+    }
+    false
+}
+
 fn select_permission_option_id(
     options: &[Value],
     preferred_kinds: &[&str],
@@ -4988,6 +5390,20 @@ fn handle_incoming_permission_request(
         }
         "reject_once" => {
             let outcome = match select_permission_option_id(&options, &["reject_once", "reject_always"]) {
+                Some(opt_id) => serde_json::json!({ "outcome": "selected", "optionId": opt_id }),
+                None => serde_json::json!({ "outcome": "cancelled" }),
+            };
+            send_response(write_tx, req_id, outcome);
+            return;
+        }
+        "read_only" | "readonly" => {
+            let allowed = is_readonly_acp_permission_params(params);
+            let preferred: &[&str] = if allowed {
+                &["allow_once", "allow_always"]
+            } else {
+                &["reject_once", "reject_always"]
+            };
+            let outcome = match select_permission_option_id(&options, preferred) {
                 Some(opt_id) => serde_json::json!({ "outcome": "selected", "optionId": opt_id }),
                 None => serde_json::json!({ "outcome": "cancelled" }),
             };
@@ -7266,7 +7682,7 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
         });
     }
 
-    // 28. search_get_repo_status
+    // 28. search_get_repo_status (backed by real flashgrep / WorkspaceSearchService)
     {
         let store = Arc::clone(store);
         router.register("search_get_repo_status", move |params, _events| {
@@ -7275,108 +7691,60 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
                 let req = unwrap_request(&params);
                 let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                 let root_path = param_str(req, &["rootPath", "root_path", "workspacePath", "path"]);
+                if store.is_remote_workspace_id(workspace_id).await {
+                    return Err(crate::search_bridge::REMOTE_WORKSPACE_UNSUPPORTED_MESSAGE.to_string());
+                }
                 let resolved = store
                     .resolve_workspace_root(workspace_id, root_path)
                     .await?;
-                let display = strip_windows_verbatim(resolved.clone());
-                let key = normalize_path_key(&display);
-
-                let (count, is_git) = tokio::task::spawn_blocking(move || {
-                    count_indexable_files_sync(&resolved)
-                })
-                .await
-                .map_err(|e| format!("Search repo status probe failed: {e}"))?;
-
-                let mut guard = store.search_indexes.lock().await;
-                let now = now_unix_secs();
-                let record = guard.get_or_insert_with(key, || SearchRepoIndexRecord {
-                    repo_id: sha256_hex(display.as_bytes())[..16].to_string(),
-                    repo_path: display.clone(),
-                    phase: "needs_index".to_string(),
-                    last_rebuild_unix_secs: None,
-                    last_probe_unix_secs: Some(now),
-                });
-                record.last_probe_unix_secs = Some(now);
-
-                let repo_status = build_repo_status_json(record, &store.base_dir);
-                let decision = if !is_git {
-                    "unsupported"
-                } else if count < 200 {
-                    "belowThreshold"
-                } else {
-                    "eligible"
-                };
-
-                Ok(serde_json::json!({
-                    "repoStatus": repo_status,
-                    "activeTask": Value::Null,
-                    "autoIndex": {
-                        "decision": decision,
-                        "threshold": 200,
-                        "indexableFiles": count,
-                        "reason": if is_git { Value::Null } else { Value::String("Not a Git worktree".to_string()) },
-                    },
-                }))
+                store
+                    .search_index
+                    .get_repo_status(&store.config_store, &resolved)
+                    .await
             }
         });
     }
 
-    // 29. search_build_index & 30. search_rebuild_index
-    for (cmd_name, task_kind) in [
-        ("search_build_index", "build"),
-        ("search_rebuild_index", "rebuild"),
-    ] {
+    // 29. search_build_index & 30. search_rebuild_index (backed by real flashgrep / WorkspaceSearchService)
+    {
         let store = Arc::clone(store);
-        router.register(cmd_name, move |params, _events| {
+        router.register("search_build_index", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                 let root_path = param_str(req, &["rootPath", "root_path", "workspacePath", "path"]);
+                if store.is_remote_workspace_id(workspace_id).await {
+                    return Err(crate::search_bridge::REMOTE_WORKSPACE_UNSUPPORTED_MESSAGE.to_string());
+                }
                 let resolved = store
                     .resolve_workspace_root(workspace_id, root_path)
                     .await?;
-                let display = strip_windows_verbatim(resolved.clone());
-                let key = normalize_path_key(&display);
-                let started = now_unix_secs();
-
-                let (count, _is_git) = tokio::task::spawn_blocking(move || {
-                    count_indexable_files_sync(&resolved)
-                })
-                .await
-                .map_err(|e| format!("Search index build failed: {e}"))?;
-                let finished = now_unix_secs();
-
-                let mut guard = store.search_indexes.lock().await;
-                let record = SearchRepoIndexRecord {
-                    repo_id: sha256_hex(display.as_bytes())[..16].to_string(),
-                    repo_path: display.clone(),
-                    phase: "ready".to_string(),
-                    last_rebuild_unix_secs: Some(finished),
-                    last_probe_unix_secs: Some(finished),
-                };
-                let repo_status = build_repo_status_json(&record, &store.base_dir);
-                guard.insert(key, record);
-
-                let task_id = format!("search-{task_kind}-{}", Uuid::new_v4().simple());
-                Ok(serde_json::json!({
-                    "task": {
-                        "taskId": task_id,
-                        "workspaceId": workspace_id.unwrap_or(&display),
-                        "kind": task_kind,
-                        "state": "completed",
-                        "phase": "finalizing",
-                        "message": format!("Indexed {count} files"),
-                        "processed": count,
-                        "total": count,
-                        "startedUnixSecs": started,
-                        "updatedUnixSecs": finished,
-                        "finishedUnixSecs": finished,
-                        "cancellable": false,
-                        "error": Value::Null,
-                    },
-                    "repoStatus": repo_status,
-                }))
+                store
+                    .search_index
+                    .build_index(&store.config_store, &resolved)
+                    .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(store);
+        router.register("search_rebuild_index", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
+                let root_path = param_str(req, &["rootPath", "root_path", "workspacePath", "path"]);
+                if store.is_remote_workspace_id(workspace_id).await {
+                    return Err(crate::search_bridge::REMOTE_WORKSPACE_UNSUPPORTED_MESSAGE.to_string());
+                }
+                let resolved = store
+                    .resolve_workspace_root(workspace_id, root_path)
+                    .await?;
+                store
+                    .search_index
+                    .rebuild_index(&store.config_store, &resolved)
+                    .await
             }
         });
     }
@@ -9058,7 +9426,7 @@ fn register_config_system_preview_control_commands(
         });
     }
 
-    // 54. download_skill_market
+    // 54. download_skill_market (real SkillHub ZIP + npx skills add + local dir import)
     {
         let store = Arc::clone(store);
         router.register("download_skill_market", move |params, events| {
@@ -9068,68 +9436,35 @@ fn register_config_system_preview_control_commands(
                 let package = param_str(req, &["package", "packageId", "package_id"])
                     .ok_or_else(|| "Missing 'package' parameter".to_string())?
                     .to_string();
-                let level = param_str(req, &["level"]).unwrap_or("project").to_string();
+                let level = param_str(req, &["level"]);
                 let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                 let workspace_path = param_str(req, &["workspacePath", "workspace_path"]);
-
-                let target_root = if level == "user" {
-                    store.base_dir.join("skills")
-                } else {
-                    store
-                        .resolve_workspace_root(workspace_id, workspace_path)
-                        .await
-                        .map(|root| root.join(".flint").join("skills"))
-                        .unwrap_or_else(|_| store.base_dir.join("skills"))
-                };
-
-                let pkg_clone = package.clone();
-                let (installed_skills, output) =
-                    tokio::task::spawn_blocking(move || -> Result<(Vec<String>, String), String> {
-                        fs::create_dir_all(&target_root)
-                            .map_err(|e| format!("Failed to create skills directory: {e}"))?;
-                        let src_path = Path::new(&pkg_clone);
-                        let skill_slug = sanitize_id(
-                            pkg_clone
-                                .rsplit(['/', '\\', ':'])
-                                .next()
-                                .unwrap_or(&pkg_clone),
-                        );
-                        let dest_dir = target_root.join(&skill_slug);
-                        if src_path.is_dir() {
-                            copy_dir_all_sync(src_path, &dest_dir)?;
-                        } else {
-                            fs::create_dir_all(&dest_dir)
-                                .map_err(|e| format!("Failed to create skill dir: {e}"))?;
-                            let skill_md = dest_dir.join("SKILL.md");
-                            if !skill_md.exists() {
-                                fs::write(
-                                    &skill_md,
-                                    format!(
-                                        "---\nname: \"{skill_slug}\"\ndescription: \"Installed from skill market package {pkg_clone}\"\n---\n\n# {skill_slug}\n"
-                                    ),
-                                )
-                                .map_err(|e| format!("Failed to write SKILL.md: {e}"))?;
-                            }
-                        }
-                        Ok((
-                            vec![skill_slug.clone()],
-                            format!("Installed skill '{skill_slug}' into {}", dest_dir.display()),
-                        ))
-                    })
+                let is_remote = store.is_remote_workspace_id(workspace_id).await;
+                let workspace_root = store
+                    .resolve_workspace_root(workspace_id, workspace_path)
                     .await
-                    .map_err(|e| format!("Download skill market task failed: {e}"))??;
+                    .ok();
+
+                let result = crate::skill_market_bridge::download_skill_market(
+                    &store.config_store,
+                    &store.base_dir,
+                    &package,
+                    level,
+                    workspace_root,
+                    is_remote,
+                )
+                .await?;
 
                 events.emit(
                     "extensions://skills-changed",
-                    serde_json::json!({ "package": package, "installedSkills": installed_skills }),
+                    serde_json::json!({
+                        "package": result.package,
+                        "installedSkills": result.installed_skills,
+                    }),
                 );
 
-                Ok(serde_json::json!({
-                    "package": package,
-                    "level": level,
-                    "installedSkills": installed_skills,
-                    "output": output,
-                }))
+                serde_json::to_value(result)
+                    .map_err(|e| format!("Failed to serialize download_skill_market result: {e}"))
             }
         });
     }
@@ -9163,11 +9498,12 @@ fn register_config_system_preview_control_commands(
                 let mut guard = store.app_update.lock().await;
                 guard.last_checked_at_utc = Some(now_iso_utc());
                 if let Some(release) = latest {
-                    guard.update_available =
+                    let remote_newer =
                         is_remote_release_newer(installed_tag.as_deref(), &release.tag_name);
+                    guard.update_available = guard.staged.is_some() || remote_newer;
                     guard.latest_release = serde_json::to_value(&release).ok();
                 } else {
-                    guard.update_available = false;
+                    guard.update_available = guard.staged.is_some();
                     guard.latest_release = None;
                 }
                 Ok(guard.to_status_json())
@@ -9175,60 +9511,223 @@ fn register_config_system_preview_control_commands(
         });
     }
 
-    // 57. app_update_download
+    // 57. app_update_download (real streaming download + SHA-256 verification + atomic staging)
     {
         let store = Arc::clone(store);
         router.register("app_update_download", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let release_tag = param_str(req, &["releaseTag", "release_tag"]).map(str::to_string);
-                let mut guard = store.app_update.lock().await;
-                let msg = if guard.install_mode.as_deref() == Some("unpacked-direct") {
-                    "In-place self-update is disabled for unpacked-direct Electron installs; open the GitHub Release page or run the upgrade script to update safely.".to_string()
-                } else {
-                    "Self-update download is not supported for this Electron host yet; open the GitHub Release page to download and upgrade.".to_string()
+                let requested_tag =
+                    param_str(req, &["releaseTag", "release_tag"]).map(str::to_string);
+
+                let (api_base, repo, current_version, stage_root, cached_release) = {
+                    let mut guard = store.app_update.lock().await;
+                    if guard.install_mode.as_deref() == Some("unpacked-direct")
+                        || !guard.can_self_update
+                    {
+                        let msg = if guard.install_mode.as_deref() == Some("unpacked-direct") {
+                            "In-place self-update is disabled for unpacked-direct Electron installs; open the GitHub Release page or run the upgrade script to update safely.".to_string()
+                        } else {
+                            "Update staging directory is not writable for this Electron installation; open the GitHub Release page to download and upgrade.".to_string()
+                        };
+                        guard.download_phase = "error".to_string();
+                        guard.download_release_tag = requested_tag;
+                        guard.download_error = Some(msg.clone());
+                        let progress = guard.to_status_json()["download"].clone();
+                        drop(guard);
+                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+                        return Err(msg);
+                    }
+                    if let Some(in_flight) = &guard.in_flight_tag {
+                        if requested_tag.as_deref().is_none()
+                            || requested_tag.as_deref() == Some(in_flight.as_str())
+                        {
+                            return Ok(guard.to_status_json());
+                        }
+                    }
+                    let cached = guard
+                        .latest_release
+                        .as_ref()
+                        .and_then(|v| serde_json::from_value::<RemoteReleaseInfoDto>(v.clone()).ok());
+                    (
+                        guard.api_base.clone(),
+                        guard.repo.clone(),
+                        guard.current_version.clone(),
+                        guard.stage_root.clone(),
+                        cached,
+                    )
                 };
-                guard.download_phase = "error".to_string();
-                guard.download_release_tag = release_tag;
-                guard.download_error = Some(msg.clone());
-                let status = guard.to_status_json();
-                let progress = status["download"].clone();
-                drop(guard);
-                events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                Err(msg)
+
+                let release = match cached_release {
+                    Some(rel)
+                        if requested_tag.as_deref().is_none()
+                            || requested_tag.as_deref() == Some(rel.tag_name.as_str()) =>
+                    {
+                        rel
+                    }
+                    _ => {
+                        let fetched = fetch_github_release_for_tag(
+                            &api_base,
+                            &repo,
+                            &current_version,
+                            requested_tag.as_deref(),
+                        )
+                        .await?;
+                        let mut guard = store.app_update.lock().await;
+                        guard.last_checked_at_utc = Some(now_iso_utc());
+                        if let Some(rel) = fetched.clone() {
+                            let remote_newer = is_remote_release_newer(
+                                guard.installed_release_tag.as_deref(),
+                                &rel.tag_name,
+                            );
+                            guard.update_available = guard.staged.is_some() || remote_newer;
+                            guard.latest_release = serde_json::to_value(&rel).ok();
+                        }
+                        fetched.ok_or_else(|| {
+                            "No compatible Electron release artifact found on GitHub".to_string()
+                        })?
+                    }
+                };
+
+                {
+                    let mut guard = store.app_update.lock().await;
+                    if guard.in_flight_tag.is_some() {
+                        return Ok(guard.to_status_json());
+                    }
+                    guard.in_flight_tag = Some(release.tag_name.clone());
+                    guard.download_phase = "downloading".to_string();
+                    guard.download_release_tag = Some(release.tag_name.clone());
+                    guard.downloaded_bytes = 0;
+                    guard.total_bytes = (release.asset_size > 0).then_some(release.asset_size);
+                    guard.percent = Some(0.0);
+                    guard.download_error = None;
+                    let progress = guard.to_status_json()["download"].clone();
+                    drop(guard);
+                    events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+                }
+
+                let download_res = download_verify_and_stage_electron_update(
+                    &store,
+                    &events,
+                    &stage_root,
+                    &release,
+                    &current_version,
+                )
+                .await;
+
+                let mut guard = store.app_update.lock().await;
+                guard.in_flight_tag = None;
+                match download_res {
+                    Ok(staged_manifest) => {
+                        let final_bytes = staged_manifest
+                            .get("binaryBytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(release.asset_size);
+                        guard.staged = Some(staged_manifest);
+                        guard.update_available = true;
+                        guard.download_phase = "ready".to_string();
+                        guard.download_release_tag = Some(release.tag_name.clone());
+                        guard.downloaded_bytes = final_bytes;
+                        guard.total_bytes = Some(final_bytes);
+                        guard.percent = Some(100.0);
+                        guard.download_error = None;
+                        let status = guard.to_status_json();
+                        let progress = status["download"].clone();
+                        drop(guard);
+                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+                        Ok(status)
+                    }
+                    Err(err) => {
+                        guard.download_phase = "error".to_string();
+                        guard.download_release_tag = Some(release.tag_name.clone());
+                        guard.download_error = Some(err.clone());
+                        let progress = guard.to_status_json()["download"].clone();
+                        drop(guard);
+                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+                        Err(err)
+                    }
+                }
             }
         });
     }
 
-    // 58. app_update_apply_and_restart
+    // 58. app_update_apply_and_restart (verified staged artifact -> Electron host apply)
     {
         let store = Arc::clone(store);
         router.register("app_update_apply_and_restart", move |_params, events| {
             let store = Arc::clone(&store);
             async move {
-                let guard = store.app_update.lock().await;
-                if !guard.can_self_update {
-                    return Err(
-                        "In-place self-update apply is not enabled for this Electron installation; open the GitHub Release page to upgrade safely."
-                            .to_string(),
-                    );
-                }
-                let Some(staged) = guard.staged.clone() else {
-                    return Err("No staged update is ready to apply".to_string());
+                let (install_mode, stage_root, staged, release_url) = {
+                    let guard = store.app_update.lock().await;
+                    if guard.install_mode.as_deref() == Some("unpacked-direct")
+                        || !guard.can_self_update
+                    {
+                        return Err(
+                            "In-place self-update apply is disabled for this Electron installation; open the GitHub Release page to upgrade safely."
+                                .to_string(),
+                        );
+                    }
+                    let Some(staged) = guard.staged.clone() else {
+                        return Err("No staged update is ready to apply".to_string());
+                    };
+                    let release_url = staged
+                        .get("releaseUrl")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            guard
+                                .latest_release
+                                .as_ref()
+                                .and_then(|v| v.get("htmlUrl"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(ToOwned::to_owned);
+                    (
+                        guard.install_mode.clone(),
+                        guard.stage_root.clone(),
+                        staged,
+                        release_url,
+                    )
                 };
-                let release_url = guard
-                    .latest_release
-                    .as_ref()
-                    .and_then(|v| v.get("htmlUrl"))
+
+                let verified_staged = tokio::task::spawn_blocking(move || {
+                    revalidate_staged_update_for_apply(&stage_root, &staged)
+                })
+                .await
+                .map_err(|e| format!("Failed to validate staged update: {e}"))??;
+
+                let stage_dir = verified_staged
+                    .get("stageDir")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
-                drop(guard);
+                let asset_path = verified_staged
+                    .get("assetPath")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let asset_name = verified_staged
+                    .get("assetName")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let artifact_kind = verified_staged
+                    .get("artifactKind")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let apply_mode = verified_staged
+                    .get("applyMode")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+
                 events.emit(
                     "host://app-update-apply",
                     serde_json::json!({
                         "requestedAt": now_iso_utc(),
-                        "staged": staged,
+                        "installMode": install_mode,
+                        "staged": verified_staged,
+                        "stageDir": stage_dir,
+                        "assetPath": asset_path,
+                        "assetName": asset_name,
+                        "artifactKind": artifact_kind,
+                        "applyMode": apply_mode,
                         "releaseUrl": release_url,
                     }),
                 );
@@ -9243,14 +9742,31 @@ fn register_config_system_preview_control_commands(
         router.register("app_update_discard_staged", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
+                let stage_dir = {
+                    let guard = store.app_update.lock().await;
+                    guard.stage_root.join("staged")
+                };
+                if stage_dir.exists() {
+                    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&stage_dir)).await;
+                }
                 let mut guard = store.app_update.lock().await;
                 guard.staged = None;
-                guard.download_phase = "idle".to_string();
-                guard.download_release_tag = None;
-                guard.downloaded_bytes = 0;
-                guard.total_bytes = None;
-                guard.percent = None;
-                guard.download_error = None;
+                let remote_newer = guard
+                    .latest_release
+                    .as_ref()
+                    .and_then(|v| v.get("tagName").and_then(Value::as_str))
+                    .is_some_and(|tag| {
+                        is_remote_release_newer(guard.installed_release_tag.as_deref(), tag)
+                    });
+                guard.update_available = remote_newer;
+                if guard.in_flight_tag.is_none() {
+                    guard.download_phase = "idle".to_string();
+                    guard.download_release_tag = None;
+                    guard.downloaded_bytes = 0;
+                    guard.total_bytes = None;
+                    guard.percent = None;
+                    guard.download_error = None;
+                }
                 Ok(guard.to_status_json())
             }
         });
@@ -11179,7 +11695,12 @@ mod tests {
         assert!(upd["latestRelease"]["checksumsUrl"].is_string());
         assert!(upd["lastCheckedAtUtc"].is_string());
 
-        // Download must reject explicitly when canSelfUpdate is false (never falsely succeed)
+        // Download must reject explicitly when install_mode is unpacked-direct
+        {
+            let mut upd_guard = store.app_update.lock().await;
+            upd_guard.install_mode = Some("unpacked-direct".to_string());
+            upd_guard.can_self_update = false;
+        }
         let dl_resp = router
             .dispatch(
                 "app_update_download",
@@ -11188,6 +11709,249 @@ mod tests {
             )
             .await;
         assert!(dl_resp.error.is_some());
+        assert!(dl_resp
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("unpacked-direct"));
+
+        // Real streaming download + SHA-256 verification + safe apply + discard roundtrip
+        let fake_asset_bytes = b"MZ\x90\x00flint-electron-installer-payload-test-1234567890".to_vec();
+        let fake_asset_sha = sha256_hex(&fake_asset_bytes);
+        let fake_asset_len = fake_asset_bytes.len() as u64;
+        let checksums_good = format!(
+            "\u{feff}{fake_asset_sha}  *Flint-Electron-win-x64-1.0.12-setup.exe\n\
+             {fake_asset_sha}  Flint-Electron-mac-arm64-1.0.12.dmg\n\
+             {fake_asset_sha}  Flint-Electron-linux-x64-1.0.12.AppImage\n"
+        );
+        let checksums_bad = format!(
+            "{}  Flint-Electron-win-x64-1.0.12-setup.exe\n\
+             {}  Flint-Electron-mac-arm64-1.0.12.dmg\n\
+             {}  Flint-Electron-linux-x64-1.0.12.AppImage\n",
+            "0".repeat(64),
+            "0".repeat(64),
+            "0".repeat(64)
+        );
+        let dl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dl_addr = dl_listener.local_addr().unwrap();
+        let dl_base = format!("http://{dl_addr}");
+        let dl_releases_good = serde_json::json!([
+            {
+                "tag_name": "v1.0.12-preview.20261209-3",
+                "name": "Flint v1.0.12-preview.20261209-3",
+                "body": "Real download test",
+                "html_url": "https://github.com/YunMengXue42/flint/releases/tag/v1.0.12-preview.20261209-3",
+                "published_at": "2026-12-09T12:00:00Z",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {
+                        "name": "Flint-Electron-win-x64-1.0.12-setup.exe",
+                        "browser_download_url": format!("{dl_base}/download/setup.exe"),
+                        "size": fake_asset_len
+                    },
+                    {
+                        "name": "Flint-Electron-mac-arm64-1.0.12.dmg",
+                        "browser_download_url": format!("{dl_base}/download/app.dmg"),
+                        "size": fake_asset_len
+                    },
+                    {
+                        "name": "Flint-Electron-linux-x64-1.0.12.AppImage",
+                        "browser_download_url": format!("{dl_base}/download/app.AppImage"),
+                        "size": fake_asset_len
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": format!("{dl_base}/download/SHA256SUMS.txt"),
+                        "size": checksums_good.len() as u64
+                    }
+                ]
+            }
+        ]);
+        let dl_app = axum::Router::new()
+            .route(
+                "/repos/YunMengXue42/flint/releases",
+                axum::routing::get({
+                    let payload = dl_releases_good.clone();
+                    move || {
+                        let payload = payload.clone();
+                        async move { axum::Json(payload) }
+                    }
+                }),
+            )
+            .route(
+                "/download/setup.exe",
+                axum::routing::get({
+                    let bytes = fake_asset_bytes.clone();
+                    move || {
+                        let bytes = bytes.clone();
+                        async move { bytes }
+                    }
+                }),
+            )
+            .route(
+                "/download/app.dmg",
+                axum::routing::get({
+                    let bytes = fake_asset_bytes.clone();
+                    move || {
+                        let bytes = bytes.clone();
+                        async move { bytes }
+                    }
+                }),
+            )
+            .route(
+                "/download/app.AppImage",
+                axum::routing::get({
+                    let bytes = fake_asset_bytes.clone();
+                    move || {
+                        let bytes = bytes.clone();
+                        async move { bytes }
+                    }
+                }),
+            )
+            .route(
+                "/download/SHA256SUMS.txt",
+                axum::routing::get({
+                    let text = checksums_good.clone();
+                    move || {
+                        let text = text.clone();
+                        async move { text }
+                    }
+                }),
+            )
+            .route(
+                "/download/SHA256SUMS-bad.txt",
+                axum::routing::get({
+                    let text = checksums_bad.clone();
+                    move || {
+                        let text = text.clone();
+                        async move { text }
+                    }
+                }),
+            );
+        let dl_server = tokio::spawn(async move {
+            let _ = axum::serve(dl_listener, dl_app).await;
+        });
+
+        let mut upd_rx = events.subscribe();
+        {
+            let mut upd_guard = store.app_update.lock().await;
+            upd_guard.install_mode = Some("nsis".to_string());
+            upd_guard.can_self_update = true;
+            upd_guard.api_base = dl_base.clone();
+            upd_guard.latest_release = None;
+        }
+        let downloaded = router
+            .dispatch(
+                "app_update_download",
+                serde_json::json!({ "request": { "releaseTag": "v1.0.12-preview.20261209-3" } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("app_update_download should succeed with matching SHA-256");
+        assert_eq!(downloaded["download"]["phase"], "ready");
+        assert_eq!(downloaded["staged"]["checksumVerified"], true);
+        assert_eq!(downloaded["staged"]["binarySha256"], fake_asset_sha);
+        assert_eq!(downloaded["staged"]["binaryBytes"], fake_asset_len);
+        let staged_asset_path = downloaded["staged"]["assetPath"].as_str().unwrap().to_string();
+        assert!(Path::new(&staged_asset_path).is_file());
+
+        // Apply emits verified host://app-update-apply event
+        assert!(router
+            .dispatch("app_update_apply_and_restart", serde_json::json!({}), events.clone())
+            .await
+            .error
+            .is_none());
+        let mut saw_ready_progress = false;
+        let mut saw_apply_event = false;
+        while let Ok(ev) = upd_rx.try_recv() {
+            if ev.event == APP_UPDATE_PROGRESS_EVENT && ev.payload["phase"] == "ready" {
+                saw_ready_progress = true;
+            }
+            if ev.event == "host://app-update-apply" {
+                assert_eq!(ev.payload["assetPath"], staged_asset_path);
+                assert!(ev.payload["applyMode"].is_string());
+                saw_apply_event = true;
+            }
+        }
+        assert!(saw_ready_progress);
+        assert!(saw_apply_event);
+
+        // Discard deletes staged artifact on disk and resets state
+        let discarded = router
+            .dispatch("app_update_discard_staged", serde_json::json!({}), events.clone())
+            .await
+            .result
+            .unwrap();
+        assert!(discarded["staged"].is_null());
+        assert!(!Path::new(&staged_asset_path).exists());
+
+        // SHA-256 mismatch must fail verification and leave no staged update
+        {
+            let mut upd_guard = store.app_update.lock().await;
+            if let Some(rel) = upd_guard.latest_release.as_mut().and_then(Value::as_object_mut) {
+                rel.insert(
+                    "checksumsUrl".to_string(),
+                    Value::String(format!("{dl_base}/download/SHA256SUMS-bad.txt")),
+                );
+            }
+        }
+        let mismatch_resp = router
+            .dispatch(
+                "app_update_download",
+                serde_json::json!({ "request": { "releaseTag": "v1.0.12-preview.20261209-3" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(mismatch_resp.error.is_some());
+        assert!(mismatch_resp
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("SHA-256 verification failed"));
+        dl_server.abort();
+
+        // Artifact classification & checksum parser checks
+        assert_eq!(
+            classify_update_artifact("Flint-1.0.12-x64-setup.exe"),
+            ("nsis-installer", "launch-installer")
+        );
+        assert_eq!(
+            classify_update_artifact("Flint-1.0.12-x64-portable.exe"),
+            ("portable-exe", "reveal-package")
+        );
+        assert_eq!(
+            classify_update_artifact("Flint-1.0.12-arm64.dmg"),
+            ("dmg", "open-package")
+        );
+        assert_eq!(
+            classify_update_artifact("Flint-1.0.12-x64.AppImage"),
+            ("appimage", "reveal-package")
+        );
+        assert_eq!(
+            parse_sha256_for_asset(&checksums_good, "flint-electron-win-x64-1.0.12-setup.exe")
+                .as_deref(),
+            Some(fake_asset_sha.as_str())
+        );
+
+        // Search index commands must report explicit unavailability instead of fake completed tasks
+        let search_err = router
+            .dispatch(
+                "search_get_repo_status",
+                serde_json::json!({ "request": { "rootPath": base.to_string_lossy() } }),
+                events.clone(),
+            )
+            .await;
+        assert!(search_err.error.is_some());
+        assert!(search_err
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("disabled"));
 
         // Unit checks for install dir resolution, metadata detection, and release comparison
         assert_eq!(

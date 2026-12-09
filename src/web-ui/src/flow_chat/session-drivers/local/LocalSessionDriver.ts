@@ -1,3 +1,4 @@
+import { settleManualCompaction } from '../../services/manualCompactionState';
 import { readModelSelections } from '@/infrastructure/config/services/modelSelections';
 import { readProjectDefaults } from '@/infrastructure/config/services/ProjectDefaultsService';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
@@ -266,8 +267,8 @@ export const localSessionDriver: SessionDriver = {
         reasoningPreset,
         enableTools: true,
         safeMode: true,
-        autoCompact: true,
-        enableContextCompression: true,
+        autoCompact: config.autoCompact ?? true,
+        enableContextCompression: config.enableContextCompression ?? true,
         remoteConnectionId,
         remoteSshHost,
       }
@@ -472,6 +473,7 @@ export const localSessionDriver: SessionDriver = {
     if (!session) {
       throw new Error(`Session does not exist: ${sessionId}`);
     }
+    const scope = getActiveSurfaceScope();
     const response = await agentAPI.compactSession({
       sessionId,
       turnId,
@@ -480,6 +482,11 @@ export const localSessionDriver: SessionDriver = {
       remoteConnectionId: session.remoteConnectionId,
       remoteSshHost: session.remoteSshHost,
     });
+    if (response.alreadyApplied && scope.isCurrent()) {
+      settleManualCompaction(sessionId, response.turnId ?? turnId);
+      const { requestRuntimeProjectionRepair } = await import('../../services/flow-chat-manager/PeerSessionRefreshModule');
+      if (scope.isCurrent()) requestRuntimeProjectionRepair(sessionId);
+    }
     return { accepted: response.success, turnId: response.turnId };
   },
 

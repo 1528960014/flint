@@ -354,7 +354,7 @@ export function getSessionContextUsageDisplay(session?: Session): ContextUsageDi
     };
   }
 
-  const inferredMax = session.maxContextTokens
+  const inferredMax = session.currentTokenUsage?.maxContextTokens || session.maxContextTokens
     || inferModelContextWindow(session.config?.modelName)
     || DEFAULT_MAX_CONTEXT_TOKENS;
 
@@ -377,6 +377,7 @@ export function getSessionContextUsageDisplay(session?: Session): ContextUsageDi
         : undefined;
     return {
       current: nativeTokens,
+      ...((nativeUsage?.estimated || nativeUsage?.source === 'context_compression') ? { estimated: true } : {}),
       max: inferredMax,
       source: 'agent_prompt',
       ...(typeof cacheReadInputTokens === 'number' ? { cacheReadInputTokens } : {}),

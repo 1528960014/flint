@@ -3,6 +3,7 @@ import {
   __test_only__,
   handleDialogTurnComplete,
   initializeEventListeners,
+  processBatchedEvents,
   handlePromptSuggestion,
   handleSessionHistoryChanged,
   handleSessionStateChanged,
@@ -1939,6 +1940,53 @@ function putFinishingSessionInStore(): void {
   }));
 }
 
+describe('streaming fan-out and listener ownership', () => {
+  afterEach(() => { vi.restoreAllMocks(); resetFlowChatStore(); });
+
+  it('keeps a foreground transcript unchanged while a 100-turn background session streams', () => {
+    const context = createFlowChatContext(), store = context.flowChatStore;
+    const turns = Array.from({ length: 100 }, (_, i) => ({
+      ...createFinishingTurn(), id: 'turn-' + i, status: 'completed' as const,
+    }));
+    const background = { ...createFinishingSession(), dialogTurns: [...turns, createFinishingTurn()] };
+    // Use a distinct tail identity (replayed turns need not be at the tail).
+    background.dialogTurns[100] = { ...background.dialogTurns[100], id: 'tail' };
+    const foreground = { ...createFinishingSession(), sessionId: 'front' };
+    store.setState(() => ({ sessions: new Map([['front', foreground], ['session-1', background]]), activeSessionId: 'front' }));
+    const flush = (text: string) => processBatchedEvents(context, ['text', 'thinking'].map(contentType => ({
+      key: 'text:session-1:round-1:' + contentType,
+      payload: { sessionId: 'session-1', turnId: 'tail', roundId: 'round-1', contentType, text },
+    })), vi.fn());
+    const foregroundChanged = vi.fn(), published = vi.fn();
+    const stopView = store.subscribeSelector(state => state.sessions.get(state.activeSessionId!), foregroundChanged);
+    const stop = store.subscribe(published);
+    try {
+      flush('a'); // Creates two distinct rows and seeds the foreground selector.
+      const nav = store.getNavStatusRevision();
+      foregroundChanged.mockClear();
+      published.mockClear();
+      flush('b');
+      expect(published).toHaveBeenCalledOnce();
+      expect(foregroundChanged).not.toHaveBeenCalled();
+      expect(store.getNavStatusRevision()).toBe(nav);
+      const next = store.getState().sessions.get('session-1')!.dialogTurns;
+      expect(next.slice(0, 100).every((t, i) => t === turns[i])).toBe(true);
+      expect(next[100].modelRounds[0].items.map(item => (item as FlowThinkingItem).content)).toEqual(['ab', 'ab']);
+    } finally {
+      stopView(); stop();
+      for (const timer of context.saveDebouncers.values()) clearTimeout(timer);
+    }
+  });
+
+  it('rolls back all backend subscriptions if agentic registration fails', async () => {
+    const dispose = vi.fn();
+    vi.spyOn(api, 'listen').mockImplementation(() => dispose);
+    vi.spyOn(agenticEventListener, 'startListening').mockRejectedValueOnce(new Error('offline'));
+    await expect(initializeEventListeners(createFlowChatContext(), vi.fn())).rejects.toThrow('offline');
+    expect(dispose).toHaveBeenCalledTimes(6);
+  });
+});
+
 describe('insertSteeringItemIfAbsent', () => {
   beforeEach(() => {
     resetFlowChatStore();
@@ -2443,6 +2491,29 @@ describe('handleCompressionCompleted', () => {
     });
 
     expect(isManualCompactionPending('session-1')).toBe(false);
+  });
+
+  it('repairs a missing start, then ignores a replay without reopening or duplicating the card', () => {
+    putFinishingSessionInStore();
+    const context = createFlowChatContext();
+    const e = { sessionId: 'session-1', turnId: 'turn-1', compressionId: 'cmp-unique', trigger: 'manual',
+      summaryContent: 'critical constraint', applied: true, contextWindow: 16384, tokensAfter: 500 };
+    handleCompressionCompleted(context, e);
+    handleCompressionStarted(context, e);
+    handleCompressionCompleted(context, e);
+    const session = context.flowChatStore.getState().sessions.get('session-1')!;
+    const cards = session.dialogTurns[0].modelRounds.flatMap(r => r.items).filter(item => item.id === e.compressionId);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: 'completed', toolResult: { result: { summary_content: 'critical constraint' } } });
+    expect(isManualCompactionPending('session-1')).toBe(false);
+    expect(session.maxContextTokens).toBe(16384);
+  });
+
+  it('does not release a newer manual admission for an unrelated terminal turn', () => {
+    const context = createFlowChatContext();
+    handleCompressionStarted(context, { sessionId:'session-1', turnId:'current', compressionId:'new', trigger:'manual' });
+    handleCompressionCompleted(context, { sessionId:'session-1', turnId:'older', compressionId:'old' });
+    expect(isManualCompactionPending('session-1')).toBe(true);
   });
 
   it('does not touch currentTokenUsage when the compression was not applied', () => {

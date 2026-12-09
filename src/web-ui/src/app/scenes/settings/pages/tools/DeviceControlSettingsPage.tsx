@@ -38,6 +38,19 @@ function isPeerUnsupportedControlError(error: unknown): boolean {
   return /is local-only and cannot run on peer|is not supported on CLI peer host/i.test(message);
 }
 
+type SlipwingBrowserConnectionStatus = {
+  status: 'connected' | 'stale' | 'disconnected' | string;
+  connected: boolean;
+  routeSaved: boolean;
+  session: string | null;
+  cdpUrl: string | null;
+  tabs: number | null;
+  chromeInstalled: boolean;
+  chromeRunning: boolean;
+  remoteDebuggingReady: boolean;
+  error: string | null;
+};
+
 type SlipwingStatusPayload = {
   supported: boolean;
   engine: string;
@@ -50,10 +63,15 @@ type SlipwingStatusPayload = {
   status: string;
   toolCount: number;
   defaultMode: string;
+  defaultBrowser?: string;
   shareWithAcp: boolean;
   dataDir: string;
   error: string | null;
+  browserConnection?: SlipwingBrowserConnectionStatus | null;
 };
+
+const CHROME_REMOTE_DEBUGGING_URL = 'chrome://inspect/#remote-debugging';
+const BROWSER_CONNECT_TIMEOUT_MS = 130_000;
 
 type ComputerUseStatusPayload = {
   computerUseEnabled: boolean;
@@ -81,6 +99,9 @@ const DeviceControlSettingsPage: React.FC = () => {
   const [computerUseStatusError, setComputerUseStatusError] = useState(false);
   const [slipwingStatus, setSlipwingStatus] = useState<SlipwingStatusPayload | null>(null);
   const [slipwingBusy, setSlipwingBusy] = useState(false);
+  const [browserConnectBusy, setBrowserConnectBusy] = useState(false);
+  const [browserConnectPending, setBrowserConnectPending] = useState(false);
+  const [browserConnectError, setBrowserConnectError] = useState<string | null>(null);
   const [platform, setPlatform] = useState<string>('');
 
   const refreshComputerUseStatus = useCallback(async (): Promise<boolean> => {
@@ -203,7 +224,142 @@ const DeviceControlSettingsPage: React.FC = () => {
     }
   };
 
+  const handleBrowserConnect = async () => {
+    setBrowserConnectBusy(true);
+    setBrowserConnectPending(true);
+    setBrowserConnectError(null);
+    try {
+      const nextSlipwing = await api.invoke<SlipwingStatusPayload>(
+        'slipwing_browser_connect',
+        { request: { setAsDefault: false } },
+        { timeout: BROWSER_CONNECT_TIMEOUT_MS, retries: 0 },
+      );
+      setSlipwingStatus(nextSlipwing);
+      notificationService.success(t('computerUse.slipwing.browserConnectSuccess'), { duration: 2500 });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      log.error('slipwing_browser_connect failed', error);
+      setBrowserConnectError(message || t('computerUse.slipwing.browserConnectFailed'));
+      notificationService.error(t('computerUse.slipwing.browserConnectFailed'));
+      await refreshComputerUseStatus();
+    } finally {
+      setBrowserConnectPending(false);
+      setBrowserConnectBusy(false);
+    }
+  };
+
+  const handleBrowserDisconnect = async () => {
+    setBrowserConnectBusy(true);
+    setBrowserConnectError(null);
+    try {
+      const nextSlipwing = await api.invoke<SlipwingStatusPayload>('slipwing_browser_disconnect');
+      setSlipwingStatus(nextSlipwing);
+      notificationService.success(t('computerUse.slipwing.browserDisconnectSuccess'), { duration: 2500 });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      log.error('slipwing_browser_disconnect failed', error);
+      setBrowserConnectError(message || t('computerUse.slipwing.browserDisconnectFailed'));
+      notificationService.error(t('computerUse.slipwing.browserDisconnectFailed'));
+    } finally {
+      setBrowserConnectBusy(false);
+    }
+  };
+
+  const handleBrowserConnectToggle = async (checked: boolean) => {
+    if (checked) {
+      await handleBrowserConnect();
+    } else {
+      await handleBrowserDisconnect();
+    }
+  };
+
+  const handleSlipwingDefaultBrowserChange = async (value: string | number) => {
+    const browser = String(value || 'clean');
+    if ((slipwingStatus?.defaultBrowser || 'clean') === browser) return;
+    setBrowserConnectBusy(true);
+    setBrowserConnectError(null);
+    try {
+      const nextSlipwing = await api.invoke<SlipwingStatusPayload>('slipwing_set_default_browser', {
+        request: { browser },
+      });
+      setSlipwingStatus(nextSlipwing);
+      if (browser === 'chrome' && !nextSlipwing.browserConnection?.connected) {
+        notificationService.info(t('computerUse.slipwing.browserSwitchChromeHint'), { duration: 4000 });
+      } else {
+        notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
+      }
+    } catch (error) {
+      log.error('slipwing_set_default_browser failed', error);
+      notificationService.error(t('messages.saveFailed'));
+    } finally {
+      setBrowserConnectBusy(false);
+    }
+  };
+
+  const handleCopyChromeDebugUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(CHROME_REMOTE_DEBUGGING_URL);
+      notificationService.success(t('computerUse.slipwing.browserDebugUrlCopied'), { duration: 3500 });
+    } catch {
+      notificationService.info(CHROME_REMOTE_DEBUGGING_URL, { duration: 4000 });
+    }
+  };
+
   const isSlipwingActive = Boolean(slipwingStatus?.supported);
+
+  const slipwingBrowserOptions: ComboboxOption[] = [
+    { value: 'clean', label: t('computerUse.slipwing.browsers.clean') },
+    { value: 'chrome', label: t('computerUse.slipwing.browsers.chrome') },
+    { value: 'space', label: t('computerUse.slipwing.browsers.space') },
+  ];
+
+  const browserConnection = slipwingStatus?.browserConnection ?? null;
+  const browserConnected = Boolean(browserConnection?.connected);
+  const browserStatusTone: 'success' | 'warning' | 'neutral' = browserConnectPending
+    ? 'warning'
+    : browserConnected
+      ? 'success'
+      : browserConnection?.status === 'stale'
+        ? 'warning'
+        : 'neutral';
+
+  const browserStatusLabel = browserConnectPending
+    ? t('computerUse.slipwing.browserStatusConnecting')
+    : browserConnected
+      ? browserConnection?.tabs != null
+        ? t('computerUse.slipwing.browserStatusConnectedTabs', { tabs: browserConnection.tabs })
+        : t('computerUse.slipwing.browserStatusConnected')
+      : browserConnection?.status === 'stale'
+        ? t('computerUse.slipwing.browserStatusStale')
+        : t('computerUse.slipwing.browserStatusDisconnected');
+
+  const browserStatusDesc = !computerUseEnabled
+    ? t('computerUse.slipwing.browserRequiresDesktopControl')
+    : browserConnectPending
+      ? t('computerUse.slipwing.browserConnectWaiting')
+      : browserConnected
+        ? browserConnection?.cdpUrl
+          ? t('computerUse.slipwing.browserConnectedCdpDesc', { url: browserConnection.cdpUrl })
+          : browserConnection?.tabs != null
+            ? t('computerUse.slipwing.browserConnectedDesc', { tabs: browserConnection.tabs })
+            : t('computerUse.slipwing.browserConnectedSimpleDesc')
+        : browserConnection?.status === 'stale'
+          ? t('computerUse.slipwing.browserStaleDesc')
+          : browserConnection && !browserConnection.chromeInstalled
+            ? t('computerUse.slipwing.browserChromeNotInstalledDesc')
+            : browserConnection && !browserConnection.chromeRunning
+              ? t('computerUse.slipwing.browserChromeNotRunningDesc')
+              : browserConnection?.remoteDebuggingReady
+                ? t('computerUse.slipwing.browserReadyToConnectDesc')
+                : t('computerUse.slipwing.browserNeedRemoteDebuggingDesc');
+
+  const browserControlsDisabled = !computerUseEnabled
+    || computerUseBusy
+    || slipwingBusy
+    || browserConnectBusy
+    || computerUseStatusLoading
+    || !slipwingStatus?.bundled
+    || !slipwingStatus?.nodeSupported;
 
   const slipwingModeOptions: ComboboxOption[] = [
     { value: 'background', label: t('computerUse.slipwing.modes.background') },
@@ -289,6 +445,96 @@ const DeviceControlSettingsPage: React.FC = () => {
       <BrowserLinkSettingsSection />
       {isDesktop && !peerModeActive && (
         <FingerprintBrowserSection onStatusChanged={() => void refreshComputerUseStatus()} />
+      )}
+      {isDesktop && !peerModeActive && !peerControlUnsupported && isSlipwingActive && (
+        <ConfigPageSection
+          title={t('computerUse.slipwing.browserSectionTitle')}
+          extra={
+            <ConfigRefreshButton
+              tooltip={t('computerUse.refreshStatus')}
+              loading={computerUseStatusLoading}
+              disabled={browserConnectBusy || computerUseBusy}
+              onClick={() => void refreshComputerUseStatus()}
+            />
+          }
+        >
+          <ConfigMessage
+            message={
+              browserConnectPending
+                ? { type: 'info', text: t('computerUse.slipwing.browserConnectWaiting') }
+                : browserConnectError
+                  ? { type: 'error', text: browserConnectError }
+                  : null
+            }
+          />
+          <ConfigPageRow
+            label={t('computerUse.slipwing.browserConnectToggle')}
+            description={t('computerUse.slipwing.browserConnectToggleDesc')}
+            align="center"
+          >
+            <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+              <Switch
+                aria-label={t('computerUse.slipwing.browserConnectToggle')}
+                checked={browserConnected || browserConnectPending}
+                onChange={(e) => void handleBrowserConnectToggle(e.target.checked)}
+                disabled={browserControlsDisabled}
+              />
+            </div>
+          </ConfigPageRow>
+          <ConfigPageRow
+            label={t('computerUse.slipwing.browserStatus')}
+            description={browserStatusDesc}
+            align="center"
+            className="openbitfun-runtime-settings__status-row"
+          >
+            <div
+              className="openbitfun-runtime-settings__status-actions"
+              data-openbitfun-component="runtime-settings"
+              data-openbitfun-part="control"
+            >
+              <StatusPill tone={browserStatusTone} role="status">
+                {browserStatusLabel}
+              </StatusPill>
+              {browserConnection?.status === 'stale' && !browserConnectPending && (
+                <Button
+                  className="openbitfun-runtime-settings__row-action-btn"
+                  size="sm"
+                  variant="outline"
+                  disabled={browserControlsDisabled}
+                  onClick={() => void handleBrowserConnect()}
+                >
+                  {t('computerUse.slipwing.browserReconnect')}
+                </Button>
+              )}
+              {!browserConnected && !browserConnectPending && browserConnection?.chromeInstalled && !browserConnection?.remoteDebuggingReady && (
+                <Button
+                  className="openbitfun-runtime-settings__row-action-btn"
+                  size="sm"
+                  variant="outline"
+                  disabled={browserConnectBusy}
+                  onClick={() => void handleCopyChromeDebugUrl()}
+                >
+                  {t('computerUse.slipwing.browserCopyDebugUrl')}
+                </Button>
+              )}
+            </div>
+          </ConfigPageRow>
+          <ConfigPageRow
+            label={t('computerUse.slipwing.defaultBrowser')}
+            description={t('computerUse.slipwing.defaultBrowserDesc')}
+            align="center"
+          >
+            <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+              <Select
+                value={slipwingStatus?.defaultBrowser || 'clean'}
+                options={slipwingBrowserOptions}
+                size="sm"
+                disabled={browserControlsDisabled}
+                onValueChange={(value) => void handleSlipwingDefaultBrowserChange(value)}
+              />
+            </div>
+          </ConfigPageRow>
+        </ConfigPageSection>
       )}
       {loadError ? (
         <ConfigRetryState message={t('loading.failed')} retryLabel={t('loading.retry')} onRetry={() => void loadPageData()} />

@@ -27,6 +27,9 @@
     "postinstall": "pnpm run copy-assets",
     "dev": "node scripts/dev.cjs web",
     "dev:web": "pnpm --dir src/web-ui dev",
+    "dev:web-next": "pnpm --dir src/web-ui-next dev",
+    "electron:dev:next": "cross-env FLINT_UI_NEXT=1 FLINT_UI_NEXT_URL=http://localhost:1423 pnpm --dir src/apps/electron run dev",
+    "electron:smoke:next": "pnpm --dir src/web-ui-next run build && pnpm --dir src/apps/electron run build && cross-env FLINT_UI_NEXT=1 FLINT_ELECTRON_SMOKE=1 pnpm --dir src/apps/electron run smoke",
     "lint:web": "pnpm --dir src/web-ui run lint",
     "lint:web:fix": "pnpm --dir src/web-ui run lint:fix",
     "check:web": "pnpm run check:web:appearance && pnpm run type-check:web",
@@ -160,5 +163,19 @@
     "pnpm": "^10.32.1",
     "pptxgenjs": "^4.0.1",
     "socket.io-client": "4.8.3"
+  },
+  "pnpm": {
+    "packageExtensions": {
+      "lucide-react": {
+        "peerDependencies": {
+          "@types/react": "^17 || ^18 || ^19"
+        },
+        "peerDependenciesMeta": {
+          "@types/react": {
+            "optional": true
+          }
+        }
+      }
+    }
   }
 }

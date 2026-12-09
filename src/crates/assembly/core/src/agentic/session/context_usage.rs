@@ -130,6 +130,7 @@ mod tests {
             duration_ms: 500,
             has_summary: true,
             summary_source: "model".to_string(),
+            summary_content: None,
             applied: true,
         };
 
@@ -150,6 +151,7 @@ mod tests {
             duration_ms: 500,
             has_summary: true,
             summary_source: "model".to_string(),
+            summary_content: None,
             applied: false,
         };
         assert!(usage_from_event(&not_applied).is_none());

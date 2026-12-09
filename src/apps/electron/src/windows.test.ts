@@ -8,6 +8,7 @@ import { IPC_CHANNELS } from './protocol.ts';
 
 class MockWebContents extends EventEmitter {
   destroyed = false;
+  mainFrame = { url: 'flint://app/index.html', send: (channel: string, ...args: unknown[]) => this.send(channel, ...args) };
   sent: Array<{ channel: string; args: unknown[] }> = [];
   windowOpenHandler: ((details: { url: string }) => { action: 'deny' }) | null = null;
 
@@ -163,8 +164,11 @@ const {
   isInternalWindowUrl,
   registerFlintAppSchemePrivileges,
   resolveActiveWorkbenchIndexPath,
+  resolveDevRendererUrl,
+  resolveRendererDistIndexPath,
   resolveSafeChildPath,
   resolveSparksRootDir,
+  resolveUiTrack,
 } = await import('./windows.ts');
 
 test('registerFlintAppSchemePrivileges registers flint, spark, and flint-preview', () => {
@@ -189,7 +193,9 @@ test('origin isolation: external URLs omit preload and are excluded from broadca
     label: 'aux-int',
     url: 'spark://demo.localhost/',
   });
-  assert.equal(internalOpts.webPreferences?.preload, '/abs/preload.js');
+  // A Spark is an internal resource, not a privileged shell document.
+  assert.equal(internalOpts.webPreferences?.preload, undefined);
+  assert.equal(internalOpts.webPreferences?.sandbox, true);
 
   const externalOpts = manager.buildWindowOptions('aux-ext', 'auxiliary', {
     label: 'aux-ext',
@@ -373,6 +379,54 @@ test('spark:// protocol handler serves isolated spark HTML/assets and blocks pri
   }
 });
 
+test('spark:// and flint:// handlers serve one-time migration pages with validated spark ids', async () => {
+  const sparksRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-sparks-migrate-'));
+  try {
+    // Spark frame page: carries the isolated origin storage key, exposes no app data.
+    const frameRes = await handleSparkProtocolRequest(
+      new Request('spark://my-spark.localhost/__flint-migrate-frame'),
+      { sparksRoot },
+    );
+    assert.equal(frameRes.status, 200);
+    const frameHtml = await frameRes.text();
+    assert.match(frameHtml, /data-flint-migration-frame="my-spark"/);
+    assert.doesNotMatch(frameHtml, /Spark OK/);
+    assert.match(frameRes.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+
+    // Invalid spark ids are rejected on the migration frame path.
+    const badFrameRes = await handleSparkProtocolRequest(
+      new Request('spark://..%2Fdata.localhost/__flint-migrate-frame'),
+      { sparksRoot },
+    );
+    assert.equal(badFrameRes.status, 404);
+
+    // flint://app host page embeds the spark migration frame.
+    const hostRes = await handleFlintAppProtocolRequest(
+      new Request('flint://app/__flint-migrate-host?spark=my-spark'),
+      { sparksRoot, distIndexPath: path.join(sparksRoot, 'missing-index.html') },
+    );
+    assert.equal(hostRes.status, 200);
+    const hostHtml = await hostRes.text();
+    assert.match(hostHtml, /<iframe[^>]*src="spark:\/\/my-spark\.localhost\/__flint-migrate-frame"/);
+
+    // Missing/invalid spark query falls through to normal app-shell handling.
+    const noSparkRes = await handleFlintAppProtocolRequest(
+      new Request('flint://app/__flint-migrate-host'),
+      { sparksRoot, distIndexPath: path.join(sparksRoot, 'missing-index.html') },
+    );
+    assert.notEqual(noSparkRes.status, 200);
+    assert.doesNotMatch(await noSparkRes.text(), /__flint-migrate-frame/);
+
+    const badSparkRes = await handleFlintAppProtocolRequest(
+      new Request('flint://app/__flint-migrate-host?spark=..%2Fsecret'),
+      { sparksRoot, distIndexPath: path.join(sparksRoot, 'missing-index.html') },
+    );
+    assert.doesNotMatch(await badSparkRes.text(), /__flint-migrate-frame/);
+  } finally {
+    fs.rmSync(sparksRoot, { recursive: true, force: true });
+  }
+});
+
 test('flint-preview:// protocol handler proxies daemon resources and blocks path traversal with 403', async () => {
   const calls: Array<{ cmd: string; params?: Record<string, unknown> }> = [];
   const daemonInvoke = async <T>(cmd: string, params?: Record<string, unknown>): Promise<T> => {
@@ -487,9 +541,9 @@ test('will-navigate blocks non-internal URLs in internal windows and opens http/
     return prevented;
   };
 
-  // Internal URLs remain allowed without opening external browser
+  // Only shell documents can navigate the privileged main frame.
   assert.equal(emitWillNavigate(mainWin, 'flint://app/settings'), false);
-  assert.equal(emitWillNavigate(mainWin, 'spark://demo.localhost/'), false);
+  assert.equal(emitWillNavigate(mainWin, 'spark://demo.localhost/'), true);
   assert.deepEqual(openedExternalUrls, []);
 
   // External http/https/mailto are prevented in-app and routed to shell.openExternal
@@ -515,6 +569,66 @@ test('will-navigate blocks non-internal URLs in internal windows and opens http/
   const extWin = MockBrowserWindow.instances.at(-1)!;
   assert.equal(emitWillNavigate(extWin, 'https://idp.example.com/callback'), false);
   assert.equal(openedExternalUrls.length, 3);
+});
+
+test('FLINT_UI_NEXT dual-track resolution, dev URL priority, and workbench hijack bypass', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ui-track-'));
+  try {
+    // 1) Precedence: CLI > env > config/ui-track.json > legacy default
+    assert.equal(resolveUiTrack({}, [], tempRoot), 'legacy');
+    assert.equal(resolveUiTrack({ FLINT_UI_NEXT: '1' }, [], tempRoot), 'next');
+    assert.equal(resolveUiTrack({ FLINT_UI_NEXT: '1' }, ['--ui-legacy'], tempRoot), 'legacy');
+    assert.equal(resolveUiTrack({ FLINT_UI_NEXT: '0' }, ['--ui-next'], tempRoot), 'next');
+
+    fs.mkdirSync(path.join(tempRoot, 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tempRoot, 'config', 'ui-track.json'),
+      JSON.stringify({ track: 'next' }),
+      'utf8',
+    );
+    assert.equal(resolveUiTrack({}, [], tempRoot), 'next');
+    assert.equal(resolveUiTrack({ FLINT_UI_NEXT: '0' }, [], tempRoot), 'legacy');
+
+    // 2) Dev renderer URL & internal origin check for port 1423
+    assert.equal(
+      resolveDevRendererUrl('next', {
+        FLINT_RENDERER_URL: 'http://localhost:1422',
+        FLINT_UI_NEXT_URL: 'http://localhost:1423',
+      }),
+      'http://localhost:1423',
+    );
+    assert.equal(
+      isInternalWindowUrl('http://localhost:1423/', undefined, 'http://localhost:1423'),
+      true,
+    );
+
+    // 3) Even when an active legacy frontend-workbench revision exists AND allowWorkbenchRevision=true,
+    // uiTrack='next' MUST bypass workbench revision and serve web-ui-next dist.
+    const revDir = path.join(tempRoot, 'data', 'frontend-workbench', 'revisions', 'rev-hijack');
+    fs.mkdirSync(revDir, { recursive: true });
+    fs.writeFileSync(path.join(revDir, 'index.html'), '<html>Legacy Workbench Hijack</html>', 'utf8');
+    fs.writeFileSync(
+      path.join(tempRoot, 'data', 'frontend-workbench', 'state.json'),
+      JSON.stringify({ schemaVersion: 2, activeRevision: 'rev-hijack' }),
+      'utf8',
+    );
+
+    const nextDistIndex = resolveRendererDistIndexPath('next');
+    assert.match(nextDistIndex.replace(/\\/g, '/'), /web-ui-next\/dist\/index\.html$/);
+
+    const res = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'), {
+      uiTrack: 'next',
+      allowWorkbenchRevision: true,
+      env: { FLINT_DATA_DIR: tempRoot } as NodeJS.ProcessEnv,
+      fetchFile: async filePath => new Response(`served:${filePath}`, { status: 200 }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.ok(!body.includes('Legacy Workbench Hijack'));
+    assert.match(body.replace(/\\/g, '/'), /web-ui-next\/dist\/index\.html$/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('attachAuxiliaryWindowReveal falls back when ready-to-show stalls and cancels on close', async () => {

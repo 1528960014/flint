@@ -169,6 +169,7 @@ vi.mock('./SessionModule', () => ({
 
 vi.mock('./PendingQueueModule', () => ({
   pendingQueueManager: {
+    sessionIdsForSurface: () => [...new Set(mockPendingList().map(item => (item as { sessionId: string }).sessionId))],
     list: (...args: unknown[]) => mockPendingList(...args),
     subscribe: vi.fn(() => () => {}),
     enqueue: (...args: unknown[]) => mockPendingEnqueue(...args),
@@ -895,7 +896,10 @@ describe('MessageModule cancellation', () => {
       contentBuffers: new Map(),
       activeTextItems: new Map(),
     };
-    installPendingQueueDrainListener(context);
+    const stopMachine = vi.fn(), stopHistory = vi.fn();
+    mockSubscribeGlobal.mockReturnValueOnce(stopMachine);
+    context.flowChatStore.subscribeSelector.mockReturnValueOnce(stopHistory);
+    const dispose = installPendingQueueDrainListener(context);
     const onIdle = mockSubscribeGlobal.mock.calls.at(-1)![0];
     const attachment = beginRuntimeSessionAttachment(LOCAL_SURFACE_ID, session.sessionId);
     onIdle(session.sessionId, { currentState: 'idle' });
@@ -933,6 +937,14 @@ describe('MessageModule cancellation', () => {
     const onQueueChange = vi.mocked(pendingQueueManager.subscribe).mock.calls.at(-1)![0];
     onQueueChange(session.sessionId, []);
     await vi.waitFor(() => expect(mockStartDialogTurn).toHaveBeenCalledTimes(3));
+    pending.status = 'queued';
+    onIdle(session.sessionId, { currentState: 'idle' });
+    dispose();
+    dispose();
+    expect(stopMachine).toHaveBeenCalledOnce();
+    expect(stopHistory).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(mockStartDialogTurn).toHaveBeenCalledTimes(3);
     activateSurface(LOCAL_SURFACE_ID);
   });
 

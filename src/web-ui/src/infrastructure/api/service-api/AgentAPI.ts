@@ -253,6 +253,7 @@ export interface CompactSessionRequest {
 }
 
 export interface CompactSessionResponse {
+  alreadyApplied?: boolean;
   success: boolean;
   message: string;
   turnId?: string;
@@ -260,6 +261,7 @@ export interface CompactSessionResponse {
 
  
 export interface SessionInfo {
+  compactionCount?: number;
   sessionId: string;
   /** Current/default mode selection for the next dialog turn. */
   sessionName: string;
@@ -368,6 +370,7 @@ export interface LoadSessionTurnWindowRequest {
 export type LoadSessionTurnWindowResponse =
   | {
       status: 'ready';
+      compactionCount?: number;
       catalogRevision: string;
       totalTurnCount: number;
       startOrdinal: number;
@@ -838,9 +841,13 @@ export interface CompressionEvent extends AgenticEvent {
   compressionRatio?: number;       
   durationMs?: number;             
   hasSummary?: boolean;            
-  summarySource?: 'model' | 'local_fallback' | 'none';
+  summarySource?: 'model' | 'local_fallback' | 'extension' | 'none';
   
   error?: string;                  
+  applied?: boolean;
+  summaryContent?: string;
+  stage?: 'summarizing' | 'persisting';
+
 }
 
 
@@ -1566,6 +1573,10 @@ export class AgentAPI {
   }
 
    
+  onContextCompressionProgress(callback: (event: CompressionEvent) => void): () => void {
+    return api.listen<CompressionEvent>('agentic://context-compression-progress', callback);
+  }
+
   onContextCompressionCompleted(callback: (event: CompressionEvent) => void): () => void {
     return api.listen<CompressionEvent>('agentic://context-compression-completed', callback);
   }

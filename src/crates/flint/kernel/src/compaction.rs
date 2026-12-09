@@ -4,11 +4,11 @@
 //! can be enabled per-session (`compaction.enabled = true`) or invoked explicitly via `/compact`.
 //! Retained recent native messages stay completely untouched (never round-tripped).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::config::{CompactionConfig, CompactionUsageCheckpoint, FreehandConfig, ProviderKind};
 use crate::providers::ModelError;
@@ -46,6 +46,12 @@ pub struct ResolvedCompaction {
     pub keep_recent_tokens: u64,
 }
 
+/// The two legacy session switches are gates, not overrides of the global policy.
+pub fn session_allows_automatic(config: &Value) -> bool {
+    ["auto_compact", "autoCompact", "enable_context_compression", "enableContextCompression"]
+        .iter().all(|key| config.get(key).and_then(Value::as_bool) != Some(false))
+}
+
 pub fn resolve_settings(cfg: &FreehandConfig) -> ResolvedCompaction {
     let c: &CompactionConfig = &cfg.compaction;
     let mut out = ResolvedCompaction {
@@ -70,12 +76,12 @@ pub fn resolve_settings(cfg: &FreehandConfig) -> ResolvedCompaction {
 }
 
 pub fn effective_threshold(cfg: &FreehandConfig, resolved: &ResolvedCompaction) -> Option<u64> {
-    let fixed = resolved.threshold_tokens;
-    if let Some(window) = cfg.context_window.filter(|&w| w > 0) {
-        let limit = window.saturating_sub(resolved.reserve_tokens).max(1);
-        return Some(fixed.map_or(limit, |f| f.min(limit)));
-    }
-    fixed
+    let budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(cfg);
+    let window = budget.effective_context_window();
+    // A desktop model with no declared window still has an input budget. On small
+    // models don't let the default 16k reserve degenerate into a one-token trigger.
+    let limit = budget.available_input_tokens().min(window - resolved.reserve_tokens.min(window / 2)).max(1);
+    Some(resolved.threshold_tokens.filter(|&t| t > 0).unwrap_or(limit).min(limit))
 }
 
 pub fn extract_text(content: Option<&Value>) -> String {
@@ -97,40 +103,30 @@ pub fn extract_text(content: Option<&Value>) -> String {
     }
 }
 
-/// Rough token estimate (~4 chars/token, dynamic dimension-aware tokens per image, skipping opaque signatures).
+/// Rough token estimate (~4 UTF-8 bytes/token, dynamic dimension-aware tokens per image, skipping opaque signatures).
 pub fn estimate_tokens(value: &Value) -> u64 {
-    fn chars(v: &Value) -> u64 {
-        match v {
-            Value::String(s) => s.chars().count() as u64,
-            Value::Array(arr) => arr.iter().map(chars).sum(),
-            Value::Object(map) => {
-                if crate::image_budget::is_image_part(v) {
-                    return crate::image_budget::estimate_image_part_tokens(
-                        v,
-                        ProviderKind::OpenAiResponses,
-                    )
-                    .saturating_mul(4);
-                }
-                map.iter()
-                    .filter(|(k, _)| {
-                        !matches!(
-                            k.as_str(),
-                            "id" | "signature"
-                                | "encrypted_content"
-                                | "thought_signature"
-                                | "thoughtSignature"
-                        )
-                    })
-                    .map(|(_, val)| chars(val))
-                    .sum()
-            }
-            _ => 0,
-        }
-    }
-    chars(value).div_ceil(4)
+    estimate_for_provider(value, ProviderKind::OpenAiResponses)
 }
 
-pub fn fingerprint(value: &Value) -> String {
+fn estimate_for_provider(value: &Value, provider: ProviderKind) -> u64 {
+    // Estimate UTF-8 wire bytes, including schema keys, numeric arguments and
+    // framing. Vision blocks have a provider-specific price, not a base64 price.
+    fn bytes(v: &Value, provider: ProviderKind) -> u64 {
+        match v {
+            Value::String(s) => s.len() as u64 + 2,
+            Value::Array(arr) => 2 + arr.iter().map(|v| 1 + bytes(v, provider)).sum::<u64>(),
+            Value::Object(_) if crate::image_budget::is_image_part(v) =>
+                crate::image_budget::estimate_image_part_tokens(v, provider).saturating_mul(4),
+            Value::Object(map) => 2 + map.iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "signature" | "encrypted_content" | "thought_signature" | "thoughtSignature"))
+                .map(|(k, v)| k.len() as u64 + 4 + bytes(v, provider)).sum::<u64>(),
+            _ => v.to_string().len() as u64,
+        }
+    }
+    bytes(value, provider).div_ceil(4)
+}
+
+pub fn fingerprint<T: serde::Serialize + ?Sized>(value: &T) -> String {
     let raw = serde_json::to_vec(value).unwrap_or_default();
     sha256_hex(&raw)
 }
@@ -144,8 +140,8 @@ pub fn make_usage_checkpoint(
 ) -> CompactionUsageCheckpoint {
     CompactionUsageCheckpoint {
         count: items.len(),
-        prefix: fingerprint(&Value::Array(items.to_vec())),
-        request: fingerprint(&json!([cfg.model, cfg.provider.as_str(), prompt, tools])),
+        prefix: fingerprint(items),
+        request: fingerprint(&(cfg.model.as_str(), cfg.provider.as_str(), prompt, tools)),
         tokens,
     }
 }
@@ -157,21 +153,20 @@ pub fn estimate_context_tokens(
     items: &[Value],
     checkpoint: Option<&CompactionUsageCheckpoint>,
 ) -> u64 {
+    let mut wire_items = items.to_vec();
+    crate::image_budget::project_wire_images(&mut wire_items, cfg.provider, prompt, tools,
+        &crate::image_budget::ImageBudgetConfig::from_freehand_config(cfg));
+    let estimate = |items: &[Value]| items.iter().map(|v| estimate_for_provider(v, cfg.provider)).sum::<u64>();
     if let Some(cp) = checkpoint {
-        let req_fp = fingerprint(&json!([cfg.model, cfg.provider.as_str(), prompt, tools]));
         if cp.tokens > 0
-            && cp.count <= items.len()
-            && cp.request == req_fp
-            && cp.prefix == fingerprint(&Value::Array(items[..cp.count].to_vec()))
+            && cp.count <= wire_items.len()
+            && cp.request == fingerprint(&(cfg.model.as_str(), cfg.provider.as_str(), prompt, tools))
+            && cp.prefix == fingerprint(&wire_items[..cp.count])
         {
-            return cp.tokens + estimate_tokens(&Value::Array(items[cp.count..].to_vec()));
+            return cp.tokens.saturating_add(estimate(&wire_items[cp.count..]));
         }
     }
-    let mut wire_items = items.to_vec();
-    crate::image_budget::downgrade_historical_images(&mut wire_items, cfg.provider);
-    estimate_tokens(&json!(prompt))
-        + estimate_tokens(&Value::Array(tools.to_vec()))
-        + estimate_tokens(&Value::Array(wire_items))
+    (prompt.len() as u64).div_ceil(4) + estimate(tools) + estimate(&wire_items)
 }
 
 fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
@@ -218,7 +213,7 @@ fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
         }
     }
     if let Some(parts) = item.get("parts").and_then(Value::as_array) {
-        for (idx, p) in parts.iter().enumerate() {
+        for p in parts {
             if let Some(fc) = p.get("functionCall").and_then(Value::as_object) {
                 let id = fc
                     .get("id")
@@ -226,7 +221,7 @@ fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
                     .map(ToString::to_string)
                     .unwrap_or_else(|| {
                         format!(
-                            "gemini_fc_{}_{idx}",
+                            "gemini_fc_{}",
                             fc.get("name").and_then(Value::as_str).unwrap_or("fn")
                         )
                     });
@@ -239,7 +234,7 @@ fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {
                     .map(ToString::to_string)
                     .unwrap_or_else(|| {
                         format!(
-                            "gemini_fc_{}_{idx}",
+                            "gemini_fc_{}",
                             fr.get("name").and_then(Value::as_str).unwrap_or("fn")
                         )
                     });
@@ -291,6 +286,14 @@ pub struct PreparedCompaction {
 
 /// Find a safe compaction cut point that never orphans tool calls or splits a Responses assistant group.
 pub fn prepare_compaction(items: &[Value], keep_tokens: u64) -> Option<PreparedCompaction> {
+    prepare_for_provider(items, keep_tokens, ProviderKind::OpenAiResponses)
+}
+
+pub fn prepare_for_provider(items: &[Value], keep_tokens: u64, provider: ProviderKind) -> Option<PreparedCompaction> {
+    prepare_for_request(items, keep_tokens, provider, false)
+}
+
+pub fn prepare_for_request(items: &[Value], keep_tokens: u64, provider: ProviderKind, overflow: bool) -> Option<PreparedCompaction> {
     if items.is_empty() {
         return None;
     }
@@ -303,7 +306,7 @@ pub fn prepare_compaction(items: &[Value], keep_tokens: u64) -> Option<PreparedC
         String::new()
     };
 
-    let mut pending: HashSet<String> = HashSet::new();
+    let mut pending: HashMap<String, usize> = HashMap::new();
     let mut valid = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let (calls, results) = calls_and_results(item);
@@ -332,29 +335,40 @@ pub fn prepare_compaction(items: &[Value], keep_tokens: u64) -> Option<PreparedC
             valid.push(i);
         }
         for c in calls {
-            pending.insert(c);
+            *pending.entry(c).or_default() += 1;
         }
         for r in results {
-            pending.remove(&r);
+            if let Some(n) = pending.get_mut(&r) {
+                *n -= 1;
+                if *n == 0 { pending.remove(&r); }
+            }
         }
     }
     if !pending.is_empty() {
         return None;
     }
 
+    // On a rejected tool continuation the final *complete* call/result group
+    // can be the oversized item. Keeping it verbatim simply repeats the 413.
+    // The rolling summary is itself a native user message for the retry.
+    if overflow && !calls_and_results(items.last()?).1.is_empty() {
+        return Some(PreparedCompaction {
+            cut: items.len(), previous_summary, history:items[start..].to_vec(),
+            split_prefix:Vec::new(), kept:Vec::new(),
+        });
+    }
+
     let mut total = 0u64;
     let mut target = items.len();
     for i in (start..items.len()).rev() {
-        total += estimate_tokens(&items[i]);
+        total += estimate_for_provider(&items[i], provider);
         target = i;
         if total >= keep_tokens {
             break;
         }
     }
-    let cut = valid
-        .into_iter()
-        .filter(|&i| i > start && i <= target)
-        .last()?;
+    let cut = valid.iter().copied().rev().find(|&i| i > start && i <= target)
+        .or_else(|| valid.iter().copied().find(|&i| i > start))?;
     let turn_start = (start..=cut)
         .rev()
         .find(|&i| is_user_start(&items[i]))
@@ -391,18 +405,17 @@ pub fn serialize_for_summary(items: &[Value], provider: ProviderKind) -> String 
             let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
             lines.push(format!("[Assistant tool call]: {name}({args})"));
         } else if kind == "function_call_output" {
-            let mut out = match item.get("output") {
+            let out = match item.get("output") {
                 Some(Value::String(s)) => s.clone(),
+                Some(v @ Value::Object(_)) => v.to_string(),
                 other => extract_text(other),
             };
-            let count = out.chars().count();
-            if count > 2000 {
-                let prefix: String = out.chars().take(2000).collect();
-                out = format!("{prefix}\n[... {} more characters truncated]", count - 2000);
-            }
             lines.push(format!("[Tool result]: {out}"));
         } else {
-            let content = extract_text(item.get("content"));
+            let mut content = extract_text(item.get("content"));
+            if item.get("content").and_then(Value::as_array).is_some_and(|p| p.iter().any(crate::image_budget::is_image_part)) {
+                content.push_str(" [image attached; visual content not summarized]");
+            }
             if !content.is_empty() {
                 let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
                 let mut chars = role.chars();
@@ -423,10 +436,11 @@ pub fn build_summary_prompt(
     previous: &str,
     split: bool,
 ) -> String {
-    let mut result = format!(
-        "<conversation>\n{}\n</conversation>\n\n",
-        serialize_for_summary(items, provider)
-    );
+    summary_prompt_text(&serialize_for_summary(items, provider), previous, split)
+}
+
+pub fn summary_prompt_text(conversation: &str, previous: &str, split: bool) -> String {
+    let mut result = format!("<conversation>\n{conversation}\n</conversation>\n\n");
     if !previous.is_empty() {
         result.push_str(&format!(
             "<previous-summary>\n{previous}\n</previous-summary>\n\n"
@@ -445,7 +459,7 @@ pub fn is_context_overflow(err: &ModelError) -> bool {
     static RATE_RE: OnceLock<Regex> = OnceLock::new();
     let rate_re = RATE_RE
         .get_or_init(|| Regex::new(r"(?i)rate limit|too many requests|throttl").expect("valid"));
-    if rate_re.is_match(&err.body) {
+    if err.status == 429 || rate_re.is_match(&err.body) {
         return false;
     }
     if err.status == 413 || err.code.as_deref() == Some("context_length_exceeded") {

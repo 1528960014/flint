@@ -70,6 +70,7 @@ impl AcpWorkspaceScope {
             profile_dir: self.harness_profile_dir.clone(),
             model_id: self.harness_model_id.clone(),
             reasoning_preset: None,
+            fast_mode: None,
         }
         .normalized();
         (!overrides.is_empty()).then_some(overrides)

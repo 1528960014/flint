@@ -9,11 +9,18 @@ import type { ChatInputPermissionMode } from '../components/ChatInputWorkspaceSt
  * keep that one difference in one place instead of at every call site.
  */
 
-type NativePermissionMode = Exclude<ChatInputPermissionMode, 'acp' | 'reject'>;
+type NativePermissionMode = Exclude<ChatInputPermissionMode, 'acp' | 'reject' | 'read_only'>;
 
 /** Backend mode -> chat input control mode. */
-export function chatInputPermissionMode(mode: SessionPermissionMode): NativePermissionMode {
-  return mode === 'auto_approve' ? 'auto' : mode;
+export function chatInputPermissionMode(mode: SessionPermissionMode): NativePermissionMode;
+export function chatInputPermissionMode(mode: SessionPermissionMode | 'read_only' | string): ChatInputPermissionMode;
+export function chatInputPermissionMode(mode: SessionPermissionMode | string): ChatInputPermissionMode {
+  if (mode === 'auto_approve' || mode === 'auto') return 'auto';
+  if (mode === 'full_access') return 'full_access';
+  if (mode === 'read_only' || mode === 'readonly') return 'read_only';
+  if (mode === 'reject') return 'reject';
+  if (mode === 'acp') return 'acp';
+  return 'ask';
 }
 
 /** Chat input control mode -> backend mode. */

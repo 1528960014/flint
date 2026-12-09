@@ -9,13 +9,11 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    apply_custom_headers, check_json_reply, classify_reqwest_error, encode_and_trace,
-    format_session_uuid, parse_retry_after, parse_retry_after_ms_from_body, resolve_endpoint_url,
+    resolve_endpoint_url,
     ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus,
     SendContext, StreamEvent, StreamWatchdog,
 };
@@ -170,7 +168,10 @@ pub fn digest(
                     obj.insert("type".to_string(), json!("message"));
                     obj.insert(
                         "role".to_string(),
-                        json!(it.get("role").and_then(Value::as_str).unwrap_or("assistant")),
+                        json!(it
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or("assistant")),
                     );
                     if let Some(id) = it.get("id") {
                         obj.insert("id".to_string(), id.clone());
@@ -189,25 +190,22 @@ pub fn digest(
                             obj.insert(k.to_string(), v.clone());
                         }
                     }
+                    let call = ExtractedToolCall::checked(
+                        it.get("call_id").and_then(Value::as_str).unwrap_or(""),
+                        it.get("name").and_then(Value::as_str).unwrap_or(""),
+                        super::WireArguments::Encoded(it.get("arguments")),
+                        resp.status == ResponseStatus::Incomplete
+                            || resp.refusal.is_some()
+                            || it
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| s != "completed"),
+                    );
+                    if call.invalid.is_some() {
+                        obj.insert("arguments".into(), json!("{}"));
+                    }
                     kept.push(Value::Object(obj));
-                    calls.push(ExtractedToolCall {
-                        call_id: it
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        name: it
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        arguments: it
-                            .get("arguments")
-                            .and_then(Value::as_str)
-                            .unwrap_or("{}")
-                            .to_string(),
-                        invalid: None,
-                    });
+                    calls.push(call);
                 }
                 _ => {
                     kept.push(it.clone());
@@ -301,6 +299,7 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
             body.insert(k.clone(), v.clone());
         }
     }
+    super::openai_compat::strip_remembered(&mut body, ctx);
     Value::Object(body)
 }
 
@@ -355,7 +354,9 @@ fn normalize_final_response(raw: Value, latency_s: f64) -> NormalizedResponse {
 }
 
 pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, ProviderError> {
-    send_with_pool(ctx, &mut ModelHttpPool::default()).await
+    super::Provider::new(crate::config::ProviderKind::OpenAiResponses)
+        .send(ctx)
+        .await
 }
 
 pub(super) async fn send_with_pool(
@@ -371,93 +372,36 @@ pub(super) async fn send_with_pool(
     let url = resolve_endpoint_url(ctx.cfg.request_url.as_deref(), api_base, "/responses");
     let body = build_request_body(ctx);
 
-    let wire_bytes = encode_and_trace(ctx, body, "input", &[])?;
-
-    let client = http.client(ctx.cfg, &url)?;
-
-    let mut req = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream, application/json");
-    if let Some(key) = ctx.api_key {
-        req = req.header("Authorization", format!("Bearer {key}"));
-    }
-    if ctx.cfg.prompt_cache_key {
-        req = req.header("session_id", format_session_uuid(ctx.session_id));
-    }
-    req = apply_custom_headers(req, ctx.cfg);
-    req = req.body(wire_bytes);
-
-    let resp = tokio::select! {
-        biased;
-        _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-        res = req.send() => res.map_err(|e| classify_reqwest_error(&e, &url))?,
-    };
-
-    let status = resp.status().as_u16();
+    let affinity = ctx.cfg.prompt_cache_key.then_some("session_id");
+    let resp = super::openai_compat::post(ctx, http, &url, body, "input", affinity).await?;
     let headers = resp.headers().clone();
-    if status >= 400 {
-        let retry_after_s = parse_retry_after(&headers);
-        let err_body = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            text = resp.text() => text.unwrap_or_default(),
-        };
-        return Err(ProviderError::HttpStatus {
-            status,
-            body: err_body,
-            retry_after_s,
-        });
-    }
-
-    let ctype = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let is_sse = ctype.contains("event-stream") || (ctx.cfg.stream && !ctype.contains("json"));
-
-    if !is_sse {
-        let text = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            t = resp.text() => t.map_err(|e| ProviderError::StreamInterrupted(e.to_string()))?,
-        };
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::StreamInterrupted(format!("invalid JSON reply: {e}")))?;
-        let checked = check_json_reply(parsed, |d| {
+    if !super::transport::is_sse(&headers, ctx.cfg.stream) {
+        let parsed = super::transport::read_json(resp, ctx).await?;
+        let checked = super::transport::check_reply(parsed, &headers, |d| {
             matches!(
                 d.get("status").and_then(Value::as_str),
                 Some("completed" | "incomplete")
-            ) && d.get("output").map(Value::is_array).unwrap_or(true)
+            ) && d.get("output").is_some_and(Value::is_array)
         })?;
-        return Ok(normalize_final_response(checked, t0.elapsed().as_secs_f64()));
+        return Ok(normalize_final_response(
+            checked,
+            t0.elapsed().as_secs_f64(),
+        ));
     }
 
     let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
-    let mut body = Box::pin(resp.bytes_stream());
+    let mut body = Box::pin(super::transport::sse_bytes(resp));
     let mut stream = (&mut body).eventsource();
-    let mut done_items: Vec<(usize, Value)> = Vec::new();
+    let mut done_items = std::collections::BTreeMap::new();
+    let mut pending_calls = HashSet::new();
     let mut final_resp: Option<Value> = None;
 
     loop {
-        if let Some(err) = watchdog.check_expired() {
-            return Err(err);
-        }
-        let next = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-            item = tokio::time::timeout_at(watchdog.next_deadline(), stream.next()) => {
-                match item {
-                    Ok(v) => v,
-                    Err(_) => return Err(watchdog.timeout_error()),
-                }
-            }
-        };
-        let Some(ev) = next else {
+        let Some(ev) =
+            super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, None).await?
+        else {
             break;
         };
-        let ev = ev.map_err(|e| ProviderError::StreamInterrupted(format!("SSE read error: {e}")))?;
         let data_trimmed = ev.data.trim();
         if data_trimmed.is_empty() {
             continue;
@@ -466,14 +410,17 @@ pub(super) async fn send_with_pool(
             watchdog.mark_tool_input_done();
             break;
         }
-        let Ok(d) = serde_json::from_str::<Value>(data_trimmed) else {
-            continue;
-        };
+        let d = super::transport::sse_json(data_trimmed)?;
         let kind = d
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or(ev.event.as_str());
 
+        let index = d
+            .get("output_index")
+            .and_then(Value::as_u64)
+            .map(|i| i as usize)
+            .unwrap_or(done_items.len());
         match kind {
             "response.output_text.delta" => {
                 if let Some(delta) = d.get("delta").and_then(Value::as_str) {
@@ -500,6 +447,7 @@ pub(super) async fn send_with_pool(
                 (ctx.on_stream)(StreamEvent::ReasoningPartDone);
             }
             "response.function_call_arguments.delta" => {
+                pending_calls.insert(index);
                 if d.get("delta")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.is_empty())
@@ -516,6 +464,7 @@ pub(super) async fn send_with_pool(
                     .and_then(Value::as_str)
                     == Some("function_call")
                 {
+                    pending_calls.insert(index);
                     watchdog.mark_tool_input_progress();
                 } else {
                     watchdog.mark_progress();
@@ -525,21 +474,46 @@ pub(super) async fn send_with_pool(
                 watchdog.mark_tool_input_done();
                 (ctx.on_stream)(StreamEvent::OutputItemDone);
                 if let Some(item) = d.get("item").filter(|v| v.is_object()) {
-                    let idx = d
-                        .get("output_index")
-                        .and_then(Value::as_u64)
-                        .map(|u| u as usize)
-                        .unwrap_or(done_items.len());
-                    done_items.push((idx, item.clone()));
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        pending_calls.remove(&index);
+                    }
+                    done_items.insert(index, item.clone());
                 }
             }
             "response.completed" | "response.incomplete" => {
                 watchdog.mark_tool_input_done();
-                (ctx.on_stream)(StreamEvent::Completed);
                 let mut fin = d.get("response").cloned().unwrap_or_else(|| json!({}));
-                if !done_items.is_empty() {
-                    done_items.sort_by_key(|(idx, _)| *idx);
-                    fin["output"] = Value::Array(done_items.into_iter().map(|(_, it)| it).collect());
+                if !fin.is_object() {
+                    return Err(ProviderError::StreamInterrupted(
+                        "invalid terminal response object".into(),
+                    ));
+                }
+                if kind == "response.incomplete" || fin.get("status").is_none() {
+                    fin["status"] = json!(if kind == "response.incomplete" {
+                        "incomplete"
+                    } else {
+                        "completed"
+                    });
+                }
+                // The terminal snapshot is authoritative. Some relays omit its output
+                // and instead send complete output_item.done frames.
+                if fin
+                    .get("output")
+                    .is_none_or(|o| o.as_array().is_some_and(Vec::is_empty))
+                    && !done_items.is_empty()
+                {
+                    fin["output"] = Value::Array(done_items.into_values().collect());
+                }
+                if pending_calls.iter().any(|&i: &usize| {
+                    fin.get("output")
+                        .and_then(|o| o.get(i))
+                        .and_then(|it| it.get("type"))
+                        .and_then(Value::as_str)
+                        != Some("function_call")
+                }) {
+                    return Err(ProviderError::StreamInterrupted(
+                        "terminal response omitted an unfinished function call".into(),
+                    ));
                 }
                 final_resp = Some(fin);
                 break;
@@ -550,10 +524,12 @@ pub(super) async fn send_with_pool(
                     .and_then(|r| r.get("error"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let code = err.get("code").and_then(Value::as_str).map(ToString::to_string);
+                let code = err
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
                 let body = json!({ "error": err }).to_string();
-                let retry_after_s =
-                    parse_retry_after_ms_from_body(&body).or_else(|| parse_retry_after(&headers));
+                let retry_after_s = super::transport::retry_hint(&headers, &body);
                 return Err(ProviderError::StreamFailure {
                     code,
                     body,
@@ -566,8 +542,7 @@ pub(super) async fn send_with_pool(
                     .or_else(|| d.get("error").and_then(|e| e.get("code")))
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
-                let retry_after_s = parse_retry_after_ms_from_body(data_trimmed)
-                    .or_else(|| parse_retry_after(&headers));
+                let retry_after_s = super::transport::retry_hint(&headers, data_trimmed);
                 return Err(ProviderError::StreamFailure {
                     code,
                     body: data_trimmed.to_string(),
@@ -588,11 +563,15 @@ pub(super) async fn send_with_pool(
             "the stream ended before response.completed".to_string(),
         ));
     };
-    let checked = check_json_reply(fin, |d| {
+    let checked = super::transport::check_reply(fin, &headers, |d| {
         matches!(
             d.get("status").and_then(Value::as_str),
             Some("completed" | "incomplete")
-        ) && d.get("output").map(Value::is_array).unwrap_or(true)
+        ) && d.get("output").is_some_and(Value::is_array)
     })?;
-    Ok(normalize_final_response(checked, t0.elapsed().as_secs_f64()))
+    (ctx.on_stream)(StreamEvent::Completed);
+    Ok(normalize_final_response(
+        checked,
+        t0.elapsed().as_secs_f64(),
+    ))
 }

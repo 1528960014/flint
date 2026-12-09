@@ -26,3 +26,8 @@
     color: var(--openbitfun-color-status-danger-content);
   }
 }
+
+.checkpoint {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

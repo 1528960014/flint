@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, Profiler } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearAgentCanvasForPeerSwitch, useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores';
@@ -7,7 +7,7 @@ import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { flowChatStore } from '../store/FlowChatStore';
 import { buildBtwSessionPanelContent, selectActiveBtwSessionTab, type BtwSessionPanelData } from '../services/btwSessionPane';
 import type { Session } from '../types/flow-chat';
-import { useChatInputTargets } from './useChatInputTargets';
+import { useChatInputSessions, useChatInputTargets } from './useChatInputTargets';
 
 vi.mock('../services/FlowChatManager', () => ({ flowChatManager: {} }));
 
@@ -59,6 +59,64 @@ describe('composer target lifecycle through production stores', () => {
     act(() => target.selectTargetSession('a'));
     expect(target.effectiveSessionId).toBe('main');
     expect(target.isTargetCurrent('a')).toBe(false);
+  });
+
+  it('mounts only current targets, ignores background chunks and rebinds equal IDs on a new surface', () => {
+    const committed = vi.fn();
+    let projected: ReadonlyMap<string, Session>;
+    function LiveTargets() {
+      const tab = useAgentCanvasStore(selectActiveBtwSessionTab);
+      const child = tab?.content.data as BtwSessionPanelData | undefined;
+      projected = useChatInputSessions('main', child?.childSessionId);
+      target = useChatInputTargets({ currentSessionId: 'main', activeChild: child,
+        sessions: projected, auxiliaryEnabled: true });
+      return <span>{projected.get(target.effectiveSessionId!)?.title}</span>;
+    }
+    setSession('main', { title: 'Main' });
+    setSession('a', { title: 'Side question' });
+    setSession('background', { dialogTurns: [{
+      id: 'turn', sessionId: 'background', status: 'processing', startTime: 1,
+      userMessage: { id: 'u', content: 'prompt', timestamp: 1 }, modelRounds: [{
+        id: 'round', index: 0, status: 'streaming', isStreaming: true, isComplete: false, startTime: 1,
+        items: [{ id: 'text', type: 'text', content: '', status: 'streaming', isStreaming: true, timestamp: 1 }],
+      }],
+    }] });
+    act(() => root.render(<Profiler id="targets" onRender={committed}><LiveTargets /></Profiler>));
+    expect(container.textContent).toBe('Main');
+    act(() => {
+      useAgentCanvasStore.getState().addTab(buildBtwSessionPanelContent('a', 'main', {}), 'active');
+      target.selectTargetSession('a');
+    });
+    expect([...projected!.keys()]).toEqual(['main', 'a']);
+    expect(container.textContent).toBe('Side question');
+
+    committed.mockClear();
+    act(() => {
+      for (let i = 1; i <= 32; i++) {
+        flowChatStore.updateModelRoundItem('background', 'turn', 'text', { content: 'x'.repeat(i) });
+      }
+    });
+    expect(flowChatStore.getState().sessions.get('background')?.dialogTurns[0].modelRounds[0].items[0])
+      .toMatchObject({ content: 'x'.repeat(32) });
+    expect(committed).not.toHaveBeenCalled();
+    act(() => setSession('a', { title: 'Renamed side question' }));
+    expect(committed).toHaveBeenCalled();
+    expect(container.textContent).toBe('Renamed side question');
+
+    const peer = 'probe-peer';
+    const peerMain = { ...projected!.get('main')! };
+    try {
+      act(() => {
+        activateSurface(peer);
+        clearAgentCanvasForPeerSwitch();
+        flowChatStore.setState(() => ({ activeSessionId: 'main', sessions: new Map([['main', peerMain]]) }));
+      });
+      expect(projected!.get('main')).toBe(peerMain);
+      expect(target.effectiveSessionId).toBe('main');
+    } finally {
+      act(() => activateSurface('local'));
+      flowChatStore.discardSurfaceState(peer);
+    }
   });
 
   it('keeps an explicit side-question target while the composer session snapshot catches up', () => {

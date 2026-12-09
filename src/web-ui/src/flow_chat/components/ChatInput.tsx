@@ -44,7 +44,7 @@ import {
   isAntigravityAgentType,
 } from '@/features/antigravity';
 import { AcpPlanPanel } from './AcpPlanPanel';
-import type { FlowChatState, QueuedMessage } from '../types/flow-chat';
+import type { QueuedMessage } from '../types/flow-chat';
 import type {
   ContextItem,
   DirectoryContext,
@@ -122,6 +122,8 @@ import { FlowChatManager } from '@/flow_chat/services/FlowChatManager';
 import {
   isManualCompactionPending,
   markManualCompactionPending,
+  markManualCompactionUncertain,
+  retryManualCompactionId,
   settleManualCompaction,
 } from '../services/manualCompactionState';
 import { interruptedTurnRecoveryGate } from '@/flow_chat/services/interruptedTurnRecoveryGate';
@@ -134,10 +136,6 @@ import {
 } from '../services/ReviewService';
 import { isReviewSlashCommand } from '../deep-review/launch/commandParser';
 import { createLogger } from '@/shared/utils/logger';
-import {
-  areChatInputSessionsSnapshotsEqual,
-  selectChatInputSessionsSnapshot,
-} from '../utils/chatInputSessionSubscription';
 import { isUnmaterializedSessionDraft } from '../utils/sessionDraft';
 import {
   sessionProjectWorkspacePath,
@@ -325,7 +323,7 @@ import {
   setChatPopupActive,
   subscribeChatPopupChange,
 } from './chatPopupState';
-import { useChatInputTargets } from '../hooks/useChatInputTargets';
+import { useChatInputSessions, useChatInputTargets } from '../hooks/useChatInputTargets';
 import type { BtwSessionPanelData } from '../services/btwSessionPane';
 import {
   ChatComposer,
@@ -505,15 +503,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   
   const activeSessionState = useActiveSessionState();
   const activeBtwSessionTab = useAgentCanvasStore(state => selectActiveBtwSessionTab(state as any));
-  const [flowChatState, setFlowChatState] = useState<FlowChatState>(() => FlowChatStore.getInstance().getState());
   const currentSessionId = activeSessionState.sessionId;
-  const currentSession = currentSessionId ? flowChatState.sessions.get(currentSessionId) : undefined;
   const activeBtwSessionData = activeBtwSessionTab?.content.data as
     | BtwSessionPanelData
     | undefined;
   const activeBtwSessionId = !conversationScope && activeBtwSessionData?.parentSessionId === currentSessionId
     ? activeBtwSessionData.childSessionId
     : undefined;
+  const inputSessions = useChatInputSessions(currentSessionId, activeBtwSessionId);
+  const currentSession = currentSessionId ? inputSessions.get(currentSessionId) : undefined;
   const {
     effectiveSessionId: effectiveTargetSessionId,
     inputTarget,
@@ -526,7 +524,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   } = useChatInputTargets({
     currentSessionId,
     activeChild: activeBtwSessionId ? activeBtwSessionData : undefined,
-    sessions: flowChatState.sessions,
+    sessions: inputSessions,
     auxiliaryEnabled: !conversationScope,
   });
   const effectiveTargetSessionIdRef = useRef<string | null>(effectiveTargetSessionId);
@@ -576,7 +574,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [markComposerMutation]);
   const effectiveTargetSession = effectiveTargetSessionId
-    ? flowChatState.sessions.get(effectiveTargetSessionId)
+    ? inputSessions.get(effectiveTargetSessionId)
     : undefined;
   const hasEffectiveTargetSession = effectiveTargetSession !== undefined;
   const peer = usePeerDeviceModeOptional();
@@ -650,7 +648,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     })
     : currentSession?.title?.trim() || t('session.untitled');
   const activeBtwSession = activeBtwSessionId
-    ? flowChatState.sessions.get(activeBtwSessionId)
+    ? inputSessions.get(activeBtwSessionId)
     : undefined;
   const activeBtwRelationship = resolveSessionRelationship(activeBtwSession);
   const activeBtwKind =
@@ -1262,7 +1260,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const permissionModeOverridden =
     temporaryPermissionMode !== null || sessionPermissionMode !== null;
   const activeSessionMode = effectiveTargetSessionId
-    ? acpTargetAgentType || flowChatState.sessions.get(effectiveTargetSessionId)?.mode
+    ? acpTargetAgentType || inputSessions.get(effectiveTargetSessionId)?.mode
     : undefined;
   const chatInputModePolicy = useMemo(
     () => resolveChatInputModePolicy({
@@ -1293,39 +1291,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const setChatInputHeight = useChatInputState(state => state.setInputHeight);
 
   useEffect(() => {
-    const store = FlowChatStore.getInstance();
-
-    const unsubscribe = store.subscribeSelector(
-      (state: FlowChatState) => selectChatInputSessionsSnapshot(state, [
-        currentSessionId,
-        effectiveTargetSessionId,
-        activeBtwSessionId,
-      ]),
-      () => {
-        const state = store.getState();
-        setFlowChatState(state);
-        if (effectiveTargetSessionId) {
-          const session = state.sessions.get(effectiveTargetSessionId);
-          if (session) {
-            setTokenUsage(getSessionContextUsageDisplay(session));
-          }
-        }
-      },
-      { isEqual: areChatInputSessionsSnapshotsEqual },
-    );
-
-    // A newly opened pane may already exist in the store before this selector
-    // subscribes. Synchronize its metadata as well as token usage immediately.
-    setFlowChatState(store.getState());
-    if (effectiveTargetSessionId) {
-      const session = store.getState().sessions.get(effectiveTargetSessionId);
-      if (session) {
-        setTokenUsage(getSessionContextUsageDisplay(session));
-      }
-    }
-
-    return () => unsubscribe();
-  }, [currentSessionId, effectiveTargetSessionId, activeBtwSessionId]);
+    if (effectiveTargetSession) setTokenUsage(getSessionContextUsageDisplay(effectiveTargetSession));
+  }, [effectiveTargetSession]);
 
   // Reset history index when switching sessions
   useEffect(() => {
@@ -2673,7 +2640,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (permissionModeSaving) return;
     if (!(await confirmFullAccessIfNeeded(nextMode, 'session'))) return;
     const backendMode = toBackendPermissionMode(
-      nextMode as Exclude<ChatInputPermissionMode, 'acp' | 'reject'>,
+      nextMode as Exclude<ChatInputPermissionMode, 'acp' | 'reject' | 'read_only'>,
     );
     await applySessionPermissionMode(backendMode);
   }, [
@@ -2688,7 +2655,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   ) => {
     if (permissionModeSaving || isAcpTargetSession) return;
     const backendMode = toBackendPermissionMode(
-      nextMode as Exclude<ChatInputPermissionMode, 'acp' | 'reject'>,
+      nextMode as Exclude<ChatInputPermissionMode, 'acp' | 'reject' | 'read_only'>,
     );
     const targetTurnId = activePermissionTurnIdRef.current;
     const currentMode = targetTurnId
@@ -3565,7 +3532,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
 
-    const requestedTurnId = manualCompactionTurnId();
+    const compactScope = getActiveSurfaceScope();
+    const requestedTurnId = retryManualCompactionId(effectiveTargetSessionId) ?? manualCompactionTurnId();
     markManualCompactionPending(effectiveTargetSessionId, requestedTurnId);
     if (clearComposer) {
       dispatchInput({ type: 'CLEAR_VALUE' });
@@ -3587,10 +3555,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         sessionId: effectiveTargetSessionId,
       });
       if (isUncertainCompactionOutcome(error)) {
+        markManualCompactionUncertain(effectiveTargetSessionId, requestedTurnId, compactScope.surfaceId);
+        if (!compactScope.isCurrent()) return;
         notificationService.info(t('chatInput.compactPending'));
         return;
       }
-      settleManualCompaction(effectiveTargetSessionId, requestedTurnId);
+      settleManualCompaction(effectiveTargetSessionId, requestedTurnId, compactScope.surfaceId);
+      if (!compactScope.isCurrent()) return;
       if (clearComposer) dispatchInput({ type: 'SET_VALUE', payload: message });
       notificationService.error(
         error instanceof Error ? error.message : t('error.unknown'),
@@ -3939,22 +3910,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     const originalPendingLargePastes = { ...pendingLargePastesRef.current };
 
+    const reviewScope = getActiveSurfaceScope();
+    const targetIsCurrent = () => reviewScope.isCurrent() && isTargetCurrent(effectiveTargetSessionId);
     try {
       const commandSession = await prepareSessionDraftForCommand(effectiveTargetSession);
+      if (!targetIsCurrent()) return;
       const prepared = await prepareReviewLaunchFromSlashCommand(
         message,
         commandSession.workspacePath,
         commandSession.remoteConnectionId,
         commandSession.workspaceId,
       );
+      if (!targetIsCurrent()) return;
       if (prepared.mode === 'strict' && prepared.requiresConsent) {
+        // Preparation can outlive a subagent task. Read the live parent at consent time.
         const confirmed = await confirmDeepReviewLaunch(prepared.runManifest, {
           sessionConcurrencyGuard: deriveDeepReviewSessionConcurrencyGuard(
-            flowChatState,
-            effectiveTargetSessionId,
+            FlowChatStore.getInstance().getState(), effectiveTargetSessionId,
           ),
         });
-        if (!confirmed) {
+        if (!confirmed || !targetIsCurrent()) {
           return;
         }
       }
@@ -3982,6 +3957,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         });
       }
     } catch (error) {
+      if (!targetIsCurrent()) return;
       log.error('Failed to trigger Review', {
         error,
         sessionId: effectiveTargetSessionId,
@@ -4007,8 +3983,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     dispatchInput,
     effectiveTargetSession,
     effectiveTargetSessionId,
-    flowChatState,
     isBtwSession,
+    isTargetCurrent,
     replacePendingLargePastes,
     setQueuedInput,
     t,

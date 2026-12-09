@@ -3165,13 +3165,14 @@ pub fn register_mcp_orchestration_commands(
 // ============================================================================
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::LazyLock;
 
     /// Serializes tests that publish into the process-global
     /// `openbitfun_core::flint_mcp_orchestration::register_loopback_base` slot.
-    static LOOPBACK_TEST_LOCK: LazyLock<TokioMutex<()>> = LazyLock::new(|| TokioMutex::new(()));
+    pub(crate) static LOOPBACK_TEST_LOCK: LazyLock<TokioMutex<()>> =
+        LazyLock::new(|| TokioMutex::new(()));
 
     struct TestHarness {
         root_dir: PathBuf,

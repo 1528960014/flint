@@ -10,6 +10,14 @@ describe('model round memoization', () => {
       isStreaming: false, isComplete: true, items: [] },
   };
 
+  it('reuses an unchanged live round without hiding item, turn or disclosure changes', () => {
+    const live = { ...props, round: { ...props.round, isStreaming: true, isComplete: false } };
+    expect(areModelRoundItemPropsEqual(live, { ...live })).toBe(true);
+    expect(areModelRoundItemPropsEqual(live, { ...live, round: { ...live.round, items: [] } })).toBe(false);
+    expect(areModelRoundItemPropsEqual(live, { ...live, turnId: 'other' })).toBe(false);
+    expect(areModelRoundItemPropsEqual(live, { ...live, expandedThinkingItemIds: ['thought'] })).toBe(false);
+  });
+
   it('refreshes routing facts restored independently of message items', () => {
     expect(areModelRoundItemPropsEqual(props, { ...props, round: { ...props.round,
       effectiveModelName: 'economy', routing: { route: 'economy', latencyMs: 11 } } })).toBe(false);

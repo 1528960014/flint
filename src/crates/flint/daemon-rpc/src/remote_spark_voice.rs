@@ -5,12 +5,19 @@
 //! Zero-Tauri, host-agnostic JSON-RPC 2.0 handlers using only workspace crates
 //! already declared in `flint-daemon-rpc`.
 
+#[path = "voice_input_runtime.rs"]
+pub mod voice_input_runtime;
+
+use crate::acp_bridge::DaemonAcpBridge;
 use crate::chat_ai::{BoundedLruMap, BoundedLruSet};
 use crate::config::{atomic_write_json, unwrap_request, ConfigStore};
+use crate::extensions::ExtensionsStore;
+use crate::fingerprint_browser_runtime::DaemonFingerprintBrowserRuntime;
 use crate::relay_bridge::{
     DaemonRelayBridge, ACCOUNT_DEVICE_PRESENCE_EVENT, ACCOUNT_LOGIN_STATE_EVENT,
     RELAY_SESSION_READY_EVENT,
 };
+use crate::slipwing_runtime::{DaemonSlipwingRuntime, SlipwingStatusPayload};
 use crate::spark_runtime_bridge::{
     DaemonSparkRuntimeBridge, SparkAiChatMessageInput, SparkAiChatParams, SparkAiCompleteParams,
     SparkWorkerCallContext,
@@ -19,18 +26,26 @@ use crate::{DaemonEventBus, DaemonRouter};
 use chrono::Utc;
 use flint_memory2::sha256_hex;
 use flint_spark_runtime::model::{NpmDep, SparkPermissions};
+use flint_spark_runtime::{SparkDbManager, SparkSqlValue};
+use openbitfun_core::service::fingerprint_browser::{
+    FingerprintProfileUpsert, LaunchMode,
+};
+use openbitfun_core::util::process_manager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock as StdRwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
+use voice_input_runtime::{DaemonVoiceInputRuntime, VoiceVocabTerm};
 
 // ============================================================================
 // Event Constants
@@ -38,7 +53,7 @@ use uuid::Uuid;
 
 pub const DESKTOP_CARD_CHANGED_EVENT: &str = "desktop-card://changed";
 pub const DESKTOP_CARD_STATE_EVENT: &str = "desktop-card://state";
-pub const FINGERPRINT_BROWSER_PROGRESS_EVENT: &str = "fingerprint-browser:download-progress";
+pub use crate::fingerprint_browser_runtime::FINGERPRINT_BROWSER_PROGRESS_EVENT;
 pub const SPARKS_CHANGED_EVENT: &str = "flint://sparks-changed";
 pub const SPARK_CREATED_EVENT: &str = "spark-created";
 pub const SPARK_UPDATED_EVENT: &str = "spark-updated";
@@ -50,19 +65,14 @@ pub const SPARK_AI_STREAM_EVENT: &str = "spark://ai-stream";
 pub const SPARK_PIP_CHANGED_EVENT: &str = "flint://spark-pip-changed";
 pub const REMOTE_CONNECT_STATUS_EVENT: &str = "remote-connect://status-changed";
 pub const DISPATCH_JOB_UPDATED_EVENT: &str = "dispatch://job-updated";
-pub const VOICE_PREPARATION_PROGRESS_EVENT: &str = "flint://voice-preparation-progress";
+pub use voice_input_runtime::VOICE_PREPARATION_PROGRESS_EVENT;
 
 const VOICE_MAX_TERMS: usize = 300;
 const VOICE_MAX_TERM_LEN: usize = 64;
 const VOICE_MAX_ALIASES: usize = 10;
-const VOICE_MAX_AUDIO_SECONDS: f64 = 300.0;
-const VOICE_MAX_AUDIO_BYTES: usize = 12 * 1024 * 1024;
 const DISPATCH_TRANSCRIPT_MAX_BYTES: usize = 16 * 1024 * 1024;
-const SLIPWING_VALID_MODES: [&str; 4] = ["background", "watch", "record", "direct"];
-const SLIPWING_MIN_NODE_MAJOR: u32 = 22;
 const MAX_CANCELLED_TRANSFERS: usize = 256;
 const MAX_SESSION_SUBSCRIPTIONS: usize = 256;
-const MAX_VOICE_PREPARATIONS: usize = 64;
 const MAX_SPARK_REVIEWS: usize = 64;
 const MAX_SPARK_AI_CANCELLED: usize = 512;
 const MAX_SPARK_AGENT_SESSIONS: usize = 256;
@@ -232,18 +242,6 @@ fn base64_encode(input: &[u8]) -> String {
         }
     }
     out
-}
-
-fn base64_decoded_len(encoded: &str) -> Result<usize, String> {
-    let trimmed: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    let padding = trimmed.chars().rev().take_while(|&c| c == '=').count();
-    if padding > 2 {
-        return Err("Invalid base64 padding".to_string());
-    }
-    Ok((trimmed.len() / 4).saturating_mul(3).saturating_sub(padding))
 }
 
 fn allocate_local_port(requested: Option<u16>, expose_on_lan: bool) -> Result<(String, u16, Option<u16>), String> {
@@ -1299,49 +1297,8 @@ struct DispatchJobEventLog {
 }
 
 // ============================================================================
-// Section 4 DTOs: Voice Input & Vocabulary
+// Section 4 DTOs: Voice Vocabulary & Correction (runtime DTOs live in voice_input_runtime.rs)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VoicePreparationState {
-    phase: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    step: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    resource: Option<String>,
-    completed_bytes: u64,
-    total_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VoiceLocalModelStatus {
-    id: String,
-    name: String,
-    engine: String,
-    languages: Vec<String>,
-    ram_hint: String,
-    description: String,
-    recommended: bool,
-    download_bytes: u64,
-    preparation: VoicePreparationState,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VoiceCatalogResponse {
-    supported: bool,
-    platform_id: Option<String>,
-    runtime_ready: bool,
-    models: Vec<VoiceLocalModelStatus>,
-    max_audio_seconds: f64,
-    max_audio_bytes: usize,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1395,86 +1352,6 @@ struct VoiceCorrectResponse {
     changes: Vec<VoiceCorrectionChange>,
     model_name: String,
     elapsed_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VoiceCloudTestResponse {
-    success: bool,
-    elapsed_ms: u64,
-    message: String,
-}
-
-struct VoiceModelCatalogSpec {
-    id: &'static str,
-    name: &'static str,
-    engine: &'static str,
-    languages: &'static [&'static str],
-    ram_hint: &'static str,
-    description: &'static str,
-    recommended: bool,
-    download_bytes: u64,
-}
-
-const VOICE_CATALOG_MODELS: &[VoiceModelCatalogSpec] = &[
-    VoiceModelCatalogSpec {
-        id: "sensevoice-small-int8",
-        name: "SenseVoice Small (INT8)",
-        engine: "sense-voice",
-        languages: &["auto", "zh", "en", "ja", "ko", "yue"],
-        ram_hint: "~350 MB",
-        description: "Fast CTC multilingual model (ZH/EN/JA/KO/YUE), ideal default for dictation.",
-        recommended: true,
-        download_bytes: 239_549_735,
-    },
-    VoiceModelCatalogSpec {
-        id: "funasr-nano-int8",
-        name: "Fun-ASR-Nano (INT8)",
-        engine: "fun-asr-nano",
-        languages: &["auto"],
-        ram_hint: "~2.2 GB",
-        description: "LLM-backed ASR with strong mixed Chinese/English technical term accuracy.",
-        recommended: false,
-        download_bytes: 1_009_604_761,
-    },
-    VoiceModelCatalogSpec {
-        id: "qwen3-asr-0.6b-int8",
-        name: "Qwen3-ASR 0.6B (INT8)",
-        engine: "qwen3-asr",
-        languages: &["auto"],
-        ram_hint: "~2.7 GB",
-        description: "High-accuracy multilingual LLM ASR with strong punctuation and long-form stability.",
-        recommended: false,
-        download_bytes: 987_015_347,
-    },
-];
-
-fn current_voice_platform_id() -> Option<&'static str> {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Some("win-x64")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Some("osx-universal2")
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Some("linux-x64")
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        Some("linux-aarch64")
-    }
-    #[cfg(not(any(
-        all(target_os = "windows", target_arch = "x86_64"),
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64")
-    )))]
-    {
-        None
-    }
 }
 
 fn normalize_vocab_term(raw: &str) -> Option<String> {
@@ -1854,24 +1731,6 @@ impl FlintBusCapability {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum SparkSqlValue {
-    Null,
-    Integer { value: i64 },
-    Real { value: f64 },
-    Text { value: String },
-    Blob { value: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SparkQueryResult {
-    columns: Vec<String>,
-    rows: Vec<Vec<SparkSqlValue>>,
-    truncated: bool,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SparkManifest {
@@ -2012,17 +1871,6 @@ struct ReviewedSparkBundle {
     archive: SparkBundleArchive,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct SparkDbTable {
-    columns: Vec<String>,
-    rows: Vec<Vec<SparkSqlValue>>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PersistedSparkDb {
-    tables: BTreeMap<String, SparkDbTable>,
-}
-
 #[derive(Debug, Clone)]
 struct SparkAgentRunRecord {
     app_id: String,
@@ -2119,211 +1967,12 @@ struct DesktopCardList {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SlipwingStatusPayload {
-    supported: bool,
-    engine: String,
-    bundled: bool,
-    bundle_version: Option<String>,
-    node_available: bool,
-    node_supported: bool,
-    node_version: Option<String>,
-    running: bool,
-    status: String,
-    tool_count: usize,
-    default_mode: String,
-    share_with_acp: bool,
-    data_dir: String,
-    error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ComputerUseStatusResponse {
     computer_use_enabled: bool,
     accessibility_granted: bool,
     screen_capture_granted: bool,
     platform_note: Option<String>,
     slipwing: Option<SlipwingStatusPayload>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FingerprintProfile {
-    id: String,
-    name: String,
-    #[serde(default)]
-    description: String,
-    seed: u32,
-    #[serde(default)]
-    platform: Option<String>,
-    #[serde(default)]
-    platform_version: Option<String>,
-    #[serde(default = "default_fp_brand")]
-    brand: String,
-    #[serde(default)]
-    brand_version: Option<String>,
-    #[serde(default)]
-    hardware_concurrency: Option<u32>,
-    #[serde(default)]
-    timezone: Option<String>,
-    #[serde(default)]
-    lang: Option<String>,
-    #[serde(default)]
-    accept_lang: Option<String>,
-    #[serde(default)]
-    proxy_server: Option<String>,
-    #[serde(default)]
-    disable_spoofing: Vec<String>,
-    created_at: String,
-    updated_at: String,
-}
-
-fn default_fp_brand() -> String {
-    "Chrome".to_string()
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FingerprintProfileUpsert {
-    #[serde(default)]
-    id: Option<String>,
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    seed: Option<u32>,
-    #[serde(default)]
-    platform: Option<String>,
-    #[serde(default)]
-    platform_version: Option<String>,
-    #[serde(default)]
-    brand: Option<String>,
-    #[serde(default)]
-    brand_version: Option<String>,
-    #[serde(default)]
-    hardware_concurrency: Option<u32>,
-    #[serde(default)]
-    timezone: Option<String>,
-    #[serde(default)]
-    lang: Option<String>,
-    #[serde(default)]
-    accept_lang: Option<String>,
-    #[serde(default)]
-    proxy_server: Option<String>,
-    #[serde(default)]
-    disable_spoofing: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RunningBrowserInstance {
-    profile_id: String,
-    profile_name: String,
-    pid: u32,
-    mode: String,
-    headed: bool,
-    cdp_port: Option<u16>,
-    cdp_url: Option<String>,
-    ws_endpoint: Option<String>,
-    user_data_dir: String,
-    started_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewTargetInfo {
-    profile_id: String,
-    cdp_port: u16,
-    cdp_url: String,
-    target_id: String,
-    page_ws_url: String,
-    url: String,
-    title: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FingerprintBrowserStatus {
-    enabled: bool,
-    use_with_slipwing: bool,
-    installed: bool,
-    kernel_source: Option<String>,
-    kernel_version: Option<String>,
-    executable_path: Option<String>,
-    custom_executable_path: Option<String>,
-    download_mirror_prefix: Option<String>,
-    runtime_dir: String,
-    profiles_dir: String,
-    default_profile_id: String,
-    slipwing_injected: bool,
-    installing: bool,
-    profiles: Vec<FingerprintProfile>,
-    running_instances: Vec<RunningBrowserInstance>,
-    error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedFingerprintBrowserState {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default = "default_true")]
-    use_with_slipwing: bool,
-    #[serde(default)]
-    installed: bool,
-    #[serde(default)]
-    kernel_source: Option<String>,
-    #[serde(default)]
-    kernel_version: Option<String>,
-    #[serde(default)]
-    executable_path: Option<String>,
-    #[serde(default)]
-    custom_executable_path: Option<String>,
-    #[serde(default)]
-    download_mirror_prefix: Option<String>,
-    #[serde(default = "default_fp_profile_id")]
-    default_profile_id: String,
-    #[serde(default)]
-    profiles: Vec<FingerprintProfile>,
-}
-
-fn default_fp_profile_id() -> String {
-    "default".to_string()
-}
-
-impl Default for PersistedFingerprintBrowserState {
-    fn default() -> Self {
-        let now = now_rfc3339();
-        Self {
-            enabled: false,
-            use_with_slipwing: true,
-            installed: false,
-            kernel_source: None,
-            kernel_version: None,
-            executable_path: None,
-            custom_executable_path: None,
-            download_mirror_prefix: None,
-            default_profile_id: "default".to_string(),
-            profiles: vec![FingerprintProfile {
-                id: "default".to_string(),
-                name: "Default Profile".to_string(),
-                description: "Default isolated fingerprint profile".to_string(),
-                seed: 100_001,
-                platform: Some(std::env::consts::OS.to_string()),
-                platform_version: None,
-                brand: "Chrome".to_string(),
-                brand_version: None,
-                hardware_concurrency: Some(8),
-                timezone: None,
-                lang: None,
-                accept_lang: None,
-                proxy_server: None,
-                disable_spoofing: Vec::new(),
-                created_at: now.clone(),
-                updated_at: now,
-            }],
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2337,7 +1986,7 @@ struct PeerHostInvokeResult {
 }
 
 // ============================================================================
-// Pure-Rust Base64 Decoder & Lightweight Spark SQL Engine
+// Pure-Rust Base64 Decoder
 // ============================================================================
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
@@ -2386,465 +2035,9 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn split_sql_csv(raw: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut in_single = false;
-    let mut depth = 0usize;
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '\'' {
-            if in_single && i + 1 < chars.len() && chars[i + 1] == '\'' {
-                cur.push('\'');
-                cur.push('\'');
-                i += 2;
-                continue;
-            }
-            in_single = !in_single;
-            cur.push(ch);
-        } else if !in_single {
-            match ch {
-                '(' => {
-                    depth += 1;
-                    cur.push(ch);
-                }
-                ')' => {
-                    depth = depth.saturating_sub(1);
-                    cur.push(ch);
-                }
-                ',' if depth == 0 => {
-                    parts.push(cur.trim().to_string());
-                    cur.clear();
-                }
-                _ => cur.push(ch),
-            }
-        } else {
-            cur.push(ch);
-        }
-        i += 1;
-    }
-    if !cur.trim().is_empty() {
-        parts.push(cur.trim().to_string());
-    }
-    parts
-}
-
-fn parse_sql_literal(
-    token: &str,
-    params: &[SparkSqlValue],
-    param_idx: &mut usize,
-) -> Result<SparkSqlValue, String> {
-    let trimmed = token.trim();
-    if trimmed == "?" {
-        let val = params
-            .get(*param_idx)
-            .cloned()
-            .ok_or_else(|| format!("Missing SQL parameter at index {}", *param_idx))?;
-        *param_idx += 1;
-        return Ok(val);
-    }
-    if trimmed.eq_ignore_ascii_case("null") {
-        return Ok(SparkSqlValue::Null);
-    }
-    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        return Ok(SparkSqlValue::Text {
-            value: inner.replace("''", "'"),
-        });
-    }
-    if let Ok(int_val) = trimmed.parse::<i64>() {
-        return Ok(SparkSqlValue::Integer { value: int_val });
-    }
-    if let Ok(float_val) = trimmed.parse::<f64>() {
-        return Ok(SparkSqlValue::Real { value: float_val });
-    }
-    Ok(SparkSqlValue::Text {
-        value: trimmed.trim_matches('"').to_string(),
-    })
-}
-
-fn clean_sql_ident(raw: &str) -> String {
-    raw.trim()
-        .trim_matches('"')
-        .trim_matches('`')
-        .trim_matches('[')
-        .trim_matches(']')
-        .to_string()
-}
-
-fn parse_where_eq(
-    where_clause: &str,
-    params: &[SparkSqlValue],
-    param_idx: &mut usize,
-) -> Result<Option<(String, SparkSqlValue)>, String> {
-    let trimmed = where_clause.trim().trim_end_matches(';').trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let Some((lhs, rhs)) = trimmed.split_once('=') else {
-        return Err(format!("Unsupported WHERE clause: '{trimmed}'"));
-    };
-    let col = clean_sql_ident(lhs);
-    let val = parse_sql_literal(rhs, params, param_idx)?;
-    Ok(Some((col, val)))
-}
-
-fn spark_db_execute_sql(
-    db: &mut PersistedSparkDb,
-    sql: &str,
-    params: &[SparkSqlValue],
-) -> Result<usize, String> {
-    let stmt = sql.trim().trim_end_matches(';').trim();
-    if stmt.is_empty() {
-        return Ok(0);
-    }
-    let upper = stmt.to_ascii_uppercase();
-    let mut param_idx = 0usize;
-
-    if upper.starts_with("CREATE TABLE") {
-        let rest = stmt["CREATE TABLE".len()..].trim();
-        let rest = if rest.to_ascii_uppercase().starts_with("IF NOT EXISTS") {
-            rest["IF NOT EXISTS".len()..].trim()
-        } else {
-            rest
-        };
-        let open = rest
-            .find('(')
-            .ok_or_else(|| "CREATE TABLE missing column list".to_string())?;
-        let close = rest
-            .rfind(')')
-            .ok_or_else(|| "CREATE TABLE missing closing parenthesis".to_string())?;
-        let table_name = clean_sql_ident(&rest[..open]);
-        let col_defs = split_sql_csv(&rest[open + 1..close]);
-        let columns: Vec<String> = col_defs
-            .into_iter()
-            .filter_map(|def| {
-                let first = def.split_whitespace().next()?;
-                let upper_first = first.to_ascii_uppercase();
-                if matches!(
-                    upper_first.as_str(),
-                    "PRIMARY" | "FOREIGN" | "UNIQUE" | "CHECK" | "CONSTRAINT"
-                ) {
-                    None
-                } else {
-                    Some(clean_sql_ident(first))
-                }
-            })
-            .collect();
-        db.tables
-            .entry(table_name)
-            .or_insert_with(|| SparkDbTable {
-                columns,
-                rows: Vec::new(),
-            });
-        return Ok(0);
-    }
-
-    if upper.starts_with("DROP TABLE") {
-        let rest = stmt["DROP TABLE".len()..].trim();
-        let rest = if rest.to_ascii_uppercase().starts_with("IF EXISTS") {
-            rest["IF EXISTS".len()..].trim()
-        } else {
-            rest
-        };
-        let table_name = clean_sql_ident(rest);
-        db.tables.remove(&table_name);
-        return Ok(0);
-    }
-
-    if upper.starts_with("INSERT") {
-        let into_pos = upper
-            .find("INTO")
-            .ok_or_else(|| "INSERT statement missing INTO".to_string())?;
-        let after_into = stmt[into_pos + 4..].trim();
-        let values_pos = after_into
-            .to_ascii_uppercase()
-            .find("VALUES")
-            .ok_or_else(|| "INSERT statement missing VALUES".to_string())?;
-        let target_part = after_into[..values_pos].trim();
-        let values_part = after_into[values_pos + 6..].trim();
-
-        let (table_name, explicit_cols) = if let Some(open) = target_part.find('(') {
-            let close = target_part
-                .rfind(')')
-                .ok_or_else(|| "INSERT column list missing closing ')'".to_string())?;
-            let cols: Vec<String> = split_sql_csv(&target_part[open + 1..close])
-                .into_iter()
-                .map(|c| clean_sql_ident(&c))
-                .collect();
-            (clean_sql_ident(&target_part[..open]), Some(cols))
-        } else {
-            (clean_sql_ident(target_part), None)
-        };
-
-        let table = db
-            .tables
-            .get_mut(&table_name)
-            .ok_or_else(|| format!("no such table: {table_name}"))?;
-
-        let open_v = values_part
-            .find('(')
-            .ok_or_else(|| "INSERT VALUES missing '('".to_string())?;
-        let close_v = values_part
-            .rfind(')')
-            .ok_or_else(|| "INSERT VALUES missing ')'".to_string())?;
-        let raw_vals = split_sql_csv(&values_part[open_v + 1..close_v]);
-        let mut parsed_vals = Vec::with_capacity(raw_vals.len());
-        for token in raw_vals {
-            parsed_vals.push(parse_sql_literal(&token, params, &mut param_idx)?);
-        }
-
-        let mut row = vec![SparkSqlValue::Null; table.columns.len()];
-        if let Some(cols) = explicit_cols {
-            for (col_name, val) in cols.into_iter().zip(parsed_vals.into_iter()) {
-                if let Some(pos) = table
-                    .columns
-                    .iter()
-                    .position(|c| c.eq_ignore_ascii_case(&col_name))
-                {
-                    row[pos] = val;
-                }
-            }
-        } else {
-            for (idx, val) in parsed_vals.into_iter().enumerate() {
-                if idx < row.len() {
-                    row[idx] = val;
-                }
-            }
-        }
-        table.rows.push(row);
-        return Ok(1);
-    }
-
-    if upper.starts_with("UPDATE") {
-        let after_update = stmt["UPDATE".len()..].trim();
-        let set_pos = after_update
-            .to_ascii_uppercase()
-            .find(" SET ")
-            .ok_or_else(|| "UPDATE missing SET clause".to_string())?;
-        let table_name = clean_sql_ident(&after_update[..set_pos]);
-        let rest = after_update[set_pos + 5..].trim();
-        let (set_part, where_part) = if let Some(w_pos) = rest.to_ascii_uppercase().find(" WHERE ")
-        {
-            (&rest[..w_pos], Some(&rest[w_pos + 7..]))
-        } else {
-            (rest, None)
-        };
-
-        let mut assignments = Vec::new();
-        for item in split_sql_csv(set_part) {
-            let (col, val_expr) = item
-                .split_once('=')
-                .ok_or_else(|| format!("Invalid UPDATE assignment: '{item}'"))?;
-            let val = parse_sql_literal(val_expr, params, &mut param_idx)?;
-            assignments.push((clean_sql_ident(col), val));
-        }
-
-        let filter = match where_part {
-            Some(w) => parse_where_eq(w, params, &mut param_idx)?,
-            None => None,
-        };
-
-        let table = db
-            .tables
-            .get_mut(&table_name)
-            .ok_or_else(|| format!("no such table: {table_name}"))?;
-        let filter_col_idx = match &filter {
-            Some((col, _)) => Some(
-                table
-                    .columns
-                    .iter()
-                    .position(|c| c.eq_ignore_ascii_case(col))
-                    .ok_or_else(|| format!("no such column: {col}"))?,
-            ),
-            None => None,
-        };
-
-        let mut updated = 0usize;
-        for row in &mut table.rows {
-            let matches = match (filter_col_idx, &filter) {
-                (Some(idx), Some((_, expected))) => row.get(idx) == Some(expected),
-                _ => true,
-            };
-            if matches {
-                for (col, val) in &assignments {
-                    if let Some(pos) = table
-                        .columns
-                        .iter()
-                        .position(|c| c.eq_ignore_ascii_case(col))
-                    {
-                        row[pos] = val.clone();
-                    }
-                }
-                updated += 1;
-            }
-        }
-        return Ok(updated);
-    }
-
-    if upper.starts_with("DELETE") {
-        let from_pos = upper
-            .find("FROM")
-            .ok_or_else(|| "DELETE missing FROM clause".to_string())?;
-        let rest = stmt[from_pos + 4..].trim();
-        let (table_raw, where_part) = if let Some(w_pos) = rest.to_ascii_uppercase().find(" WHERE ")
-        {
-            (&rest[..w_pos], Some(&rest[w_pos + 7..]))
-        } else {
-            (rest, None)
-        };
-        let table_name = clean_sql_ident(table_raw);
-        let filter = match where_part {
-            Some(w) => parse_where_eq(w, params, &mut param_idx)?,
-            None => None,
-        };
-        let table = db
-            .tables
-            .get_mut(&table_name)
-            .ok_or_else(|| format!("no such table: {table_name}"))?;
-        let before = table.rows.len();
-        if let Some((col, expected)) = filter {
-            let idx = table
-                .columns
-                .iter()
-                .position(|c| c.eq_ignore_ascii_case(&col))
-                .ok_or_else(|| format!("no such column: {col}"))?;
-            table.rows.retain(|row| row.get(idx) != Some(&expected));
-        } else {
-            table.rows.clear();
-        }
-        return Ok(before.saturating_sub(table.rows.len()));
-    }
-
-    Err(format!("Unsupported Spark SQL execute statement: '{stmt}'"))
-}
-
-fn spark_db_query_sql(
-    db: &PersistedSparkDb,
-    sql: &str,
-    params: &[SparkSqlValue],
-) -> Result<SparkQueryResult, String> {
-    let stmt = sql.trim().trim_end_matches(';').trim();
-    let upper = stmt.to_ascii_uppercase();
-    if !upper.starts_with("SELECT") {
-        return Err("Only SELECT statements are permitted in flint_spark_db_query".to_string());
-    }
-    let from_pos = upper
-        .find(" FROM ")
-        .ok_or_else(|| "SELECT statement missing FROM clause".to_string())?;
-    let cols_part = stmt["SELECT".len()..from_pos].trim();
-    let after_from = stmt[from_pos + 6..].trim();
-
-    let (table_and_where, limit) =
-        if let Some(l_pos) = after_from.to_ascii_uppercase().find(" LIMIT ") {
-            let lim = after_from[l_pos + 7..]
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| "Invalid LIMIT value".to_string())?;
-            (&after_from[..l_pos], Some(lim))
-        } else {
-            (after_from, None)
-        };
-
-    let (table_raw, where_part) =
-        if let Some(w_pos) = table_and_where.to_ascii_uppercase().find(" WHERE ") {
-            (&table_and_where[..w_pos], Some(&table_and_where[w_pos + 7..]))
-        } else {
-            (table_and_where, None)
-        };
-
-    let table_name = clean_sql_ident(table_raw);
-    let table = db
-        .tables
-        .get(&table_name)
-        .ok_or_else(|| format!("no such table: {table_name}"))?;
-
-    let mut param_idx = 0usize;
-    let filter = match where_part {
-        Some(w) => parse_where_eq(w, params, &mut param_idx)?,
-        None => None,
-    };
-
-    let filter_idx = match &filter {
-        Some((col, _)) => Some(
-            table
-                .columns
-                .iter()
-                .position(|c| c.eq_ignore_ascii_case(col))
-                .ok_or_else(|| format!("no such column: {col}"))?,
-        ),
-        None => None,
-    };
-
-    let (out_cols, col_indices): (Vec<String>, Vec<usize>) = if cols_part == "*" {
-        let idxs = (0..table.columns.len()).collect();
-        (table.columns.clone(), idxs)
-    } else {
-        let mut names = Vec::new();
-        let mut idxs = Vec::new();
-        for c in split_sql_csv(cols_part) {
-            let name = clean_sql_ident(&c);
-            let idx = table
-                .columns
-                .iter()
-                .position(|tc| tc.eq_ignore_ascii_case(&name))
-                .ok_or_else(|| format!("no such column: {name}"))?;
-            names.push(table.columns[idx].clone());
-            idxs.push(idx);
-        }
-        (names, idxs)
-    };
-
-    let max_rows = limit.unwrap_or(500).min(1000);
-    let mut rows = Vec::new();
-    let mut truncated = false;
-
-    for row in &table.rows {
-        let matches = match (filter_idx, &filter) {
-            (Some(idx), Some((_, expected))) => row.get(idx) == Some(expected),
-            _ => true,
-        };
-        if !matches {
-            continue;
-        }
-        if rows.len() >= max_rows {
-            truncated = true;
-            break;
-        }
-        let projected: Vec<SparkSqlValue> = col_indices
-            .iter()
-            .map(|&idx| row.get(idx).cloned().unwrap_or(SparkSqlValue::Null))
-            .collect();
-        rows.push(projected);
-    }
-
-    Ok(SparkQueryResult {
-        columns: out_cols,
-        rows,
-        truncated,
-    })
-}
-
 // ============================================================================
-// Runtime Probing Helpers (Node.js, Docker, WSL, Slipwing)
+// Runtime Probing Helpers (Docker, WSL)
 // ============================================================================
-
-async fn probe_node_version() -> Option<(String, u32, String)> {
-    let output = Command::new("node").arg("-v").output().await.ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let major = version
-        .trim_start_matches('v')
-        .split('.')
-        .next()?
-        .parse::<u32>()
-        .ok()?;
-    Some((version, major, "node".to_string()))
-}
 
 #[cfg(target_os = "windows")]
 fn decode_wsl_output(bytes: &[u8]) -> String {
@@ -3048,6 +2241,104 @@ async fn run_active_ssh_command(
     }
 }
 
+async fn run_active_ssh_command_with_stdin(
+    transport: &ActiveSshTransport,
+    command: &str,
+    stdin_bytes: &[u8],
+    timeout: Duration,
+) -> Result<(String, String, i32), String> {
+    let mut cmd = match transport {
+        ActiveSshTransport::Local => {
+            #[cfg(target_os = "windows")]
+            {
+                let mut c = process_manager::create_tokio_command("cmd");
+                c.args(["/C", command]);
+                c
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut c = process_manager::create_tokio_command("sh");
+                c.args(["-c", command]);
+                c
+            }
+        }
+        ActiveSshTransport::OpenSsh {
+            host,
+            port,
+            username,
+            identity_file,
+            proxy_jump,
+        } => {
+            let mut args = build_ssh_base_args(
+                host,
+                *port,
+                username,
+                identity_file.as_deref(),
+                proxy_jump.as_deref(),
+            );
+            args.push(command.to_string());
+            let mut c = process_manager::create_tokio_command("ssh");
+            c.args(&args);
+            c
+        }
+        ActiveSshTransport::LocalDocker {
+            docker_path,
+            container_name,
+            user,
+        } => {
+            let bin = if docker_path.trim().is_empty() {
+                "docker"
+            } else {
+                docker_path.trim()
+            };
+            let mut c = process_manager::create_tokio_command(bin);
+            c.args(["exec", "-i"]);
+            if let Some(u) = user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                c.args(["-u", u]);
+            }
+            c.args([container_name.as_str(), "sh", "-c", command]);
+            c
+        }
+        ActiveSshTransport::Wsl { distribution, user } => {
+            let mut c = process_manager::create_tokio_command("wsl.exe");
+            c.args(["-d", distribution.as_str()]);
+            if let Some(u) = user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                c.args(["-u", u]);
+            }
+            c.args(["--", "sh", "-c", command]);
+            c
+        }
+    };
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to spawn remote transport command: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        if !stdin_bytes.is_empty() {
+            stdin
+                .write_all(stdin_bytes)
+                .await
+                .map_err(|err| format!("Failed to write remote command stdin: {err}"))?;
+        }
+        let _ = stdin.shutdown().await;
+    }
+
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| format!("Remote command timed out after {}s", timeout.as_secs()))?
+        .map_err(|err| format!("Failed waiting for remote command: {err}"))?;
+
+    Ok((
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().unwrap_or(-1),
+    ))
+}
+
 fn read_local_tree(path: &Path, remaining_depth: usize) -> Result<RemoteTreeNode, String> {
     let meta = fs::metadata(path)
         .map_err(|err| format!("Failed to inspect '{}': {err}", path.display()))?;
@@ -3106,6 +2397,27 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 // ============================================================================
+// Process-Wide Live Relay Bridge Registry (for cross-module target discovery)
+// ============================================================================
+
+static LIVE_RELAY_BRIDGE: OnceLock<StdRwLock<Option<Weak<DaemonRelayBridge>>>> = OnceLock::new();
+
+fn live_relay_slot() -> &'static StdRwLock<Option<Weak<DaemonRelayBridge>>> {
+    LIVE_RELAY_BRIDGE.get_or_init(|| StdRwLock::new(None))
+}
+
+/// Returns the currently active daemon [`DaemonRelayBridge`] if started,
+/// allowing sibling command packs (such as `dispatch_list_targets` in
+/// `flint_native.rs`) to query live account devices without coupling `lib.rs`.
+pub(crate) fn live_relay_bridge() -> Option<Arc<DaemonRelayBridge>> {
+    live_relay_slot()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(Weak::upgrade)
+}
+
+// ============================================================================
 // RemoteSparkVoiceStore
 // ============================================================================
 
@@ -3114,9 +2426,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
 /// Computer Use / Slipwing, Fingerprint Browser, and Peer Host commands.
 pub struct RemoteSparkVoiceStore {
     base_dir: PathBuf,
-    sparks_dir: PathBuf,
-    slipwing_dir: PathBuf,
-    fp_dir: PathBuf,
+    spark_db: SparkDbManager,
     device_identity_file: PathBuf,
     config_store: Arc<ConfigStore>,
     ssh_config_override: Option<PathBuf>,
@@ -3136,8 +2446,8 @@ pub struct RemoteSparkVoiceStore {
     dispatch_jobs: Mutex<Vec<OutboundDispatchRecord>>,
     dispatch_io_lock: Mutex<()>,
 
-    // Voice Input state
-    voice_preparations: Mutex<BoundedLruMap<String, VoicePreparationState>>,
+    // Voice Input real runtime (local sherpa-onnx + cloud STT + Gemini)
+    voice_runtime: Arc<DaemonVoiceInputRuntime>,
 
     // Spark Runtime state
     spark_lock: Mutex<()>,
@@ -3150,10 +2460,9 @@ pub struct RemoteSparkVoiceStore {
     // Desktop Cards state
     desktop_cards: Mutex<PersistedDesktopCards>,
 
-    // Fingerprint Browser state
-    fp_state: Mutex<PersistedFingerprintBrowserState>,
-    fp_running: Mutex<HashMap<String, (RunningBrowserInstance, Option<tokio::process::Child>)>>,
-    fp_preview_targets: Mutex<HashMap<(String, String), PreviewTargetInfo>>,
+    // Managed Fingerprint Browser & Slipwing Runtimes
+    fp_runtime: Arc<DaemonFingerprintBrowserRuntime>,
+    slipwing_runtime: Arc<DaemonSlipwingRuntime>,
 
     // Peer Host state
     peer_bridge_ready: AtomicBool,
@@ -3170,29 +2479,22 @@ pub struct RemoteSparkVoiceStore {
 
 impl Drop for RemoteSparkVoiceStore {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.fp_running.try_lock() {
-            for (_, (_, child_opt)) in running.drain() {
-                if let Some(mut child) = child_opt {
-                    let _ = child.start_kill();
-                    let _ = child.try_wait();
-                }
-            }
-        }
+        self.fp_runtime.stop_all();
     }
 }
 
 impl RemoteSparkVoiceStore {
     /// Creates a store rooted at `base_dir`, sharing `config_store` with the daemon.
     pub fn new(base_dir: PathBuf, config_store: Arc<ConfigStore>) -> Self {
+        let user_data_dir = base_dir.join("data");
         let sparks_dir = base_dir.join("sparks");
-        let slipwing_dir = base_dir.join("slipwing");
-        let fp_dir = base_dir.join("fingerprint_browser");
+        let slipwing_dir = user_data_dir.join("slipwing");
         let device_identity_file = base_dir.join("device_identity.json");
         Self::new_with_paths(
             base_dir,
+            user_data_dir,
             sparks_dir,
             slipwing_dir,
-            fp_dir,
             device_identity_file,
             config_store,
             false,
@@ -3206,13 +2508,12 @@ impl RemoteSparkVoiceStore {
     ) -> Self {
         let sparks_dir = roots.sparks_dir();
         let slipwing_dir = roots.user_data_dir.join("slipwing");
-        let fp_dir = roots.user_data_dir.join("fingerprint-browser");
         let device_identity_file = roots.product_home_dir.join("device_identity.json");
         Self::new_with_paths(
             roots.user_root,
+            roots.user_data_dir,
             sparks_dir,
             slipwing_dir,
-            fp_dir,
             device_identity_file,
             config_store,
             cfg!(not(test)),
@@ -3221,9 +2522,9 @@ impl RemoteSparkVoiceStore {
 
     fn new_with_paths(
         base_dir: PathBuf,
+        user_data_dir: PathBuf,
         sparks_dir: PathBuf,
         slipwing_dir: PathBuf,
-        fp_dir: PathBuf,
         device_identity_file: PathBuf,
         config_store: Arc<ConfigStore>,
         relay_auto_restore: bool,
@@ -3238,11 +2539,20 @@ impl RemoteSparkVoiceStore {
             load_json_or_default(&base_dir.join("dispatch_jobs.json"));
         let desktop_cards: PersistedDesktopCards =
             load_json_or_default(&base_dir.join("desktop_cards.json"));
-        let mut fp_state: PersistedFingerprintBrowserState =
-            load_json_or_default(&fp_dir.join("state.json"));
-        if fp_state.profiles.is_empty() {
-            fp_state = PersistedFingerprintBrowserState::default();
-        }
+        let fp_runtime = Arc::new(DaemonFingerprintBrowserRuntime::new(
+            user_data_dir.clone(),
+            Arc::clone(&config_store),
+        ));
+        let voice_runtime = Arc::new(DaemonVoiceInputRuntime::new(
+            user_data_dir,
+            Some(base_dir.join("voice")),
+            Arc::clone(&config_store),
+        ));
+        let slipwing_runtime = Arc::new(DaemonSlipwingRuntime::new(
+            slipwing_dir,
+            Arc::clone(&config_store),
+            Arc::clone(&fp_runtime),
+        ));
         let spark_runtime = Arc::new(DaemonSparkRuntimeBridge::new(
             sparks_dir.clone(),
             Arc::clone(&config_store),
@@ -3254,9 +2564,7 @@ impl RemoteSparkVoiceStore {
 
         Self {
             base_dir,
-            sparks_dir,
-            slipwing_dir,
-            fp_dir,
+            spark_db: SparkDbManager::new(sparks_dir),
             device_identity_file,
             config_store,
             ssh_config_override: None,
@@ -3269,7 +2577,7 @@ impl RemoteSparkVoiceStore {
             session_subscriptions: Mutex::new(BoundedLruMap::new(MAX_SESSION_SUBSCRIPTIONS)),
             dispatch_jobs: Mutex::new(dispatch_jobs),
             dispatch_io_lock: Mutex::new(()),
-            voice_preparations: Mutex::new(BoundedLruMap::new(MAX_VOICE_PREPARATIONS)),
+            voice_runtime,
             spark_lock: Mutex::new(()),
             spark_reviews: Mutex::new(BoundedLruMap::new(MAX_SPARK_REVIEWS)),
             spark_ai_cancelled: Mutex::new(BoundedLruSet::new(MAX_SPARK_AI_CANCELLED)),
@@ -3277,9 +2585,8 @@ impl RemoteSparkVoiceStore {
             spark_agent_runs: Mutex::new(BoundedLruMap::new(MAX_SPARK_AGENT_RUNS)),
             spark_pip: Mutex::new(None),
             desktop_cards: Mutex::new(desktop_cards),
-            fp_state: Mutex::new(fp_state),
-            fp_running: Mutex::new(HashMap::new()),
-            fp_preview_targets: Mutex::new(HashMap::new()),
+            fp_runtime,
+            slipwing_runtime,
             peer_bridge_ready: AtomicBool::new(false),
             peer_controller_active: AtomicBool::new(false),
             peer_controllers: Mutex::new(HashSet::new()),
@@ -3295,21 +2602,55 @@ impl RemoteSparkVoiceStore {
         Self::with_roots(crate::config::FlintStorageRoots::from_env(), config_store)
     }
 
-    /// Attaches the live [`DaemonEventBus`] and starts background Relay and
-    /// Spark runtime hooks. Intended for `DaemonRouter::on_startup` in `lib.rs`.
+    /// Attaches live `ExtensionsStore` (for ephemeral stdio MCP server lifecycle)
+    /// and `DaemonAcpBridge` (for sharing Slipwing with ACP sessions).
+    pub fn attach_slipwing_runtime_handles(
+        &self,
+        extensions_store: Arc<ExtensionsStore>,
+        acp_bridge: Arc<DaemonAcpBridge>,
+    ) {
+        self.slipwing_runtime
+            .attach_runtime_handles(extensions_store, acp_bridge);
+    }
+
+    /// Attaches the live [`DaemonEventBus`] and starts background Relay,
+    /// Spark, and Slipwing runtime hooks. Intended for `DaemonRouter::on_startup` in `lib.rs`.
     pub fn start_with_events(&self, events: DaemonEventBus) {
         {
             let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
             *guard = Some(events.clone());
         }
         self.spark_runtime.attach_event_bus(events.clone());
-        self.relay_bridge.start_with_events(events);
+        self.relay_bridge.start_with_events(events.clone());
+        {
+            let mut slot = live_relay_slot().write().unwrap_or_else(|p| p.into_inner());
+            *slot = Some(Arc::downgrade(&self.relay_bridge));
+        }
+        #[cfg(not(test))]
+        {
+            let slipwing = Arc::clone(&self.slipwing_runtime);
+            tokio::spawn(async move {
+                if let Err(err) = slipwing.sync_runtime(false, &events).await {
+                    log::warn!("Failed to initialize managed Slipwing MCP runtime: {err}");
+                }
+            });
+        }
     }
 
     /// Cleanly terminates Relay connections/subscriptions, Spark AI streams,
-    /// Spark JS Worker child processes, and running fingerprint browsers.
-    /// Intended for `DaemonRouter::on_shutdown` in `lib.rs`.
+    /// Spark JS Worker child processes, active voice downloads, and running
+    /// fingerprint browsers. Intended for `DaemonRouter::on_shutdown` in `lib.rs`.
     pub async fn shutdown(&self) {
+        {
+            let mut slot = live_relay_slot().write().unwrap_or_else(|p| p.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|weak| Weak::ptr_eq(weak, &Arc::downgrade(&self.relay_bridge)))
+            {
+                *slot = None;
+            }
+        }
+        self.voice_runtime.shutdown().await;
         self.relay_bridge.shutdown().await;
         let events = self
             .events
@@ -3318,12 +2659,24 @@ impl RemoteSparkVoiceStore {
             .clone()
             .unwrap_or_else(|| DaemonEventBus::new(16));
         self.spark_runtime.shutdown_all(&events).await;
-        let mut running = self.fp_running.lock().await;
-        for (_, (_, child_opt)) in running.drain() {
-            if let Some(mut child) = child_opt {
-                let _ = child.start_kill();
-                let _ = child.try_wait();
-            }
+        self.fp_runtime.stop_all();
+    }
+
+    /// Accessor for the managed fingerprint Chromium runtime.
+    pub fn fingerprint_browser_runtime(&self) -> &Arc<DaemonFingerprintBrowserRuntime> {
+        &self.fp_runtime
+    }
+
+    /// Accessor for the managed bundled Slipwing runtime.
+    pub fn slipwing_runtime(&self) -> &Arc<DaemonSlipwingRuntime> {
+        &self.slipwing_runtime
+    }
+
+    async fn resync_slipwing_best_effort(&self, events: &DaemonEventBus) {
+        if let Err(err) = self.slipwing_runtime.sync_runtime(true, events).await {
+            log::warn!(
+                "Failed to resync Slipwing runtime after fingerprint browser change: {err}"
+            );
         }
     }
 
@@ -3392,7 +2745,7 @@ impl RemoteSparkVoiceStore {
     }
 
     fn sparks_root_dir(&self) -> PathBuf {
-        self.sparks_dir.clone()
+        self.spark_db.root().to_path_buf()
     }
 
     fn spark_dir(&self, spark_id: &str) -> Result<PathBuf, String> {
@@ -3404,22 +2757,6 @@ impl RemoteSparkVoiceStore {
 
     fn desktop_cards_path(&self) -> PathBuf {
         self.base_dir.join("desktop_cards.json")
-    }
-
-    fn slipwing_data_dir(&self) -> PathBuf {
-        self.slipwing_dir.clone()
-    }
-
-    fn fp_runtime_dir(&self) -> PathBuf {
-        self.fp_dir.clone()
-    }
-
-    fn fp_profiles_dir(&self) -> PathBuf {
-        self.fp_runtime_dir().join("profiles")
-    }
-
-    fn fp_state_path(&self) -> PathBuf {
-        self.fp_runtime_dir().join("state.json")
     }
 
     fn ensure_device_info(&self) -> DeviceInfo {
@@ -3770,118 +3107,6 @@ impl RemoteSparkVoiceStore {
             granted_paths,
         })
     }
-
-    async fn build_slipwing_status(&self) -> SlipwingStatusPayload {
-        let ai_cfg = self
-            .config_store
-            .get_path(Some("ai"))
-            .await
-            .unwrap_or_else(|_| json!({}));
-        let engine = ai_cfg
-            .get("computer_use_engine")
-            .and_then(Value::as_str)
-            .unwrap_or("slipwing")
-            .to_string();
-        let default_mode = ai_cfg
-            .get("slipwing_default_mode")
-            .and_then(Value::as_str)
-            .filter(|m| SLIPWING_VALID_MODES.contains(m))
-            .unwrap_or("background")
-            .to_string();
-        let share_with_acp = ai_cfg
-            .get("slipwing_share_with_acp")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let enabled = ai_cfg
-            .get("computer_use_enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let node = probe_node_version().await;
-        let (node_available, node_supported, node_version) = match node {
-            Some((ver, major, _)) => (true, major >= SLIPWING_MIN_NODE_MAJOR, Some(ver)),
-            None => (false, false, None),
-        };
-        let data_dir = self.slipwing_data_dir();
-        let supported = cfg!(target_os = "windows");
-        let status = if !supported {
-            "unsupported".to_string()
-        } else if !enabled {
-            "disabled".to_string()
-        } else if !node_supported {
-            "node_required".to_string()
-        } else {
-            "stopped".to_string()
-        };
-
-        SlipwingStatusPayload {
-            supported,
-            engine,
-            bundled: false,
-            bundle_version: None,
-            node_available,
-            node_supported,
-            node_version,
-            running: false,
-            status,
-            tool_count: 0,
-            default_mode,
-            share_with_acp,
-            data_dir: data_dir.to_string_lossy().into_owned(),
-            error: None,
-        }
-    }
-
-    async fn reap_exited_fp_children(&self) {
-        let mut running = self.fp_running.lock().await;
-        running.retain(|_, (_, child_opt)| {
-            if let Some(child) = child_opt.as_mut() {
-                match child.try_wait() {
-                    Ok(Some(_status)) => false,
-                    Ok(None) => true,
-                    Err(_) => false,
-                }
-            } else {
-                true
-            }
-        });
-    }
-
-    async fn build_fp_status(&self, error: Option<String>) -> FingerprintBrowserStatus {
-        self.reap_exited_fp_children().await;
-        let state = self.fp_state.lock().await.clone();
-        let running_guard = self.fp_running.lock().await;
-        let running_instances: Vec<RunningBrowserInstance> = running_guard
-            .values()
-            .map(|(info, _)| info.clone())
-            .collect();
-        drop(running_guard);
-
-        let installed = state.installed
-            && state
-                .executable_path
-                .as_deref()
-                .is_some_and(|p| Path::new(p).is_file());
-
-        FingerprintBrowserStatus {
-            enabled: state.enabled,
-            use_with_slipwing: state.use_with_slipwing,
-            installed,
-            kernel_source: state.kernel_source,
-            kernel_version: state.kernel_version,
-            executable_path: state.executable_path,
-            custom_executable_path: state.custom_executable_path,
-            download_mirror_prefix: state.download_mirror_prefix,
-            runtime_dir: self.fp_runtime_dir().to_string_lossy().into_owned(),
-            profiles_dir: self.fp_profiles_dir().to_string_lossy().into_owned(),
-            default_profile_id: state.default_profile_id,
-            slipwing_injected: state.enabled && state.use_with_slipwing && installed,
-            installing: false,
-            profiles: state.profiles,
-            running_instances,
-            error,
-        }
-    }
 }
 
 fn extract_declared_spark_permissions(perms: &Value) -> Vec<SparkPermission> {
@@ -3953,6 +3178,15 @@ fn flatten_permission_keys(perms: &Value) -> BTreeMap<String, Value> {
         }
     }
     out
+}
+
+// A live SQLite file, its WAL and migration inputs are user data, not source.
+fn is_spark_database_path(relative: &Path) -> bool {
+    matches!(relative.components().find(|c| *c != Component::CurDir),
+    Some(Component::Normal(first)) if {
+        let name = first.to_string_lossy().to_ascii_lowercase();
+        name.starts_with("spark.db") || name.trim_end_matches([' ', '.']) == "spark_db.json"
+    })
 }
 
 fn collect_spark_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
@@ -6285,6 +5519,447 @@ fn register_remote_connect_and_account_commands(
 // Section 3: Dispatch (12 commands; dispatch_list_jobs & dispatch_list_targets are in flint_native.rs)
 // ============================================================================
 
+const DISPATCH_MODEL_CONFIG_KEYS: [&str; 5] = [
+    "models",
+    "default_models",
+    "agent_model_defaults",
+    "agent_model_selections",
+    "model_pools",
+];
+
+fn encode_device_dispatch_command(command: &str, args: Value) -> Result<String, String> {
+    serde_json::to_string(&json!({
+        "cmd": "host_invoke",
+        "command": command,
+        "args": args,
+    }))
+    .map_err(|err| format!("Failed to encode device dispatch command: {err}"))
+}
+
+fn decode_device_dispatch_response(raw: &str) -> Result<Value, String> {
+    let envelope: Value =
+        serde_json::from_str(raw).map_err(|err| format!("decode device RPC: {err}"))?;
+    match envelope.get("resp").and_then(Value::as_str) {
+        Some("host_invoke_result") if envelope.get("ok").and_then(Value::as_bool) == Some(true) => {
+            Ok(envelope.get("value").cloned().unwrap_or(Value::Null))
+        }
+        Some("host_invoke_result") => Err(envelope
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Device dispatch target rejected the command")
+            .to_string()),
+        Some("error") => Err(envelope
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Device dispatch RPC failed")
+            .to_string()),
+        _ => Err("Device dispatch target returned an unexpected RPC envelope".to_string()),
+    }
+}
+
+fn validate_dispatch_protocol_value(protocol: &Value) -> Result<(), String> {
+    if !protocol.is_object() {
+        return Err("dispatch target returned non-object protocol payload".to_string());
+    }
+    if protocol
+        .get("productId")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err("dispatch target returned no productId".to_string());
+    }
+    if protocol
+        .get("dataNamespace")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err("dispatch target returned no dataNamespace".to_string());
+    }
+    if protocol
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .is_none_or(|v| v < 4)
+    {
+        return Err("dispatch protocol version is incompatible".to_string());
+    }
+    if protocol
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .is_none()
+    {
+        return Err("dispatch target returned no capability list".to_string());
+    }
+    Ok(())
+}
+
+async fn build_local_dispatch_model_summary(
+    config_store: &ConfigStore,
+) -> (bool, Vec<String>, Option<String>, Value) {
+    let root = config_store.get_all().await;
+    let ai = root.get("ai").unwrap_or(&Value::Null);
+    let raw_models = ai
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut available_models = Vec::new();
+    let mut catalog_models = Vec::new();
+    for m in &raw_models {
+        let enabled = m.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        if !enabled {
+            continue;
+        }
+        if let Some(id) = m
+            .get("id")
+            .or_else(|| m.get("model_name"))
+            .or_else(|| m.get("modelName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            available_models.push(id.to_string());
+            catalog_models.push(json!({
+                "id": id,
+                "name": m.get("name").and_then(Value::as_str).unwrap_or(id),
+                "modelName": m
+                    .get("model_name")
+                    .or_else(|| m.get("modelName"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(id),
+                "provider": m.get("provider").and_then(Value::as_str).unwrap_or("custom"),
+                "enabled": true,
+            }));
+        }
+    }
+
+    let default_model = ai
+        .get("default_models")
+        .or_else(|| ai.get("defaultModels"))
+        .and_then(|d| d.get("primary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| available_models.first().cloned());
+
+    let configured = !available_models.is_empty();
+    let catalog = json!({
+        "models": catalog_models,
+        "defaultModel": default_model,
+    });
+    (configured, available_models, default_model, catalog)
+}
+
+async fn probe_local_workspace(workspace_path: &str) -> Value {
+    let path_str = workspace_path.trim().to_string();
+    let path_for_task = path_str.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = Path::new(&path_for_task);
+        let exists = !path_for_task.is_empty() && path.exists();
+        let is_dir = exists && path.is_dir();
+        if !is_dir {
+            return json!({
+                "path": path_for_task,
+                "exists": exists,
+                "isDirectory": false,
+                "isGitRepository": false,
+            });
+        }
+
+        let mut is_git = false;
+        let mut trust_required = false;
+        let mut branch: Option<String> = None;
+        let mut dirty: Option<bool> = None;
+
+        if let Ok(out) = process_manager::create_command("git")
+            .args(["-C", &path_for_task, "rev-parse", "--is-inside-work-tree"])
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if out.status.success() && stdout.trim() == "true" {
+                is_git = true;
+            } else if stderr.contains("dubious ownership") {
+                is_git = true;
+                trust_required = true;
+            }
+        } else if path.join(".git").exists() {
+            is_git = true;
+        }
+
+        if is_git && !trust_required {
+            if let Ok(out) = process_manager::create_command("git")
+                .args(["-C", &path_for_task, "symbolic-ref", "--short", "HEAD"])
+                .output()
+            {
+                if out.status.success() {
+                    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !b.is_empty() {
+                        branch = Some(b);
+                    }
+                }
+            }
+            if branch.is_none() {
+                if let Ok(out) = process_manager::create_command("git")
+                    .args(["-C", &path_for_task, "rev-parse", "--short", "HEAD"])
+                    .output()
+                {
+                    if out.status.success() {
+                        let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !b.is_empty() {
+                            branch = Some(b);
+                        }
+                    }
+                }
+            }
+            if let Ok(out) = process_manager::create_command("git")
+                .args(["-C", &path_for_task, "status", "--porcelain"])
+                .output()
+            {
+                if out.status.success() {
+                    dirty = Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+                }
+            }
+        }
+
+        let mut obj = Map::new();
+        obj.insert("path".to_string(), Value::String(path_for_task));
+        obj.insert("exists".to_string(), Value::Bool(exists));
+        obj.insert("isDirectory".to_string(), Value::Bool(is_dir));
+        obj.insert("isGitRepository".to_string(), Value::Bool(is_git));
+        if trust_required {
+            obj.insert("trustRequired".to_string(), Value::Bool(true));
+        }
+        if let Some(b) = branch {
+            obj.insert("branch".to_string(), Value::String(b));
+        }
+        if let Some(d) = dirty {
+            obj.insert("dirty".to_string(), Value::Bool(d));
+        }
+        Value::Object(obj)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        json!({
+            "path": path_str,
+            "exists": false,
+            "isDirectory": false,
+            "isGitRepository": false,
+        })
+    })
+}
+
+fn build_remote_ssh_probe_script(workspace_path: &str) -> String {
+    let mut script = String::from(
+        r#"LC_ALL=C
+printf 'os=%s\n' "$(uname -s 2>/dev/null || true)"
+printf 'arch=%s\n' "$(uname -m 2>/dev/null || true)"
+printf 'home=%s\n' "$HOME"
+if [ -x "$HOME/.local/bin/openbitfun" ]; then
+  OPENBITFUN_BIN="$HOME/.local/bin/openbitfun"
+elif [ -x "$HOME/.local/bin/flint" ]; then
+  OPENBITFUN_BIN="$HOME/.local/bin/flint"
+else
+  OPENBITFUN_BIN="$(command -v openbitfun 2>/dev/null || command -v flint 2>/dev/null || true)"
+fi
+printf 'cli=%s\n' "$OPENBITFUN_BIN"
+"#,
+    );
+    let trimmed = workspace_path.trim();
+    if !trimmed.is_empty() {
+        let quoted = shell_quote_posix(trimmed);
+        script.push_str(&format!(
+            r#"WS={quoted}
+if [ -e "$WS" ]; then printf 'ws_exists=1\n'; else printf 'ws_exists=0\n'; fi
+if [ -d "$WS" ]; then
+  printf 'ws_is_dir=1\n'
+  GIT_ERR="$(git -C "$WS" rev-parse --is-inside-work-tree 2>&1)"
+  GIT_RC=$?
+  if [ "$GIT_RC" -eq 0 ] && [ "$GIT_ERR" = "true" ]; then
+    printf 'ws_is_git=1\n'
+    printf 'ws_trust_required=0\n'
+    BR="$(git -C "$WS" symbolic-ref --short HEAD 2>/dev/null || git -C "$WS" rev-parse --short HEAD 2>/dev/null || true)"
+    printf 'ws_branch=%s\n' "$BR"
+    if [ -n "$(git -C "$WS" status --porcelain 2>/dev/null | head -n 1)" ]; then
+      printf 'ws_dirty=1\n'
+    else
+      printf 'ws_dirty=0\n'
+    fi
+  elif printf '%s' "$GIT_ERR" | grep -q 'dubious ownership'; then
+    printf 'ws_is_git=1\n'
+    printf 'ws_trust_required=1\n'
+  else
+    printf 'ws_is_git=0\n'
+  fi
+else
+  printf 'ws_is_dir=0\n'
+  printf 'ws_is_git=0\n'
+fi
+"#
+        ));
+    }
+    script
+}
+
+fn parse_kv_lines(stdout: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in stdout.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            map.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    map
+}
+
+fn build_workspace_probe_from_kv(workspace_path: &str, kv: &HashMap<String, String>) -> Value {
+    let exists = kv.get("ws_exists").is_some_and(|v| v == "1");
+    let is_dir = kv.get("ws_is_dir").is_some_and(|v| v == "1");
+    let is_git = kv.get("ws_is_git").is_some_and(|v| v == "1");
+    let trust_required = kv.get("ws_trust_required").is_some_and(|v| v == "1");
+    let branch = kv
+        .get("ws_branch")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let dirty = kv.get("ws_dirty").map(|v| v == "1");
+
+    let mut obj = Map::new();
+    obj.insert("path".to_string(), Value::String(workspace_path.to_string()));
+    obj.insert("exists".to_string(), Value::Bool(exists));
+    obj.insert("isDirectory".to_string(), Value::Bool(is_dir));
+    obj.insert("isGitRepository".to_string(), Value::Bool(is_git));
+    if trust_required {
+        obj.insert("trustRequired".to_string(), Value::Bool(true));
+    }
+    if let Some(b) = branch {
+        obj.insert("branch".to_string(), Value::String(b));
+    }
+    if let Some(d) = dirty {
+        obj.insert("dirty".to_string(), Value::Bool(d));
+    }
+    Value::Object(obj)
+}
+
+fn extract_syncable_model_config(root: &Value) -> Result<Map<String, Value>, String> {
+    let ai = root
+        .get("ai")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "exported model configuration has no AI section".to_string())?;
+
+    let models = ai
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the controller has no configured AI models to sync".to_string())?;
+    let has_enabled = models
+        .iter()
+        .any(|m| m.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+    if !has_enabled {
+        return Err("no enabled AI model is configured on this device to sync".to_string());
+    }
+
+    // Strip local-only subscription OAuth tokens before syncing to another host.
+    let sanitized_models: Vec<Value> = models
+        .iter()
+        .cloned()
+        .map(|mut m| {
+            if let Some(auth_obj) = m.get_mut("auth").and_then(Value::as_object_mut) {
+                auth_obj.remove("access_token");
+                auth_obj.remove("accessToken");
+                auth_obj.remove("refresh_token");
+                auth_obj.remove("refreshToken");
+                auth_obj.remove("id_token");
+                auth_obj.remove("idToken");
+            }
+            m
+        })
+        .collect();
+
+    let mut payload = Map::new();
+    payload.insert("models".to_string(), Value::Array(sanitized_models));
+
+    let aliases: [(&str, &str); 4] = [
+        ("default_models", "defaultModels"),
+        ("agent_model_defaults", "agentModelDefaults"),
+        ("agent_model_selections", "agentModelSelections"),
+        ("model_pools", "modelPools"),
+    ];
+    for (snake, camel) in aliases {
+        if let Some(value) = ai.get(snake).or_else(|| ai.get(camel)) {
+            payload.insert(snake.to_string(), value.clone());
+        }
+    }
+    Ok(payload)
+}
+
+fn merge_target_model_config(
+    existing: Option<&str>,
+    payload: &Map<String, Value>,
+) -> Result<String, String> {
+    if let Some(unexpected) = payload
+        .keys()
+        .find(|key| !DISPATCH_MODEL_CONFIG_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!(
+            "model configuration payload has unexpected key '{unexpected}'"
+        ));
+    }
+    if payload
+        .get("models")
+        .and_then(Value::as_array)
+        .is_none_or(|models| models.is_empty())
+    {
+        return Err("the controller has no configured AI models to sync".to_string());
+    }
+
+    let mut root = match existing.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => serde_json::from_str::<Value>(text).map_err(|err| {
+            format!("target app.json exists but is not valid JSON; refusing to overwrite it: {err}")
+        })?,
+        None => Value::Object(Map::new()),
+    };
+    let root_map = root.as_object_mut().ok_or_else(|| {
+        "target app.json is not a JSON object; refusing to overwrite it".to_string()
+    })?;
+    let ai = root_map
+        .entry("ai".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let ai_map = ai.as_object_mut().ok_or_else(|| {
+        "target app.json has a non-object `ai` section; refusing to overwrite it".to_string()
+    })?;
+    for (key, value) in payload {
+        ai_map.insert(key.clone(), value.clone());
+    }
+    serde_json::to_string_pretty(&root)
+        .map_err(|err| format!("encode merged target app.json: {err}"))
+}
+
+fn locate_remote_target_config_script() -> &'static str {
+    r#"LC_ALL=C
+case "$(uname -s 2>/dev/null)" in
+  Darwin)
+    if [ -d "$HOME/Library/Application Support/flint/config" ] || [ -x "$HOME/.local/bin/flint" ]; then
+      CONFIG_DIR="$HOME/Library/Application Support/flint/config"
+    else
+      CONFIG_DIR="$HOME/Library/Application Support/openbitfun/config"
+    fi
+    ;;
+  Linux)
+    if [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/flint/config" ] || [ -x "$HOME/.local/bin/flint" ]; then
+      CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/flint/config"
+    else
+      CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/openbitfun/config"
+    fi
+    ;;
+  *) printf 'os=unsupported\n'; exit 0 ;;
+esac
+printf 'os=supported\n'
+printf 'dir=%s\n' "$CONFIG_DIR"
+if [ -f "$CONFIG_DIR/app.json" ]; then printf 'config=1\n'; else printf 'config=0\n'; fi
+"#
+}
+
 fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoiceStore>) {
     // 1. dispatch_probe_target
     {
@@ -6299,21 +5974,8 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                 let target: DispatchTargetRequest = serde_json::from_value(target_val.clone())
                     .map_err(|err| format!("Invalid dispatch target: {err}"))?;
 
-                let ai_models: Vec<String> = store
-                    .config_store
-                    .get_path(Some("ai.models"))
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|m| {
-                        m.get("id")
-                            .or_else(|| m.get("model_name"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .collect();
+                let (model_configured, ai_models, default_model, model_catalog) =
+                    build_local_dispatch_model_summary(&store.config_store).await;
 
                 match target {
                     DispatchTargetRequest::Local => Ok(json!({
@@ -6330,9 +5992,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                             "os": std::env::consts::OS,
                             "arch": std::env::consts::ARCH,
                             "capabilities": ["dispatch_v4", "usageReport", "readFile", "readFileChunk"],
-                            "modelConfigured": !ai_models.is_empty(),
+                            "modelConfigured": model_configured,
                             "availableModels": ai_models,
-                            "modelCatalog": { "models": [], "defaultModel": null },
+                            "defaultModel": default_model,
+                            "modelCatalog": model_catalog,
                         }
                     })),
                     DispatchTargetRequest::Ssh {
@@ -6340,52 +6003,200 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                         workspace_path,
                     } => {
                         let active = store.ssh_active.lock().await.get(&connection_id).cloned();
-                        match active {
-                            Some(conn) => Ok(json!({
-                                "cliInstalled": true,
-                                "os": conn.server_info.os_type,
-                                "arch": "unknown",
-                                "installSupported": true,
-                                "protocol": {
-                                    "productId": "flint",
-                                    "dataNamespace": "flint",
-                                    "protocolVersion": 4,
-                                    "cliVersion": env!("CARGO_PKG_VERSION"),
-                                    "os": conn.server_info.os_type,
-                                    "arch": "unknown",
-                                    "capabilities": ["dispatch_v4"],
-                                    "modelConfigured": !ai_models.is_empty(),
-                                    "availableModels": ai_models,
-                                    "modelCatalog": { "models": [], "defaultModel": null },
-                                    "workspace": {
-                                        "path": workspace_path,
-                                        "exists": true,
-                                        "isDirectory": true,
-                                        "isGitRepository": false,
-                                    }
-                                }
-                            })),
-                            None => Ok(json!({
+                        let Some(conn) = active else {
+                            return Ok(json!({
                                 "cliInstalled": false,
                                 "os": "unknown",
                                 "arch": "unknown",
                                 "installSupported": false,
                                 "protocolError": format!("SSH connection '{connection_id}' is not connected"),
-                            })),
+                            }));
+                        };
+                        if conn.config.container.is_some() {
+                            return Err(
+                                "SSH dispatch does not support Docker-container connection targets"
+                                    .to_string(),
+                            );
                         }
+
+                        if matches!(conn.transport, ActiveSshTransport::Local) {
+                            let ws_probe = if workspace_path.trim().is_empty() {
+                                None
+                            } else {
+                                Some(probe_local_workspace(&workspace_path).await)
+                            };
+                            let cli_path = which::which("openbitfun")
+                                .or_else(|_| which::which("flint"))
+                                .ok()
+                                .or_else(|| std::env::current_exe().ok())
+                                .map(|p| p.to_string_lossy().into_owned());
+                            let mut protocol = json!({
+                                "productId": "flint",
+                                "dataNamespace": "flint",
+                                "protocolVersion": 4,
+                                "cliVersion": env!("CARGO_PKG_VERSION"),
+                                "os": std::env::consts::OS,
+                                "arch": std::env::consts::ARCH,
+                                "capabilities": ["dispatch_v4", "usageReport", "readFile", "readFileChunk"],
+                                "modelConfigured": model_configured,
+                                "availableModels": ai_models,
+                                "defaultModel": default_model,
+                                "modelCatalog": model_catalog,
+                            });
+                            if let Some(ws) = ws_probe {
+                                protocol["workspace"] = ws;
+                            }
+                            return Ok(json!({
+                                "cliInstalled": cli_path.is_some(),
+                                "cliPath": cli_path,
+                                "os": std::env::consts::OS,
+                                "arch": std::env::consts::ARCH,
+                                "installSupported": false,
+                                "protocol": protocol,
+                            }));
+                        }
+
+                        // Real remote SSH / WSL probe via POSIX shell + remote CLI dispatch probe.
+                        let probe_script = build_remote_ssh_probe_script(&workspace_path);
+                        let (stdout, stderr, exit_code) = run_active_ssh_command_with_stdin(
+                            &conn.transport,
+                            &probe_script,
+                            &[],
+                            Duration::from_secs(30),
+                        )
+                        .await?;
+                        if exit_code != 0 {
+                            let detail = if stderr.trim().is_empty() {
+                                stdout.trim()
+                            } else {
+                                stderr.trim()
+                            };
+                            return Err(format!(
+                                "probe SSH dispatch target failed (exit {exit_code}): {}",
+                                detail.chars().take(500).collect::<String>()
+                            ));
+                        }
+
+                        let kv = parse_kv_lines(&stdout);
+                        let remote_os = kv
+                            .get("os")
+                            .filter(|s| !s.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| conn.server_info.os_type.clone());
+                        let remote_arch = kv
+                            .get("arch")
+                            .filter(|s| !s.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let cli_path = kv
+                            .get("cli")
+                            .map(String::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+
+                        let mut protocol: Option<Value> = None;
+                        let mut protocol_error: Option<String> = None;
+
+                        if let Some(ref cli) = cli_path {
+                            let probe_req = if workspace_path.trim().is_empty() {
+                                json!({})
+                            } else {
+                                json!({ "workspacePath": workspace_path.trim() })
+                            };
+                            let probe_bytes = serde_json::to_vec(&probe_req)
+                                .map_err(|err| format!("serialize remote probe request: {err}"))?;
+                            let cmd = format!("{} dispatch probe", shell_quote_posix(cli));
+                            match run_active_ssh_command_with_stdin(
+                                &conn.transport,
+                                &cmd,
+                                &probe_bytes,
+                                Duration::from_secs(30),
+                            )
+                            .await
+                            {
+                                Ok((p_out, _p_err, p_rc)) if p_rc == 0 => {
+                                    match serde_json::from_str::<Value>(p_out.trim()) {
+                                        Ok(mut parsed) => {
+                                            if !workspace_path.trim().is_empty()
+                                                && parsed.get("workspace").is_none()
+                                            {
+                                                parsed["workspace"] = build_workspace_probe_from_kv(
+                                                    workspace_path.trim(),
+                                                    &kv,
+                                                );
+                                            }
+                                            protocol_error =
+                                                validate_dispatch_protocol_value(&parsed).err();
+                                            protocol = Some(parsed);
+                                        }
+                                        Err(err) => {
+                                            protocol_error = Some(format!(
+                                                "dispatch probe returned invalid JSON: {err} ({})",
+                                                p_out.trim().chars().take(240).collect::<String>()
+                                            ));
+                                        }
+                                    }
+                                }
+                                Ok((p_out, p_err, p_rc)) => {
+                                    let detail = if p_err.trim().is_empty() {
+                                        p_out.trim()
+                                    } else {
+                                        p_err.trim()
+                                    };
+                                    protocol_error = Some(format!(
+                                        "dispatch probe failed (exit {p_rc}): {}",
+                                        detail.chars().take(400).collect::<String>()
+                                    ));
+                                }
+                                Err(err) => {
+                                    protocol_error = Some(err);
+                                }
+                            }
+                        } else if !workspace_path.trim().is_empty() {
+                            // Surface real workspace inspection even before CLI install so callers
+                            // see real exists/isDirectory/isGitRepository facts instead of placeholders.
+                            protocol_error = Some(
+                                "OpenBitFun/Flint CLI is not installed on the SSH target"
+                                    .to_string(),
+                            );
+                            let ws = build_workspace_probe_from_kv(workspace_path.trim(), &kv);
+                            return Ok(json!({
+                                "cliInstalled": false,
+                                "cliPath": Value::Null,
+                                "os": remote_os,
+                                "arch": remote_arch,
+                                "installSupported": false,
+                                "protocolError": protocol_error,
+                                "workspace": ws,
+                            }));
+                        }
+
+                        Ok(json!({
+                            "cliInstalled": cli_path.is_some(),
+                            "cliPath": cli_path,
+                            "os": remote_os,
+                            "arch": remote_arch,
+                            "installSupported": false,
+                            "protocolError": protocol_error,
+                            "protocol": protocol,
+                        }))
                     }
                     DispatchTargetRequest::Device {
                         device_id,
                         workspace_path,
                     } => {
+                        if device_id.trim().is_empty() {
+                            return Err("Device dispatch requires a deviceId".to_string());
+                        }
                         let self_dev = store.ensure_device_info();
                         if device_id == self_dev.device_id {
-                            let path = Path::new(&workspace_path);
-                            Ok(json!({
+                            let ws_probe = probe_local_workspace(&workspace_path).await;
+                            return Ok(json!({
                                 "cliInstalled": true,
                                 "os": std::env::consts::OS,
                                 "arch": std::env::consts::ARCH,
-                                "installSupported": true,
+                                "installSupported": false,
                                 "protocol": {
                                     "productId": "flint",
                                     "dataNamespace": "flint",
@@ -6393,26 +6204,63 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                                     "cliVersion": env!("CARGO_PKG_VERSION"),
                                     "os": std::env::consts::OS,
                                     "arch": std::env::consts::ARCH,
-                                    "capabilities": ["dispatch_v4"],
-                                    "modelConfigured": !ai_models.is_empty(),
+                                    "capabilities": ["dispatch_v4", "usageReport", "readFile", "readFileChunk"],
+                                    "modelConfigured": model_configured,
                                     "availableModels": ai_models,
-                                    "modelCatalog": { "models": [], "defaultModel": null },
-                                    "workspace": {
-                                        "path": workspace_path,
-                                        "exists": path.exists(),
-                                        "isDirectory": path.is_dir(),
-                                        "isGitRepository": path.join(".git").exists(),
-                                    }
+                                    "defaultModel": default_model,
+                                    "modelCatalog": model_catalog,
+                                    "workspace": ws_probe,
                                 }
-                            }))
+                            }));
+                        }
+
+                        // Real cross-device probe via Relay encrypted `host_invoke` RPC.
+                        let rpc_args = if workspace_path.trim().is_empty() {
+                            json!({})
                         } else {
-                            Ok(json!({
+                            json!({ "workspacePath": workspace_path.trim() })
+                        };
+                        let command_json =
+                            encode_device_dispatch_command("dispatch_target_probe", rpc_args)?;
+                        match store
+                            .relay_bridge
+                            .device_rpc_if_live(&device_id, &command_json, Some(30_000))
+                            .await
+                        {
+                            Ok(Some(raw)) => {
+                                let protocol = decode_device_dispatch_response(&raw)?;
+                                let protocol_error =
+                                    validate_dispatch_protocol_value(&protocol).err();
+                                let remote_os = protocol
+                                    .get("os")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown")
+                                    .to_string();
+                                let remote_arch = protocol
+                                    .get("arch")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown")
+                                    .to_string();
+                                Ok(json!({
+                                    "cliInstalled": true,
+                                    "cliPath": Value::Null,
+                                    "os": remote_os,
+                                    "arch": remote_arch,
+                                    "installSupported": false,
+                                    "protocolError": protocol_error,
+                                    "protocol": protocol,
+                                }))
+                            }
+                            Ok(None) => Ok(json!({
                                 "cliInstalled": false,
                                 "os": "unknown",
                                 "arch": "unknown",
                                 "installSupported": false,
-                                "protocolError": format!("Device '{device_id}' is offline"),
-                            }))
+                                "protocolError": format!(
+                                    "Device '{device_id}' is unreachable: account relay session is not authenticated"
+                                ),
+                            })),
+                            Err(err) => Err(err),
                         }
                     }
                 }
@@ -6429,9 +6277,154 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                 let req = unwrap_request(&params);
                 let connection_id =
                     require_str(req, &["connectionId", "connection_id"], "connectionId")?;
-                let connected = store.ssh_active.lock().await.contains_key(&connection_id);
-                if !connected {
-                    return Err(format!("SSH connection '{connection_id}' is not connected"));
+                let conn = store
+                    .ssh_active
+                    .lock()
+                    .await
+                    .get(&connection_id)
+                    .cloned()
+                    .ok_or_else(|| format!("SSH connection '{connection_id}' is not connected"))?;
+                if conn.config.container.is_some() {
+                    return Err(
+                        "SSH dispatch does not support Docker-container connection targets"
+                            .to_string(),
+                    );
+                }
+
+                let config_root = store.config_store.get_all().await;
+                let payload = extract_syncable_model_config(&config_root)?;
+
+                if matches!(conn.transport, ActiveSshTransport::Local) {
+                    let config_dir = PathBuf::from(&conn.server_info.home_dir)
+                        .join(".config")
+                        .join("flint")
+                        .join("config");
+                    let config_path = config_dir.join("app.json");
+                    let existing = if config_path.is_file() {
+                        Some(fs::read_to_string(&config_path).map_err(|err| {
+                            format!(
+                                "read existing target app.json; refusing to overwrite it blindly: {err}"
+                            )
+                        })?)
+                    } else {
+                        None
+                    };
+                    let merged = merge_target_model_config(existing.as_deref(), &payload)?;
+                    fs::create_dir_all(&config_dir).map_err(|err| {
+                        format!(
+                            "Failed to create target config directory '{}': {err}",
+                            config_dir.display()
+                        )
+                    })?;
+                    let staging_path = config_dir.join("app.json.flint-sync.tmp");
+                    fs::write(&staging_path, merged.as_bytes()).map_err(|err| {
+                        format!(
+                            "Failed to stage merged target app.json '{}': {err}",
+                            staging_path.display()
+                        )
+                    })?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(
+                            &staging_path,
+                            fs::Permissions::from_mode(0o600),
+                        );
+                    }
+                    fs::rename(&staging_path, &config_path).map_err(|err| {
+                        let _ = fs::remove_file(&staging_path);
+                        format!(
+                            "Failed to commit target app.json '{}': {err}",
+                            config_path.display()
+                        )
+                    })?;
+                    return Ok(Value::Null);
+                }
+
+                // Step 1: Locate target config directory on remote Linux/macOS host.
+                let (loc_out, loc_err, loc_rc) = run_active_ssh_command_with_stdin(
+                    &conn.transport,
+                    locate_remote_target_config_script(),
+                    &[],
+                    Duration::from_secs(30),
+                )
+                .await?;
+                if loc_rc != 0 {
+                    let detail = if loc_err.trim().is_empty() {
+                        loc_out.trim()
+                    } else {
+                        loc_err.trim()
+                    };
+                    return Err(format!(
+                        "inspect SSH dispatch target config failed (exit {loc_rc}): {detail}"
+                    ));
+                }
+                let kv = parse_kv_lines(&loc_out);
+                if kv.get("os").map(String::as_str) == Some("unsupported") {
+                    return Err(
+                        "model configuration sync supports only Linux and macOS SSH targets"
+                            .to_string(),
+                    );
+                }
+                let config_dir = kv
+                    .get("dir")
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "could not resolve the target OpenBitFun/Flint config directory".to_string()
+                    })?
+                    .to_string();
+                let config_path = format!("{config_dir}/app.json");
+
+                // Step 2: Read existing target app.json if present (never blindly overwrite).
+                let existing = if kv.get("config").map(String::as_str) == Some("1") {
+                    let read_cmd = format!("cat {}", shell_quote_posix(&config_path));
+                    let (r_out, r_err, r_rc) = run_active_ssh_command_with_stdin(
+                        &conn.transport,
+                        &read_cmd,
+                        &[],
+                        Duration::from_secs(30),
+                    )
+                    .await?;
+                    if r_rc != 0 {
+                        return Err(format!(
+                            "read existing target app.json; refusing to overwrite it blindly (exit {r_rc}): {}",
+                            r_err.trim()
+                        ));
+                    }
+                    Some(r_out)
+                } else {
+                    None
+                };
+
+                // Step 3: Merge only the 5 AI model-config keys, preserving all other settings.
+                let merged = merge_target_model_config(existing.as_deref(), &payload)?;
+
+                // Step 4: Stage via stdin (never argv) with 0700 dir / 0600 file and atomic mv.
+                let staging_path = format!("{config_path}.flint-sync.tmp");
+                let write_cmd = format!(
+                    "umask 077; mkdir -p {dir} && chmod 700 \"$(dirname {dir})\" {dir} && cat > {staged} && chmod 600 {staged} && mv -f {staged} {config}",
+                    dir = shell_quote_posix(&config_dir),
+                    staged = shell_quote_posix(&staging_path),
+                    config = shell_quote_posix(&config_path),
+                );
+                let (w_out, w_err, w_rc) = run_active_ssh_command_with_stdin(
+                    &conn.transport,
+                    &write_cmd,
+                    merged.as_bytes(),
+                    Duration::from_secs(30),
+                )
+                .await?;
+                if w_rc != 0 {
+                    let detail = if w_err.trim().is_empty() {
+                        w_out.trim()
+                    } else {
+                        w_err.trim()
+                    };
+                    return Err(format!(
+                        "Failed to sync model configuration to SSH target (exit {w_rc}): {detail}"
+                    ));
                 }
                 Ok(Value::Null)
             }
@@ -6977,84 +6970,13 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
 // Section 4: Voice Input & Vocabulary (11 commands)
 // ============================================================================
 
-fn voice_model_ready_on_disk(voice_root: &Path, model_id: &str) -> bool {
-    let dir = voice_root.join("models").join(model_id);
-    dir.is_dir()
-        && fs::read_dir(&dir)
-            .ok()
-            .is_some_and(|mut it| it.next().is_some())
-}
-
-fn voice_runtime_ready_on_disk(voice_root: &Path) -> bool {
-    let bin_name = if cfg!(target_os = "windows") {
-        "sherpa-onnx-offline.exe"
-    } else {
-        "sherpa-onnx-offline"
-    };
-    voice_root.join("runtime").join(bin_name).is_file()
-}
-
 fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoiceStore>) {
     // 1. flint_voice_get_catalog
     {
         let store = Arc::clone(&store);
         router.register("flint_voice_get_catalog", move |_params, _events| {
             let store = Arc::clone(&store);
-            async move {
-                let platform_id = current_voice_platform_id();
-                let voice_root = store.voice_root_dir();
-                let runtime_ready = voice_runtime_ready_on_disk(&voice_root);
-                let preps = store.voice_preparations.lock().await;
-
-                let models: Vec<VoiceLocalModelStatus> = VOICE_CATALOG_MODELS
-                    .iter()
-                    .map(|spec| {
-                        let preparation = if let Some(state) = preps.get(spec.id) {
-                            state.clone()
-                        } else if voice_model_ready_on_disk(&voice_root, spec.id) {
-                            VoicePreparationState {
-                                phase: "ready".to_string(),
-                                step: None,
-                                resource: None,
-                                completed_bytes: spec.download_bytes,
-                                total_bytes: spec.download_bytes,
-                                source: None,
-                                error: None,
-                            }
-                        } else {
-                            VoicePreparationState {
-                                phase: "unprepared".to_string(),
-                                step: None,
-                                resource: None,
-                                completed_bytes: 0,
-                                total_bytes: spec.download_bytes,
-                                source: None,
-                                error: None,
-                            }
-                        };
-                        VoiceLocalModelStatus {
-                            id: spec.id.to_string(),
-                            name: spec.name.to_string(),
-                            engine: spec.engine.to_string(),
-                            languages: spec.languages.iter().map(|s| (*s).to_string()).collect(),
-                            ram_hint: spec.ram_hint.to_string(),
-                            description: spec.description.to_string(),
-                            recommended: spec.recommended,
-                            download_bytes: spec.download_bytes,
-                            preparation,
-                        }
-                    })
-                    .collect();
-
-                to_json_value(VoiceCatalogResponse {
-                    supported: platform_id.is_some(),
-                    platform_id: platform_id.map(str::to_string),
-                    runtime_ready,
-                    models,
-                    max_audio_seconds: VOICE_MAX_AUDIO_SECONDS,
-                    max_audio_bytes: VOICE_MAX_AUDIO_BYTES,
-                })
-            }
+            async move { to_json_value(store.voice_runtime.get_catalog().await) }
         });
     }
 
@@ -7066,48 +6988,11 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let model_id = require_str(req, &["modelId", "model_id"], "modelId")?;
-                let source = extract_str(req, &["downloadSource", "download_source"])
-                    .unwrap_or("auto")
-                    .to_string();
-                let spec = VOICE_CATALOG_MODELS
-                    .iter()
-                    .find(|m| m.id == model_id)
-                    .ok_or_else(|| format!("Unknown voice model '{model_id}'"))?;
-
-                let voice_root = store.voice_root_dir();
-                let state = if voice_model_ready_on_disk(&voice_root, spec.id) {
-                    VoicePreparationState {
-                        phase: "ready".to_string(),
-                        step: None,
-                        resource: None,
-                        completed_bytes: spec.download_bytes,
-                        total_bytes: spec.download_bytes,
-                        source: Some(source),
-                        error: None,
-                    }
-                } else {
-                    VoicePreparationState {
-                        phase: "failed".to_string(),
-                        step: Some("model".to_string()),
-                        resource: Some(spec.id.to_string()),
-                        completed_bytes: 0,
-                        total_bytes: spec.download_bytes,
-                        source: Some(source),
-                        error: Some(
-                            "Offline local voice model downloader is unavailable in standalone flint-daemon; place model files in voice/models or configure cloud ASR"
-                                .to_string(),
-                        ),
-                    }
-                };
-                store
-                    .voice_preparations
-                    .lock()
-                    .await
-                    .insert(spec.id.to_string(), state.clone());
-                events.emit(
-                    VOICE_PREPARATION_PROGRESS_EVENT,
-                    json!({ "modelId": spec.id, "preparation": state }),
-                );
+                let source = extract_str(req, &["downloadSource", "download_source"]);
+                let state = store
+                    .voice_runtime
+                    .start_prepare_model(&model_id, source, events)
+                    .await?;
                 to_json_value(state)
             }
         });
@@ -7121,29 +7006,10 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let model_id = require_str(req, &["modelId", "model_id"], "modelId")?;
-                let total_bytes = VOICE_CATALOG_MODELS
-                    .iter()
-                    .find(|m| m.id == model_id)
-                    .map(|m| m.download_bytes)
-                    .unwrap_or(0);
-                let state = VoicePreparationState {
-                    phase: "cancelled".to_string(),
-                    step: None,
-                    resource: None,
-                    completed_bytes: 0,
-                    total_bytes,
-                    source: None,
-                    error: None,
-                };
                 store
-                    .voice_preparations
-                    .lock()
-                    .await
-                    .insert(model_id.clone(), state.clone());
-                events.emit(
-                    VOICE_PREPARATION_PROGRESS_EVENT,
-                    json!({ "modelId": model_id, "preparation": state }),
-                );
+                    .voice_runtime
+                    .cancel_download(&model_id, &events)
+                    .await?;
                 Ok(Value::Null)
             }
         });
@@ -7152,18 +7018,12 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
     // 4. flint_voice_remove_model
     {
         let store = Arc::clone(&store);
-        router.register("flint_voice_remove_model", move |params, _events| {
+        router.register("flint_voice_remove_model", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let model_id = require_str(req, &["modelId", "model_id"], "modelId")?;
-                let safe_id = sanitize_path_component(&model_id);
-                let model_dir = store.voice_root_dir().join("models").join(safe_id);
-                if model_dir.exists() {
-                    fs::remove_dir_all(&model_dir)
-                        .map_err(|err| format!("Failed to remove voice model '{model_id}': {err}"))?;
-                }
-                store.voice_preparations.lock().await.remove(&model_id);
+                store.voice_runtime.remove_model(&model_id, &events).await?;
                 Ok(Value::Null)
             }
         });
@@ -7177,67 +7037,44 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let wav_base64 = require_str(req, &["wavBase64", "wav_base64"], "wavBase64")?;
-                let decoded_len = base64_decoded_len(&wav_base64)?;
-                if decoded_len == 0 {
-                    return Err("Audio payload is empty".to_string());
-                }
-                if decoded_len > VOICE_MAX_AUDIO_BYTES {
-                    return Err(format!(
-                        "Audio payload exceeds maximum size of {} bytes",
-                        VOICE_MAX_AUDIO_BYTES
-                    ));
-                }
-                let model_id = extract_str(req, &["modelId", "model_id"])
-                    .unwrap_or("sensevoice-small-int8");
-                let provider = extract_str(req, &["provider"]).unwrap_or("local");
-                let _pcm_seconds = decoded_len.saturating_sub(44) as f64 / 32_000.0;
-                let voice_root = store.voice_root_dir();
-                if provider == "local"
-                    && (!voice_runtime_ready_on_disk(&voice_root)
-                        || !voice_model_ready_on_disk(&voice_root, model_id))
-                {
-                    return Err(format!(
-                        "Local voice model '{model_id}' is not prepared; prepare the model or configure a cloud ASR provider"
-                    ));
-                }
-                Err(format!(
-                    "Voice transcription provider '{provider}' requires active ASR engine invocation"
-                ))
+                let provider = extract_str(req, &["provider"]);
+                let model_id = extract_str(req, &["modelId", "model_id"]);
+                let language = extract_str(req, &["language"]);
+                let vocab: Vec<VoiceVocabTerm> = store
+                    .load_voice_vocab()
+                    .terms
+                    .into_iter()
+                    .map(|e| VoiceVocabTerm {
+                        term: e.term,
+                        aliases: e.aliases,
+                    })
+                    .collect();
+                let resp = store
+                    .voice_runtime
+                    .transcribe(&wav_base64, provider, model_id, language, &vocab)
+                    .await?;
+                to_json_value(resp)
             }
         });
     }
 
     // 6. flint_voice_test_cloud
     {
-        router.register("flint_voice_test_cloud", move |params, _events| async move {
-            let started = Instant::now();
-            let req = unwrap_request(&params);
-            let base_url = extract_str(req, &["baseUrl", "base_url"])
-                .unwrap_or("")
-                .trim();
-            let api_key = extract_str(req, &["apiKey", "api_key"])
-                .unwrap_or("")
-                .trim();
-
-            if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-                return to_json_value(VoiceCloudTestResponse {
-                    success: false,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    message: "Base URL must start with http:// or https://".to_string(),
-                });
+        let store = Arc::clone(&store);
+        router.register("flint_voice_test_cloud", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let base_url = extract_str(req, &["baseUrl", "base_url"]).unwrap_or("");
+                let api_key = extract_str(req, &["apiKey", "api_key"]).unwrap_or("");
+                let provider = extract_str(req, &["provider"]);
+                let model_id = extract_str(req, &["modelId", "model_id"]);
+                let resp = store
+                    .voice_runtime
+                    .test_cloud(base_url, api_key, provider, model_id)
+                    .await;
+                to_json_value(resp)
             }
-            if api_key.is_empty() {
-                return to_json_value(VoiceCloudTestResponse {
-                    success: false,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    message: "API key is required".to_string(),
-                });
-            }
-            to_json_value(VoiceCloudTestResponse {
-                success: true,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                message: format!("Cloud ASR endpoint '{base_url}' configuration is valid"),
-            })
         });
     }
 
@@ -7455,6 +7292,9 @@ fn capture_spark_snapshot_impl(
     let mut hash_input = String::new();
 
     for (rel, full_path, bytes) in collected {
+        if is_spark_database_path(Path::new(&rel)) {
+            continue;
+        }
         let data = fs::read(&full_path)
             .map_err(|err| format!("Failed to read spark file '{rel}': {err}"))?;
         let digest = sha256_hex(&data);
@@ -7682,6 +7522,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .await;
                 let _lock = store.spark_lock.lock().await;
                 let dir = store.spark_dir(&spark_id)?;
+                store
+                    .spark_db
+                    .close(&spark_id)
+                    .map_err(|err| err.to_string())?;
                 if dir.exists() {
                     fs::remove_dir_all(&dir)
                         .map_err(|err| format!("Failed to delete spark '{spark_id}': {err}"))?;
@@ -8068,11 +7912,18 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     other => return Err(format!("Unsupported flint_spark_storage op: '{other}'")),
                 };
 
-                let mut map: Map<String, Value> = fs::read_to_string(&storage_path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
+                let mut map: Map<String, Value> = match fs::read(&storage_path) {
+                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                        format!("Invalid Spark storage {}: {e}", storage_path.display())
+                    })?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+                    Err(e) => {
+                        return Err(format!(
+                            "Cannot read Spark storage {}: {e}",
+                            storage_path.display()
+                        ))
+                    }
+                };
 
                 match op.as_str() {
                     "get" | "draftGet" => Ok(map.get(&key).cloned().unwrap_or(Value::Null)),
@@ -8662,67 +8513,51 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
         });
     }
 
-    // 9. flint_spark_db_execute
-    {
+    // 9–10. Both hosts use the same parameterized SQLite engine and wire types.
+    for (command, query) in [
+        ("flint_spark_db_execute", false),
+        ("flint_spark_db_query", true),
+    ] {
         let store = Arc::clone(&store);
-        router.register("flint_spark_db_execute", move |params, _events| {
+        router.register(command, move |params, _events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                 let sql = require_str(req, &["sql"], "sql")?;
-                let sql_params: Vec<SparkSqlValue> = req
+                let values: Vec<SparkSqlValue> = req
                     .get("params")
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(|err| format!("Invalid SQL params: {err}"))?
                     .unwrap_or_default();
-
-                let _lock = store.spark_lock.lock().await;
-                let perms = store.spark_declared_permissions(&spark_id)?;
-                if !perms.contains(&SparkPermission::Db) {
-                    return Err(format!(
-                        "spark {spark_id} does not declare required permission `db`"
-                    ));
-                }
-                let db_path = store.spark_dir(&spark_id)?.join("spark_db.json");
-                let mut db: PersistedSparkDb = load_json_or_default(&db_path);
-                let affected = spark_db_execute_sql(&mut db, &sql, &sql_params)?;
-                save_json_struct(&db_path, &db)?;
-                Ok(json!(affected))
-            }
-        });
-    }
-
-    // 10. flint_spark_db_query
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_db_query", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                let sql = require_str(req, &["sql"], "sql")?;
-                let sql_params: Vec<SparkSqlValue> = req
-                    .get("params")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|err| format!("Invalid SQL params: {err}"))?
-                    .unwrap_or_default();
-
-                let _lock = store.spark_lock.lock().await;
-                let perms = store.spark_declared_permissions(&spark_id)?;
-                if !perms.contains(&SparkPermission::Db) {
-                    return Err(format!(
-                        "spark {spark_id} does not declare required permission `db`"
-                    ));
-                }
-                let db_path = store.spark_dir(&spark_id)?.join("spark_db.json");
-                let db: PersistedSparkDb = load_json_or_default(&db_path);
-                let res = spark_db_query_sql(&db, &sql, &sql_params)?;
-                to_json_value(res)
+                tokio::task::spawn_blocking(move || {
+                    let _lock = store.spark_lock.blocking_lock();
+                    if !store
+                        .spark_declared_permissions(&spark_id)?
+                        .contains(&SparkPermission::Db)
+                    {
+                        return Err(format!(
+                            "spark {spark_id} does not declare required permission `db`"
+                        ));
+                    }
+                    if query {
+                        let result = store
+                            .spark_db
+                            .query(&spark_id, &sql, &values)
+                            .map_err(|e| e.to_string())?;
+                        to_json_value(result)
+                    } else {
+                        let changed = store
+                            .spark_db
+                            .execute(&spark_id, &sql, &values)
+                            .map_err(|e| e.to_string())?;
+                        Ok(json!(changed))
+                    }
+                })
+                .await
+                .map_err(|err| format!("Spark database task failed: {err}"))?
             }
         });
     }
@@ -8810,7 +8645,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let current_files = collect_spark_files(&spark_dir)?;
                 let mut removed_files = Vec::new();
                 for (rel, full_path, _) in current_files {
-                    if !target_set.contains(&rel) && fs::remove_file(&full_path).is_ok() {
+                    if !is_spark_database_path(Path::new(&rel))
+                        && !target_set.contains(&rel)
+                        && fs::remove_file(&full_path).is_ok()
+                    {
                         removed_files.push(rel);
                     }
                 }
@@ -8818,6 +8656,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let mut restored_files = Vec::new();
                 let files_root = target_dir.join("files");
                 for file in &target_ver.files {
+                    if is_spark_database_path(Path::new(&file.path)) {
+                        continue;
+                    }
                     let src = resolve_safe_relative_path(&files_root, &file.path)?;
                     let dst = resolve_safe_relative_path(&spark_dir, &file.path)?;
                     if let Some(parent) = dst.parent() {
@@ -8909,7 +8750,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let mut total_bytes = 0u64;
 
                 for (rel, full_path, bytes) in collected {
-                    if rel == "storage.json" || rel == "spark_db.json" {
+                    if rel == "storage.json" || is_spark_database_path(Path::new(&rel)) {
                         stripped_paths.push(rel);
                         continue;
                     }
@@ -8972,6 +8813,13 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     return Err(format!("Invalid spark id in bundle: '{}'", archive.manifest.id));
                 }
 
+                if archive
+                    .files
+                    .iter()
+                    .any(|file| is_spark_database_path(Path::new(&file.path)))
+                {
+                    return Err("Spark bundle contains host database files".to_string());
+                }
                 let mut total_bytes = 0u64;
                 let files: Vec<SparkImportFile> = archive
                     .files
@@ -9726,14 +9574,8 @@ fn register_computer_use_fp_peer_commands(
         router.register("computer_use_get_status", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let enabled = store
-                    .config_store
-                    .get_path(Some("ai.computer_use_enabled"))
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let slipwing = store.build_slipwing_status().await;
+                let enabled = store.slipwing_runtime.is_computer_use_enabled().await;
+                let slipwing = store.slipwing_runtime.get_status().await;
                 to_json_value(ComputerUseStatusResponse {
                     computer_use_enabled: enabled,
                     accessibility_granted: false,
@@ -9748,11 +9590,16 @@ fn register_computer_use_fp_peer_commands(
     // 2. slipwing_sync_runtime
     {
         let store = Arc::clone(&store);
-        router.register("slipwing_sync_runtime", move |_params, _events| {
+        router.register("slipwing_sync_runtime", move |params, events| {
             let store = Arc::clone(&store);
             async move {
-                let _ = fs::create_dir_all(store.slipwing_data_dir());
-                to_json_value(store.build_slipwing_status().await)
+                let req = unwrap_request(&params);
+                let restart = req
+                    .get("restart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let status = store.slipwing_runtime.sync_runtime(restart, &events).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9765,17 +9612,11 @@ fn register_computer_use_fp_peer_commands(
             async move {
                 let req = unwrap_request(&params);
                 let mode = require_str(req, &["mode"], "mode")?;
-                if !SLIPWING_VALID_MODES.contains(&mode.as_str()) {
-                    return Err(format!(
-                        "Invalid Slipwing mode '{mode}'; expected one of: {}",
-                        SLIPWING_VALID_MODES.join(", ")
-                    ));
-                }
-                store
-                    .config_store
-                    .set_path("ai.slipwing_default_mode", Value::String(mode), &events)
+                let status = store
+                    .slipwing_runtime
+                    .set_default_mode(&mode, &events)
                     .await?;
-                to_json_value(store.build_slipwing_status().await)
+                to_json_value(status)
             }
         });
     }
@@ -9786,10 +9627,65 @@ fn register_computer_use_fp_peer_commands(
         router.register("slipwing_open_data_dir", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let dir = store.slipwing_data_dir();
-                fs::create_dir_all(&dir)
-                    .map_err(|err| format!("Failed to create Slipwing data dir: {err}"))?;
-                Ok(Value::String(dir.to_string_lossy().into_owned()))
+                let path = store.slipwing_runtime.open_data_dir()?;
+                Ok(Value::String(path))
+            }
+        });
+    }
+
+    // 4b. slipwing_set_default_browser
+    {
+        let store = Arc::clone(&store);
+        router.register("slipwing_set_default_browser", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let browser = require_str(req, &["browser"], "browser")?;
+                let status = store
+                    .slipwing_runtime
+                    .set_default_browser(&browser, &events)
+                    .await?;
+                to_json_value(status)
+            }
+        });
+    }
+
+    // 4c. slipwing_browser_connect
+    {
+        let store = Arc::clone(&store);
+        router.register("slipwing_browser_connect", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let cdp_url = req
+                    .get("cdpUrl")
+                    .or_else(|| req.get("cdp_url"))
+                    .or_else(|| req.get("cdp"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let set_as_default = req
+                    .get("setAsDefault")
+                    .or_else(|| req.get("set_as_default"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let status = store
+                    .slipwing_runtime
+                    .connect_browser(cdp_url, set_as_default, &events)
+                    .await?;
+                to_json_value(status)
+            }
+        });
+    }
+
+    // 4d. slipwing_browser_disconnect
+    {
+        let store = Arc::clone(&store);
+        router.register("slipwing_browser_disconnect", move |_params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let status = store.slipwing_runtime.disconnect_browser(&events).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9801,7 +9697,10 @@ fn register_computer_use_fp_peer_commands(
         let store = Arc::clone(&store);
         router.register("fingerprint_browser_get_status", move |_params, _events| {
             let store = Arc::clone(&store);
-            async move { to_json_value(store.build_fp_status(None).await) }
+            async move {
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
+            }
         });
     }
 
@@ -9812,41 +9711,15 @@ fn register_computer_use_fp_peer_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                if let Some(mirror) = extract_str(req, &["mirrorPrefix", "mirror_prefix"]) {
-                    let mut guard = store.fp_state.lock().await;
-                    guard.download_mirror_prefix = Some(mirror.to_string());
-                    save_json_struct(&store.fp_state_path(), &*guard)?;
-                }
-                let already_installed = {
-                    let guard = store.fp_state.lock().await;
-                    guard.installed
-                        && guard
-                            .executable_path
-                            .as_deref()
-                            .is_some_and(|p| Path::new(p).is_file())
-                };
-                if already_installed {
-                    events.emit(
-                        FINGERPRINT_BROWSER_PROGRESS_EVENT,
-                        json!({
-                            "phase": "completed",
-                            "downloadedBytes": 0,
-                            "percent": 100,
-                            "message": "Fingerprint browser kernel already installed",
-                        }),
-                    );
-                    return to_json_value(store.build_fp_status(None).await);
-                }
-                let msg = "Managed kernel download requires the desktop installer; use fingerprint_browser_import_local to attach an existing Chromium executable".to_string();
-                events.emit(
-                    FINGERPRINT_BROWSER_PROGRESS_EVENT,
-                    json!({
-                        "phase": "error",
-                        "downloadedBytes": 0,
-                        "message": msg,
-                    }),
-                );
-                to_json_value(store.build_fp_status(Some(msg)).await)
+                let mirror = extract_str(req, &["mirrorPrefix", "mirror_prefix"])
+                    .map(str::to_string);
+                store
+                    .fp_runtime
+                    .install_latest_kernel(&events, mirror)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9854,25 +9727,18 @@ fn register_computer_use_fp_peer_commands(
     // 7. fingerprint_browser_import_local
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_import_local", move |params, _events| {
+        router.register("fingerprint_browser_import_local", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let path_str = require_str(req, &["path"], "path")?;
-                let path = Path::new(&path_str);
-                if !path.is_file() {
-                    return Err(format!(
-                        "Fingerprint browser executable not found at '{path_str}'"
-                    ));
-                }
-                let mut guard = store.fp_state.lock().await;
-                guard.installed = true;
-                guard.kernel_source = Some("localImport".to_string());
-                guard.executable_path = Some(path_str.clone());
-                guard.custom_executable_path = Some(path_str);
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                drop(guard);
-                to_json_value(store.build_fp_status(None).await)
+                store
+                    .fp_runtime
+                    .import_local_executable(&path_str, &events)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9880,7 +9746,7 @@ fn register_computer_use_fp_peer_commands(
     // 8. fingerprint_browser_uninstall
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_uninstall", move |params, _events| {
+        router.register("fingerprint_browser_uninstall", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
@@ -9889,28 +9755,13 @@ fn register_computer_use_fp_peer_commands(
                     .or_else(|| req.get("clear_custom_path"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-
-                {
-                    let mut running = store.fp_running.lock().await;
-                    for (_, (_, child)) in running.drain() {
-                        if let Some(mut proc) = child {
-                            let _ = proc.kill().await;
-                        }
-                    }
-                }
-                store.fp_preview_targets.lock().await.clear();
-
-                let mut guard = store.fp_state.lock().await;
-                guard.installed = false;
-                guard.kernel_source = None;
-                guard.kernel_version = None;
-                guard.executable_path = None;
-                if clear_custom {
-                    guard.custom_executable_path = None;
-                }
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                drop(guard);
-                to_json_value(store.build_fp_status(None).await)
+                store
+                    .fp_runtime
+                    .uninstall_kernel(clear_custom, &events)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9918,34 +9769,31 @@ fn register_computer_use_fp_peer_commands(
     // 9. fingerprint_browser_update_settings
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_update_settings", move |params, _events| {
+        router.register("fingerprint_browser_update_settings", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let mut guard = store.fp_state.lock().await;
-                if let Some(enabled) = req.get("enabled").and_then(Value::as_bool) {
-                    guard.enabled = enabled;
-                }
-                if let Some(use_sw) = req
+                let enabled = req.get("enabled").and_then(Value::as_bool);
+                let use_with_slipwing = req
                     .get("useWithSlipwing")
                     .or_else(|| req.get("use_with_slipwing"))
-                    .and_then(Value::as_bool)
-                {
-                    guard.use_with_slipwing = use_sw;
-                }
-                if let Some(mirror_val) = req
+                    .and_then(Value::as_bool);
+                let download_mirror_prefix = req
                     .get("downloadMirrorPrefix")
                     .or_else(|| req.get("download_mirror_prefix"))
-                {
-                    guard.download_mirror_prefix = mirror_val
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                }
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                drop(guard);
-                to_json_value(store.build_fp_status(None).await)
+                    .map(|val| {
+                        val.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
+                store
+                    .fp_runtime
+                    .update_settings(enabled, use_with_slipwing, download_mirror_prefix, &events)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -9953,100 +9801,16 @@ fn register_computer_use_fp_peer_commands(
     // 10. fingerprint_browser_upsert_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_upsert_profile", move |params, _events| {
+        router.register("fingerprint_browser_upsert_profile", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req: FingerprintProfileUpsert = parse_request(&params)?;
-                let name = req.name.trim().to_string();
-                if name.is_empty() {
-                    return Err("Profile name must not be empty".to_string());
+                let saved = store.fp_runtime.upsert_profile(req).await?;
+                let status = store.fp_runtime.get_status(None).await?;
+                if status.default_profile_id == saved.id && status.slipwing_injected {
+                    store.resync_slipwing_best_effort(&events).await;
                 }
-                let now = now_rfc3339();
-                let mut guard = store.fp_state.lock().await;
-                let profile_id = req
-                    .id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("fp-{}", &Uuid::new_v4().simple().to_string()[..8]));
-
-                let result = if let Some(existing) =
-                    guard.profiles.iter_mut().find(|p| p.id == profile_id)
-                {
-                    existing.name = name;
-                    if let Some(d) = req.description {
-                        existing.description = d;
-                    }
-                    if let Some(s) = req.seed {
-                        existing.seed = s;
-                    }
-                    if req.platform.is_some() {
-                        existing.platform = req.platform;
-                    }
-                    if req.platform_version.is_some() {
-                        existing.platform_version = req.platform_version;
-                    }
-                    if let Some(b) = req.brand {
-                        existing.brand = b;
-                    }
-                    if req.brand_version.is_some() {
-                        existing.brand_version = req.brand_version;
-                    }
-                    if req.hardware_concurrency.is_some() {
-                        existing.hardware_concurrency = req.hardware_concurrency;
-                    }
-                    if req.timezone.is_some() {
-                        existing.timezone = req.timezone;
-                    }
-                    if req.lang.is_some() {
-                        existing.lang = req.lang;
-                    }
-                    if req.accept_lang.is_some() {
-                        existing.accept_lang = req.accept_lang;
-                    }
-                    if req.proxy_server.is_some() {
-                        existing.proxy_server = req.proxy_server;
-                    }
-                    if let Some(ds) = req.disable_spoofing {
-                        existing.disable_spoofing = ds;
-                    }
-                    existing.updated_at = now;
-                    existing.clone()
-                } else {
-                    let seed = req.seed.unwrap_or_else(|| {
-                        let bytes = Uuid::new_v4().into_bytes();
-                        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 900_000
-                            + 100_000
-                    });
-                    let profile = FingerprintProfile {
-                        id: profile_id.clone(),
-                        name,
-                        description: req.description.unwrap_or_default(),
-                        seed,
-                        platform: req.platform,
-                        platform_version: req.platform_version,
-                        brand: req.brand.unwrap_or_else(default_fp_brand),
-                        brand_version: req.brand_version,
-                        hardware_concurrency: req.hardware_concurrency,
-                        timezone: req.timezone,
-                        lang: req.lang,
-                        accept_lang: req.accept_lang,
-                        proxy_server: req.proxy_server,
-                        disable_spoofing: req.disable_spoofing.unwrap_or_default(),
-                        created_at: now.clone(),
-                        updated_at: now,
-                    };
-                    guard.profiles.push(profile.clone());
-                    profile
-                };
-
-                let profile_dir = store
-                    .fp_profiles_dir()
-                    .join(sanitize_path_component(&result.id));
-                let _ = fs::create_dir_all(&profile_dir);
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                to_json_value(result)
+                to_json_value(saved)
             }
         });
     }
@@ -10054,7 +9818,7 @@ fn register_computer_use_fp_peer_commands(
     // 11. fingerprint_browser_delete_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_delete_profile", move |params, _events| {
+        router.register("fingerprint_browser_delete_profile", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
@@ -10064,37 +9828,13 @@ fn register_computer_use_fp_peer_commands(
                     .or_else(|| req.get("remove_data_dir"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-
-                if let Some((_, Some(mut proc))) = store.fp_running.lock().await.remove(&profile_id)
-                {
-                    let _ = proc.kill().await;
-                }
                 store
-                    .fp_preview_targets
-                    .lock()
-                    .await
-                    .retain(|(pid, _), _| pid != &profile_id);
-
-                let mut guard = store.fp_state.lock().await;
-                guard.profiles.retain(|p| p.id != profile_id);
-                if guard.profiles.is_empty() {
-                    let fallback = PersistedFingerprintBrowserState::default();
-                    guard.profiles = fallback.profiles;
-                    guard.default_profile_id = fallback.default_profile_id;
-                } else if guard.default_profile_id == profile_id {
-                    guard.default_profile_id = guard.profiles[0].id.clone();
-                }
-                if remove_data_dir {
-                    let dir = store
-                        .fp_profiles_dir()
-                        .join(sanitize_path_component(&profile_id));
-                    if dir.exists() {
-                        let _ = fs::remove_dir_all(&dir);
-                    }
-                }
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                drop(guard);
-                to_json_value(store.build_fp_status(None).await)
+                    .fp_runtime
+                    .delete_profile(&profile_id, remove_data_dir, &events)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -10102,19 +9842,18 @@ fn register_computer_use_fp_peer_commands(
     // 12. fingerprint_browser_set_default_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_set_default_profile", move |params, _events| {
+        router.register("fingerprint_browser_set_default_profile", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
                 let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                let mut guard = store.fp_state.lock().await;
-                if !guard.profiles.iter().any(|p| p.id == profile_id) {
-                    return Err(format!("Fingerprint profile '{profile_id}' not found"));
-                }
-                guard.default_profile_id = profile_id;
-                save_json_struct(&store.fp_state_path(), &*guard)?;
-                drop(guard);
-                to_json_value(store.build_fp_status(None).await)
+                store
+                    .fp_runtime
+                    .set_default_profile(&profile_id, &events)
+                    .await?;
+                store.resync_slipwing_best_effort(&events).await;
+                let status = store.fp_runtime.get_status(None).await?;
+                to_json_value(status)
             }
         });
     }
@@ -10126,79 +9865,28 @@ fn register_computer_use_fp_peer_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let mode = extract_str(req, &["mode"]).unwrap_or("cdp").to_string();
-                let headed = req.get("headed").and_then(Value::as_bool).unwrap_or(mode == "login");
-                let requested_profile = extract_str(req, &["profileId", "profile_id"]).map(str::to_string);
-
-                let (profile, exe_path) = {
-                    let guard = store.fp_state.lock().await;
-                    let pid = requested_profile.unwrap_or_else(|| guard.default_profile_id.clone());
-                    let profile = guard
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == pid)
-                        .cloned()
-                        .ok_or_else(|| format!("Fingerprint profile '{pid}' not found"))?;
-                    let exe = guard
-                        .executable_path
-                        .clone()
-                        .filter(|p| Path::new(p).is_file())
-                        .ok_or_else(|| {
-                            "Fingerprint browser kernel is not installed; import a local Chromium executable first"
-                                .to_string()
-                        })?;
-                    (profile, exe)
+                let mode = match extract_str(req, &["mode"])
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    None | Some("") | Some("cdp") => LaunchMode::Cdp,
+                    Some("login") => LaunchMode::Login,
+                    Some(other) => {
+                        return Err(format!(
+                            "Unsupported fingerprint browser launch mode '{other}'; expected 'cdp' or 'login'"
+                        ));
+                    }
                 };
-
-                store.reap_exited_fp_children().await;
-                if let Some((existing, _)) = store.fp_running.lock().await.get(&profile.id) {
-                    return to_json_value(existing.clone());
-                }
-
-                let user_data_dir = store
-                    .fp_profiles_dir()
-                    .join(sanitize_path_component(&profile.id));
-                let dir_for_task = user_data_dir.clone();
-                tokio::task::spawn_blocking(move || fs::create_dir_all(&dir_for_task))
-                    .await
-                    .map_err(|err| format!("Failed to join profile data dir task: {err}"))?
-                    .map_err(|err| format!("Failed to create profile data dir: {err}"))?;
-
-                let (_, cdp_port, _) = allocate_local_port(None, false)?;
-                let mut cmd = Command::new(&exe_path);
-                cmd.kill_on_drop(true);
-                cmd.arg(format!("--user-data-dir={}", user_data_dir.display()));
-                cmd.arg(format!("--remote-debugging-port={cdp_port}"));
-                if !headed {
-                    cmd.arg("--headless=new");
-                }
-                if let Some(url) = extract_str(req, &["url"]).filter(|s| !s.trim().is_empty()) {
-                    cmd.arg(url);
-                }
-
-                let child = cmd.spawn().map_err(|err| {
-                    format!("Failed to launch fingerprint browser '{exe_path}': {err}")
-                })?;
-                let pid = child.id().unwrap_or(0);
-                let cdp_url = format!("http://127.0.0.1:{cdp_port}");
-                let ws_endpoint = format!("ws://127.0.0.1:{cdp_port}/devtools/browser");
-                let instance = RunningBrowserInstance {
-                    profile_id: profile.id.clone(),
-                    profile_name: profile.name,
-                    pid,
-                    mode,
-                    headed,
-                    cdp_port: Some(cdp_port),
-                    cdp_url: Some(cdp_url),
-                    ws_endpoint: Some(ws_endpoint),
-                    user_data_dir: user_data_dir.to_string_lossy().into_owned(),
-                    started_at: now_rfc3339(),
-                };
-                store
-                    .fp_running
-                    .lock()
-                    .await
-                    .insert(profile.id, (instance.clone(), Some(child)));
+                let headed = req
+                    .get("headed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let profile_id = extract_str(req, &["profileId", "profile_id"]);
+                let url = extract_str(req, &["url"]);
+                let instance = store
+                    .fp_runtime
+                    .launch_profile(profile_id, mode, headed, url)
+                    .await?;
                 to_json_value(instance)
             }
         });
@@ -10212,20 +9900,8 @@ fn register_computer_use_fp_peer_commands(
             async move {
                 let req = unwrap_request(&params);
                 let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                let removed = store.fp_running.lock().await.remove(&profile_id);
-                store
-                    .fp_preview_targets
-                    .lock()
-                    .await
-                    .retain(|(pid, _), _| pid != &profile_id);
-                match removed {
-                    Some((_, Some(mut child))) => {
-                        let _ = child.kill().await;
-                        Ok(Value::Bool(true))
-                    }
-                    Some((_, None)) => Ok(Value::Bool(true)),
-                    None => Ok(Value::Bool(false)),
-                }
+                let stopped = store.fp_runtime.stop_profile(&profile_id)?;
+                Ok(Value::Bool(stopped))
             }
         });
     }
@@ -10236,10 +9912,8 @@ fn register_computer_use_fp_peer_commands(
         router.register("fingerprint_browser_open_runtime_dir", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let dir = store.fp_runtime_dir();
-                fs::create_dir_all(&dir)
-                    .map_err(|err| format!("Failed to create fingerprint runtime dir: {err}"))?;
-                Ok(Value::String(dir.to_string_lossy().into_owned()))
+                let path = store.fp_runtime.open_runtime_dir()?;
+                Ok(Value::String(path))
             }
         });
     }
@@ -10252,38 +9926,12 @@ fn register_computer_use_fp_peer_commands(
             async move {
                 let req = unwrap_request(&params);
                 let url = require_str(req, &["url"], "url")?;
-                let target_id = extract_str(req, &["targetId", "target_id"])
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("target-{}", &Uuid::new_v4().simple().to_string()[..12]));
-                let profile_id = match extract_str(req, &["profileId", "profile_id"]) {
-                    Some(pid) if !pid.trim().is_empty() => pid.to_string(),
-                    _ => store.fp_state.lock().await.default_profile_id.clone(),
-                };
-                store.reap_exited_fp_children().await;
-                let cdp_port = store
-                    .fp_running
-                    .lock()
-                    .await
-                    .get(&profile_id)
-                    .and_then(|(inst, _)| inst.cdp_port)
-                    .unwrap_or(9222);
-                let cdp_url = format!("http://127.0.0.1:{cdp_port}");
-                let page_ws_url = format!("ws://127.0.0.1:{cdp_port}/devtools/page/{target_id}");
-                let info = PreviewTargetInfo {
-                    profile_id: profile_id.clone(),
-                    cdp_port,
-                    cdp_url,
-                    target_id: target_id.clone(),
-                    page_ws_url,
-                    url: url.clone(),
-                    title: url,
-                };
-                store
-                    .fp_preview_targets
-                    .lock()
-                    .await
-                    .insert((profile_id, target_id), info.clone());
+                let profile_id = extract_str(req, &["profileId", "profile_id"]);
+                let target_id = extract_str(req, &["targetId", "target_id"]);
+                let info = store
+                    .fp_runtime
+                    .open_preview_target(profile_id, &url, target_id)
+                    .await?;
                 to_json_value(info)
             }
         });
@@ -10298,13 +9946,11 @@ fn register_computer_use_fp_peer_commands(
                 let req = unwrap_request(&params);
                 let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
                 let target_id = require_str(req, &["targetId", "target_id"], "targetId")?;
-                let removed = store
-                    .fp_preview_targets
-                    .lock()
-                    .await
-                    .remove(&(profile_id, target_id))
-                    .is_some();
-                Ok(Value::Bool(removed))
+                let closed = store
+                    .fp_runtime
+                    .close_preview_target(&profile_id, &target_id)
+                    .await?;
+                Ok(Value::Bool(closed))
             }
         });
     }
@@ -10510,10 +10156,10 @@ Host *
     }
 
     #[tokio::test]
-    async fn registers_exact_135_commands_without_duplicates() {
+    async fn registers_exact_138_commands_without_duplicates() {
         let (dir, _store, router, _events) = setup_router("count");
         let commands = router.registered_commands();
-        assert_eq!(commands.len(), 135, "expected exactly 135 commands");
+        assert_eq!(commands.len(), 138, "expected exactly 138 commands");
         assert!(
             commands.iter().any(|c| c == "flint_spark_worker"),
             "flint_spark_worker should be registered to supersede flint_native stub"
@@ -10970,6 +10616,81 @@ Host *
     }
 
     #[tokio::test]
+    async fn spark_host_db_rpc_fails_closed_and_shares_migrated_sqlite() {
+        let (dir, store, router, events) = setup_router("spark-host-db");
+        let id = "test-db";
+        let created = router
+            .dispatch(
+                "flint_spark_create",
+                json!({"name": "Test", "id": id, "permissions": {"db": true}}),
+                events.clone(),
+            )
+            .await;
+        assert!(created.error.is_none());
+        let spark = store.spark_dir(id).unwrap();
+        let kv = spark.join("storage.json");
+        fs::write(&kv, b"[]").unwrap();
+        let set = router
+            .dispatch(
+                "flint_spark_storage",
+                json!({"op":"set","sparkId":id,"key":"v","value":1}),
+                events.clone(),
+            )
+            .await;
+        assert!(set.error.is_some());
+        assert_eq!(fs::read(&kv).unwrap(), b"[]");
+
+        let legacy = spark.join("spark_db.json");
+        fs::write(&legacy, b"{").unwrap();
+        let write = router
+            .dispatch(
+                "flint_spark_db_execute",
+                json!({"sparkId":id,"sql":"CREATE TABLE x (y)"}),
+                events.clone(),
+            )
+            .await;
+        assert!(write.error.is_some());
+        assert_eq!(fs::read(&legacy).unwrap(), b"{");
+        assert!(!spark.join("spark.db").exists());
+
+        let old =
+            r#"{"tables":{"notes":{"columns":["v"],"rows":[[{"type":"text","value":"old"}]]}}}"#;
+        fs::write(&legacy, old).unwrap();
+        let read = router
+            .dispatch(
+                "flint_spark_db_query",
+                json!({"sparkId":id,"sql":"SELECT v FROM notes"}),
+                events.clone(),
+            )
+            .await;
+        assert_eq!(
+            read.result.unwrap()["rows"],
+            json!([[{"type":"text","value":"old"}]])
+        );
+        let write = router
+            .dispatch(
+                "flint_spark_db_execute",
+                json!({"sparkId":id,
+            "sql":"UPDATE notes SET v = ?", "params":[{"type":"text","value":"new"}]}),
+                events.clone(),
+            )
+            .await;
+        assert_eq!(write.result, Some(json!(1)));
+        let other = SparkDbManager::new(store.sparks_root_dir());
+        assert_eq!(
+            other.query(id, "SELECT v FROM notes", &[]).unwrap().rows,
+            [vec![SparkSqlValue::Text("new".into())]]
+        );
+        drop(other);
+        assert_eq!(fs::read(&legacy).unwrap(), old.as_bytes());
+        let deleted = router
+            .dispatch("flint_spark_delete", json!({"sparkId":id}), events)
+            .await;
+        assert!(deleted.error.is_none() && !spark.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn spark_crud_db_snapshots_bundle_bus_agent_and_pip() {
         let (dir, _store, router, events) = setup_router("spark");
 
@@ -11078,6 +10799,11 @@ Host *
             )
             .await;
         assert!(snap.error.is_none(), "{:?}", snap.error);
+        assert!(snap.result.as_ref().unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| !is_spark_database_path(Path::new(file["path"].as_str().unwrap()))));
         let snap_list = router
             .dispatch(
                 "flint_spark_snapshot_list",
@@ -11106,6 +10832,10 @@ Host *
             )
             .await;
         assert!(exported.error.is_none(), "{:?}", exported.error);
+        assert!(exported.result.as_ref().unwrap()["strippedPaths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("spark.db")));
         let inspected = router
             .dispatch(
                 "flint_spark_bundle_inspect",
@@ -11303,40 +11033,34 @@ Host *
     async fn fingerprint_reaping_transfer_eviction_dispatch_peer_account_and_ssh_discovery_work() {
         let (dir, store, router, events) = setup_router("reap-evict-more");
 
-        // 1. Fingerprint browser reaping & relaunch: insert an already-exited child and verify get_status reaps it
+        // 1. Fingerprint browser reaping: insert an already-exited child and verify get_status reaps it
         let mut child = if cfg!(windows) {
-            let mut c = Command::new("cmd");
+            let mut c = std::process::Command::new("cmd");
             c.args(["/c", "exit", "0"]);
-            c.kill_on_drop(true);
             c.spawn().unwrap()
         } else {
-            let mut c = Command::new("sh");
+            let mut c = std::process::Command::new("sh");
             c.args(["-c", "exit 0"]);
-            c.kill_on_drop(true);
             c.spawn().unwrap()
         };
-        let _ = child.wait().await;
+        let _ = child.wait();
         {
-            let guard = store.fp_state.lock().await;
-            let pid_name = guard.default_profile_id.clone();
-            drop(guard);
-            store.fp_running.lock().await.insert(
+            let pid_name = openbitfun_core::service::fingerprint_browser::DEFAULT_FINGERPRINT_PROFILE_ID.to_string();
+            store.fp_runtime.insert_running_child_for_test(
                 pid_name.clone(),
-                (
-                    RunningBrowserInstance {
-                        profile_id: pid_name,
-                        profile_name: "Default".to_string(),
-                        pid: 999_999,
-                        mode: "cdp".to_string(),
-                        headed: false,
-                        cdp_port: Some(9222),
-                        cdp_url: Some("http://127.0.0.1:9222".to_string()),
-                        ws_endpoint: Some("ws://127.0.0.1:9222/devtools/browser".to_string()),
-                        user_data_dir: dir.to_string_lossy().into_owned(),
-                        started_at: now_rfc3339(),
-                    },
-                    Some(child),
-                ),
+                openbitfun_core::service::fingerprint_browser::RunningBrowserInstance {
+                    profile_id: pid_name,
+                    profile_name: "Agent 默认环境".to_string(),
+                    pid: 999_999,
+                    mode: LaunchMode::Cdp,
+                    headed: false,
+                    cdp_port: Some(9222),
+                    cdp_url: Some("http://127.0.0.1:9222".to_string()),
+                    ws_endpoint: Some("ws://127.0.0.1:9222/devtools/browser".to_string()),
+                    user_data_dir: dir.to_string_lossy().into_owned(),
+                    started_at: now_rfc3339(),
+                },
+                child,
             );
         }
         let fp_status = router
@@ -11346,32 +11070,32 @@ Host *
             .unwrap();
         assert!(
             fp_status["runningInstances"].as_array().unwrap().is_empty(),
-            "exited child must be reaped from fp_running"
+            "exited child must be reaped from running_instances"
         );
 
-        // Also test fingerprint_browser_open_preview_target -> close_preview_target -> delete_profile -> uninstall
-        let preview = router
+        // Without an installed kernel, open_preview_target fails cleanly and close_preview_target returns false.
+        let preview_err = router
             .dispatch(
                 "fingerprint_browser_open_preview_target",
                 json!({ "request": { "url": "https://example.com" } }),
                 events.clone(),
             )
-            .await
-            .result
-            .unwrap();
-        let target_id = preview["targetId"].as_str().unwrap().to_string();
-        let profile_id = preview["profileId"].as_str().unwrap().to_string();
+            .await;
+        assert!(
+            preview_err.error.is_some(),
+            "open_preview_target must fail when no kernel is installed"
+        );
         assert_eq!(
             router
                 .dispatch(
                     "fingerprint_browser_close_preview_target",
-                    json!({ "request": { "profileId": profile_id, "targetId": target_id } }),
+                    json!({ "request": { "profileId": "agent-default", "targetId": "t-none" } }),
                     events.clone(),
                 )
                 .await
                 .result
                 .unwrap(),
-            Value::Bool(true)
+            Value::Bool(false)
         );
 
         // 2. cancel_transfer uses FIFO eviction (does NOT wipe active entries at 256!)
@@ -12159,6 +11883,334 @@ Host *
         assert_eq!(snap.online_count, 0);
         assert_eq!(snap.active_subscriptions, 0);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dispatch_probe_and_sync_model_config_real_paths() {
+        let (dir, store, router, events) = setup_router("dispatch-real");
+
+        // 1. Device RPC codec roundtrip
+        let encoded = encode_device_dispatch_command("dispatch_target_probe", json!({})).unwrap();
+        let encoded_val: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(encoded_val["cmd"], "host_invoke");
+        assert_eq!(encoded_val["command"], "dispatch_target_probe");
+        let decoded = decode_device_dispatch_response(
+            r#"{"resp":"host_invoke_result","ok":true,"value":{"os":"linux","arch":"x86_64","protocolVersion":4}}"#,
+        )
+        .unwrap();
+        assert_eq!(decoded["arch"], "x86_64");
+        assert!(decode_device_dispatch_response(
+            r#"{"resp":"host_invoke_result","ok":false,"error":"busy"}"#
+        )
+        .is_err());
+
+        // 2. Connect a local SSH transport whose remote home points to an isolated temp dir
+        let remote_home = dir.join("remote_home");
+        fs::create_dir_all(&remote_home).unwrap();
+        let connected = router
+            .dispatch(
+                "ssh_connect",
+                json!({
+                    "config": {
+                        "id": "ssh-real-1",
+                        "name": "Real Probe Host",
+                        "host": "local",
+                        "port": 22,
+                        "username": "dev",
+                        "auth": { "type": "None" }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert_eq!(connected.result.as_ref().unwrap()["success"], true);
+        {
+            let mut active = store.ssh_active.lock().await;
+            active.get_mut("ssh-real-1").unwrap().server_info.home_dir =
+                remote_home.to_string_lossy().into_owned();
+        }
+
+        // 3. Probe nonexistent workspace -> exists=false, real arch (not "unknown")
+        let missing_ws = dir.join("does_not_exist");
+        let probe_missing = router
+            .dispatch(
+                "dispatch_probe_target",
+                json!({
+                    "request": {
+                        "target": {
+                            "kind": "ssh",
+                            "connectionId": "ssh-real-1",
+                            "workspacePath": missing_ws.to_string_lossy()
+                        }
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(probe_missing["arch"], std::env::consts::ARCH);
+        assert_eq!(probe_missing["protocol"]["workspace"]["exists"], false);
+        assert_eq!(probe_missing["protocol"]["workspace"]["isDirectory"], false);
+        assert_eq!(
+            probe_missing["protocol"]["workspace"]["isGitRepository"],
+            false
+        );
+
+        // 4. Probe a real git workspace -> exists=true, isGitRepository=true
+        let git_ws = dir.join("real_git_ws");
+        fs::create_dir_all(&git_ws).unwrap();
+        let git_init = process_manager::create_command("git")
+            .args(["init", &git_ws.to_string_lossy()])
+            .output();
+        if git_init.is_ok_and(|o| o.status.success()) {
+            let probe_git = router
+                .dispatch(
+                    "dispatch_probe_target",
+                    json!({
+                        "request": {
+                            "target": {
+                                "kind": "ssh",
+                                "connectionId": "ssh-real-1",
+                                "workspacePath": git_ws.to_string_lossy()
+                            }
+                        }
+                    }),
+                    events.clone(),
+                )
+                .await
+                .result
+                .unwrap();
+            assert_eq!(probe_git["protocol"]["workspace"]["exists"], true);
+            assert_eq!(probe_git["protocol"]["workspace"]["isDirectory"], true);
+            assert_eq!(probe_git["protocol"]["workspace"]["isGitRepository"], true);
+        }
+
+        // 5. Remote device probe when relay is unauthenticated returns honest unreachable diagnostic
+        let dev_probe = router
+            .dispatch(
+                "dispatch_probe_target",
+                json!({
+                    "request": {
+                        "target": {
+                            "kind": "device",
+                            "deviceId": "dev-remote-peer",
+                            "workspacePath": "/tmp/ws"
+                        }
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(dev_probe["cliInstalled"], false);
+        assert!(dev_probe["protocolError"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not authenticated"));
+
+        // 6. dispatch_sync_model_config fails when no enabled models exist
+        let sync_empty = router
+            .dispatch(
+                "dispatch_sync_model_config",
+                json!({ "request": { "connectionId": "ssh-real-1" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(sync_empty.error.is_some());
+
+        // 7. Seed controller models (with OAuth token to strip) & existing target app.json
+        store
+            .config_store
+            .set_path(
+                "ai.models",
+                json!([{
+                    "id": "m-primary",
+                    "name": "Primary Model",
+                    "model_name": "gpt-test",
+                    "provider": "openai",
+                    "api_key": "sk-test-sync",
+                    "enabled": true,
+                    "auth": {
+                        "type": "subscription",
+                        "access_token": "secret-oauth-must-not-sync"
+                    }
+                }]),
+                &events,
+            )
+            .await
+            .unwrap();
+        store
+            .config_store
+            .set_path("ai.default_models", json!({ "primary": "m-primary" }), &events)
+            .await
+            .unwrap();
+
+        let target_cfg_dir = remote_home.join(".config").join("flint").join("config");
+        fs::create_dir_all(&target_cfg_dir).unwrap();
+        let target_cfg_path = target_cfg_dir.join("app.json");
+        fs::write(
+            &target_cfg_path,
+            r#"{"editor":{"font_size":13},"ai":{"models":[],"max_rounds":9}}"#,
+        )
+        .unwrap();
+
+        let sync_ok = router
+            .dispatch(
+                "dispatch_sync_model_config",
+                json!({ "request": { "connectionId": "ssh-real-1" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(sync_ok.error.is_none(), "{:?}", sync_ok.error);
+
+        let synced: Value =
+            serde_json::from_str(&fs::read_to_string(&target_cfg_path).unwrap()).unwrap();
+        assert_eq!(synced["editor"]["font_size"], 13);
+        assert_eq!(synced["ai"]["max_rounds"], 9);
+        assert_eq!(synced["ai"]["models"][0]["id"], "m-primary");
+        assert_eq!(synced["ai"]["models"][0]["api_key"], "sk-test-sync");
+        assert!(synced["ai"]["models"][0]["auth"].get("access_token").is_none());
+        assert_eq!(synced["ai"]["default_models"]["primary"], "m-primary");
+
+        // 8. Corrupt existing target app.json refuses to overwrite
+        fs::write(&target_cfg_path, "{ not valid json").unwrap();
+        let sync_corrupt = router
+            .dispatch(
+                "dispatch_sync_model_config",
+                json!({ "request": { "connectionId": "ssh-real-1" } }),
+                events,
+            )
+            .await;
+        assert!(sync_corrupt.error.is_some());
+        assert_eq!(
+            fs::read_to_string(&target_cfg_path).unwrap(),
+            "{ not valid json"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn voice_rpc_cloud_test_transcribe_and_cancel_roundtrip() {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+            Router,
+        };
+        use base64::Engine as _;
+
+        let (dir, store, router, events) = setup_router("voice-rpc-live");
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|headers: HeaderMap| async move {
+                    let ok = headers
+                        .get(reqwest::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        == Some("Bearer live-voice-key");
+                    if ok {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::UNAUTHORIZED
+                    }
+                }),
+            )
+            .route(
+                "/v1/audio/transcriptions",
+                post(|| async { (StatusCode::OK, json!({ "text": "<|zh|> 语音测试通过" }).to_string()) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 1. flint_voice_test_cloud hits real endpoint (200 vs 401)
+        let ok_probe = router
+            .dispatch(
+                "flint_voice_test_cloud",
+                json!({
+                    "request": {
+                        "baseUrl": format!("http://{addr}/v1"),
+                        "apiKey": "live-voice-key",
+                        "provider": "cloud"
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(ok_probe["success"], true);
+
+        let bad_probe = router
+            .dispatch(
+                "flint_voice_test_cloud",
+                json!({
+                    "request": {
+                        "baseUrl": format!("http://{addr}/v1"),
+                        "apiKey": "wrong-key",
+                        "provider": "cloud"
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(bad_probe["success"], false);
+
+        // 2. flint_voice_transcribe via cloud provider executes real HTTP ASR
+        store
+            .config_store
+            .set_path(
+                "app.ai_experience.voice_input",
+                json!({
+                    "provider": "cloud",
+                    "cloud_base_url": format!("http://{addr}/v1"),
+                    "cloud_api_key": "live-voice-key",
+                    "cloud_model_id": "test-asr",
+                    "default_language": "zh"
+                }),
+                &events,
+            )
+            .await
+            .unwrap();
+
+        let wav = voice_input_runtime::encode_pcm16_wav(&vec![1000i16; 3200], 16_000);
+        let wav_b64 = base64::engine::general_purpose::STANDARD.encode(wav);
+        let transcribed = router
+            .dispatch(
+                "flint_voice_transcribe",
+                json!({ "request": { "wavBase64": wav_b64 } }),
+                events.clone(),
+            )
+            .await;
+        assert!(transcribed.error.is_none(), "{:?}", transcribed.error);
+        let body = transcribed.result.unwrap();
+        assert_eq!(body["text"], "语音测试通过");
+        assert_eq!(body["provider"], "cloud");
+        assert_eq!(body["modelId"], "test-asr");
+
+        // 3. flint_voice_cancel_download emits cancelled progress event
+        let mut rx = events.subscribe();
+        let cancelled = router
+            .dispatch(
+                "flint_voice_cancel_download",
+                json!({ "request": { "modelId": "sensevoice-small-int8" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(cancelled.error.is_none());
+        let ev = rx.recv().await.expect("progress event");
+        assert_eq!(ev.event, VOICE_PREPARATION_PROGRESS_EVENT);
+        assert_eq!(ev.payload["modelId"], "sensevoice-small-int8");
+        assert_eq!(ev.payload["preparation"]["phase"], "cancelled");
+
+        server.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }

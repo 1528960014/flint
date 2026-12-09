@@ -1243,6 +1243,11 @@ fn push_exe_relative_bundle_candidates(
     for binary_name in binary_names {
         push_candidate(exe_dir.join("flashgrep").join(binary_name));
         push_candidate(exe_dir.join("resources/flashgrep").join(binary_name));
+        // Electron packaged layout: `<resources>/bin/flint-daemon(.exe)` -> `<resources>/flashgrep/<bin>`
+        if let Some(parent) = exe_dir.parent() {
+            push_candidate(parent.join("flashgrep").join(binary_name));
+            push_candidate(parent.join("resources").join("flashgrep").join(binary_name));
+        }
     }
 
     if cfg!(target_os = "linux") {
@@ -1786,5 +1791,27 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn exe_relative_bundle_candidates_include_electron_resources_layout() {
+        let exe_dir = PathBuf::from("/opt/flint/resources/bin");
+        let names = ["flashgrep-x86_64-pc-windows-msvc.exe", "flashgrep.exe"];
+        let mut collected = Vec::new();
+        let mut push = |p: PathBuf| collected.push(p);
+        push_exe_relative_bundle_candidates(&mut push, &exe_dir, &names);
+
+        assert!(
+            collected.contains(&PathBuf::from(
+                "/opt/flint/resources/flashgrep/flashgrep-x86_64-pc-windows-msvc.exe"
+            )),
+            "expected Electron <resources>/flashgrep/<bin> candidate, got {collected:?}"
+        );
+        assert!(
+            collected.contains(&PathBuf::from(
+                "/opt/flint/resources/resources/flashgrep/flashgrep.exe"
+            )),
+            "expected Electron <resources>/resources/flashgrep/<bin> candidate, got {collected:?}"
+        );
     }
 }

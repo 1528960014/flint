@@ -105,7 +105,7 @@ vi.mock('./flow-chat-manager', () => ({
   sendMessage: vi.fn(),
   cancelCurrentTask: vi.fn(),
   cancelSessionTask: vi.fn(),
-  installPendingQueueDrainListener: vi.fn(),
+  installPendingQueueDrainListener: vi.fn(() => () => {}),
   drainPendingQueue: vi.fn(),
   pendingQueueManager: {
     clearSurface: vi.fn(),

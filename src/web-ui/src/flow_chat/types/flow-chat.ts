@@ -52,6 +52,7 @@ export interface FlowThinkingItem extends FlowItem {
 }
 
 export interface FlowToolItem extends FlowItem {
+  compressionStage?: 'summarizing' | 'persisting';
   type: 'tool';
   /** Provider-facing identity. Deferred calls remain `CallDeferredTool`. */
   toolName: string;
@@ -260,6 +261,8 @@ export interface ModelRound {
 
 // Token usage stats.
 export interface TokenUsage {
+  estimated?: boolean;
+  maxContextTokens?: number;
   inputTokens: number;
   outputTokens?: number;
   /** Cache-read tokens; absent when any request in the turn did not report them. */
@@ -518,6 +521,7 @@ export interface Session {
   currentTokenUsage?: TokenUsage;
   currentAcpContextUsage?: AcpContextUsage;
   maxContextTokens?: number;
+  reportedCompactionBudget?: { model: string; threshold: number | null };
   
   /**
    * Current/default mode selection in the chat input for this session.
@@ -678,6 +682,8 @@ export interface Session {
 }
 
 export interface SessionConfig {
+  autoCompact?: boolean;
+  enableContextCompression?: boolean;
   modelName?: string;
   modelPoolId?: string;
   /** Draft-only intent, committed after the runtime session is created. */

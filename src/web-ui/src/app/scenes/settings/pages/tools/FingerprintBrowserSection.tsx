@@ -502,7 +502,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
         </>
       )}
 
-      <Disclosure summary={t('fingerprintBrowser.profilesDisclosure', { count: status?.profiles.length ?? 0 })}>
+      <Disclosure summary={t('fingerprintBrowser.profilesDisclosure', { count: status?.profiles?.length ?? 0 })}>
         {(status?.profiles ?? []).map(profile => {
           const running = runningByProfile.get(profile.id);
           const isDefault = status?.defaultProfileId === profile.id;

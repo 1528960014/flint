@@ -1074,6 +1074,10 @@
         "label": "Full access",
         "description": "Tools are allowed by default without confirmation."
       },
+      "readOnly": {
+        "label": "Read-only",
+        "description": "Only read-only inspection and search are allowed; writes and mutations are blocked."
+      },
       "reject": {
         "label": "Reject requests",
         "description": "Stop and report when the task needs confirmation."
@@ -2830,6 +2834,7 @@
       "tokenChange": "{{before}} → {{after}} tokens",
       "savingsTag": "Saved {{saved}} · Ratio {{ratio}}%",
       "resultSummary": "Compressed context length {{length}} (compression ratio {{ratio}}%)",
+      "savingSummary": "Saving summary…",
       "compressingContext": "Compressing context...",
       "compressionCount": "Compression #{{count}}",
       "remainingTokens": "{{formattedCount}} tokens"

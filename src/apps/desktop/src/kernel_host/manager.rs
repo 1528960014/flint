@@ -284,7 +284,6 @@ impl DesktopKernelManager {
         cfg.max_output_tokens = resolved_model.max_output_tokens;
         cfg.reasoning_effort = resolved_model.default_reasoning_effort;
         cfg.workdir = PathBuf::from(&req.workspace_path);
-        cfg.compaction.enabled = preset_id != "freehand";
         if let Some(policy_str) = req.permission_policy.as_deref() {
             if let Some(parsed) = BashPermissionPolicy::parse(policy_str) {
                 cfg.permission_policy = parsed;
@@ -364,13 +363,22 @@ impl DesktopKernelManager {
             }
         }
 
-        let mut session = KernelSession::open(&session_dir, &preset_id, "", cfg, ports)
+        let mut session = KernelSession::open_with_session_id(&session_dir, Some(&req.session_id), &preset_id, "", cfg, ports)
             .map_err(|e| format!("failed to open kernel session: {e}"))?;
 
         self.registry
             .apply_to_session(&mut session, &preset_id)
             .await?;
 
+        let mut session_allowed = true;
+        if let Some(legacy_dir) = req.legacy_session_dir.as_deref() {
+            if let Ok(bytes) = tokio::fs::read(std::path::Path::new(legacy_dir).join("state.json")).await {
+                let state: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid session state: {e}"))?;
+                session_allowed = flint_kernel::compaction::session_allows_automatic(&state["config"]);
+            }
+        }
+        let prefs = self.config_service.get_config::<serde_json::Value>(Some("ai.compaction")).await.ok();
+        session.apply_desktop_compaction(prefs.as_ref(), Some(session_allowed))?;
         let summary = summarize(&req.session_id, &session);
         let queue = session.queue();
         self.queues.insert(req.session_id.clone(), queue);
@@ -394,8 +402,14 @@ impl DesktopKernelManager {
 
         let broker = self.permission_broker.clone();
         let sid = session_id.to_string();
+        let configs = Arc::clone(&self.config_service);
         tokio::spawn(async move {
             let mut guard = sess.lock().await;
+            let prefs = configs.get_config::<serde_json::Value>(Some("ai.compaction")).await.ok();
+            if let Err(e) = guard.apply_desktop_compaction(prefs.as_ref(), None) {
+                guard.config_mut().compaction.enabled = false;
+                log::warn!("{e}; automatic compaction disabled");
+            }
             let _ = guard.submit_turn(user_text, images).await;
             broker.clear_active_turn_mode(&sid, None);
         });
@@ -444,7 +458,7 @@ impl DesktopKernelManager {
         &self,
         session_id: &str,
         turn_id: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         let sess = self
             .sessions
             .get(session_id)
@@ -453,15 +467,27 @@ impl DesktopKernelManager {
         let accepted_turn_id = turn_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| format!("compact_{}", uuid::Uuid::new_v4().simple()));
+        if self.active_turn_id(session_id).as_deref() == Some(accepted_turn_id.as_str()) {
+            return Ok((accepted_turn_id, false));
+        }
+        if self.is_session_busy(session_id) {
+            return Err("Session is busy; cannot compact during another operation".into());
+        }
+        let mut guard = sess.try_lock_owned().map_err(|_| "Session is busy; cannot compact during another operation")?;
+        if guard.tree().active_branch().iter().any(|e| e.turn_id.as_deref() == Some(&accepted_turn_id)
+            && matches!(e.kind, flint_kernel::SessionEntryKind::Compaction { .. })) {
+            return Ok((accepted_turn_id, true));
+        }
+        let epoch = guard.queue().cancel_epoch();
         let task_turn_id = accepted_turn_id.clone();
-        let sid = session_id.to_string();
+        let configs = Arc::clone(&self.config_service);
         tokio::spawn(async move {
-            let mut guard = sess.lock().await;
-            if let Err(err) = guard.compact_now(Some(task_turn_id), "manual").await {
-                log::warn!("flint-kernel manual compaction failed: session_id={sid}, error={err}");
-            }
+            let prefs = configs.get_config::<serde_json::Value>(Some("ai.compaction")).await.ok();
+            if let Err(e) = guard.apply_desktop_compaction(prefs.as_ref(), None) { log::warn!("{e}"); }
+            // The kernel always publishes terminal events (including a no-op or rejection).
+            let _ = guard.compact_with_epoch(task_turn_id, "manual", epoch).await;
         });
-        Ok(accepted_turn_id)
+        Ok((accepted_turn_id, false))
     }
 
     pub async fn switch_preset(

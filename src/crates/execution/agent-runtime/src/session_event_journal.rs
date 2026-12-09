@@ -423,6 +423,7 @@ fn event_turn_id(event: &AgenticEvent) -> Option<&str> {
         | AgenticEvent::DialogTurnFailed { turn_id, .. }
         | AgenticEvent::TokenUsageUpdated { turn_id, .. }
         | AgenticEvent::ContextCompressionStarted { turn_id, .. }
+        | AgenticEvent::ContextCompressionProgress { turn_id, .. }
         | AgenticEvent::ContextCompressionCompleted { turn_id, .. }
         | AgenticEvent::ContextCompressionFailed { turn_id, .. }
         | AgenticEvent::ModelRoundStarted { turn_id, .. }

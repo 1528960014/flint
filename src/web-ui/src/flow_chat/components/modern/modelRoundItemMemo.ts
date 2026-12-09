@@ -37,13 +37,15 @@ function sameProjectedGroups(left?: ModelRoundItemGroup[], right?: ModelRoundIte
 }
 
 export function areModelRoundItemPropsEqual(prev: ModelRoundItemProps, next: ModelRoundItemProps): boolean {
-  // Streaming content accumulates, so always re-render.
-  if (next.round.isStreaming || prev.round.isStreaming) {
+  // Immutable live rounds change identity when content changes. A parent
+  // render alone (e.g. a neighbour streaming) need not repaint this row.
+  if (prev.round !== next.round && (next.round.isStreaming || prev.round.isStreaming)) {
     return false;
   }
 
   // In complete state, compare items array reference to detect tool state changes.
   return (
+    prev.turnId === next.turnId &&
     prev.blockPart === next.blockPart &&
     prev.round.id === next.round.id &&
     prev.round.modelConfigId === next.round.modelConfigId &&

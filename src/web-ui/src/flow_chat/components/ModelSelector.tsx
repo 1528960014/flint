@@ -2919,7 +2919,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     modelName: poolId ? boundModel?.model_name : currentModel?.modelName,
     contextWindow: poolId ? undefined : currentModel?.contextWindow,
     configuredMaxOutputTokens: poolId ? boundModel?.max_tokens : currentModel?.maxOutputTokens,
-    compressionTriggerTokens: poolId ? null : undefined,
+    compressionTriggerTokens: poolId ? null
+      : activeSession?.reportedCompactionBudget && activeSession.reportedCompactionBudget.model === currentModel?.modelName
+        ? activeSession.reportedCompactionBudget.threshold : null,
     usage: {
       current: currentTokens,
       max: poolId ? poolBudget?.contextWindow ?? maxTokens : maxTokens,

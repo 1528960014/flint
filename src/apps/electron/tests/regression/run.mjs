@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import electron from 'electron';
+import { createRoot, resolveDaemon, sandboxEnv, seed, shell } from './sandbox.mjs';
+import { startModelServer } from './model-server.mjs';
+
+const smoke = process.argv[2] === 'smoke';
+// Smoke can still exercise the next track. Regression targets the shipped composer
+// on the legacy track regardless of the user's persisted preferences or dev URLs.
+const next = smoke && !process.argv.includes('--ui-legacy') &&
+  (process.argv.includes('--ui-next') || /^(1|true|next)$/i.test(process.env.FLINT_UI_NEXT || ''));
+const index = path.resolve(shell, next ? '../../web-ui-next/dist/index.html' : '../../../dist/index.html');
+assert.ok(fs.statSync(index, { throwIfNoEntry: false })?.isFile(), 'Missing prebuilt renderer: ' + index);
+
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (err) { if (err.code === 'ESRCH') return false; throw err; }
+}
+function readPids(root, name) {
+  const file = path.join(root, name);
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split(/\s+/).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+}
+
+const daemon = resolveDaemon();
+const root = createRoot();
+let server, child, timeout;
+const stop = new AbortController();
+const interrupt = () => stop.abort();
+process.once('SIGTERM', interrupt);
+process.once('SIGINT', interrupt);
+try {
+  server = await startModelServer();
+  const env = sandboxEnv(root, daemon, server.port);
+  seed(root, env);
+  const args = [path.join(shell, 'tests/regression/host.mjs'), next ? '--ui-next' : '--ui-legacy',
+    '--user-data-dir=' + env.FLINT_ELECTRON_USER_DATA_DIR, '--no-first-run',
+    '--disable-background-networking', '--disable-component-update',
+    '--proxy-server=' + env.HTTP_PROXY, '--proxy-bypass-list=localhost;127.0.0.1;[::1]'];
+  if (smoke) args.push('--flint-smoke-test');
+  console.log('Testing ' + daemon);
+  child = spawn(electron, args, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  for (const pipe of [child.stdout, child.stderr]) {
+    pipe.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-100000); });
+  }
+  const [code, signal] = await Promise.race([once(child, 'close', { signal: stop.signal }), new Promise((_, reject) => {
+    timeout = setTimeout(() => reject(new Error('Electron timed out\n' + output.slice(-6000))), 100_000);
+  })]);
+  assert.equal(code, 0, 'Electron failed (' + (signal || code) + '):\n' + output.slice(-6000));
+
+  const pids = readPids(root, 'sidecars');
+  assert.equal(pids.length, 1, 'Expected exactly one real daemon (no restart)');
+  const acpPids = readPids(root, 'acp-pids');
+  const owned = [...pids, ...acpPids];
+  const deadline = Date.now() + 3000;
+  while (owned.some(isAlive) && Date.now() < deadline) await sleep(40);
+  assert.deepEqual(owned.filter(isAlive), [], 'Orphaned test process');
+
+  if (smoke) {
+    const result = JSON.parse(output.match(/\[FLINT_ELECTRON_SMOKE_RESULT\] (.*)/)?.[1] || 'null');
+    assert.ok(result?.ok && result.daemonRunning, 'Missing successful smoke probe');
+    assert.equal(result.rpc.daemon_ping.pid, pids[0]);
+    assert.equal(result.uiTrack, next ? 'next' : 'legacy');
+    console.log('PASS isolated smoke');
+  } else {
+    const report = JSON.parse(fs.readFileSync(path.join(root, 'gate.json'), 'utf8'));
+    if (report.failure) console.error(report.failure);
+    assert.deepEqual(report.errors, { boundaries: [], pageErrors: [], consoleErrors: [], rpcErrors: [] });
+    assert.ok(report.completed && !report.failure, 'Regression scenarios did not complete');
+    assert.deepEqual(report.exit, { code: 0, signal: null, forced: false }, 'Daemon did not shut down gracefully');
+    assert.ok(acpPids.length, 'Real daemon did not launch the local ACP fixture');
+    for (const kind of ['discovery', 'probe', 'history', 'summary']) assert.ok(server.calls.includes(kind), 'Missing HTTP request: ' + kind);
+    console.log('PASS five session types, native RPCs, local model discovery and /compact; zero unexpected errors');
+  }
+  console.log('PASS lifecycle: daemon PID ' + pids[0] + ' is gone');
+} finally {
+  clearTimeout(timeout);
+  // Emergency cleanup is scoped to this run and happens AFTER the gate; it cannot turn a failure green.
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    else child.kill('SIGKILL');
+  }
+  for (const pid of [...readPids(root, 'sidecars'), ...readPids(root, 'acp-pids')]) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+  server?.close();
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  process.off('SIGINT', interrupt);
+  process.off('SIGTERM', interrupt);
+}

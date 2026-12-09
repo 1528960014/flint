@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activateSurface, getActiveSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
+import { activateSurface, getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import type { DialogTurn, ModelRound } from '../../types/flow-chat';
 import {
   calculateTurnHash,
@@ -492,6 +492,24 @@ describe('PersistenceModule', () => {
     mockSaveSessionTurn.mockRejectedValueOnce(new Error('disk unavailable'));
     await expect(saveDialogTurnConfirmed(context, SESSION_ID, TURN_ID)).rejects.toThrow('disk unavailable');
     await expect(saveDialogTurnConfirmed(context, SESSION_ID, TURN_ID)).resolves.toBeUndefined();
+  });
+
+  it('never acknowledges a turn write across a device switch, even after returning to the original device', async () => {
+    const origin = getActiveSurfaceId();
+    const context = createContext(createDialogTurn('completed'));
+    const acknowledge = vi.fn();
+    context.flowChatStore.markDialogTurnPersisted = acknowledge;
+    mockSaveSessionTurn.mockImplementationOnce(async () => {
+      activateSurface('other-save-device');
+      activateSurface(origin);
+    });
+    try {
+      await expect(saveDialogTurnConfirmed(context, SESSION_ID, TURN_ID)).rejects.toSatisfy(isSurfaceChangedError);
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(mockLoadSessionMetadata).not.toHaveBeenCalled();
+    } finally {
+      activateSurface(origin);
+    }
   });
 
   it('confirmed saves reject unsupported owners instead of reporting success', async () => {

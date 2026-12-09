@@ -10,10 +10,12 @@
 
 use super::types::validate_spark_id;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -105,6 +107,12 @@ pub enum SparkDbError {
 
     #[error("spark sqlite failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
+
+    #[error("spark database integrity check failed: {0}")]
+    Integrity(String),
+
+    #[error("legacy Spark database migration failed: {0}")]
+    Migration(String),
 
     #[error("spark sql policy rejected the statement: {0}")]
     SqlPolicy(String),
@@ -364,27 +372,33 @@ impl SparkDbManager {
                 canonical_parent.display()
             )));
         }
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(SparkDbError::InvalidPath(path.display().to_string()))
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(SparkDbError::Io {
-                    path: path.display().to_string(),
-                    source,
-                })
+        let existing = regular_file(&path)?;
+        if existing.as_ref().is_some_and(|m| m.len() == 0) {
+            // SQLite otherwise interprets a truncated zero-byte file as a new DB.
+            return Err(SparkDbError::Integrity(format!(
+                "empty file: {}",
+                path.display()
+            )));
+        }
+        let legacy = read_legacy_database(parent)?;
+        let mut flags = OpenFlags::default();
+        if existing.is_some() {
+            flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
+        }
+        let mut connection = Connection::open_with_flags(&path, flags)?;
+        connection.busy_timeout(Duration::from_millis(self.limits.busy_timeout_ms))?;
+        connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+        if existing.is_some() {
+            let check: String = connection.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(SparkDbError::Integrity(check));
             }
         }
-        let connection = Connection::open(&path)?;
-        connection.busy_timeout(Duration::from_millis(self.limits.busy_timeout_ms))?;
-        connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA trusted_schema=OFF;",
-        )?;
+        connection.execute_batch("PRAGMA journal_mode=WAL;")?;
+        if let Some((bytes, legacy)) = legacy {
+            migrate_legacy_database(&mut connection, &bytes, legacy)?;
+        }
+        connection.execute_batch("PRAGMA synchronous=NORMAL;")?;
         Ok(connection)
     }
 
@@ -394,6 +408,230 @@ impl SparkDbManager {
             .map(|value| value.to_sql(self.limits.max_value_bytes))
             .collect()
     }
+}
+
+// JSON on disk used named objects. Serde structs also accept positional arrays
+// by default (e.g. [ {} ] for an empty DB); do not treat those as migration input.
+struct LegacyObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for LegacyObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+            type Value = LegacyObject<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a legacy JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(a)).map(LegacyObject)
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+// Electron's legacy JSON retained column names and tagged values, but not SQL
+// types or constraints. No-affinity columns preserve the stored SQLite types.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyDatabase {
+    #[serde(deserialize_with = "unique_legacy_tables")]
+    tables: BTreeMap<String, LegacyTable>,
+}
+
+// Serde's ordinary map decoder keeps the last duplicate key. A damaged file
+// with two definitions for the same table must not silently lose the first one.
+fn unique_legacy_tables<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, LegacyTable>, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Tables;
+    impl<'de> Visitor<'de> for Tables {
+        type Value = BTreeMap<String, LegacyTable>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of unique legacy Spark tables")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut tables = BTreeMap::new();
+            while let Some((name, LegacyObject(table))) = map.next_entry()? {
+                if tables.insert(name, table).is_some() {
+                    return Err(A::Error::custom("duplicate legacy table name"));
+                }
+            }
+            Ok(tables)
+        }
+    }
+    d.deserialize_map(Tables)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyTable {
+    columns: Vec<String>,
+    rows: Vec<Vec<LegacyCell>>,
+}
+
+struct LegacyCell(Value);
+
+impl<'de> Deserialize<'de> for LegacyCell {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let LegacyObject(value) = LegacyObject::<SparkSqlValue>::deserialize(d)?;
+        // IPC size limits must not truncate a historical value during migration.
+        value
+            .to_sql(usize::MAX)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+const LEGACY_FILE: &str = "spark_db.json";
+// The spark.db prefix keeps the backup out of runtime bundles and snapshots.
+const LEGACY_BACKUP: &str = "spark.db.legacy-json.bak";
+
+fn io_error(path: &Path, source: io::Error) -> SparkDbError {
+    SparkDbError::Io {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+fn regular_file(path: &Path) -> Result<Option<fs::Metadata>, SparkDbError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(SparkDbError::InvalidPath(path.display().to_string())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(io_error(path, err)),
+    }
+}
+
+fn read_legacy_database(dir: &Path) -> Result<Option<(Vec<u8>, LegacyDatabase)>, SparkDbError> {
+    let path = dir.join(LEGACY_FILE);
+    if regular_file(&path)?.is_none() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|err| io_error(&path, err))?;
+    let LegacyObject(db): LegacyObject<LegacyDatabase> = serde_json::from_slice(&bytes)
+        .map_err(|err| SparkDbError::Migration(format!("{}: {err}", path.display())))?;
+    for (name, table) in &db.tables {
+        if name.is_empty()
+            || name.contains('\0')
+            || table.columns.is_empty()
+            || table
+                .columns
+                .iter()
+                .any(|c| c.is_empty() || c.contains('\0'))
+            || table.rows.iter().any(|r| r.len() != table.columns.len())
+        {
+            return Err(SparkDbError::Migration(format!(
+                "invalid legacy table {name:?}"
+            )));
+        }
+    }
+    backup_legacy_json(dir, &bytes)?;
+    Ok(Some((bytes, db)))
+}
+
+fn backup_legacy_json(dir: &Path, bytes: &[u8]) -> Result<(), SparkDbError> {
+    let backup = dir.join(LEGACY_BACKUP);
+    if regular_file(&backup)?.is_none() {
+        // Publish only a fully synced copy, without clobbering another opener's backup.
+        let tmp = dir.join(format!("spark.db.legacy-{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::File::create_new(&tmp).map_err(|err| io_error(&tmp, err))?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match fs::hard_link(&tmp, &backup) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                result => result,
+            }
+        })();
+        let _ = fs::remove_file(&tmp);
+        result.map_err(|err| io_error(&backup, err))?;
+    }
+    if regular_file(&backup)?.is_none()
+        || fs::read(&backup).map_err(|e| io_error(&backup, e))? != bytes
+    {
+        return Err(SparkDbError::Migration(format!(
+            "{} does not match {LEGACY_FILE}; neither file was replaced",
+            backup.display()
+        )));
+    }
+    Ok(())
+}
+
+fn quoted_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn migrate_legacy_database(
+    connection: &mut Connection,
+    bytes: &[u8],
+    legacy: LegacyDatabase,
+) -> Result<(), SparkDbError> {
+    let digest = hex::encode(Sha256::digest(bytes));
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS __flint_legacy_json_v1 (
+        id INTEGER PRIMARY KEY CHECK (id = 1), sha256 TEXT NOT NULL
+    )",
+    )?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT sha256 FROM __flint_legacy_json_v1 WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        if previous != digest {
+            return Err(SparkDbError::Migration(
+                "legacy database changed after import".into(),
+            ));
+        }
+        return Ok(());
+    }
+    for (name, table) in legacy.tables {
+        let name = quoted_identifier(&name);
+        let columns: Vec<_> = table.columns.iter().map(|c| quoted_identifier(c)).collect();
+        // Never silently merge with / replace an existing SQLite table.
+        tx.execute(&format!("CREATE TABLE {name} ({})", columns.join(", ")), [])?;
+        let bindings = vec!["?"; columns.len()].join(", ");
+        let mut insert = tx.prepare(&format!(
+            "INSERT INTO {name} VALUES ({bindings}) RETURNING *"
+        ))?;
+        for row in &table.rows {
+            let values = row.iter().map(|cell| &cell.0);
+            let matches = insert.query_row(rusqlite::params_from_iter(values), |stored| {
+                for (i, LegacyCell(expected)) in row.iter().enumerate() {
+                    if stored.get_ref(i)? != ValueRef::from(expected) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })?;
+            if !matches {
+                return Err(SparkDbError::Migration(format!(
+                    "value mismatch for {name}"
+                )));
+            }
+        }
+        let rows: usize =
+            tx.query_row(&format!("SELECT count(*) FROM {name}"), [], |r| r.get(0))?;
+        if rows != table.rows.len() {
+            return Err(SparkDbError::Migration(format!(
+                "row count mismatch for {name}"
+            )));
+        }
+    }
+    // A crash cannot commit rows without the receipt, or the receipt without rows.
+    tx.execute(
+        "INSERT INTO __flint_legacy_json_v1 VALUES (1, ?)",
+        [&digest],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub struct SparkTransaction<'a, 'conn> {
@@ -434,6 +672,11 @@ fn query_on_connection(
     limits: SparkDbLimits,
 ) -> Result<SparkQueryResult, SparkDbError> {
     let mut statement = connection.prepare(sql)?;
+    if !statement.readonly() {
+        return Err(SparkDbError::SqlPolicy(
+            "query must be read-only".to_string(),
+        ));
+    }
     let column_count = statement.column_count();
     if column_count > limits.max_columns {
         return Err(SparkDbError::TooManyColumns {
@@ -528,6 +771,7 @@ fn validate_sql(sql: &str) -> Result<(), SparkDbError> {
         "ATTACH",
         "DETACH",
         "PRAGMA",
+        "__FLINT_LEGACY_JSON_V1",
         "LOAD_EXTENSION",
         "READFILE",
         "WRITEFILE",
@@ -549,4 +793,159 @@ fn validate_sql(sql: &str) -> Result<(), SparkDbError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const ID: &str = "ledger";
+    const LEGACY: &str = r#"{"tables":{"items":{"columns":["id","title","data","amount","note"],"rows":[[{"type":"integer","value":1},{"type":"text","value":"茶"},{"type":"blob","value":"00ff"},{"type":"real","value":1.5},{"type":"null"}]]}}}"#;
+
+    #[test]
+    fn legacy_backup_verified_and_imported_once_alongside_existing_sqlite() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        let open = || SparkDbManager::new(root.path().into());
+        open()
+            .execute(ID, "CREATE TABLE existing (x)", &[])
+            .unwrap();
+        fs::write(dir.join(LEGACY_FILE), LEGACY).unwrap();
+
+        let db = open();
+        assert_eq!(
+            db.query(ID, "SELECT * FROM items", &[]).unwrap().rows,
+            [vec![
+                SparkSqlValue::Integer(1),
+                SparkSqlValue::Text("茶".into()),
+                SparkSqlValue::Blob("00ff".into()),
+                SparkSqlValue::Real(1.5),
+                SparkSqlValue::Null,
+            ]]
+        );
+        assert_eq!(
+            fs::read(dir.join(LEGACY_BACKUP)).unwrap(),
+            LEGACY.as_bytes()
+        );
+        db.execute(
+            ID,
+            "UPDATE items SET title = ?",
+            &[SparkSqlValue::Text("new".into())],
+        )
+        .unwrap();
+        drop(db);
+        let db = open();
+        assert_eq!(
+            db.query(ID, "SELECT title FROM items", &[]).unwrap().rows,
+            [vec![SparkSqlValue::Text("new".into())]]
+        );
+        assert!(db.query(ID, "SELECT * FROM existing", &[]).is_ok());
+        assert_eq!(fs::read(dir.join(LEGACY_FILE)).unwrap(), LEGACY.as_bytes());
+        assert!(db.query(ID, "DELETE FROM items", &[]).is_err());
+    }
+
+    #[test]
+    fn malformed_legacy_or_non_file_never_becomes_an_empty_database() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir(&dir).unwrap();
+        let legacy = dir.join(LEGACY_FILE);
+        let db = SparkDbManager::new(root.path().into());
+        for bad in [
+            "",
+            "{",
+            "null",
+            "{}",
+            "[{}]",
+            r#"{"tables":{"t":[["v"],[]]}}"#,
+            r#"{"tables":{"t":{"columns":["v"],"rows":[[{"type":"blob","value":"bad"}]]}}}"#,
+            r#"{"version":2,"tables":{}}"#,
+            r#"{"tables":{"t":{"columns":["v"],"rows":[]},"t":{"columns":["w"],"rows":[]}}}"#,
+            r#"{"tables":{"t":{"columns":["v"],"rows":[[]]}}}"#,
+        ] {
+            fs::write(&legacy, bad).unwrap();
+            assert!(db.execute(ID, "CREATE TABLE x (y)", &[]).is_err());
+            assert_eq!(fs::read(&legacy).unwrap(), bad.as_bytes());
+            assert!(!dir.join("spark.db").exists());
+        }
+        fs::remove_file(&legacy).unwrap();
+        fs::create_dir(&legacy).unwrap();
+        assert!(db.open(ID).is_err());
+        assert!(legacy.is_dir() && !dir.join("spark.db").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_legacy_is_not_not_found() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir(&dir).unwrap();
+        let legacy = dir.join(LEGACY_FILE);
+        fs::write(&legacy, LEGACY).unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&legacy)
+            .unwrap();
+        assert!(SparkDbManager::new(root.path().into()).open(ID).is_err());
+        assert!(!dir.join("spark.db").exists());
+        drop(locked);
+        assert_eq!(fs::read(&legacy).unwrap(), LEGACY.as_bytes());
+    }
+
+    #[test]
+    fn corrupted_sqlite_and_conflicting_backup_are_preserved() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir(&dir).unwrap();
+        let db = SparkDbManager::new(root.path().into());
+        for bad in ["not a database", ""] {
+            fs::write(dir.join("spark.db"), bad).unwrap();
+            assert!(db.execute(ID, "CREATE TABLE x (y)", &[]).is_err());
+            assert_eq!(fs::read(dir.join("spark.db")).unwrap(), bad.as_bytes());
+        }
+        fs::remove_file(dir.join("spark.db")).unwrap();
+        fs::write(dir.join(LEGACY_FILE), LEGACY).unwrap();
+        fs::write(dir.join(LEGACY_BACKUP), "prior backup").unwrap();
+        assert!(db.open(ID).is_err());
+        assert_eq!(fs::read(dir.join(LEGACY_BACKUP)).unwrap(), b"prior backup");
+        assert_eq!(fs::read(dir.join(LEGACY_FILE)).unwrap(), LEGACY.as_bytes());
+        assert!(!dir.join("spark.db").exists());
+    }
+
+    #[test]
+    fn table_conflict_rolls_back_even_preceding_tables() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        let db = SparkDbManager::new(root.path().into());
+        db.execute(ID, "CREATE TABLE z (v)", &[]).unwrap();
+        db.execute(ID, "INSERT INTO z VALUES (?)", &[SparkSqlValue::Integer(7)])
+            .unwrap();
+        db.close(ID).unwrap();
+        let legacy =
+            r#"{"tables":{"a":{"columns":["v"],"rows":[]},"z":{"columns":["v"],"rows":[]}}}"#;
+        fs::write(dir.join(LEGACY_FILE), legacy).unwrap();
+        assert!(db.open(ID).is_err());
+        assert_eq!(
+            fs::read(dir.join(LEGACY_BACKUP)).unwrap(),
+            legacy.as_bytes()
+        );
+        let sql = Connection::open(dir.join("spark.db")).unwrap();
+        assert_eq!(
+            sql.query_row("SELECT v FROM z", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            sql.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('a','__flint_legacy_json_v1')",
+                [],
+                |r| r.get::<_, usize>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { FlowChatStore } from '../store/FlowChatStore';
@@ -6,7 +6,8 @@ import { selectActiveBtwSessionTab, type BtwSessionPanelData } from '../services
 import { getSessionConversationCapability } from '../session-drivers/conversationCapability';
 import { sessionDriverOwnershipSources } from '../session-drivers/registry';
 import { resolveSessionDriverId } from '../session-drivers/resolve';
-import type { Session } from '../types/flow-chat';
+import type { FlowChatState, Session } from '../types/flow-chat';
+import { createChatInputSessionProjection } from '../utils/chatInputSessionSubscription';
 import {
   resolveComposerTargets,
   type ChatInputTarget,
@@ -40,6 +41,16 @@ function candidatesFor(
     });
   }
   return candidates;
+}
+
+/** Subscribe to the mounted composer's targets without retaining the entire session map. */
+export function useChatInputSessions(mainId: string | null, childId?: string) {
+  const project = useMemo(() => createChatInputSessionProjection([mainId, childId]), [mainId, childId]);
+  const read = useCallback((state: FlowChatState = FlowChatStore.getInstance().getState()) =>
+    project(state, getActiveSurfaceScope().epoch), [project]);
+  const subscribe = useCallback((notify: () => void) =>
+    FlowChatStore.getInstance().subscribeSelector(read, notify), [read]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** One owner for pointer, keyboard and programmatic composer target selection. */

@@ -224,6 +224,12 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  function selectExecutionField(scope: Element, name: string, value: string) {
+    const select = scope.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
   function switchToListView() {
     const listBtn = container.querySelector<HTMLButtonElement>('[data-testid="sa-workbench-view-list"]');
     if (listBtn) {
@@ -340,6 +346,98 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     );
   });
 
+  it('refreshes canvas, list and Live progress and reuses detail settings for an explicitly submitted playbook', async () => {
+    const base = await superAgentApi.overview();
+    const mission = {
+      id: 'msn-observe', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo' as const,
+      status: 'running' as const, title: 'Inspect changes', summary: '', retryCount: 0, maxRetries: 2,
+      createdAt: '2026-12-08T10:00:00Z', updatedAt: '2026-12-08T10:01:00Z',
+    };
+    const d = {
+      delegationId: 'dlg-observe', missionId: mission.id, targetAssistantId: 'alpha',
+      sessionId: 's-observe', turnId: 't-observe', status: 'running' as const, title: mission.title, summary: '',
+      reasoningEffort: 'high', serviceTier: 'priority', fastMode: false, presetId: 'code',
+      createdAt: mission.createdAt, updatedAt: mission.updatedAt,
+      progress: { roundIndex: 4, lastToolName: 'Read', phase: 'tool' as const },
+    };
+    const snapshot = { ...base, missions: [mission], delegations: [d] };
+    useSuperAgentStore.setState({ overview: snapshot });
+    const updated = vi.spyOn(superAgentApi, 'listenUpdated').mockReturnValue(() => {});
+    const fetchOverview = vi.spyOn(superAgentApi, 'overview').mockResolvedValue({
+      ...snapshot, delegations: [{ ...d, progress: { ...d.progress, roundIndex: 5, lastToolName: 'Grep', inputTokens: 800, cachedTokens: 600 } }],
+    });
+    const dispatch = vi.spyOn(useSuperAgentStore.getState(), 'dispatchMission')
+      .mockResolvedValueOnce({ mission: { ...mission, id: 'implementation' }, workers: [] })
+      .mockResolvedValueOnce({ mission: { ...mission, id: 'review' }, workers: [] });
+    await act(async () => root.render(<SuperAgentScene />));
+    const node = () => container.querySelector('[data-testid="sa-mc-node-mission:msn-observe"] .sa2-progress');
+    expect(node()?.textContent).toContain('Read');
+    const delta = {
+      kind: 'delegation_progress', missionId: mission.id, delegationId: d.delegationId,
+      sessionId: d.sessionId, turnId: d.turnId, clearedStall: false, updatedAt: '2026-12-08T10:02:00Z',
+      progress: { roundIndex: 5, lastToolName: 'Grep', phase: 'tool', inputTokens: 800, cachedTokens: 600 },
+    };
+    act(() => updated.mock.calls[0][0](delta));
+    act(() => updated.mock.calls[0][0]({ ...delta, updatedAt: d.updatedAt, progress: d.progress }));
+    expect(fetchOverview).not.toHaveBeenCalled();
+    expect(node()?.textContent).toContain('Grep');
+    switchToListView();
+    expect(container.querySelector('[data-testid="sa-mission-card-msn-observe"] .sa2-progress')?.textContent).toContain('Grep');
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-live-msn-observe"]')!.click());
+    const live = container.querySelector('[data-testid="sa-live-pane"]')!;
+    expect(live.querySelector('.sa2-progress')?.textContent).toContain('Grep');
+    act(() => live.querySelector<HTMLElement>('.sa2-execution summary')!.click());
+    act(() => live.querySelector<HTMLButtonElement>('.sa2-execution button')!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector<HTMLSelectElement>('[name="reasoningEffort"]')!.value).toBe('high');
+    expect(dialog.querySelector<HTMLSelectElement>('[name="fastMode"]')!.value).toBe('false');
+    expect(dispatch).not.toHaveBeenCalled();
+    act(() => dialog.querySelector<HTMLButtonElement>('[data-testid="sa-playbook-implement_review"]')!.click());
+    act(() => {
+      selectExecutionField(dialog, 'reasoningEffort', 'max');
+      typeText(dialog.querySelector('[data-testid="sa-dispatch-title-input"]')!, 'Check follow-up');
+    });
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sa-dispatch-submit-btn"]')!.click());
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    for (const [request] of dispatch.mock.calls) {
+      expect(request).toMatchObject({ callerTier: 'chief', reasoningEffort: 'max', serviceTier: 'priority', fastMode: false, presetId: 'code' });
+    }
+    expect(dispatch.mock.calls[1][0]).toMatchObject({ templateIds: ['researcher'], dependsOnMissionIds: ['implementation'] });
+  });
+
+  it('guards queued edits by host support and handles a claim racing the save', async () => {
+    const base = await superAgentApi.overview();
+    const mission = { id: 'pending', leadAssistantId: 'alpha', title: 'Review', summary: '', kind: 'solo' as const,
+      status: 'planned' as const, delegatedByChief: true, retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '' };
+    const delegation = { delegationId: 'dlg-pending', missionId: 'pending', targetAssistantId: 'alpha',
+      title: 'Review', summary: '', status: 'queued' as const, reasoningEffort: 'low', createdAt: '', updatedAt: '' };
+    const overview = { ...base, missions: [mission], delegations: [delegation] };
+    useSuperAgentStore.setState({ overview });
+    const update = vi.spyOn(superAgentApi, 'updateQueuedExecution').mockResolvedValue({ updated: false });
+    await act(async () => root.render(<SuperAgentScene />));
+    act(() => container.querySelector<HTMLElement>('[data-testid="sa-mc-node-mission:pending"]')!.click());
+    const settings = () => container.querySelector<HTMLElement>('[data-testid="sa-canvas-live-inspector"] .sa2-execution')!;
+    expect(settings().querySelector('select')).toBeNull(); // legacy host
+
+    act(() => useSuperAgentStore.setState({ overview: { ...overview, supportsQueuedExecutionEdits: true } }));
+    act(() => settings().querySelector('summary')!.click());
+    act(() => {
+      selectExecutionField(settings(), 'reasoningEffort', 'max');
+      selectExecutionField(settings(), 'fastMode', 'false');
+    });
+    vi.spyOn(superAgentApi, 'overview').mockResolvedValue({
+      ...overview, supportsQueuedExecutionEdits: true, delegations: [{ ...delegation, status: 'starting' }],
+    });
+    await act(async () => settings().querySelector<HTMLButtonElement>(':scope > button')!.click());
+    expect(update).toHaveBeenCalledWith({
+      delegationId: 'dlg-pending', expected: expect.objectContaining({ reasoningEffort: 'low', fastMode: undefined }),
+      execution: expect.objectContaining({ reasoningEffort: 'max', fastMode: false }),
+    });
+    expect(notificationService.warning).toHaveBeenCalledWith('superAgent.execution.queuedConflict');
+    expect(settings().querySelector('select')).toBeNull();
+  });
+
   it('supports retrying, cancelling, and clearing failed missions in the ops panel', async () => {
     const overview = await superAgentApi.overview();
     useSuperAgentStore.setState({
@@ -361,6 +459,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
           {
             delegationId: 'dlg-failed', missionId: 'msn-failed', targetAssistantId: 'alpha',
             status: 'failed', title: 'Failed prototype task', summary: 'Fix layout details',
+            reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'freehand',
             lastReport: 'Delegation requires a registered project workspace', createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
           },
           {
@@ -402,6 +501,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
         callerTier: 'chief',
         leadAssistantId: 'alpha',
         title: 'Failed prototype task',
+        reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'freehand',
         workspacePath: 'E:\\Desk\\prototype',
       }),
     );
@@ -1329,12 +1429,17 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     const followUpForm = container.querySelector<HTMLFormElement>('[data-testid="sa-mc-followup-form"]');
     expect(followUpForm).not.toBeNull();
 
+    act(() => {
+      selectExecutionField(followUpForm!, 'reasoningEffort', 'low');
+      selectExecutionField(followUpForm!, 'fastMode', 'false');
+    });
     await act(async () => {
       followUpForm!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     });
     expect(dispatchSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         callerTier: 'chief',
+        reasoningEffort: 'low', fastMode: false,
         workflowId: 'wf_live_1',
         dependsOnMissionIds: ['msn-active-1'],
       }),
@@ -1383,6 +1488,14 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(container.querySelector('[data-testid="sa-mc-node-draft:s1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-mc-node-draft:s2"]')).not.toBeNull();
 
+    const editor = container.querySelector('[data-testid="sa-draft-step-editor"]')!;
+    act(() => {
+      selectExecutionField(editor, 'reasoningEffort', 'max');
+      selectExecutionField(editor, 'serviceTier', 'flex');
+      selectExecutionField(editor, 'fastMode', 'false');
+      typeText(editor.querySelector('[name="presetId"]')!, 'verify');
+    });
+
     // Append a 3rd downstream step directly on canvas, then launch
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mc-append-s2"]')!.click());
     expect(container.querySelector('[data-testid="sa-draft-launch-btn"]')?.textContent).toContain('3 步');
@@ -1390,7 +1503,11 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="sa-draft-launch-btn"]')!.click();
     });
-    expect(upsertSpy).toHaveBeenCalled();
+    const savedSteps = upsertSpy.mock.lastCall![0].steps;
+    expect(savedSteps[0]).toMatchObject({
+      id: 's1', reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'verify',
+    });
+    expect(savedSteps[1].fastMode).toBeUndefined();
     expect(launchSpy).toHaveBeenCalledWith('draft_chief_1');
   });
 

@@ -28,7 +28,7 @@ export function dispatchApprovalPolicyFromPermissionMode(
   // Full access already resolves every ask, so it reaches the target as the
   // policy that answers without a round trip.
   if (mode === 'auto' || mode === 'full_access') return 'auto';
-  if (mode === 'reject') return 'reject-and-report';
+  if (mode === 'reject' || mode === 'read_only') return 'reject-and-report';
   // `ask` keeps the user in the loop: the target forwards each request to this
   // controller's normal permission panel.
   return 'remote';

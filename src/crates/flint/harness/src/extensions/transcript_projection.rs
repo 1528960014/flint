@@ -79,6 +79,39 @@ impl KernelExtension for TranscriptProjectionExtension {
         }
     }
 
+    fn validate_compaction_projection(&self, active: &[Value]) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let Some(path) = &state.transcript_path else { return Ok(()) };
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => { state.last_written_hash = None; return Ok(()); }
+            Err(e) => return Err(e.to_string()),
+        };
+        // The file is normally the last outgoing prefix (without the latest response).
+        let doc: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Cannot compact edited transcript.json: {e}"))?;
+        if !doc["items"].as_array().is_some_and(|items| active.starts_with(items)) {
+            return Err("Cannot compact: transcript.json contains edits not present in the active branch".into());
+        }
+        state.last_written_hash = Some(sha256_hex(&bytes));
+        Ok(())
+    }
+
+    fn project_compacted_context(&self, next: &[Value]) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let Some(path) = &state.transcript_path else { return Ok(()) };
+        let hash = match std::fs::read(path) {
+            Ok(bytes) => Some(sha256_hex(&bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        if hash != state.last_written_hash {
+            return Err("transcript.json changed during compaction; preserved external edits".into());
+        }
+        let raw = write_transcript_atomic(path, next).map_err(|e| e.to_string())?;
+        state.last_written_hash = Some(sha256_hex(&raw));
+        Ok(())
+    }
+
     async fn on_branch_switch(&self, _new_leaf_id: &flint_kernel::EntryId) {
         if let Ok(mut guard) = self.state.lock() {
             // Reset hash so the next round re-projects the newly selected branch to transcript.json.
@@ -92,6 +125,27 @@ mod tests {
     use super::*;
     use flint_kernel::{ExtensionRuntime, HostPorts, KernelConfig, ProviderKind, ScopeId, ToolRegistry};
     use serde_json::json;
+
+    #[test]
+    fn compaction_projects_only_if_editable_transcript_still_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.json");
+        let ext = TranscriptProjectionExtension::new();
+        ext.state.lock().unwrap().transcript_path = Some(path.clone());
+        let original = vec![json!({"role":"user","content":"original"})];
+        write_transcript_atomic(&path, &original).unwrap();
+        ext.validate_compaction_projection(&original).unwrap();
+        let edited = vec![json!({"role":"user","content":"external edit"})];
+        write_transcript_atomic(&path,&edited).unwrap();
+        assert!(ext.validate_compaction_projection(&original).is_err());
+        assert!(ext.project_compacted_context(&original).is_err());
+        let doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(doc["items"],json!(edited));
+        ext.validate_compaction_projection(&edited).unwrap();
+        ext.project_compacted_context(&original).unwrap();
+        let doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(doc["items"],json!(original));
+    }
 
     #[tokio::test]
     async fn transcript_projection_writes_and_adopts_external_edits() {

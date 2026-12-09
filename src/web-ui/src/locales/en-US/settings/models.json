@@ -1,4 +1,12 @@
 {
+  "compaction": {
+    "title": "Context compaction",
+    "enabled": "Automatically compact context",
+    "policy": "Applies to built-in sessions except Freehand. /compact is available even when automatic compaction is off.",
+    "threshold": "Trigger at input tokens (0 = automatic)",
+    "reserve": "Reserve tokens",
+    "keep": "Recent tokens to retain"
+  },
   "title": "Models",
   "subtitle": "Connect model providers and choose models for each type of task",
   "editProvider": "Edit Provider Configuration",

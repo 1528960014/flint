@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::memory_bridge::ChiefMemoryBridge;
 use crate::store::{require_non_empty, SuperAgentStore};
 use crate::types::{
-    build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key, now_rfc3339,
+    build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key,
+    normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
     resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
     AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
     ApprovalStatus, BatchApprovalResult, CancelMissionDetailedResult, ChiefConfig,
@@ -518,6 +519,10 @@ impl SuperAgentCoordinator {
                 forbidden_paths: Vec::new(),
                 done_means: step.done_means.clone(),
                 model_id: step.model_id.clone(),
+                reasoning_effort: step.reasoning_effort.clone(),
+                service_tier: step.service_tier.clone(),
+                fast_mode: step.fast_mode,
+                preset_id: step.preset_id.clone(),
                 target_session_id: step.target_session_id.clone(),
                 session_policy: step.session_policy,
             })?;
@@ -840,6 +845,13 @@ impl SuperAgentCoordinator {
                 let trimmed = m.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
             }),
+            reasoning_effort: normalize_reasoning_effort(req.reasoning_effort.as_deref()),
+            service_tier: normalize_service_tier(req.service_tier.as_deref(), req.fast_mode),
+            fast_mode: resolve_effective_fast_mode(req.service_tier.as_deref(), req.fast_mode),
+            preset_id: req.preset_id.and_then(|p| {
+                let trimmed = p.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }),
             target_session_id: req.target_session_id.and_then(|sid| {
                 let trimmed = sid.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -874,6 +886,8 @@ impl SuperAgentCoordinator {
                 engine: None,
                 reused_session: false,
                 status: initial_delegation_status,
+                execution: (&mandate).into(),
+                progress: None,
                 title,
                 summary: mission.summary.clone(),
                 last_report: None,
@@ -1123,7 +1137,21 @@ impl SuperAgentCoordinator {
         if handoff.engine.trim().is_empty() {
             handoff.engine = worker.engine.clone();
         }
-        let outcome = handoff.outcome.unwrap_or(HandoffOutcome::Succeeded);
+        let mut outcome = handoff.outcome.unwrap_or(HandoffOutcome::Succeeded);
+        if outcome == HandoffOutcome::Succeeded {
+            if let Some(reason) = crate::types::detect_terminal_provider_error(&handoff.summary) {
+                log::warn!(
+                    "super_agent: downgrading worker {} handoff outcome from succeeded to failed ({reason})",
+                    worker.id
+                );
+                outcome = HandoffOutcome::Failed;
+                if !handoff.pitfalls.iter().any(|p| p.contains(reason)) {
+                    handoff.pitfalls.push(format!(
+                        "Terminal provider/quota error detected in worker output ({reason})"
+                    ));
+                }
+            }
+        }
         handoff.outcome = Some(outcome);
 
         let now = now_rfc3339();
@@ -1984,7 +2012,7 @@ impl SuperAgentCoordinator {
                         created_at: now_str.clone(),
                         cooldown_until: cooldown_until.clone(),
                     };
-                    if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                    if let Some(created) = self.store.upsert_alert_if_current(&alert, Some(d))? {
                         surfaced.push(created);
                     }
                 }
@@ -2633,6 +2661,15 @@ fn normalize_and_validate_draft_steps(
                 .filter(|s| !s.is_empty()),
             model_id: step
                 .model_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            reasoning_effort: normalize_reasoning_effort(step.reasoning_effort.as_deref()),
+            // A draft is still editable. Derive one speed control from the other only
+            // at dispatch; otherwise autosave turns an inherited value into an override.
+            service_tier: normalize_service_tier(step.service_tier.as_deref(), None),
+            fast_mode: step.fast_mode,
+            preset_id: step
+                .preset_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             target_session_id: step

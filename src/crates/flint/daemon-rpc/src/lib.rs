@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Host-agnostic NDJSON JSON-RPC 2.0 stdio daemon runtime for Flint's
 //! Electron desktop shell.
 //!
@@ -24,6 +25,7 @@ pub mod checkpoint_bridge;
 pub mod config;
 pub mod extensions;
 pub mod filesystem;
+pub mod fingerprint_browser_runtime;
 pub mod flint_native;
 pub mod git;
 pub mod i18n;
@@ -32,7 +34,10 @@ pub mod kernel;
 pub mod mcp_orchestration;
 pub mod relay_bridge;
 pub mod remote_spark_voice;
+pub mod search_bridge;
 pub mod sessions;
+pub mod skill_market_bridge;
+pub mod slipwing_runtime;
 pub mod spark_runtime_bridge;
 pub mod system;
 pub mod terminal;
@@ -356,8 +361,18 @@ pub fn register_all_commands_with_roots(
     let terminal_manager = Arc::new(terminal::TerminalManager::with_workspace_store(Arc::clone(
         &workspace_store,
     )));
-    let extensions_store = Arc::new(extensions::ExtensionsStore::new(
+    let extensions_user_home = if roots.product_home_dir == roots.user_root.join("flint-home") {
+        Some(roots.user_root.join("home"))
+    } else {
+        roots
+            .product_home_dir
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| Some(roots.user_root.join("home")))
+    };
+    let extensions_store = Arc::new(extensions::ExtensionsStore::with_user_home(
         base_dir.clone(),
+        extensions_user_home,
         Arc::clone(&config_store),
     ));
     let flint_native_store = Arc::new(flint_native::FlintNativeStore::with_roots(roots.clone()));
@@ -381,6 +396,10 @@ pub fn register_all_commands_with_roots(
         roots.clone(),
         Arc::clone(&config_store),
     ));
+    remote_spark_voice_store.attach_slipwing_runtime_handles(
+        Arc::clone(&extensions_store),
+        Arc::clone(&acp_bridge),
+    );
     let checkpoint_service = Arc::new(
         checkpoint_bridge::DaemonCheckpointService::from_turn_checkpoint_service(
             kernel_manager.checkpoint_service(),
@@ -873,6 +892,9 @@ mod tests {
 
     #[tokio::test]
     async fn ndjson_server_runs_default_business_commands_over_stdio_protocol() {
+        let _loopback_guard = crate::mcp_orchestration::tests::LOOPBACK_TEST_LOCK
+            .lock()
+            .await;
         let base = std::env::temp_dir().join(format!(
             "flint-daemon-rpc-e2e-{}",
             std::process::id()

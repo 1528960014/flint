@@ -113,6 +113,7 @@ export class FlowChatManager {
   private eventListenerCleanup: (() => void) | null = null;
   private initializationRequests = new Map<string, Promise<boolean>>();
   private latestInitializationRequestKey: string | null = null;
+  private readonly pendingQueueDrainCleanup: () => void;
   private peerSessionRefreshCleanup: (() => void) | null = null;
   private dispatchJobObserverCleanup: (() => void) | null = null;
   private navStatusCleanup: (() => void) | null = null;
@@ -156,7 +157,7 @@ export class FlowChatManager {
         log.warn('Failed to persist unread completion change', { sessionId, value, err });
       });
     });
-    installPendingQueueDrainListener(this.context);
+    this.pendingQueueDrainCleanup = installPendingQueueDrainListener(this.context);
     this.peerSessionRefreshCleanup = installPeerSessionRefresh(this.context);
     this.dispatchJobObserverCleanup = installDispatchJobObserver(this.context);
     this.navStatusCleanup = installSessionNavStatusService();
@@ -608,6 +609,7 @@ export class FlowChatManager {
       clearTimeout(this.eventListenerRetryTimer);
       this.eventListenerRetryTimer = null;
     }
+    this.pendingQueueDrainCleanup();
     this.surfaceActivationCleanup?.();
     this.surfaceActivationCleanup = null;
     this.peerSessionRefreshCleanup?.();

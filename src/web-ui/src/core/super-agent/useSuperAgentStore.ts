@@ -15,6 +15,7 @@ import type {
   ChiefConfig,
   ChiefConfigPatch,
   ChiefMemorySearchResponse,
+  DelegationProgress,
   DispatchMissionRequest,
   DispatchMissionResult,
   LaunchWorkflowDraftResult,
@@ -24,6 +25,7 @@ import type {
   ResumeWorkerRequest,
   SuperAgentOverview,
   UpdateAssistantProfileRequest,
+  UpdateQueuedExecutionRequest,
   UpsertWorkflowDraftRequest,
   VectorModelConfig,
   VectorModelConfigWrite,
@@ -61,6 +63,7 @@ interface SuperAgentState {
   upsertWorkflowDraft: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
   discardWorkflowDraft: (draftId: string) => Promise<boolean>;
   launchWorkflowDraft: (draftId: string) => Promise<LaunchWorkflowDraftResult>;
+  updateQueuedExecution: (request: UpdateQueuedExecutionRequest) => Promise<boolean>;
   dispatchMission: (request: DispatchMissionRequest) => Promise<DispatchMissionResult>;
   cancelMission: (missionId: string) => Promise<{ cancelledWorkerIds: string[] }>;
   reinforceSquad: (request: ReinforceSquadRequest) => Promise<WorkerRunRecord>;
@@ -71,6 +74,25 @@ interface SuperAgentState {
   dismissAlert: (alertId: string, snoozeSecs?: number) => Promise<boolean>;
   searchChiefMemory: (query: string, includeSuperseded?: boolean) => Promise<ChiefMemorySearchResponse>;
   clearSearch: () => void;
+}
+
+interface ProgressUpdate {
+  kind: 'delegation_progress';
+  delegationId: string;
+  missionId: string;
+  sessionId: string;
+  turnId: string;
+  updatedAt: string;
+  clearedStall: boolean;
+  progress: DelegationProgress;
+}
+
+function isProgressUpdate(payload: unknown): payload is ProgressUpdate {
+  if (!payload || typeof payload !== 'object') return false;
+  const e = payload as Partial<ProgressUpdate>;
+  return e.kind === 'delegation_progress' && typeof e.delegationId === 'string' && typeof e.missionId === 'string'
+    && typeof e.sessionId === 'string' && typeof e.turnId === 'string' && typeof e.updatedAt === 'string'
+    && typeof e.clearedStall === 'boolean' && !!e.progress && typeof e.progress === 'object' && !Array.isArray(e.progress);
 }
 
 interface OverviewRefresh {
@@ -247,7 +269,8 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             refreshFlight.dirty = true;
             return;
           }
-          cancelScheduledRefresh();
+          // Coalesce, but don't postpone the read indefinitely under concurrent updates.
+          if (refreshTimer !== null) return;
           refreshTimer = setTimeout(() => {
             refreshTimer = null;
             if (scope.isCurrent()) void get().refresh();
@@ -284,7 +307,29 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             void get().refresh();
           }
         });
-        unlistenUpdated = superAgentApi.listenUpdated(scheduleOverviewRefresh);
+        const listenerScope = getActiveSurfaceScope();
+        unlistenUpdated = superAgentApi.listenUpdated((event) => {
+          const { overview } = get();
+          // Older hosts emit invalidations only. A switched surface, a hidden window,
+          // an in-flight hydrate, or an alert change also needs an authoritative read.
+          if (!isProgressUpdate(event) || event.clearedStall || !listenerScope.isCurrent()
+            || isLocalSurfaceOnRemoteWorkspace(listenerScope) || refreshFlight || !overview?.delegations
+            || (!isTestEnv && typeof document !== 'undefined' && document.hidden)) {
+            scheduleOverviewRefresh();
+            return;
+          }
+          const i = overview.delegations.findIndex((d) => d.delegationId === event.delegationId);
+          const row = overview.delegations[i];
+          if (!row || row.missionId !== event.missionId || row.sessionId !== event.sessionId || row.turnId !== event.turnId
+            || row.status !== 'running' || !Number.isFinite(Date.parse(event.updatedAt))) {
+            scheduleOverviewRefresh();
+            return;
+          }
+          if (Date.parse(event.updatedAt) < Date.parse(row.updatedAt)) return;
+          const delegations = overview.delegations.slice();
+          delegations[i] = { ...row, progress: event.progress, updatedAt: event.updatedAt };
+          set({ overview: { ...overview, delegations } });
+        });
         unlistenAlert = superAgentApi.listenChiefAlert(scheduleOverviewRefresh);
         unlistenWorker = orchestrationApi.listenWorkerUpdated(scheduleWorkerRefresh);
         const prevUnlistenWorkspace = unlistenWorkspace;
@@ -369,6 +414,21 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       () => superAgentApi.launchWorkflowDraft(draftId),
       undefined,
       'await',
+    ),
+
+    updateQueuedExecution: (request) => mutate(
+      `execution:${request.delegationId}`,
+      async () => {
+        if (isLocalSurfaceOnRemoteWorkspace(getActiveSurfaceScope())) {
+          throw new Error(SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR);
+        }
+        if (get().overview?.supportsQueuedExecutionEdits !== true) {
+          throw new Error('This host does not support queued execution edits.');
+        }
+        return (await superAgentApi.updateQueuedExecution(request)).updated;
+      },
+      undefined,
+      'await', // Rehydrate on conflict as well: the executor may have claimed the task.
     ),
 
     dispatchMission: (request) => mutate(

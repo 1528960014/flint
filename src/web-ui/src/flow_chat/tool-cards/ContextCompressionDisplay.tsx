@@ -17,7 +17,7 @@ interface ContextCompressionDisplayProps {
     session_id: string;
     compression_count: number;
     has_summary: boolean;
-    summary_source?: 'model' | 'local_fallback' | 'none';
+    summary_source?: 'model' | 'local_fallback' | 'extension' | 'none';
     tokens_before?: number;
     tokens_after?: number;
     compression_ratio?: number;
@@ -57,6 +57,7 @@ export const ContextCompressionDisplay: React.FC<ContextCompressionDisplayProps>
     status: 'completed' as const
   };
 
+  const summaryContent = toolItem?.toolResult?.result?.summary_content ?? compressionData?.summary_content;
   const formatNumber = (value: number, options?: Intl.NumberFormatOptions): string =>
     i18nService.formatNumber(value, options);
 
@@ -93,9 +94,10 @@ export const ContextCompressionDisplay: React.FC<ContextCompressionDisplayProps>
         onToggle={() => applyExpandedState(isExpanded, !isExpanded, setIsExpanded)}
         status={effectiveStatus}
         title={headerAction}
+        summaryContent={typeof summaryContent === 'string' && summaryContent ? summaryContent : undefined}
         summary={!isFailed ? summary : undefined}
         processingText={!isFailed && active && !summary
-          ? t('toolCards.contextCompression.compressingContext')
+          ? toolItem?.compressionStage === 'persisting' ? t('toolCards.contextCompression.savingSummary') : t('toolCards.contextCompression.compressingContext')
           : undefined}
         error={isFailed
           ? data.error || t('toolCards.contextCompression.contextCompressionFailed')

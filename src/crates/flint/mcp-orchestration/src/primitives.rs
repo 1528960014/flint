@@ -1269,7 +1269,11 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                  To avoid opening a cold new window when the assistant already has a relevant history thread, call super_agent_list_sessions first and pass targetSessionId (or sessionPolicy='auto' to auto-match, 'reuse' to require reuse, 'new' to force a new window). \
                  Pass dependsOnMissionIds (and optional workflowId) to chain cross-assistant missions: downstream missions stay queued/planned and auto-launch once every upstream mission completes (or auto-cancel if an upstream mission fails or is cancelled). \
                  leadAssistantId may be an assistant workspace ID, assistantId, or display name (e.g. 'Researcher', 'Coder'). \
-                 Optional modelId overrides the target assistant's model (e.g. 'provider-a/glm-5.3-flash'). Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
+                 Optional modelId overrides the target assistant's model (e.g. 'gpt-6.2-astra-2' or 'provider-a/glm-5.3-flash'). \
+                 Optional reasoningEffort sets thinking intensity (e.g. 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'). \
+                 Optional serviceTier sets provider speed/service tier (e.g. 'priority', 'ultra_fast', 'fast', 'flex', 'default', 'auto') and fastMode (boolean) toggles ACP fast-mode / kernel priority tier. \
+                 Optional presetId selects a Flint kernel harness preset (e.g. 'standard', 'freehand', 'code', 'verify', 'research', 'creator'). \
+                 Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
                 super::protocol::object_schema(
                     props(vec![
                         (
@@ -1293,6 +1297,10 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                         ("forbiddenPaths", schema::array_of(schema::string())),
                         ("doneMeans", schema::string()),
                         ("modelId", schema::string()),
+                        ("reasoningEffort", schema::string()),
+                        ("serviceTier", schema::string()),
+                        ("fastMode", schema::boolean()),
+                        ("presetId", schema::string()),
                         ("targetSessionId", schema::string()),
                         (
                             "sessionPolicy",
@@ -1443,6 +1451,10 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                                         "readonly": { "type": "boolean" },
                                         "workspacePath": { "type": "string" },
                                         "modelId": { "type": "string" },
+                                        "reasoningEffort": { "type": "string" },
+                                        "serviceTier": { "type": "string" },
+                                        "fastMode": { "type": "boolean" },
+                                        "presetId": { "type": "string" },
                                         "targetSessionId": { "type": "string" },
                                         "sessionPolicy": {
                                             "type": "string",

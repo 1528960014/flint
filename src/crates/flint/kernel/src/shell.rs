@@ -268,6 +268,16 @@ pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<Shel
             cmd.arg("-lc").arg(req.command);
         }
         ShellFlavor::PowerShell => {
+            #[cfg(windows)]
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                req.command,
+            ]);
+            #[cfg(not(windows))]
             cmd.args(["-NoProfile", "-NonInteractive", "-Command", req.command]);
         }
     }
@@ -467,10 +477,59 @@ pub enum CommandSafety {
 }
 
 const READONLY_BINARIES: &[&str] = &[
-    "ls", "dir", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
-    "rg", "grep", "egrep", "fgrep", "tree", "uname", "whoami", "id", "date", "df", "du",
-    "realpath", "readlink", "basename", "dirname", "nl", "sort", "uniq", "cut", "tr", "less",
-    "more", "jq", "yq",
+    "ls",
+    "dir",
+    "pwd",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "stat",
+    "file",
+    "which",
+    "where",
+    "type",
+    "rg",
+    "grep",
+    "egrep",
+    "fgrep",
+    "findstr",
+    "tree",
+    "uname",
+    "whoami",
+    "id",
+    "date",
+    "df",
+    "du",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "nl",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "less",
+    "more",
+    "jq",
+    "yq",
+    "echo",
+    "printf",
+    "true",
+    "false",
+    "env",
+    "printenv",
+    // Read-only PowerShell cmdlets (compared case-insensitively)
+    "get-childitem",
+    "get-content",
+    "select-string",
+    "get-location",
+    "test-path",
+    "measure-object",
+    "select-object",
+    "sort-object",
+    "write-output",
 ];
 
 const SAFE_GIT_SUBCOMMANDS: &[&str] = &[
@@ -478,66 +537,267 @@ const SAFE_GIT_SUBCOMMANDS: &[&str] = &[
     "describe", "shortlog", "blame",
 ];
 
-/// Classify whether a shell command is strictly read-only and safe to auto-approve in Smart mode.
+/// Read-only inspection and worker-handoff tools on `flint-orchestration` safe to invoke via
+/// `flint-mcp call flint-orchestration <tool> '<JSON>'` without mutating workspace files.
+const SAFE_FLINT_ORCHESTRATION_TOOLS: &[&str] = &[
+    "item_list",
+    "item_show",
+    "worker_list",
+    "worker_read",
+    "memory_search",
+    "super_agent_overview",
+    "super_agent_list_sessions",
+    "super_agent_chief_search",
+    "super_agent_patrol",
+    "super_agent_handoff",
+    "job_list",
+    "job_status",
+    "fingerprint_browser_status",
+    "fingerprint_browser_list_profiles",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShellToken {
+    Word(String),
+    Pipe,
+    And,
+}
+
+/// Tokenize a single-line shell command while respecting single/double quotes and rejecting any
+/// unsafe unquoted redirection, subshell, backgrounding, or command chaining (`;`, `||`).
+/// Benign stderr-only redirections (`2>/dev/null`, `2>&1`, `2>nul`, `2>$null`) are skipped.
+fn tokenize_readonly_shell(command: &str) -> Option<Vec<ShellToken>> {
+    let bytes = command.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+
+    while i < len {
+        let b = bytes[i];
+        match b {
+            b'\n' | b'\r' => return None,
+            b' ' | b'\t' => {
+                if in_word {
+                    tokens.push(ShellToken::Word(std::mem::take(&mut current)));
+                    in_word = false;
+                }
+                i += 1;
+            }
+            b'\'' => {
+                in_word = true;
+                i += 1;
+                let start = i;
+                while i < len && bytes[i] != b'\'' {
+                    i += 1;
+                }
+                if i >= len {
+                    return None; // Unterminated single quote
+                }
+                current.push_str(&command[start..i]);
+                i += 1;
+            }
+            b'"' => {
+                in_word = true;
+                i += 1;
+                while i < len && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        let next = command[i + 1..].chars().next()?;
+                        current.push(next);
+                        i += 1 + next.len_utf8();
+                        continue;
+                    }
+                    // Reject command substitution inside double quotes.
+                    if bytes[i] == b'`'
+                        || (bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'(')
+                    {
+                        return None;
+                    }
+                    let ch = command[i..].chars().next()?;
+                    current.push(ch);
+                    i += ch.len_utf8();
+                }
+                if i >= len {
+                    return None; // Unterminated double quote
+                }
+                i += 1;
+            }
+            b'\\' if i + 1 < len => {
+                in_word = true;
+                let next = command[i + 1..].chars().next()?;
+                current.push(next);
+                i += 1 + next.len_utf8();
+            }
+            b';' | b'`' => return None,
+            b'$' if i + 1 < len && bytes[i + 1] == b'(' => return None,
+            b'<' if i + 1 < len && bytes[i + 1] == b'(' => return None,
+            b'>' => return None,
+            b'2' if !in_word && i + 1 < len && bytes[i + 1] == b'>' => {
+                // Allow strictly harmless stderr-only redirections (`2>&1`, `2>/dev/null`, `2>nul`, `2>$null`).
+                let rest = &command[i + 2..];
+                let rest_trimmed = rest.trim_start_matches([' ', '\t']);
+                let ws_skip = rest.len() - rest_trimmed.len();
+                if let Some(after_amp1) = rest_trimmed.strip_prefix("&1") {
+                    let boundary = after_amp1
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '|' | '&' | ';'));
+                    if boundary {
+                        i += 2 + ws_skip + 2;
+                        continue;
+                    }
+                    return None;
+                }
+                let target_end = rest_trimmed
+                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, '|' | '&' | ';' | '>'))
+                    .unwrap_or(rest_trimmed.len());
+                let target = &rest_trimmed[..target_end];
+                if matches!(
+                    target.to_ascii_lowercase().as_str(),
+                    "/dev/null" | "nul" | "$null"
+                ) {
+                    i += 2 + ws_skip + target_end;
+                } else {
+                    return None;
+                }
+            }
+            b'|' => {
+                if i + 1 < len && bytes[i + 1] == b'|' {
+                    return None; // Reject `||`
+                }
+                if in_word {
+                    tokens.push(ShellToken::Word(std::mem::take(&mut current)));
+                    in_word = false;
+                }
+                tokens.push(ShellToken::Pipe);
+                i += 1;
+            }
+            b'&' => {
+                if i + 1 < len && bytes[i + 1] == b'&' {
+                    if in_word {
+                        tokens.push(ShellToken::Word(std::mem::take(&mut current)));
+                        in_word = false;
+                    }
+                    tokens.push(ShellToken::And);
+                    i += 2;
+                } else {
+                    return None; // Reject backgrounding `&`
+                }
+            }
+            _ => {
+                in_word = true;
+                let ch = command[i..].chars().next()?;
+                current.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    if in_word {
+        tokens.push(ShellToken::Word(current));
+    }
+    Some(tokens)
+}
+
+fn is_safe_readonly_segment(words: &[&str], allow_cd: bool) -> bool {
+    let Some((&first, rest)) = words.split_first() else {
+        return false;
+    };
+    let bin = Path::new(first)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+
+    if allow_cd && (bin == "cd" || bin == "set-location") {
+        // Allow simple directory change (no empty/mutating side effects).
+        return rest.len() <= 1;
+    }
+    if bin == "git" {
+        let sub = rest.iter().copied().find(|t| !t.starts_with('-'));
+        return sub.is_some_and(|s| SAFE_GIT_SUBCOMMANDS.contains(&s));
+    }
+    if bin == "find" {
+        return !rest.iter().any(|t| {
+            matches!(
+                *t,
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
+            )
+        });
+    }
+    if bin == "sed" {
+        return !rest.iter().any(|t| *t == "-i" || t.starts_with("-i"));
+    }
+    if bin == "flint-mcp" {
+        let Some(&op) = rest.first() else {
+            return false;
+        };
+        if op.eq_ignore_ascii_case("tools") {
+            return true;
+        }
+        if op.eq_ignore_ascii_case("call") {
+            let server = rest.get(1).copied().unwrap_or("");
+            let tool = rest.get(2).copied().unwrap_or("");
+            return server == "flint-orchestration"
+                && SAFE_FLINT_ORCHESTRATION_TOOLS.contains(&tool);
+        }
+        return false;
+    }
+    READONLY_BINARIES.contains(&bin.as_str())
+}
+
+/// Classify whether a shell command is strictly read-only and safe to auto-approve in Smart or
+/// ReadOnly mode.
 ///
-/// Any redirection (`>`, `>>`), command chaining (`;`, `&&`, `||`), command substitution
-/// (`` ` ``, `$(`), or unknown/mutating command returns `RequiresApproval`.
+/// Respects single/double-quoted data arguments (so `rg 'a|b'` or `flint-mcp` JSON arguments with
+/// punctuation are not misclassified), allows benign stderr redirects (`2>/dev/null`, `2>&1`) and
+/// `&&` chains of strictly read-only / `cd` commands, and rejects any file redirection (`>`, `>>`),
+/// command substitution (`` ` ``, `$(`), `;`, `||`, background `&`, or mutating/unknown command.
 pub fn classify_command_safety(command: &str) -> CommandSafety {
     let trimmed = command.trim();
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.is_empty() {
         return CommandSafety::RequiresApproval;
     }
-    // Reject shell chaining, redirection, subshells, backgrounding, or eval.
-    for forbidden in [";", "&&", "||", ">", "`", "$(", "&"] {
-        if trimmed.contains(forbidden) {
-            return CommandSafety::RequiresApproval;
-        }
+    let Some(tokens) = tokenize_readonly_shell(trimmed) else {
+        return CommandSafety::RequiresApproval;
+    };
+    if tokens.is_empty() {
+        return CommandSafety::RequiresApproval;
     }
-    // Allow simple pipelines ONLY if every pipe segment is itself strictly read-only.
-    for segment in trimmed.split('|') {
-        let seg = segment.trim();
-        if seg.is_empty() {
-            return CommandSafety::RequiresApproval;
-        }
-        let mut tokens = seg.split_whitespace();
-        let Some(first) = tokens.next() else {
-            return CommandSafety::RequiresApproval;
-        };
-        let bin = Path::new(first)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(first)
-            .to_ascii_lowercase();
 
-        if bin == "git" {
-            let sub = tokens.find(|t| !t.starts_with('-'));
-            if !sub.is_some_and(|s| SAFE_GIT_SUBCOMMANDS.contains(&s)) {
-                return CommandSafety::RequiresApproval;
-            }
-            continue;
-        }
-        if bin == "find" {
-            let rest: Vec<&str> = tokens.collect();
-            if rest.iter().any(|t| {
-                matches!(
-                    *t,
-                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
-                )
-            }) {
-                return CommandSafety::RequiresApproval;
-            }
-            continue;
-        }
-        if bin == "sed" {
-            let rest: Vec<&str> = tokens.collect();
-            if rest.iter().any(|t| *t == "-i" || t.starts_with("-i")) {
-                return CommandSafety::RequiresApproval;
-            }
-            continue;
-        }
-        if !READONLY_BINARIES.contains(&bin.as_str()) {
+    // Split on `&&` chains, then split each chain on `|` pipelines.
+    let mut chain_idx = 0usize;
+    let chains: Vec<&[ShellToken]> = tokens
+        .split(|t| matches!(t, ShellToken::And))
+        .collect();
+    if chains.is_empty() {
+        return CommandSafety::RequiresApproval;
+    }
+    for chain in chains {
+        if chain.is_empty() {
             return CommandSafety::RequiresApproval;
         }
+        let pipes: Vec<&[ShellToken]> = chain
+            .split(|t| matches!(t, ShellToken::Pipe))
+            .collect();
+        let allow_cd = pipes.len() == 1 && chain_idx == 0;
+        for pipe_seg in pipes {
+            if pipe_seg.is_empty() {
+                return CommandSafety::RequiresApproval;
+            }
+            let words: Vec<&str> = pipe_seg
+                .iter()
+                .filter_map(|t| match t {
+                    ShellToken::Word(w) => Some(w.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !is_safe_readonly_segment(&words, allow_cd) {
+                return CommandSafety::RequiresApproval;
+            }
+        }
+        chain_idx += 1;
     }
     CommandSafety::SafeReadOnly
 }
@@ -597,6 +857,58 @@ mod tests {
         );
         assert_eq!(
             classify_command_safety("rm -rf build"),
+            CommandSafety::RequiresApproval
+        );
+        // Read-only commands with echo, stderr redirects, quoted regex, cd && ls, and flint-mcp
+        assert_eq!(
+            classify_command_safety("echo ok"),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety("ls -la 2>/dev/null"),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety("rg 'foo|bar;baz' src/ 2>&1 | head -n 20"),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety("cd src && ls -la"),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety("flint-mcp tools flint-orchestration"),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety(
+                "flint-mcp call flint-orchestration memory_search '{\"query\":\"foo; bar | baz\"}'"
+            ),
+            CommandSafety::SafeReadOnly
+        );
+        assert_eq!(
+            classify_command_safety(
+                "flint-mcp call flint-orchestration super_agent_handoff '{\"workerId\":\"wrk_1\",\"summary\":\"done\"}'"
+            ),
+            CommandSafety::SafeReadOnly
+        );
+        // Mutating flint-mcp calls and shell injections MUST still require approval
+        assert_eq!(
+            classify_command_safety(
+                "flint-mcp call flint-orchestration worker_start '{\"prompt\":\"edit\"}'"
+            ),
+            CommandSafety::RequiresApproval
+        );
+        assert_eq!(
+            classify_command_safety("echo \"$(rm -rf /tmp/x)\""),
+            CommandSafety::RequiresApproval
+        );
+        assert_eq!(
+            classify_command_safety("cd src && rm -rf build"),
+            CommandSafety::RequiresApproval
+        );
+        assert_eq!(
+            classify_command_safety("ls 2>err.log"),
             CommandSafety::RequiresApproval
         );
     }

@@ -1,40 +1,45 @@
-/**
- * Process-local admission state for a user-triggered context compaction.
- *
- * The Desktop command has a bounded transport timeout while the maintenance
- * turn can keep running. Keep this state outside React/session projections so
- * a surface switch does not make a still-running compaction submit-able again.
- */
+import { getActiveSurfaceScope, surfaceScopedKey } from '@/infrastructure/peer-device/deviceSurface';
 
-const pendingManualCompactions = new Map<string, string | undefined>();
+// This is a presentation guard, not a distributed lock. The kernel admits the
+// operation. After a lost acknowledgement/terminal event retry the SAME id so
+// reconnecting cannot apply two cuts or permanently disable the composer.
+type Admission = { turnId?: string; retryAt: number };
+const admissions = new Map<string, Admission>();
+const key = (id: string, surface = getActiveSurfaceScope().surfaceId) =>
+  surfaceScopedKey(surface, id.trim());
 
 export function markManualCompactionPending(sessionId: string, turnId?: string): void {
-  const normalizedSessionId = sessionId.trim();
-  if (!normalizedSessionId) return;
-
-  if (turnId || !pendingManualCompactions.has(normalizedSessionId)) {
-    pendingManualCompactions.set(normalizedSessionId, turnId);
-  }
+  if (!sessionId.trim()) return;
+  const k = key(sessionId);
+  admissions.set(k, { turnId: turnId ?? admissions.get(k)?.turnId, retryAt: Date.now() + 5 * 60_000 });
 }
 
 export function isManualCompactionPending(sessionId: string): boolean {
-  return pendingManualCompactions.has(sessionId.trim());
+  const admission = admissions.get(key(sessionId));
+  return !!admission && Date.now() < admission.retryAt;
 }
 
-/** Settle only the matching turn when the backend supplies an identity. */
-export function settleManualCompaction(sessionId: string, turnId?: string): void {
-  const normalizedSessionId = sessionId.trim();
-  const pendingTurnId = pendingManualCompactions.get(normalizedSessionId);
-  if (!pendingManualCompactions.has(normalizedSessionId)) return;
-  if (turnId && pendingTurnId && turnId !== pendingTurnId) return;
-  pendingManualCompactions.delete(normalizedSessionId);
+export function retryManualCompactionId(sessionId: string): string | undefined {
+  const admission = admissions.get(key(sessionId));
+  return admission && Date.now() >= admission.retryAt ? admission.turnId : undefined;
+}
+
+export function markManualCompactionUncertain(sessionId: string, turnId: string, surface?: string): void {
+  const admission = admissions.get(key(sessionId, surface));
+  if (admission?.turnId === turnId) admission.retryAt = 0;
+}
+
+export function settleManualCompaction(sessionId: string, turnId?: string, surface?: string): void {
+  const k = key(sessionId, surface);
+  const pending = admissions.get(k);
+  if (!pending || (pending.turnId && pending.turnId !== turnId)) return;
+  admissions.delete(k);
 }
 
 export function clearManualCompaction(sessionId: string): void {
-  pendingManualCompactions.delete(sessionId.trim());
+  admissions.delete(key(sessionId));
 }
 
-/** Test-only reset; no product code should clear another session's state. */
 export function resetManualCompactionStateForTest(): void {
-  pendingManualCompactions.clear();
+  admissions.clear();
 }

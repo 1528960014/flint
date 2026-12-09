@@ -430,6 +430,7 @@ pub struct CompactSessionRequest {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactSessionResponse {
+    pub already_applied: bool,
     pub success: bool,
     pub message: String,
     pub turn_id: String,
@@ -1677,6 +1678,7 @@ pub(crate) fn resolve_assistant_acp_harness_route(
         profile_dir: workspace.harness_profile_dir.clone(),
         model_id,
         reasoning_preset: None,
+        fast_mode: None,
     }
     .normalized();
     Some(AssistantAcpHarnessRoute {
@@ -3167,8 +3169,9 @@ pub async fn compact_session(
             .map_err(|e| format!("Failed to open session for compaction: {e}"))?;
     }
 
-    let turn_id = kernel_manager.compact_session(session_id, request.turn_id)?;
+    let (turn_id, already_applied) = kernel_manager.compact_session(session_id, request.turn_id)?;
     Ok(CompactSessionResponse {
+        already_applied,
         success: true,
         message: "Session compaction accepted (flint-kernel)".to_string(),
         turn_id,

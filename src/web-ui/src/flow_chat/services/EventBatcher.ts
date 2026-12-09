@@ -127,8 +127,8 @@ export class EventBatcher {
   private lastUpdateTime = 0;
   private hasFlushedOnce = false;
   private timeoutId: ReturnType<typeof setTimeout> | null = null;
-  /** Delay currently armed for the pending flush; used to reschedule earlier. */
-  private scheduledDelayMs: number | null = null;
+  /** Latency class (not remaining delay) of the earliest armed deadline. */
+  private scheduledLatencyMs: number | null = null;
 
   constructor(options: EventBatcherOptions) {
     this.onFlush = options.onFlush;
@@ -189,15 +189,7 @@ export class EventBatcher {
       }
     }
 
-    this.scheduleFlush();
-  }
-
-  private getBufferMaxLatencyMs(): number {
-    let minLatency = DEFAULT_EVENT_MAX_LATENCY_MS;
-    for (const event of this.buffer.values()) {
-      minLatency = Math.min(minLatency, event.maxLatencyMs);
-    }
-    return minLatency;
+    this.scheduleFlush(Math.min(maxLatencyMs, DEFAULT_EVENT_MAX_LATENCY_MS));
   }
 
   private cancelScheduledFlush(): void {
@@ -214,12 +206,12 @@ export class EventBatcher {
       this.timeoutId = null;
     }
     this.scheduled = false;
-    this.scheduledDelayMs = null;
+    this.scheduledLatencyMs = null;
   }
 
-  private armFlush(delayMs: number): void {
+  private armFlush(delayMs: number, latencyMs: number): void {
     this.scheduled = true;
-    this.scheduledDelayMs = delayMs;
+    this.scheduledLatencyMs = latencyMs;
 
     const flushAtDeadline = () => this.flushNow();
     const requestFrame = () => {
@@ -234,22 +226,15 @@ export class EventBatcher {
     else this.timeoutId = setTimeout(requestFrame, delayMs);
   }
 
-  private scheduleFlush(): void {
-    const now = nowMs();
-    const maxLatencyMs = this.getBufferMaxLatencyMs();
-    const timeSinceLastUpdate = now - this.lastUpdateTime;
-    const delayMs = Math.max(0, maxLatencyMs - timeSinceLastUpdate);
-
+  private scheduleFlush(latencyMs: number): void {
     if (this.scheduled) {
-      // A more urgent event (e.g. text after tools) must pull the flush earlier.
-      if (this.scheduledDelayMs !== null && delayMs < this.scheduledDelayMs) {
-        this.cancelScheduledFlush();
-      } else {
-        return;
-      }
+      // All deadlines are relative to the same last flush. Elapsed time
+      // alone cannot make the next chunk more urgent. Once a frame is armed
+      // cancelling it would only postpone delivery (and its hidden-tab fallback).
+      if (this.frameId !== null || (this.scheduledLatencyMs !== null && latencyMs >= this.scheduledLatencyMs)) return;
+      this.cancelScheduledFlush();
     }
-
-    this.armFlush(delayMs);
+    this.armFlush(Math.max(0, this.lastUpdateTime + latencyMs - nowMs()), latencyMs);
   }
 
   private flush(): void {

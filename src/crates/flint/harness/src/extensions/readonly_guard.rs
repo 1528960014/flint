@@ -15,6 +15,8 @@ const BLOCKED_MUTATING_TOOLS: &[&str] = &[
     "InitSpark",
     "FinalizeSpark",
     "SaveCustomPreset",
+    flint_memory2::TOOL_MEMORY_REMEMBER,
+    flint_memory2::TOOL_MEMORY_FORGET,
 ];
 
 pub struct ReadOnlyGuardExtension {
@@ -48,9 +50,10 @@ impl KernelExtension for ReadOnlyGuardExtension {
         _call_id: &str,
         _args: &Value,
     ) -> ToolCallDecision {
+        let operation = super::Memory2Extension::canonical_tool(tool_name).unwrap_or(tool_name);
         let is_blocked = BLOCKED_MUTATING_TOOLS
             .iter()
-            .any(|b| b.eq_ignore_ascii_case(tool_name))
+            .any(|b| b.eq_ignore_ascii_case(operation))
             || self
                 .extra_blocked
                 .iter()

@@ -1240,6 +1240,34 @@ impl Default for ModelRoutingConfig {
     }
 }
 
+/// Optional desktop kernel rolling-context policy. Missing budget fields use
+/// kernel defaults; explicit values are in tokens, not percentages.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompactionBudgetSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextCompactionSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub budget: CompactionBudgetSettings,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub model_overrides: std::collections::HashMap<String, CompactionBudgetSettings>,
+}
+
+impl Default for ContextCompactionSettings {
+    fn default() -> Self {
+        Self { enabled: true, budget: Default::default(), model_overrides: Default::default() }
+    }
+}
+
 /// AI configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -1346,6 +1374,10 @@ pub struct AIConfig {
     #[serde(default = "default_enable_deferred_tool_loading")]
     pub enable_deferred_tool_loading: bool,
 
+    /// Always serialize the parent object: desktop dot-path updates require it.
+    #[serde(default)]
+    pub compaction: ContextCompactionSettings,
+
     /// Speculatively summarize context before automatic compression is required.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enable_context_compression_prefetch: bool,
@@ -1377,6 +1409,10 @@ pub struct AIConfig {
     /// Default Slipwing execution mode: `"background"`, `"watch"`, `"record"`, or `"direct"`.
     #[serde(default = "default_slipwing_default_mode")]
     pub slipwing_default_mode: String,
+
+    /// Default Slipwing web browser target: `"clean"`, `"chrome"`, or `"space"`.
+    #[serde(default = "default_slipwing_default_browser")]
+    pub slipwing_default_browser: String,
 
     /// Share the bundled Slipwing MCP server with ACP agents (e.g. Antigravity, Oh My Pi)
     /// when creating new ACP sessions.
@@ -1817,6 +1853,10 @@ fn default_computer_use_engine() -> String {
 
 fn default_slipwing_default_mode() -> String {
     "background".to_string()
+}
+
+fn default_slipwing_default_browser() -> String {
+    "clean".to_string()
 }
 
 fn default_true() -> bool {
@@ -2442,6 +2482,7 @@ impl Default for AIConfig {
             tool_execution_timeout_secs: default_tool_execution_timeout(),
             user_question_timeout_secs: default_user_question_timeout(),
             enable_deferred_tool_loading: default_enable_deferred_tool_loading(),
+            compaction: ContextCompactionSettings::default(),
             enable_context_compression_prefetch: true,
             enable_edit_constraint_guard: false,
             allow_tool_json_repair: true,
@@ -2449,6 +2490,7 @@ impl Default for AIConfig {
             computer_use_enabled: true,
             computer_use_engine: default_computer_use_engine(),
             slipwing_default_mode: default_slipwing_default_mode(),
+            slipwing_default_browser: default_slipwing_default_browser(),
             slipwing_share_with_acp: true,
             fingerprint_browser: FingerprintBrowserConfig::default(),
             browser_control_preferred_browser: String::new(),
@@ -3965,6 +4007,18 @@ mod tests {
             let reloaded: AIConfig = serde_json::from_value(payload).unwrap();
             assert_eq!(reloaded.enable_edit_constraint_guard, enabled);
         }
+    }
+
+    #[test]
+    fn compaction_budget_is_writable_on_legacy_config_and_preserves_model_overrides() {
+        let legacy: AIConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let mut doc = serde_json::to_value(legacy).unwrap();
+        assert_eq!(doc["compaction"]["enabled"], true);
+        doc["compaction"]["enabled"] = serde_json::json!(false);
+        doc["compaction"]["model_overrides"] = serde_json::json!({"chat/example":{"threshold_tokens":3000}});
+        let cfg: AIConfig = serde_json::from_value(doc).unwrap();
+        assert!(!cfg.compaction.enabled);
+        assert_eq!(cfg.compaction.model_overrides["chat/example"].threshold_tokens, Some(3000));
     }
 
     #[test]

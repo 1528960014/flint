@@ -75,6 +75,21 @@ describe('imagePreviewHydration', () => {
     expect(cache.get('/tmp/blob-1', 2)).toBeUndefined();
   });
 
+  it('does not let a cleared in-flight read displace a new preview for the same path', async () => {
+    const cache = new ImagePreviewHydrationCache();
+    let resolveOld!: (base64: string) => void;
+    const old = cache.hydrate({ path: '/tmp/img.png', surfaceEpoch: 1,
+      readFileBase64: () => new Promise(resolve => { resolveOld = resolve; }) });
+    await Promise.resolve();
+    cache.clear();
+    const fresh = await cache.hydrate({ path: '/tmp/img.png', surfaceEpoch: 1,
+      readFileBase64: async () => 'bmV3' });
+    resolveOld('b2xk');
+    expect(await old).not.toBe(fresh);
+    expect(cache.get('/tmp/img.png', 1)).toBe(fresh);
+    expect(cache.bytes).toBe(fresh.length);
+  });
+
   it('evicts entries when total byte budget is exceeded and never caches rejected reads', async () => {
     const cache = new ImagePreviewHydrationCache(10, 80);
     const readFileBase64 = vi.fn()

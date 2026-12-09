@@ -307,6 +307,7 @@ async fn assistant_draft_keeps_reserved_identity_across_acp_turns() -> OpenBitFu
                 profile_dir: None,
                 model_id: Some(model.into()),
                 reasoning_preset: None,
+                fast_mode: None,
             }),
         )
         .await?;

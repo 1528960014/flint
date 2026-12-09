@@ -359,6 +359,8 @@ const RetryAttemptSection: React.FC<{
   );
 };
 
+const EMPTY_THINKING_IDS: string[] = [];
+
 export const ModelRoundItem = React.memo<ModelRoundItemProps>(
   ({
     round,
@@ -374,7 +376,7 @@ export const ModelRoundItem = React.memo<ModelRoundItemProps>(
     turnOutputDurationMs,
     turnTtftMs,
     turnTokenUsage,
-    expandedThinkingItemIds = [],
+    expandedThinkingItemIds = EMPTY_THINKING_IDS,
   }) => {
     const { t } = useTranslation('flow-chat');
     const { formatDate } = useI18n('flow-chat');
@@ -860,13 +862,14 @@ interface FlowItemRendererProps {
   capsuleRow?: ConcurrentCapsuleRow;
 }
 
-// Do not memoize: streaming content updates frequently.
-const FlowItemRenderer: React.FC<FlowItemRendererProps> = ({
+// Items are immutable. A streaming sibling must not rebuild Markdown props
+// or tool-card callbacks for every settled item in its group.
+const FlowItemRenderer = React.memo<FlowItemRendererProps>(({
   item,
   turnId,
   roundId,
   isLastItem,
-  expandedThinkingItemIds = [],
+  expandedThinkingItemIds = EMPTY_THINKING_IDS,
   capsuleRow,
 }) => {
   const {
@@ -951,4 +954,4 @@ const FlowItemRenderer: React.FC<FlowItemRendererProps> = ({
     default:
       return null;
   }
-};
+});

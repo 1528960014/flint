@@ -109,7 +109,7 @@ export const VirtualItemRenderer = React.memo<VirtualItemRendererProps>(
               turnOutputDurationMs={item.turnOutputDurationMs}
               turnTtftMs={item.turnTtftMs}
               turnTokenUsage={item.turnTokenUsage}
-              expandedThinkingItemIds={item.layoutHints?.expandedThinkingItemIds ?? []}
+              expandedThinkingItemIds={item.layoutHints?.expandedThinkingItemIds}
             />
           );
         

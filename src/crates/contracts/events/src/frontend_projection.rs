@@ -399,6 +399,10 @@ pub fn project_agentic_frontend_event(event: AgenticEvent) -> Option<AgenticFron
                 "contextWindow": context_window,
             }),
         )),
+        AgenticEvent::ContextCompressionProgress { session_id, turn_id, compression_id, stage } =>
+            Some(AgenticFrontendEvent::new("agentic://context-compression-progress", json!({
+                "sessionId":session_id, "turnId":turn_id, "compressionId":compression_id, "stage":stage,
+            }))),
         AgenticEvent::ContextCompressionCompleted {
             session_id,
             turn_id,
@@ -410,6 +414,7 @@ pub fn project_agentic_frontend_event(event: AgenticEvent) -> Option<AgenticFron
             duration_ms,
             has_summary,
             summary_source,
+            summary_content,
             applied,
         } => Some(AgenticFrontendEvent::new(
             "agentic://context-compression-completed",
@@ -424,6 +429,7 @@ pub fn project_agentic_frontend_event(event: AgenticEvent) -> Option<AgenticFron
                 "durationMs": duration_ms,
                 "hasSummary": has_summary,
                 "summarySource": summary_source,
+                "summaryContent": summary_content,
                 "applied": applied,
             }),
         )),
@@ -740,6 +746,7 @@ mod tests {
             duration_ms: 5,
             has_summary: false,
             summary_source: "none".to_string(),
+            summary_content: None,
             applied: false,
         })
         .expect("projected");

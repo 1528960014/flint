@@ -33,6 +33,7 @@ struct StreamState {
     round_started_at: Option<Instant>,
     round_ttft_ms: Option<u64>,
     pending_turn_meta: Option<TurnStartMetadata>,
+    active_compression_id: Option<String>,
 }
 
 /// Translates `flint-kernel` stream events into Desktop's `agentic://*` event contract.
@@ -83,7 +84,8 @@ impl EventSinkPort for DesktopEventBridge {
 
         match event {
             KernelEvent::TurnStarted {
-                session_id,
+                manual_compaction,
+                session_id: _,
                 turn_id,
                 turn_index,
             } => {
@@ -93,13 +95,19 @@ impl EventSinkPort for DesktopEventBridge {
                 st.turn_started_at = Some(Instant::now());
                 st.round_started_at = None;
                 st.round_ttft_ms = None;
-                let meta = st.pending_turn_meta.take().unwrap_or_default();
+                let meta = if manual_compaction {
+                    TurnStartMetadata {
+                        user_input: "/compact".to_string(),
+                        user_message_metadata: Some(json!({ "kind": "manual_compaction" })),
+                        ..Default::default()
+                    }
+                } else { st.pending_turn_meta.take().unwrap_or_default() };
                 self.emit_raw(
                     "agentic://dialog-turn-started",
                     json!({
-                        "sessionId": session_id,
+                        "sessionId": self.session_id,
                         "turnId": turn_id,
-                        "turnIndex": turn_index,
+                        "turnIndex": turn_index.saturating_sub(1),
                         "userInput": meta.user_input,
                         "originalUserInput": meta.original_user_input,
                         "userMessageMetadata": meta.user_message_metadata,
@@ -329,6 +337,7 @@ impl EventSinkPort for DesktopEventBridge {
                 output_tokens,
                 context_tokens,
                 context_window,
+                compression_threshold,
                 ..
             } => {
                 self.emit_raw(
@@ -339,8 +348,10 @@ impl EventSinkPort for DesktopEventBridge {
                         "effectiveModelName": st.model_name,
                         "inputTokens": input_tokens,
                         "outputTokens": output_tokens,
-                        "totalTokens": context_tokens.max(input_tokens + output_tokens),
+                        "totalTokens": input_tokens.saturating_add(output_tokens),
                         "maxContextTokens": context_window,
+                        "tokenDetails": { "compressionTriggerTokens": compression_threshold,
+                            "estimatedContextTokens": (input_tokens == 0).then_some(context_tokens) },
                         "cachedTokens": cached_tokens,
                         "isSubagent": false,
                     }),
@@ -358,44 +369,34 @@ impl EventSinkPort for DesktopEventBridge {
                     }),
                 );
             }
-            KernelEvent::CompactionStarted {
-                tokens_before,
-                reason,
-            } => {
-                self.emit_raw(
-                    "agentic://context-compression-started",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "trigger": reason,
-                        "tokensBefore": tokens_before,
-                    }),
-                );
+            KernelEvent::CompactionStarted { compression_id, tokens_before, reason, context_window } => {
+                st.active_compression_id = Some(compression_id.clone());
+                self.emit_raw("agentic://context-compression-started", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": compression_id,
+                    "trigger": reason, "tokensBefore": tokens_before, "contextWindow": context_window,
+                }));
             }
-            KernelEvent::CompactionCompleted {
-                tokens_before,
-                tokens_after_est,
-            } => {
-                self.emit_raw(
-                    "agentic://context-compression-completed",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "tokensBefore": tokens_before,
-                        "tokensAfter": tokens_after_est,
-                        "applied": true,
-                    }),
-                );
+            KernelEvent::CompactionProgress { stage } => {
+                self.emit_raw("agentic://context-compression-progress", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": st.active_compression_id, "stage": stage,
+                }));
+            }
+            KernelEvent::CompactionCompleted { tokens_before, tokens_after_est, summary, receipt, count } => {
+                st.active_compression_id = None;
+                self.emit_raw("agentic://context-compression-completed", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id, "compressionId": receipt.id,
+                    "compressionCount": count, "tokensBefore": tokens_before, "tokensAfter": tokens_after_est,
+                    "compressionRatio": tokens_after_est as f64 / tokens_before.max(1) as f64,
+                    "contextWindow": receipt.context_window, "durationMs": receipt.duration_ms,
+                    "trigger": receipt.trigger, "hasSummary": true, "summarySource": receipt.summary_source,
+                    "summaryContent": summary, "applied": true,
+                }));
             }
             KernelEvent::CompactionFailed { error } => {
-                self.emit_raw(
-                    "agentic://context-compression-failed",
-                    json!({
-                        "sessionId": self.session_id,
-                        "turnId": st.active_turn_id,
-                        "error": error,
-                    }),
-                );
+                self.emit_raw("agentic://context-compression-failed", json!({
+                    "sessionId": self.session_id, "turnId": st.active_turn_id,
+                    "compressionId": st.active_compression_id.take(), "error": error,
+                }));
             }
             KernelEvent::BranchSwitched { new_leaf_id } => {
                 self.emit_raw(
@@ -518,6 +519,7 @@ mod tests {
         );
 
         bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
             session_id: "sess_1".into(),
             turn_id: "t1".into(),
             turn_index: 1,

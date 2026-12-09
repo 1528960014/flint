@@ -12,6 +12,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
+import { DelegationProgressLine } from './DelegationProgressLine';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import {
   localizeMissionStatus,
@@ -358,7 +359,7 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                       )}
                       {owner?.displayLabel ?? mission.leadAssistantId}
                     </span>
-                    <span>· {formatRelativeTime(mission.updatedAt)}</span>
+                    <span>· {formatRelativeTime(delegation?.updatedAt || mission.updatedAt)}</span>
                     {downstreamCount > 0 && (
                       <span className="sa2-chain-suffix">· 后续 {downstreamCount} 项接力</span>
                     )}
@@ -369,6 +370,7 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                 </div>
 
                 <h4 className="sa2-card-title">{mission.title}</h4>
+                {delegation?.progress && <DelegationProgressLine progress={delegation.progress} />}
                 {upstreamMissions.length > 0 && (
                   <div className="sa2-chain-hint" data-testid={`sa-mission-chain-${mission.id}`}>
                     <Link2 size={11} />

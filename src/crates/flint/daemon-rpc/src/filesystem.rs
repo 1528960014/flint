@@ -1,9 +1,8 @@
-//! Local filesystem mutation, metadata, tree, and search JSON-RPC command pack.
+//! Host-routed filesystem IO, metadata, tree, and search JSON-RPC commands.
 //!
 //! Matches the exact wire contracts of `WorkspaceAPI.ts`, `tauri-commands.ts`,
 //! `desktop::api::commands`, `desktop::api::path_target`, and
-//! `desktop::api::clipboard_file_api` using only Rust `std`, `serde`,
-//! `serde_json`, and `tokio`.
+//! `desktop::api::clipboard_file_api`. Local-only operations reject SSH targets.
 
 use crate::config::unwrap_request;
 use crate::DaemonRouter;
@@ -244,59 +243,470 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> String {
     raw
 }
 
-fn lookup_workspace_root_from_catalog(workspace_id: &str) -> Option<PathBuf> {
-    let catalog_path = crate::workspace::resolve_workspaces_path();
-    let content = fs::read_to_string(catalog_path).ok()?;
-    let json: Value = serde_json::from_str(&content).ok()?;
-    let root = json
-        .get("workspaces")?
-        .get(workspace_id)?
-        .get("rootPath")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some(PathBuf::from(root))
+// open_remote_workspace stores daemon SSH registrations separately from the
+// Tauri-compatible workspace catalog. Neither an absolute path nor CWD is an owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileHost {
+    Local,
+    Ssh(String),
 }
 
-fn resolve_operand_path(
-    raw_path: &str,
-    workspace_id: Option<&str>,
-    workspace_path: Option<&str>,
-) -> Result<PathBuf, String> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
-        return Err("Path must not be empty".to_string());
-    }
-    let candidate = PathBuf::from(trimmed);
-    if candidate.is_absolute() {
-        return Ok(candidate);
-    }
-    if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(PathBuf::from(ws_path).join(candidate));
-    }
-    if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(root) = lookup_workspace_root_from_catalog(ws_id) {
-            return Ok(root.join(candidate));
+#[derive(Debug, PartialEq, Eq)]
+struct FileScope {
+    host: FileHost,
+    root: Option<String>,
+}
+
+const WORKSPACE_ID: &[&str] = &["workspaceId", "workspace_id"];
+const WORKSPACE_PATH: &[&str] = &["workspacePath", "workspace_path"];
+const CONNECTION_ID: &[&str] = &[
+    "connectionId",
+    "connection_id",
+    "remoteConnectionId",
+    "remote_connection_id",
+];
+const FILE_PATH: &[&str] = &["path", "filePath", "file_path", "dirPath", "dir_path"];
+const OLD_PATH: &[&str] = &["oldPath", "old_path", "from", "sourcePath", "source_path"];
+const NEW_PATH: &[&str] = &[
+    "newPath",
+    "new_path",
+    "to",
+    "destinationPath",
+    "destination_path",
+];
+
+fn identity_field<'a>(sources: &[&'a Value], keys: &[&str]) -> Result<Option<&'a str>, String> {
+    consistent_identity(sources, keys, false)
+}
+
+fn consistent_identity<'a>(
+    sources: &[&'a Value],
+    keys: &[&str],
+    nullable: bool,
+) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    for source in sources {
+        for key in keys {
+            if let Some(value) = source.get(key) {
+                if nullable && value.is_null() {
+                    continue;
+                } // optional persisted DTO field, not a wire assertion
+                let id = value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("Missing or invalid '{key}' identity"))?;
+                if found.replace(id).is_some_and(|previous| previous != id) {
+                    return Err(format!("Conflicting '{}' identities", keys[0]));
+                }
+            }
         }
     }
-    Ok(candidate)
+    Ok(found)
+}
+
+fn workspace_path(req: &Value) -> Result<Option<&str>, String> {
+    let mut root = None;
+    for key in WORKSPACE_PATH {
+        if let Some(value) = req.get(*key) {
+            let path = value.as_str().ok_or("Invalid workspace path")?.trim();
+            if !path.is_empty() && root.replace(path).is_some_and(|other| other != path) {
+                return Err("Conflicting workspace paths".into());
+            }
+        }
+    }
+    Ok(root)
+}
+
+fn file_request(mut params: Value) -> Result<Value, String> {
+    if !params.is_object() {
+        return Err("Invalid file request".into());
+    }
+    if let Some(inner) = params.get_mut("request") {
+        let mut req = inner.take();
+        if !req.is_object() || req.get("request").is_some() {
+            return Err("Invalid nested file request".into());
+        }
+        // Never unwrap away a legacy adapter's outer ownership assertions.
+        for key in WORKSPACE_ID
+            .iter()
+            .chain(WORKSPACE_PATH)
+            .chain(CONNECTION_ID)
+            .chain(&[
+                "remote",
+                "isRemote",
+                "remoteSshHost",
+                "remote_ssh_host",
+                "controllerLocal",
+            ])
+        {
+            if let Some(value) = params.get(*key) {
+                if req.get(*key).is_some_and(|v| v != value) {
+                    return Err(format!("Conflicting outer and inner '{key}'"));
+                }
+                req[*key] = value.clone();
+            }
+        }
+        return Ok(req);
+    }
+    Ok(params)
+}
+
+type WorkspaceRecords = serde_json::Map<String, Value>;
+
+async fn read_records(path: &Path, field: &str) -> Result<WorkspaceRecords, String> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WorkspaceRecords::new()),
+        Err(e) => return Err(format!("Cannot verify workspace ownership: {e}")),
+    };
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|e| {
+        format!(
+            "Cannot verify workspace ownership in '{}': {e}",
+            path.display()
+        )
+    })?;
+    match value
+        .as_object_mut()
+        .ok_or("Invalid workspace catalog")?
+        .remove(field)
+    {
+        Some(Value::Object(records)) => Ok(records),
+        None if field == "remoteWorkspaces" => Ok(WorkspaceRecords::new()), // pre-SSH ext state
+        _ => Err(format!("Invalid workspace catalog field '{field}'")),
+    }
+}
+
+// Lexical keys are only for matching registrations; never canonicalize/stat a
+// possible SSH operand on the controller. Keep POSIX case and separators.
+fn ownership_key(path: &str, local: bool) -> String {
+    let path = if cfg!(windows) && local {
+        path.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_owned()
+    };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => (),
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            ".." if parts.is_empty() && path.starts_with('/') => (),
+            _ => parts.push(part),
+        }
+    }
+    format!(
+        "{}{}",
+        if path.starts_with('/') { "/" } else { "" },
+        parts.join("/")
+    )
+}
+
+fn in_registered_root(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root.trim_end_matches('/'))
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
+struct FileCatalog {
+    main: WorkspaceRecords,
+    remote: WorkspaceRecords,
+    live: Vec<Value>,
+}
+
+impl FileCatalog {
+    fn entries(&self) -> impl Iterator<Item = (&str, &Value, bool)> {
+        self.main
+            .iter()
+            .map(|(id, ws)| (id.as_str(), ws, false))
+            .chain(self.remote.iter().map(|(id, ws)| (id.as_str(), ws, true)))
+            .chain(
+                self.live
+                    .iter()
+                    .map(|ws| (ws["id"].as_str().unwrap_or(""), ws, true)),
+            )
+    }
+
+    fn claims_ssh(ws: &Value, remote_table: bool) -> bool {
+        remote_table
+            || get_str(ws, &["workspaceKind", "workspace_kind"]) == Some("remote")
+            || get_str(ws, &["workspaceType", "workspace_type"]) == Some("remoteProject")
+            || matches!(ws.get("remote"), Some(Value::Bool(true) | Value::Object(_)))
+            || ws["isRemote"] == true
+            || [ws, &ws["metadata"], &ws["remote"]].iter().any(|source| {
+                CONNECTION_ID
+                    .iter()
+                    .any(|key| source.get(*key).is_some_and(|value| !value.is_null()))
+                    || get_non_empty_str(source, &["sshHost", "ssh_host"])
+                        .is_some_and(|host| host != "localhost")
+            })
+    }
+
+    fn scope(id: &str, ws: &Value, remote_table: bool) -> Result<FileScope, String> {
+        let root = get_non_empty_str(ws, &["rootPath", "root_path"])
+            .ok_or_else(|| format!("Workspace '{id}' has no root"))?;
+        let conn = consistent_identity(&[ws, &ws["metadata"], &ws["remote"]], CONNECTION_ID, true)?;
+        let kind = identity_field(&[ws], &["workspaceKind", "workspace_kind"])?;
+        let remote = Self::claims_ssh(ws, remote_table);
+        let host = if remote {
+            if kind.is_some_and(|kind| kind != "remote")
+                || ws["remote"] == false
+                || ws["isRemote"] == false
+            {
+                return Err(format!(
+                    "Conflicting local and SSH ownership for workspace '{id}'"
+                ));
+            }
+            if !root.starts_with('/') {
+                return Err(format!("Invalid SSH root for workspace '{id}'"));
+            }
+            FileHost::Ssh(
+                conn.ok_or_else(|| format!("Remote workspace '{id}' has no connection ID"))?
+                    .into(),
+            )
+        } else {
+            if !matches!(kind, None | Some("normal" | "assistant"))
+                || !Path::new(root).is_absolute()
+            {
+                return Err(format!("Invalid local workspace '{id}'"));
+            }
+            FileHost::Local
+        };
+        Ok(FileScope {
+            host,
+            root: Some(root.into()),
+        })
+    }
+
+    fn by_id(&self, id: &str) -> Result<FileScope, String> {
+        let mut found = None;
+        for (record_id, ws, ssh) in self.entries() {
+            if record_id == id {
+                let scope = Self::scope(id, ws, ssh)?;
+                if found.as_ref().is_some_and(|previous| previous != &scope) {
+                    return Err(format!("Conflicting workspace registrations for '{id}'"));
+                }
+                found = Some(scope);
+            }
+        }
+        found.ok_or_else(|| format!("Unknown workspace ID '{id}'"))
+    }
+
+    fn by_path(
+        &self,
+        path: &str,
+        preferred: Option<&FileHost>,
+    ) -> Result<Option<FileHost>, String> {
+        let mut matches = Vec::new();
+        for (id, ws, ssh) in self.entries() {
+            let root = get_non_empty_str(ws, &["rootPath", "root_path"])
+                .ok_or("Invalid registered workspace root")?;
+            let local = !Self::claims_ssh(ws, ssh);
+            let key = ownership_key(path, local);
+            let root = ownership_key(root, local);
+            if in_registered_root(&key, &root) {
+                matches.push((root.len(), id, ws, ssh));
+            }
+        }
+        let Some(best) = matches.iter().map(|m| m.0).max() else {
+            return Ok(None);
+        };
+        let mut hosts = Vec::new();
+        for (_, id, ws, ssh) in matches.into_iter().filter(|m| m.0 == best) {
+            let host = Self::scope(id, ws, ssh)?.host;
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        if let Some(expected) = preferred {
+            if !hosts.contains(expected) {
+                return Err("Requested host conflicts with registered workspace".into());
+            }
+            return Ok(Some(expected.clone()));
+        }
+        if hosts.len() != 1 {
+            return Err(
+                "Ambiguous filesystem host: supply a workspace ID or SSH connection".into(),
+            );
+        }
+        Ok(hosts.pop())
+    }
+
+    fn resolve(&self, req: &Value) -> Result<FileScope, String> {
+        let id = identity_field(&[req, &req["remote"]], WORKSPACE_ID)?;
+        let root = workspace_path(req)?;
+        let conn = identity_field(&[req, &req["remote"]], CONNECTION_ID)?;
+        let mut wants_remote = match req.get("remote") {
+            None => None,
+            Some(Value::Object(_)) => Some(true),
+            Some(Value::Bool(b)) => Some(*b),
+            _ => return Err("Invalid remote filesystem identity".into()),
+        };
+        for flag in [
+            req.get("isRemote")
+                .map(|v| v.as_bool().ok_or("Invalid isRemote flag"))
+                .transpose()?,
+            (req["controllerLocal"] == true).then_some(false),
+            conn.map(|_| true),
+            get_non_empty_str(req, &["remoteSshHost", "remote_ssh_host"])
+                .filter(|h| *h != "localhost")
+                .map(|_| true),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if wants_remote
+                .replace(flag)
+                .is_some_and(|previous| previous != flag)
+            {
+                return Err("Conflicting local and SSH identity".into());
+            }
+        }
+        let explicit = conn
+            .map(|c| FileHost::Ssh(c.into()))
+            .or_else(|| (wants_remote == Some(false)).then_some(FileHost::Local));
+        let scope = if let Some(id) = id {
+            let scope = self.by_id(id)?;
+            let local = scope.host == FileHost::Local;
+            if let (Some(root), Some(registered)) = (root, scope.root.as_deref()) {
+                if ownership_key(root, local) != ownership_key(registered, local) {
+                    return Err("Workspace ID and workspace path conflict".into());
+                }
+            }
+            // An ID disambiguates identical roots on different machines. An
+            // operand outside that root cannot borrow a conflicting registration.
+            let owned = scope
+                .root
+                .as_deref()
+                .ok_or("Registered workspace has no root")?;
+            let key = ownership_key(owned, local);
+            for path in file_operands(req) {
+                let probe = if path.starts_with('/') || Path::new(path).is_absolute() {
+                    path.to_owned()
+                } else {
+                    format!("{}/{path}", owned.trim_end_matches('/'))
+                };
+                if !in_registered_root(&ownership_key(&probe, local), &key) {
+                    self.by_path(&probe, Some(&scope.host))?;
+                }
+            }
+            scope
+        } else {
+            let registered_root = root
+                .map(|r| self.by_path(r, explicit.as_ref()))
+                .transpose()?
+                .flatten();
+            let mut host = registered_root.clone().or(explicit.clone());
+            if host.is_none()
+                && file_operands(req)
+                    .chain(root)
+                    .any(|p| p.split('/').any(|c| c == ".."))
+            {
+                return Err("Unscoped parent-relative operand requires a filesystem owner".into());
+            }
+            // An explicit device-level connection owns even paths outside an
+            // opened workspace (e.g. createProject). Without that assertion,
+            // check every operand, including both endpoints of a rename/copy.
+            if conn.is_none() || registered_root.is_some() {
+                for path in file_operands(req) {
+                    let probe = if path.starts_with('/') || Path::new(path).is_absolute() {
+                        path.to_owned()
+                    } else if let Some(root) = root {
+                        format!("{}/{path}", root.trim_end_matches('/'))
+                    } else {
+                        continue;
+                    };
+                    let registered =
+                        self.by_path(&probe, registered_root.as_ref().or(explicit.as_ref()))?;
+                    let next = registered
+                        .or(registered_root.clone())
+                        .unwrap_or(FileHost::Local);
+                    if host.replace(next.clone()).is_some_and(|h| h != next) {
+                        return Err("Operands belong to different filesystem hosts".into());
+                    }
+                }
+            }
+            FileScope {
+                host: host.unwrap_or(FileHost::Local),
+                root: root.map(str::to_owned),
+            }
+        };
+        if explicit.as_ref().is_some_and(|h| h != &scope.host)
+            || wants_remote.is_some_and(|remote| remote != matches!(scope.host, FileHost::Ssh(_)))
+        {
+            return Err("Missing or conflicting SSH workspace connection".into());
+        }
+        Ok(scope)
+    }
+}
+
+fn file_operands(req: &Value) -> impl Iterator<Item = &str> {
+    FILE_PATH
+        .iter()
+        .chain(OLD_PATH)
+        .chain(NEW_PATH)
+        .chain(&[
+            "rootPath",
+            "root_path",
+            "src",
+            "dst",
+            "destPath",
+            "dest_path",
+            "targetPath",
+            "target_path",
+            "targetDirectory",
+            "target_directory",
+        ])
+        .filter_map(|key| req.get(*key).and_then(Value::as_str))
+        .chain(
+            req.get("sourcePaths")
+                .or_else(|| req.get("source_paths"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .map(str::trim)
+}
+
+fn resolve_operand_path(raw: &str, workspace_path: Option<&str>) -> Result<PathBuf, String> {
+    let candidate = Path::new(raw);
+    if candidate.is_absolute() {
+        return Ok(candidate.to_owned());
+    }
+    if raw.trim().is_empty()
+        || candidate.has_root()
+        || matches!(
+            candidate.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
+        return Err("Invalid local file path".into());
+    }
+    let root = workspace_path
+        .map(Path::new)
+        .filter(|root| root.is_absolute())
+        .ok_or("Relative file path requires an absolute workspace root")?;
+    Ok(root.join(candidate))
 }
 
 fn resolve_request_path(
     req: &Value,
     path_keys: &[&str],
-    missing_label: &str,
+    label: &str,
 ) -> Result<(String, PathBuf), String> {
-    let raw_path = get_non_empty_str(req, path_keys)
-        .ok_or_else(|| format!("Missing '{missing_label}' parameter"))?;
-    let workspace_id = get_non_empty_str(req, &["workspaceId", "workspace_id"]);
-    let workspace_path = get_non_empty_str(req, &["workspacePath", "workspace_path"]);
-    let resolved = resolve_operand_path(raw_path, workspace_id, workspace_path)?;
-    Ok((raw_path.to_string(), resolved))
+    let path =
+        get_non_empty_str(req, path_keys).ok_or_else(|| format!("Missing '{label}' parameter"))?;
+    Ok((
+        path.into(),
+        resolve_operand_path(path, get_non_empty_str(req, WORKSPACE_PATH))?,
+    ))
 }
 
 fn resolve_search_root(req: &Value) -> Result<PathBuf, String> {
-    if let Some(root) = get_non_empty_str(
+    let root = get_non_empty_str(
         req,
         &[
             "rootPath",
@@ -305,16 +715,382 @@ fn resolve_search_root(req: &Value) -> Result<PathBuf, String> {
             "workspace_path",
             "path",
         ],
-    ) {
-        return Ok(PathBuf::from(root));
+    )
+    .ok_or("Missing 'rootPath' parameter")?;
+    resolve_operand_path(root, get_non_empty_str(req, WORKSPACE_PATH))
+}
+
+fn ssh_path(req: &Value, keys: &[&str], root: Option<&str>) -> Result<String, String> {
+    let path =
+        get_non_empty_str(req, keys).ok_or_else(|| format!("Missing '{}' parameter", keys[0]))?;
+    if path.contains('\0')
+        || (!path.starts_with('/')
+            && (path.starts_with('\\')
+                || path.as_bytes().get(1) == Some(&b':')
+                || path.contains("://")))
+    {
+        return Err("Expected a POSIX path for SSH file operation".into());
     }
-    if let Some(ws_id) = get_non_empty_str(req, &["workspaceId", "workspace_id"]) {
-        if let Some(root) = lookup_workspace_root_from_catalog(ws_id) {
-            return Ok(root);
+    if path.starts_with('/') {
+        return Ok(path.to_owned());
+    }
+    let root = root
+        .filter(|r| r.starts_with('/'))
+        .ok_or("Relative SSH path requires an absolute remote root")?;
+    Ok(format!("{}/{path}", root.trim_end_matches('/')))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SshFileOp {
+    Read {
+        path: String,
+        base64: bool,
+    },
+    Write {
+        path: String,
+        content: String,
+        exclusive: bool,
+    },
+    Mkdir(String),
+    RemoveFile(String),
+    RemoveDir {
+        path: String,
+        recursive: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    Exists(String),
+    Metadata(String),
+    List {
+        path: String,
+        page: Option<(usize, usize)>,
+    },
+}
+
+impl SshFileOp {
+    fn from_request(name: &str, req: &Value, root: Option<&str>) -> Result<Self, String> {
+        let path = || ssh_path(req, FILE_PATH, root);
+        Ok(match name {
+            "read_file_content" => Self::Read {
+                path: path()?,
+                base64: req["encoding"] == "base64",
+            },
+            "write_file_content" | "create_file" => Self::Write {
+                path: path()?,
+                content: if name == "create_file" {
+                    get_str(req, &["content"]).unwrap_or("")
+                } else {
+                    get_str(req, &["content"]).ok_or("Missing 'content' parameter")?
+                }
+                .into(),
+                exclusive: name == "create_file" && !get_bool(req, &["overwrite"], false),
+            },
+            "create_directory" => Self::Mkdir(path()?),
+            "delete_file" => Self::RemoveFile(path()?),
+            "delete_directory" => Self::RemoveDir {
+                path: path()?,
+                recursive: get_bool(req, &["recursive"], false),
+            },
+            "rename_file" => Self::Rename {
+                from: ssh_path(req, OLD_PATH, root)?,
+                to: ssh_path(req, NEW_PATH, root)?,
+            },
+            "check_file_exists" | "check_path_exists" => Self::Exists(path()?),
+            "get_file_metadata" => Self::Metadata(path()?),
+            "list_directory_children"
+            | "get_directory_children"
+            | "explorer_get_children"
+            | "get_directory_children_paginated" => Self::List {
+                path: path()?,
+                page: (name == "get_directory_children_paginated").then(|| {
+                    (
+                        get_usize(req, &["offset"]).unwrap_or(0),
+                        get_usize(req, &["limit"]).unwrap_or(100),
+                    )
+                }),
+            },
+            _ => return Err(format!("'{name}' is not supported for SSH workspaces")),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+trait SshFiles: Send + Sync {
+    async fn execute(&self, id: &str, op: SshFileOp) -> anyhow::Result<Value>;
+}
+
+struct ConnectedSshFiles;
+
+#[async_trait::async_trait]
+impl SshFiles for ConnectedSshFiles {
+    async fn execute(&self, id: &str, op: SshFileOp) -> anyhow::Result<Value> {
+        use anyhow::{anyhow, ensure};
+        use tokio::io::AsyncWriteExt;
+
+        // The legacy daemon SSH status RPC is not an authenticated transport.
+        // Do not create/reconnect a manager, consult a local mirror, or issue
+        // a local command if the runtime has no live provider for this ID.
+        let state = openbitfun_core::service::remote_ssh::get_remote_workspace_manager()
+            .ok_or_else(|| anyhow!("No active SSH file service for connection '{id}'"))?;
+        let manager = state
+            .get_ssh_manager()
+            .await
+            .ok_or_else(|| anyhow!("SSH manager is unavailable"))?;
+        ensure!(
+            manager.is_connected(id).await,
+            "SSH connection '{id}' is not connected"
+        );
+        let service = state
+            .get_file_service()
+            .await
+            .ok_or_else(|| anyhow!("SSH file service is unavailable"))?;
+        match op {
+            SshFileOp::Read { path, base64 } => {
+                return Ok(encode_file_bytes(
+                    service.read_file(id, &path).await?,
+                    base64,
+                )?)
+            }
+            SshFileOp::Write {
+                path,
+                content,
+                exclusive,
+            } => {
+                if let Some((parent, _)) = path.rsplit_once('/').filter(|(p, _)| !p.is_empty()) {
+                    service.create_dir_all(id, parent).await?;
+                }
+                if exclusive {
+                    let mut writer = service.open_write_new(id, &path).await?;
+                    writer.write_all(content.as_bytes()).await?;
+                    writer.shutdown().await?;
+                } else {
+                    service
+                        .write_workspace_file(id, &path, content.as_bytes())
+                        .await?;
+                }
+            }
+            SshFileOp::Mkdir(path) => service.create_dir_all(id, &path).await?,
+            SshFileOp::RemoveFile(path) => service.remove_file(id, &path).await?,
+            SshFileOp::RemoveDir { path, recursive } => {
+                if recursive {
+                    service.remove_dir_all(id, &path).await?;
+                } else {
+                    service.remove_dir(id, &path).await?;
+                }
+            }
+            SshFileOp::Rename { from, to } => {
+                if let Some((parent, _)) = to.rsplit_once('/').filter(|(p, _)| !p.is_empty()) {
+                    service.create_dir_all(id, parent).await?;
+                }
+                service.rename(id, &from, &to).await?;
+            }
+            SshFileOp::Exists(path) => return Ok(Value::Bool(service.exists(id, &path).await?)),
+            SshFileOp::List { path, page } => {
+                let mut rows: Vec<_> = service
+                    .read_dir(id, &path)
+                    .await?
+                    .into_iter()
+                    .map(|entry| {
+                        let extension = if entry.is_dir {
+                            None
+                        } else {
+                            entry
+                                .name
+                                .rsplit_once('.')
+                                .filter(|(stem, _)| !stem.is_empty())
+                                .map(|(_, ext)| ext.into())
+                        };
+                        crate::workspace::ExplorerNodeDto {
+                            path: entry.path,
+                            name: entry.name,
+                            is_directory: entry.is_dir,
+                            size: entry.size,
+                            extension,
+                            last_modified: entry.modified.map(|ms| ms / 1000),
+                        }
+                    })
+                    .collect();
+                rows.sort_by(|a, b| {
+                    b.is_directory
+                        .cmp(&a.is_directory)
+                        .then_with(|| {
+                            a.name
+                                .to_ascii_lowercase()
+                                .cmp(&b.name.to_ascii_lowercase())
+                        })
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                if let Some((offset, limit)) = page {
+                    let total = rows.len();
+                    return Ok(
+                        serde_json::json!({"children":rows.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),
+                        "total":total,"hasMore":total>offset.saturating_add(limit),"offset":offset,"limit":limit}),
+                    );
+                }
+                return Ok(serde_json::to_value(rows)?);
+            }
+            SshFileOp::Metadata(path) => {
+                let entry = service
+                    .symlink_stat(id, &path)
+                    .await?
+                    .ok_or_else(|| anyhow!("Remote file does not exist: {path}"))?;
+                let target = if entry.is_symlink {
+                    service.stat(id, &path).await?
+                } else {
+                    None
+                };
+                let target = target.as_ref().unwrap_or(&entry);
+                return Ok(serde_json::to_value(FileMetadataDto {
+                    path,
+                    modified: target.modified.unwrap_or(0),
+                    size: target.size.unwrap_or(0),
+                    is_file: target.is_file,
+                    is_dir: target.is_dir,
+                    is_symlink: entry.is_symlink,
+                    is_remote: true,
+                })?);
+            }
         }
-        return Err(format!("Workspace not found: '{ws_id}'"));
+        Ok(Value::Null)
     }
-    Err("Missing 'rootPath' parameter".to_string())
+}
+
+struct FileRouting {
+    catalog: PathBuf,
+    ext: PathBuf,
+    ssh: Arc<dyn SshFiles>,
+    legacy_workspace: std::sync::OnceLock<crate::CommandHandler>,
+}
+
+impl FileRouting {
+    async fn ownership(
+        &self,
+        req: &Value,
+        events: &crate::DaemonEventBus,
+    ) -> Result<FileScope, String> {
+        let (main, remote) = tokio::try_join!(
+            read_records(&self.catalog, "workspaces"),
+            read_records(&self.ext, "remoteWorkspaces")
+        )?;
+        let mut catalog = FileCatalog {
+            main,
+            remote,
+            live: Vec::new(),
+        };
+        let id = identity_field(&[req, &req["remote"]], WORKSPACE_ID)?;
+        let root = workspace_path(req)?;
+        if id.is_none()
+            && root.is_none()
+            && identity_field(&[req, &req["remote"]], CONNECTION_ID)?.is_some()
+        {
+            return catalog.resolve(req);
+        }
+        let probes: std::collections::BTreeSet<_> = root
+            .into_iter()
+            .chain(file_operands(req))
+            .filter_map(|path| {
+                if path.starts_with('/') {
+                    Some(ownership_key(path, false))
+                } else {
+                    root.filter(|r| r.starts_with('/'))
+                        .map(|r| ownership_key(&format!("{r}/{path}"), false))
+                }
+            })
+            .collect();
+        if id.is_some() || !probes.is_empty() {
+            // A legacy open SSH workspace can predate project registration.
+            // Its metadata is an ownership claim, never permission to use a
+            // local mirror or proof that a transport is connected.
+            if let Some(info) = self.legacy_workspace.get() {
+                let ws = info(serde_json::json!({}), events.clone()).await?;
+                if !ws.is_null() {
+                    let root = get_non_empty_str(&ws, &["remotePath"])
+                        .ok_or("Invalid active SSH workspace root")?;
+                    catalog.live.push(serde_json::json!({"id":ws["workspaceId"],"rootPath":root,"connectionId":ws["connectionId"]}));
+                }
+            }
+        }
+        if id.is_none() && !probes.is_empty() {
+            if let Some(state) =
+                openbitfun_core::service::remote_ssh::get_remote_workspace_manager()
+            {
+                if state.has_any().await {
+                    let preferred = identity_field(&[req, &req["remote"]], CONNECTION_ID)?;
+                    for path in probes {
+                        if !state.is_remote_path(&path).await {
+                            continue;
+                        }
+                        let entry = state.lookup_connection(&path, preferred).await.ok_or(
+                            "Ambiguous live SSH workspace; provide a workspace ID and connection",
+                        )?;
+                        catalog.live.push(serde_json::json!({"rootPath":entry.remote_root,"connectionId":entry.connection_id}));
+                    }
+                }
+            }
+        }
+        catalog.resolve(req)
+    }
+
+    fn register<F, Fut>(self: &Arc<Self>, router: &mut DaemonRouter, name: &'static str, local: F)
+    where
+        F: Fn(Value, crate::DaemonEventBus) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        let routing = Arc::clone(self);
+        let local = Arc::new(local);
+        router.register(name, move |params, events| {
+            let routing = Arc::clone(&routing);
+            let local = Arc::clone(&local);
+            async move {
+                let mut req = file_request(params)?;
+                // This one device-browser API documents "" as explicitly local.
+                // Mutations and workspace IDs never accept a blank connection.
+                if name == "get_directory_children" && req["remoteConnectionId"] == "" {
+                    if req
+                        .get("remote")
+                        .is_some_and(|v| v.as_bool() != Some(false))
+                    {
+                        return Err("Conflicting directory host".into());
+                    }
+                    req.as_object_mut()
+                        .ok_or("Invalid directory request")?
+                        .remove("remoteConnectionId");
+                    req["remote"] = Value::Bool(false);
+                }
+                let scope = routing.ownership(&req, &events).await?;
+                match scope.host {
+                    FileHost::Local => {
+                        if let Some(root) = scope.root {
+                            if !Path::new(&root).is_absolute() {
+                                return Err("Invalid local workspace root".into());
+                            }
+                            req["workspacePath"] = Value::String(root);
+                        }
+                        local(req, events).await
+                    }
+                    FileHost::Ssh(id) => {
+                        let op = SshFileOp::from_request(name, &req, scope.root.as_deref())?;
+                        routing
+                            .ssh
+                            .execute(&id, op)
+                            .await
+                            .map_err(|err| format!("SSH '{id}': {err}"))
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn encode_file_bytes(bytes: Vec<u8>, base64: bool) -> Result<Value, std::string::FromUtf8Error> {
+    use base64::Engine;
+    Ok(Value::String(if base64 {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    } else {
+        String::from_utf8(bytes)?
+    }))
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<(), String> {
@@ -1599,12 +2375,67 @@ pub fn register_filesystem_commands_with_infra_ext(
     router: &mut DaemonRouter,
     infra_ext_store: Option<Arc<crate::infra_ext::InfraExtStore>>,
 ) {
+    let roots = infra_ext_store
+        .as_ref()
+        .map(|s| crate::config::FlintStorageRoots::from_user_root(s.base_dir().to_owned()))
+        .unwrap_or_else(crate::config::FlintStorageRoots::from_env);
+    register_filesystem_at(router, &roots, infra_ext_store, Arc::new(ConnectedSshFiles));
+}
+
+fn register_filesystem_at(
+    router: &mut DaemonRouter,
+    roots: &crate::config::FlintStorageRoots,
+    infra_ext_store: Option<Arc<crate::infra_ext::InfraExtStore>>,
+    ssh: Arc<dyn SshFiles>,
+) {
     let active_searches: ActiveSearches = Arc::new(Mutex::new(HashMap::new()));
+
+    let routing = Arc::new(FileRouting {
+        catalog: roots.workspace_data_file(),
+        ext: roots.user_root.join("workspace_ext_state.json"),
+        ssh,
+        legacy_workspace: Default::default(),
+    });
+    let live = routing.clone();
+    router.on_startup_with_router(move |router, _| {
+        if let Some(info) = router.handlers.get("remote_get_workspace_info") {
+            let _ = live.legacy_workspace.set(info.clone());
+        }
+    });
+
+    // Keep the workspace pack's local directory DTOs and ordering, but don't
+    // let those older path resolvers reinterpret an SSH or unowned operand.
+    for name in [
+        "list_directory_children",
+        "get_directory_children",
+        "explorer_get_children",
+        "get_directory_children_paginated",
+    ] {
+        if let Some(local) = router.handlers.get(name).cloned() {
+            routing.register(router, name, move |mut req, events| {
+                let local = local.clone();
+                async move {
+                    let (_, path) = resolve_request_path(&req, &["path"], "path")?;
+                    req["path"] = Value::String(path.to_string_lossy().into_owned());
+                    local(req, events).await
+                }
+            });
+        }
+    }
+
+    // Supersedes the earlier workspace pack's unscoped read handler.
+    routing.register(router, "read_file_content", |req, _events| async move {
+        let (_, path) = resolve_request_path(&req, FILE_PATH, "filePath")?;
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|e| format!("Failed to read file '{}': {e}", path.display()))?;
+        encode_file_bytes(bytes, req["encoding"] == "base64").map_err(|e| e.to_string())
+    });
 
     // --- File write & mutation ---
 
-    router.register("write_file_content", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "write_file_content", |params, _events| async move {
+        let req = &params;
         let (_raw, resolved) =
             resolve_request_path(req, &["filePath", "file_path", "path"], "filePath")?;
         let content = get_str(req, &["content"])
@@ -1617,8 +2448,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         Ok(Value::Null)
     });
 
-    router.register("create_file", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "create_file", |params, _events| async move {
+        let req = &params;
         let (_raw, resolved) =
             resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
         let content = get_str(req, &["content"]).unwrap_or("").to_string();
@@ -1657,8 +2488,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         Ok(Value::Null)
     });
 
-    router.register("create_directory", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "create_directory", |params, _events| async move {
+        let req = &params;
         let (_raw, resolved) = resolve_request_path(req, &["path", "dirPath", "dir_path"], "path")?;
 
         tokio::task::spawn_blocking(move || {
@@ -1677,8 +2508,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         Ok(Value::Null)
     });
 
-    router.register("delete_file", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "delete_file", |params, _events| async move {
+        let req = &params;
         let (_raw, resolved) =
             resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
 
@@ -1704,8 +2535,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         Ok(Value::Null)
     });
 
-    router.register("delete_directory", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "delete_directory", |params, _events| async move {
+        let req = &params;
         let (_raw, resolved) = resolve_request_path(req, &["path", "dirPath", "dir_path"], "path")?;
         let recursive = get_bool(req, &["recursive"], false);
 
@@ -1734,8 +2565,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         Ok(Value::Null)
     });
 
-    router.register("rename_file", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "rename_file", |params, _events| async move {
+        let req = &params;
         let (_old_raw, old_path) = resolve_request_path(
             req,
             &["oldPath", "old_path", "from", "sourcePath", "source_path"],
@@ -1775,8 +2606,8 @@ pub fn register_filesystem_commands_with_infra_ext(
     });
 
     for cmd in ["copy_file", "export_local_file_to_path"] {
-        router.register(cmd, |params, _events| async move {
-            let req = unwrap_request(&params);
+        routing.register(router, cmd, |params, _events| async move {
+            let req = &params;
             let (_src_raw, src_path) = resolve_request_path(
                 req,
                 &["sourcePath", "source_path", "from", "src"],
@@ -1804,9 +2635,8 @@ pub fn register_filesystem_commands_with_infra_ext(
         });
     }
 
-    router.register("paste_files", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let workspace_id = get_non_empty_str(req, &["workspaceId", "workspace_id"]);
+    routing.register(router, "paste_files", |params, _events| async move {
+        let req = &params;
         let workspace_path = get_non_empty_str(req, &["workspacePath", "workspace_path"]);
         let raw_sources = req
             .get("sourcePaths")
@@ -1818,7 +2648,7 @@ pub fn register_filesystem_commands_with_infra_ext(
             let s = item
                 .as_str()
                 .ok_or_else(|| "All entries in 'sourcePaths' must be strings".to_string())?;
-            source_paths.push(resolve_operand_path(s, workspace_id, workspace_path)?);
+            source_paths.push(resolve_operand_path(s, workspace_path)?);
         }
         let (_raw_target, target_dir) = resolve_request_path(
             req,
@@ -1837,8 +2667,8 @@ pub fn register_filesystem_commands_with_infra_ext(
 
     // --- File metadata, existence & tree ---
 
-    router.register("get_file_metadata", |params, _events| async move {
-        let req = unwrap_request(&params);
+    routing.register(router, "get_file_metadata", |params, _events| async move {
+        let req = &params;
         let (raw_path, resolved) =
             resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
 
@@ -1850,23 +2680,26 @@ pub fn register_filesystem_commands_with_infra_ext(
             .map_err(|err| format!("Failed to serialize file metadata: {err}"))
     });
 
-    router.register("check_file_exists", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let (_raw, resolved) =
-            resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
+    for cmd in ["check_file_exists", "check_path_exists"] {
+        routing.register(router, cmd, |params, _events| async move {
+            let req = &params;
+            let (_raw, resolved) =
+                resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
 
-        let exists = tokio::task::spawn_blocking(move || resolved.exists())
-            .await
-            .map_err(|err| format!("Check file exists task failed: {err}"))?;
-        Ok(Value::Bool(exists))
-    });
+            let exists = tokio::task::spawn_blocking(move || resolved.exists())
+                .await
+                .map_err(|err| format!("Check file exists task failed: {err}"))?;
+            Ok(Value::Bool(exists))
+        });
+    }
 
     for cmd in ["get_file_tree", "explorer_get_file_tree"] {
-        router.register(cmd, |params, _events| async move {
-            let req = unwrap_request(&params);
-            let root = match resolve_request_path(req, &["path"], "path") {
-                Ok((_raw, resolved)) => resolved,
-                Err(_) => resolve_search_root(req)?,
+        routing.register(router, cmd, |params, _events| async move {
+            let req = &params;
+            let root = if req.get("path").is_some() {
+                resolve_request_path(req, &["path"], "path")?.1
+            } else {
+                resolve_search_root(req)?
             };
             let max_depth = get_usize(req, &["maxDepth", "max_depth"])
                 .unwrap_or(DEFAULT_TREE_MAX_DEPTH)
@@ -1885,10 +2718,10 @@ pub fn register_filesystem_commands_with_infra_ext(
 
     for cmd in ["search_filenames", "search_files_by_name"] {
         let registry = Arc::clone(&active_searches);
-        router.register(cmd, move |params, _events| {
+        routing.register(router, cmd, move |params, _events| {
             let registry = Arc::clone(&registry);
             async move {
-                let req = unwrap_request(&params);
+                let req = &params;
                 let root = resolve_search_root(req)?;
                 let pattern = get_str(req, &["pattern", "query"])
                     .ok_or_else(|| "Missing 'pattern' parameter".to_string())?
@@ -1931,10 +2764,10 @@ pub fn register_filesystem_commands_with_infra_ext(
 
     for cmd in ["search_file_contents", "search_files_content"] {
         let registry = Arc::clone(&active_searches);
-        router.register(cmd, move |params, _events| {
+        routing.register(router, cmd, move |params, _events| {
             let registry = Arc::clone(&registry);
             async move {
-                let req = unwrap_request(&params);
+                let req = &params;
                 let root = resolve_search_root(req)?;
                 let pattern = get_str(req, &["pattern", "query"])
                     .ok_or_else(|| "Missing 'pattern' parameter".to_string())?
@@ -1973,10 +2806,10 @@ pub fn register_filesystem_commands_with_infra_ext(
 
     {
         let registry = Arc::clone(&active_searches);
-        router.register("search_files", move |params, _events| {
+        routing.register(router, "search_files", move |params, _events| {
             let registry = Arc::clone(&registry);
             async move {
-                let req = unwrap_request(&params);
+                let req = &params;
                 let root = resolve_search_root(req)?;
                 let pattern = get_str(req, &["pattern", "query"])
                     .ok_or_else(|| "Missing 'pattern' parameter".to_string())?
@@ -2091,18 +2924,452 @@ mod tests {
         }
     }
 
-    fn setup_router() -> (DaemonRouter, DaemonEventBus) {
+    fn setup_router(root: &Path) -> (DaemonRouter, DaemonEventBus) {
         let mut router = DaemonRouter::new();
-        register_filesystem_commands(&mut router);
+        register_filesystem_at(
+            &mut router,
+            &crate::config::FlintStorageRoots::from_test_root(root.to_owned()),
+            None,
+            Arc::new(ConnectedSshFiles),
+        );
         let events = DaemonEventBus::new(16);
         (router, events)
+    }
+
+    /// Use the POSIX spelling of a temporary controller file as the remote
+    /// operand (including on Windows). Never change process CWD or user catalogs.
+    fn remote_spelling(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) && raw.as_bytes().get(1) == Some(&b':') {
+            raw[2..].into()
+        } else {
+            raw
+        }
+    }
+
+    fn write_catalogs(root: &Path, main: Value, remote: Value) {
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::write(
+            root.join("data/workspace_data.json"),
+            serde_json::json!({"workspaces": main}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("workspace_ext_state.json"),
+            serde_json::json!({"remoteWorkspaces":remote}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_owner_rejections_never_touch_controller_operands() {
+        use serde_json::json;
+        let temp = TempDirGuard::new("host-boundary");
+        let root = temp.path();
+        let file = root.join("same.plan.md");
+        let dir = root.join("must-not-exist");
+        let renamed = root.join("must-not-be-renamed");
+        fs::write(&file, "controller").unwrap();
+        write_catalogs(
+            root,
+            json!({
+                "local": {"rootPath":root,"workspaceKind":"normal"},
+                "remote-missing": {"rootPath":"/offline","workspaceKind":"remote"}
+            }),
+            json!({"remote-id":{"rootPath":"/project","connectionId":"ssh-a","workspaceKind":"remote"}}),
+        );
+        let (router, events) = setup_router(root);
+
+        for owner in [
+            json!({"workspaceId":"unknown","workspacePath":root}),
+            json!({"workspaceId":""}),
+            json!({"workspaceId":"remote-missing"}),
+            json!({"connectionId":"disconnected"}),
+            json!({"remote":true}),
+            json!({"remote":{}}),
+            json!({"remoteConnectionId":""}),
+            json!({"workspaceId":"local","connectionId":"ssh-a"}),
+            json!({"workspaceId":"remote-id","remote":false}),
+            json!({"workspaceId":"remote-id","connectionId":"ssh-b"}),
+            json!({"workspaceId":"remote-id","workspacePath":root}),
+            json!({"remoteConnectionId":"ssh-a","remote":{"connectionId":"ssh-b"}}),
+        ] {
+            for (method, mut req) in [
+                ("read_file_content", json!({"filePath":file})),
+                (
+                    "write_file_content",
+                    json!({"filePath":file,"content":"remote"}),
+                ),
+                ("create_directory", json!({"path":dir})),
+                ("create_file", json!({"path":dir})),
+                ("delete_file", json!({"path":file})),
+                ("rename_file", json!({"oldPath":file,"newPath":renamed})),
+                ("check_path_exists", json!({"path":file})),
+            ] {
+                req.as_object_mut()
+                    .unwrap()
+                    .extend(owner.as_object().unwrap().clone());
+                let r = router
+                    .dispatch(method, json!({"request": req}), events.clone())
+                    .await;
+                assert!(r.error.is_some(), "{method} accepted {owner}");
+                assert_eq!(fs::read_to_string(&file).unwrap(), "controller");
+                assert!(!dir.exists() && !renamed.exists());
+            }
+        }
+        // An outer connection may not be dropped by unwrap_request.
+        assert!(router
+            .dispatch(
+                "write_file_content",
+                json!({"connectionId":"ssh-a","request":{
+            "workspaceId":"local","filePath":file,"content":"bad"}}),
+                events.clone()
+            )
+            .await
+            .error
+            .is_some());
+        // Relative unowned paths are rejected, not looked up in process CWD.
+        let e = router
+            .dispatch(
+                "write_file_content",
+                json!({"path":"absent-owner.plan.md","content":"bad"}),
+                events,
+            )
+            .await
+            .error
+            .unwrap();
+        assert!(e.message.contains("absolute workspace root"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "controller");
+    }
+
+    #[tokio::test]
+    async fn registered_and_explicit_ssh_operations_use_the_remote_service_only() {
+        use serde_json::json;
+        let temp = TempDirGuard::new("remote-dispatch");
+        let root = temp.path();
+        let remote_root = remote_spelling(root);
+        let sentinel = root.join("same.plan.md");
+        fs::write(&sentinel, "controller").unwrap();
+        write_catalogs(
+            root,
+            json!({"persisted":{
+                "rootPath":remote_root,"workspaceKind":"remote","metadata":{"connectionId":"ssh-a"}
+            }}),
+            json!({"opened":{"rootPath":remote_root,"connectionId":"ssh-a"}}),
+        );
+        #[derive(Default)]
+        struct RecordingSsh {
+            calls: Mutex<Vec<SshFileOp>>,
+            files: Mutex<HashMap<String, String>>,
+            dirs: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl SshFiles for RecordingSsh {
+            async fn execute(&self, id: &str, op: SshFileOp) -> anyhow::Result<Value> {
+                anyhow::ensure!(id == "ssh-a", "wrong SSH connection");
+                let mut files = self.files.lock().unwrap();
+                let result = match &op {
+                    SshFileOp::Read { path, .. } => json!(files
+                        .get(path)
+                        .ok_or_else(|| anyhow::anyhow!("missing remote file"))?),
+                    SshFileOp::Write {
+                        path,
+                        content,
+                        exclusive,
+                    } => {
+                        anyhow::ensure!(
+                            !exclusive || !files.contains_key(path),
+                            "remote file exists"
+                        );
+                        files.insert(path.clone(), content.clone());
+                        Value::Null
+                    }
+                    SshFileOp::Mkdir(path) => {
+                        self.dirs.lock().unwrap().push(path.clone());
+                        Value::Null
+                    }
+                    SshFileOp::Rename { from, to } => {
+                        let content = files
+                            .remove(from)
+                            .ok_or_else(|| anyhow::anyhow!("missing rename source"))?;
+                        files.insert(to.clone(), content);
+                        Value::Null
+                    }
+                    SshFileOp::RemoveFile(path) => {
+                        anyhow::ensure!(files.remove(path).is_some(), "missing remote file");
+                        Value::Null
+                    }
+                    _ => anyhow::bail!("unexpected remote op"),
+                };
+                self.calls.lock().unwrap().push(op);
+                Ok(result)
+            }
+        }
+        let service = Arc::new(RecordingSsh::default());
+        service
+            .files
+            .lock()
+            .unwrap()
+            .insert(format!("{remote_root}/same.plan.md"), "ssh contents".into());
+        let mut router = DaemonRouter::new();
+        register_filesystem_at(
+            &mut router,
+            &crate::config::FlintStorageRoots::from_test_root(root.to_owned()),
+            None,
+            service.clone(),
+        );
+        let events = DaemonEventBus::new(16);
+        let path = format!("{remote_root}/same.plan.md");
+        let dest = format!("{remote_root}/renamed.plan.md");
+        let dir = format!("{remote_root}/new-dir");
+        for (name, request, expected) in [
+            (
+                "read_file_content",
+                json!({"workspace_id":"persisted","path":"same.plan.md"}),
+                json!("ssh contents"),
+            ),
+            (
+                "write_file_content",
+                json!({"workspaceId":"opened","filePath":"same.plan.md","content":"new"}),
+                Value::Null,
+            ),
+            (
+                "create_directory",
+                json!({"connectionId":"ssh-a","path":dir}),
+                Value::Null,
+            ),
+            (
+                "rename_file",
+                json!({"remote":{"connectionId":"ssh-a"},"oldPath":path,"newPath":dest}),
+                Value::Null,
+            ),
+            ("read_file_content", json!({"path":dest}), json!("new")),
+            ("delete_file", json!({"path":dest}), Value::Null),
+        ] {
+            let r = router
+                .dispatch(name, json!({"request":request}), events.clone())
+                .await;
+            assert!(r.error.is_none(), "{name}: {:?}", r.error);
+            assert_eq!(r.result, Some(expected));
+        }
+        assert!(service.files.lock().unwrap().is_empty());
+        assert_eq!(*service.dirs.lock().unwrap(), vec![dir.clone()]);
+        assert_eq!(
+            *service.calls.lock().unwrap(),
+            vec![
+                SshFileOp::Read {
+                    path: path.clone(),
+                    base64: false
+                },
+                SshFileOp::Write {
+                    path: path.clone(),
+                    content: "new".into(),
+                    exclusive: false
+                },
+                SshFileOp::Mkdir(dir.clone()),
+                SshFileOp::Rename {
+                    from: path.clone(),
+                    to: dest.clone()
+                },
+                SshFileOp::Read {
+                    path: dest.clone(),
+                    base64: false
+                },
+                SshFileOp::RemoveFile(dest),
+            ]
+        );
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "controller");
+        assert!(!root.join("new-dir").exists() && !root.join("renamed.plan.md").exists());
+        // Two hosts can register the same POSIX pathname. Neither a path-only
+        // request nor a conflict between the catalogs can choose a host.
+        write_catalogs(
+            root,
+            json!({"clash":{"rootPath":root,"workspaceKind":"normal"}}),
+            json!({"clash":{"rootPath":remote_root,"connectionId":"ssh-a"},"other":{"rootPath":remote_root,"connectionId":"ssh-b"}}),
+        );
+        for req in [
+            json!({"path":path}),
+            json!({"workspaceId":"clash","path":path}),
+        ] {
+            assert!(router
+                .dispatch("delete_file", req, events.clone())
+                .await
+                .error
+                .is_some());
+        }
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "controller");
+    }
+
+    #[tokio::test]
+    async fn path_only_claims_and_unreadable_catalogs_never_degrade_to_local() {
+        use serde_json::json;
+        let temp = TempDirGuard::new("active-owner");
+        let root = temp.path();
+        let remote = remote_spelling(&root.join("ssh"));
+        fs::create_dir(root.join("ssh")).unwrap();
+        let sentinel = root.join("ssh/same.txt");
+        fs::write(&sentinel, "controller").unwrap();
+        let path = format!("{remote}/same.txt");
+        let (mut router, events) = setup_router(root);
+        router.register("remote_get_workspace_info", move |_,_| {
+            let root=remote.clone();
+            async move { Ok(json!({"workspaceId":"legacy-ssh","remotePath":root,"connectionId":"not-connected"})) }
+        });
+        let router = Arc::new(router);
+        DaemonRouter::run_startup_hooks_with_router(&router, events.clone());
+        for req in [
+            json!({"path":path}),
+            json!({"path":format!("  {path}  ")}),
+            json!({"workspaceId":"legacy-ssh","path":path}),
+            json!({"remote":false,"path":path}),
+        ] {
+            assert!(router
+                .dispatch("delete_file", req, events.clone())
+                .await
+                .error
+                .is_some());
+        }
+        let mixed = router
+            .dispatch(
+                "copy_file",
+                json!({"sourcePath":path,"destinationPath":root.join("outside")}),
+                events.clone(),
+            )
+            .await;
+        assert!(mixed.error.is_some());
+        assert!(!root.join("outside").exists());
+        write_catalogs(
+            root,
+            json!({"local":{"rootPath":root,"workspaceKind":"normal"}}),
+            json!({}),
+        );
+        let good = router
+            .dispatch(
+                "write_file_content",
+                json!({"workspaceId":"local","filePath":"local.txt","content":"ok"}),
+                events.clone(),
+            )
+            .await;
+        assert!(good.error.is_none(), "{:?}", good.error);
+        assert_eq!(fs::read(root.join("local.txt")).unwrap(), b"ok");
+        fs::write(root.join("workspace_ext_state.json"), "{").unwrap();
+        assert!(router
+            .dispatch("delete_file", json!({"path":sentinel}), events)
+            .await
+            .error
+            .is_some());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"controller");
+    }
+
+    #[tokio::test]
+    async fn workspace_directory_reads_cannot_bypass_the_file_owner_guard() {
+        use serde_json::json;
+        let temp = TempDirGuard::new("directory-owner");
+        fs::write(temp.path().join("controller-only.txt"), "controller").unwrap();
+        let roots = crate::config::FlintStorageRoots::from_test_root(temp.path().to_owned());
+        let mut router = DaemonRouter::new();
+        crate::workspace::register_workspace_commands(
+            &mut router,
+            Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone())),
+        );
+        register_filesystem_at(&mut router, &roots, None, Arc::new(ConnectedSshFiles));
+        let events = DaemonEventBus::new(16);
+        for cmd in [
+            "list_directory_children",
+            "get_directory_children",
+            "explorer_get_children",
+            "get_directory_children_paginated",
+        ] {
+            for req in [
+                json!({"workspaceId":"unknown","path":temp.path()}),
+                json!({"remote":true,"path":temp.path()}),
+            ] {
+                assert!(router
+                    .dispatch(cmd, json!({"request":req}), events.clone())
+                    .await
+                    .error
+                    .is_some());
+            }
+        }
+        let local = router
+            .dispatch(
+                "get_directory_children",
+                json!({"path":temp.path(),"remoteConnectionId":""}),
+                events,
+            )
+            .await;
+        assert!(local.error.is_none(), "{:?}", local.error);
+        assert!(local
+            .result
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "controller-only.txt"));
+    }
+
+    #[tokio::test]
+    async fn disconnected_ssh_profile_cannot_authorize_filesystem_io() {
+        use serde_json::json;
+        let temp = TempDirGuard::new("offline-connection");
+        let roots = crate::config::FlintStorageRoots::from_test_root(temp.path().to_owned());
+        let config = Arc::new(crate::config::ConfigStore::new(
+            temp.path().join("config.json"),
+        ));
+        let (mut router, events) = setup_router(temp.path());
+        crate::remote_spark_voice::register_remote_spark_voice_commands(
+            &mut router,
+            Arc::new(crate::remote_spark_voice::RemoteSparkVoiceStore::with_roots(roots, config)),
+        );
+        let router = Arc::new(router);
+        DaemonRouter::run_startup_hooks_with_router(&router, events.clone());
+        // This loopback fixture closes without ever performing an SSH handshake.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let attempt = router.dispatch("ssh_connect", json!({"config":{"id":"offline","name":"offline","host":"127.0.0.1",
+            "port":port,"username":"fixture","auth":{"type":"None"},"options":{"connectTimeoutSecs":1,"authTimeoutSecs":1,
+            "authAttempts":1,"connectAttempts":1}}}), events.clone()).await;
+        let id = attempt
+            .result
+            .as_ref()
+            .and_then(|v| v["connectionId"].as_str())
+            .unwrap_or("offline");
+        let status = router
+            .dispatch(
+                "ssh_is_connected",
+                json!({"connectionId":id}),
+                events.clone(),
+            )
+            .await
+            .result;
+        let dir = temp.path().join("do-not-create");
+        let response = router
+            .dispatch(
+                "create_directory",
+                json!({"path":remote_spelling(&dir),"connectionId":id}),
+                events,
+            )
+            .await;
+        peer.abort();
+        assert!(
+            response.error.is_some(),
+            "no SSH handshake but mkdir reported success (connected={status:?})"
+        );
+        assert!(!dir.exists());
     }
 
     #[tokio::test]
     async fn write_create_rename_copy_paste_and_delete_roundtrip() {
         let temp = TempDirGuard::new("mutations");
         let root = temp.path();
-        let (router, events) = setup_router();
+        let (router, events) = setup_router(root);
 
         // 1. write_file_content auto-creates nested parent dirs and writes exact bytes.
         let nested_file = root.join("nested").join("deep").join("hello.txt");
@@ -2319,7 +3586,7 @@ mod tests {
         fs::write(root.join("src").join("lib.rs"), "pub fn ok() {}\n").unwrap();
         fs::write(root.join("src").join("nested").join("deep.txt"), "deep").unwrap();
 
-        let (router, events) = setup_router();
+        let (router, events) = setup_router(root);
 
         // check_file_exists
         let exists_yes = router
@@ -2451,7 +3718,7 @@ mod tests {
         )
         .unwrap();
 
-        let (router, events) = setup_router();
+        let (router, events) = setup_router(root);
 
         // 1. Filename search (case-insensitive) skips ignored dirs.
         let name_resp = router
