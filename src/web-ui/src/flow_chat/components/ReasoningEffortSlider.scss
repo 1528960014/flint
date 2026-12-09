@@ -1,0 +1,163 @@
+// The first and last stops are inset by half a label cell. The same grid
+// drives the hit test, dots and captions, including at fractional widths.
+.openbitfun-effort-slider {
+  box-sizing: border-box;
+  container: effort-slider / inline-size;
+  min-inline-size: 0;
+  inline-size: 100%;
+  padding: var(--openbitfun-space-2);
+  color: var(--openbitfun-color-content-primary);
+  font-family: var(--openbitfun-type-label-md-font-family);
+  user-select: none;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    text-align: start;
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  &__value {
+    max-inline-size: 55%;
+    padding-inline: var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-pill);
+    color: var(--openbitfun-color-content-primary);
+    background: var(--openbitfun-color-action-neutral-surface-hover);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+  }
+
+  &__rail,
+  &__labels {
+    display: grid;
+    grid-template-columns: repeat(var(--effort-count), minmax(0, 1fr));
+    align-items: center;
+  }
+
+  &__rail {
+    position: relative;
+    height: var(--openbitfun-control-height-md);
+    border-radius: var(--openbitfun-radius-base);
+    cursor: grab;
+    touch-action: none;
+
+    &:active { cursor: grabbing; }
+    &:focus-visible { outline: 2px solid var(--openbitfun-color-focus-ring); }
+  }
+
+  &__track,
+  &__handle-lane {
+    position: absolute;
+    inset-inline: calc(50% / var(--effort-count));
+    top: 50%;
+    pointer-events: none;
+  }
+
+  &__track {
+    height: 4px;
+    margin-top: -2px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-border-default);
+  }
+
+  &__fill {
+    display: block;
+    inline-size: var(--effort-fill);
+    height: 100%;
+    border-radius: inherit;
+    background: var(--openbitfun-color-accent-default);
+  }
+
+  &__tick {
+    position: relative;
+    justify-self: center;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--openbitfun-color-content-muted);
+    pointer-events: none;
+
+    &[data-filled='true'] { background: var(--openbitfun-color-accent-default); }
+  }
+
+  &__handle {
+    box-sizing: border-box;
+    display: block;
+    position: absolute;
+    inset-inline-start: var(--effort-fill);
+    width: 15px;
+    height: 15px;
+    translate: -50% -50%;
+    border: 3px solid var(--openbitfun-color-accent-default);
+    border-radius: 50%;
+    background: var(--openbitfun-color-surface-panel);
+    box-shadow: var(--openbitfun-shadow-sm);
+  }
+
+  &:dir(rtl) &__handle { translate: 50% -50%; }
+
+  &[data-crystal] &__handle {
+    border-radius: var(--openbitfun-radius-sm);
+    rotate: 45deg;
+    background: linear-gradient(135deg, var(--openbitfun-color-surface-panel), var(--openbitfun-color-accent-default));
+  }
+
+  &__labels button {
+    min-inline-size: 0;
+    min-block-size: var(--openbitfun-space-6);
+    padding: 0;
+    border: 0;
+    border-radius: var(--openbitfun-radius-sm);
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font: inherit;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    text-align: center;
+    cursor: pointer;
+
+    &[aria-pressed='true'] {
+      color: var(--openbitfun-color-content-primary);
+      font-weight: var(--openbitfun-type-label-selected-font-weight);
+    }
+
+    &:hover:not(:disabled) { background: var(--openbitfun-color-action-neutral-surface-hover); }
+  }
+
+  // Reserve more of a dense rail for its stops. Long provider names can
+  // still fade in their cell; previewing a stop shows its name in the badge.
+  &:has(&__labels > :nth-child(7)) { padding-inline: var(--openbitfun-space-1); }
+
+  @container effort-slider (max-width: 20rem) {
+    &__labels:has(> :nth-child(7)) button {
+      font-size: var(--openbitfun-type-label-xs-font-size);
+    }
+  }
+
+  &__hint {
+    display: none;
+    text-align: end;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+  }
+
+  &:has(&__rail:focus-visible) &__hint { display: block; }
+  &[data-disabled='true'] { opacity: 0.6; }
+  &[data-disabled='true'] :is(&__rail, button) { cursor: default; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &__fill { transition: inline-size 100ms ease-out; }
+    &__handle { transition: inset-inline-start 100ms ease-out; }
+    &__rail:active :is(&__fill, &__handle) { transition: none; }
+  }
+
+  @media (forced-colors: active) {
+    &__track, &__tick, &__fill, &__handle { forced-color-adjust: none; }
+    &__track, &__tick { background: GrayText; }
+    &__fill, &__tick[data-filled='true'] { background: Highlight; }
+    &__handle, &[data-crystal] &__handle { border-color: Highlight; background: Canvas; }
+    &__value { border: 1px solid CanvasText; }
+    &__rail:focus-visible { outline-color: Highlight; }
+  }
+}

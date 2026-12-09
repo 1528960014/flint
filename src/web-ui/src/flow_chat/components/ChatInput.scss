@@ -372,11 +372,10 @@
     }
 
     &[data-openbitfun-layout='compact'] {
-      // Keep the editing track usable in smaller panes. The reasoning setting
-      // remains available in the model menu when its inline summary cannot fit.
+      // Keep the shortcut reachable without crowding the compact editor.
       @container chat-input (max-width: 360px) {
         .openbitfun-model-selector__trigger-reasoning {
-          display: none;
+          max-width: 12cqi;
         }
       }
 

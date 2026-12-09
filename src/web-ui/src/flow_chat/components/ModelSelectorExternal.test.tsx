@@ -308,7 +308,7 @@ describe('ModelSelector external transport reuse', () => {
     ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]'),
-    ).toBeNull();
+    ).not.toBeNull();
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="chat-model-selector-btn"]')?.click();
     });
@@ -668,7 +668,7 @@ describe('ModelSelector external transport reuse', () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).not.toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="chat-model-selector-btn"]');
     await act(async () => { trigger?.click(); });
     const reasoningRow = document.body.querySelector<HTMLButtonElement>(
@@ -734,9 +734,9 @@ describe('ModelSelector external transport reuse', () => {
     },
     onSelect: vi.fn(), onSelectReasoningPreset: vi.fn(), ...overrides,
   });
-  const renderTarget = async (selection: ExternalModelSelection) => {
+  const renderTarget = async (selection: ExternalModelSelection, openRequest = 0) => {
     await act(async () => {
-      root.render(<ModelSelector currentMode='Standard' externalSelection={selection} reasoningTriggerPresentation="label" />);
+      root.render(<ModelSelector currentMode='Standard' externalSelection={selection} reasoningTriggerPresentation="label" openRequest={openRequest} />);
     });
   };
   const clickControl = async (testId: string) => {
@@ -751,6 +751,59 @@ describe('ModelSelector external transport reuse', () => {
     expect(channel).not.toBeNull();
     await act(async () => channel?.click());
   };
+
+  it('shares target-owned writes without sharing the open state of the two controls', async () => {
+    let fail!: (error: Error) => void;
+    const save = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    const selection = targetSelection({ onSelectReasoningPreset: save });
+    await renderTarget(selection);
+    const model = container.querySelector<HTMLButtonElement>('[data-testid="chat-model-selector-btn"]')!;
+    const quick = container.querySelector<HTMLButtonElement>('[data-testid="chat-reasoning-preset-selector-btn"]')!;
+    expect(model.contains(quick)).toBe(false);
+    await clickControl('chat-reasoning-preset-selector-btn');
+    const popup = document.body.querySelector<HTMLElement>('[role="dialog"][data-testid="chat-reasoning-preset-selector-menu"]')!;
+    const rail = popup.querySelector('[role="slider"]')!;
+    const medium = popup.querySelector<HTMLButtonElement>('[data-preset-id="medium"]')!;
+    expect(model.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(rail);
+    await act(async () => { medium.click(); medium.click(); });
+    expect(save).toHaveBeenCalledExactlyOnceWith('medium');
+    expect(medium.disabled).toBe(true);
+    await act(async () => fail(new Error('Offline')));
+    expect(rail.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.high');
+    expect(medium.disabled).toBe(false);
+    expect(document.activeElement).toBe(rail);
+    await act(async () => medium.click());
+    expect(save).toHaveBeenCalledTimes(2);
+    await renderTarget({ ...selection, selectedReasoningPreset: 'medium' });
+    expect(quick.textContent).toBe('reasoningSelector.levels.medium');
+    expect(quick.getAttribute('aria-expanded')).toBe('true');
+    expect(agentAPI.updateSessionModel).not.toHaveBeenCalled();
+    expect(configManager.setConfig).not.toHaveBeenCalled();
+
+    // /model can open the model menu without a pointerdown on either trigger.
+    await renderTarget(selection, 1);
+    expect(model.getAttribute('aria-expanded')).toBe('true');
+    expect(popup.hasAttribute('inert')).toBe(true);
+    expect(medium.disabled).toBe(true);
+    await clickControl('chat-reasoning-preset-selector-btn');
+    expect(model.getAttribute('aria-expanded')).toBe('false');
+    expect(popup.getAttribute('aria-hidden')).toBe('false');
+    await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+    expect(quick.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('drops the quick popover when a different target owns the same model and stops', async () => {
+    const selection = targetSelection();
+    await renderTarget(selection);
+    await clickControl('chat-reasoning-preset-selector-btn');
+    const oldStop = document.body.querySelector<HTMLButtonElement>('[role="dialog"] [data-preset-id="medium"]')!;
+    await renderTarget({ ...selection, providerLabel: 'another target' });
+    expect(oldStop.isConnected).toBe(false);
+    await act(async () => oldStop.click());
+    expect(selection.onSelectReasoningPreset).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')?.getAttribute('aria-expanded')).toBe('false');
+  });
 
   it('selects target models through the settings entry and its transport', async () => {
     const selection = targetSelection({ models: ['model-a', 'remote-model', 'remote-plain'] });
@@ -803,13 +856,13 @@ describe('ModelSelector external transport reuse', () => {
     await renderTarget(selection);
     await clickControl('chat-model-selector-btn');
     await clickControl('chat-model-selector-settings-reasoning');
-    expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:high');
+    expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.high');
     await act(async () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
     });
     expect(selection.onSelectReasoningPreset).not.toHaveBeenCalled();
     await act(async () => {
-      (document.activeElement as HTMLButtonElement).click();
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
     expect(selection.onSelectReasoningPreset).toHaveBeenCalledExactlyOnceWith('medium');
     expect(agentAPI.updateSessionModel).not.toHaveBeenCalled();
@@ -891,7 +944,8 @@ describe('ModelSelector external transport reuse', () => {
     expect(selection.onSelectReasoningPreset).toHaveBeenCalledWith('medium');
     expect(document.body.querySelector('[data-openbitfun-value="preset:high"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(document.body.querySelector<HTMLButtonElement>('[data-openbitfun-value="preset:medium"]')?.disabled).toBe(false);
-    expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:medium');
+    expect(document.activeElement?.getAttribute('role')).toBe('slider');
+    expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.high');
     expect(container.querySelector('[data-testid="chat-model-selector-btn"]')?.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-testid="chat-model-selector-trigger-reasoning"]')?.textContent)
       .toContain('reasoningSelector.levels.high');

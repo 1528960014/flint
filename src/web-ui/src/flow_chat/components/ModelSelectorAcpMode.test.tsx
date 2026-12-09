@@ -888,7 +888,7 @@ describe('ModelSelector ACP mode picker', () => {
       remoteConnectionId: 'ssh-connection', remoteSshHost: 'a100',
     });
     await renderWithOptions([MODE_OPTION, reasoningOption], modelOptions);
-    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="chat-model-selector-trigger-reasoning"]')?.textContent)
       .toContain('reasoningSelector.levels.medium');
     await click('chat-model-selector-btn');
@@ -935,10 +935,10 @@ describe('ModelSelector ACP mode picker', () => {
       row.focus();
       row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
-    expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:medium');
+    expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
     if (frameTarget === 'choices') {
       await act(async () => { vi.advanceTimersToNextFrame(); });
-      expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:medium');
+      expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
     }
     await act(async () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));

@@ -605,17 +605,16 @@ describe('ModelSelector provider levels', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="chat-model-selector-btn"]',
     );
-    const reasoningSummary = trigger?.querySelector(
+    const reasoningSummary = container.querySelector(
       '[data-testid="chat-model-selector-trigger-reasoning"]',
     );
     const dropdownIndicator = trigger?.querySelector(
       '[data-testid="chat-model-selector-dropdown-indicator"]',
     );
     expect(reasoningSummary?.textContent).toContain('reasoningSelector.levels.high');
-    expect(reasoningSummary?.nextElementSibling).toBe(dropdownIndicator);
-    expect(
-      container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]'),
-    ).toBeNull();
+    expect(dropdownIndicator).not.toBeNull();
+    expect(trigger?.contains(reasoningSummary)).toBe(false);
+    expect(reasoningSummary?.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).not.toBeNull();
 
   });
 

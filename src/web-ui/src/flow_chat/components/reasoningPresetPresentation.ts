@@ -192,6 +192,24 @@ export function resolveReasoningPresetChoice(
   return preset && (reasoningPresetChoices(presets).find(candidate => equivalenceKey(candidate) === equivalenceKey(preset)) ?? preset);
 }
 
+/** Presentation keys are never sent to the provider. In particular, Auto may
+ * mean a null reset, an explicit enable/adaptive ID, or no choice at all. */
+export function reasoningSliderChoices(presets: ReasoningPresetDescriptor[], allowDefaultReset: boolean, t: Translate) {
+  const ordered = reasoningPresetChoices(presets);
+  if (!ordered.length) return [];
+  const automatic = reasoningAutomaticValue(ordered, allowDefaultReset);
+  return [
+    ...(automatic === undefined ? [] : [{ value: 'auto', presetId: automatic, label: t('reasoningSelector.auto') }]),
+    ...ordered.filter(preset => !isAutomaticReasoningPreset(preset)).map(preset => ({
+      value: `preset:${preset.id}`, presetId: preset.id, label: presetDisplayLabel(preset, t),
+    })),
+  ];
+}
+
+export function reasoningSliderValue(selected: ReasoningPresetDescriptor | undefined) {
+  return selected && !isAutomaticReasoningPreset(selected) ? `preset:${selected.id}` : 'auto';
+}
+
 export function reasoningSelectionLabel(
   selected: ReasoningPresetDescriptor | undefined,
   t: Translate,

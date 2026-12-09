@@ -67,10 +67,10 @@ import {
 } from './modelSelectorDropdownPosition';
 import { AcpModeSelector } from './AcpModeSelector';
 import { ModelModeAnimation } from './ModelModeAnimation';
+import { ReasoningPresetSelector } from './ReasoningPresetSelector';
 import { ReasoningIntensityControl } from './ReasoningIntensityControl';
 import {
   reasoningPresetChoices,
-  reasoningSelectionLabel,
   resolveModelReasoningProjection,
   resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
@@ -475,6 +475,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   persistSharedModeDefault = true,
   disabled = false,
   disabledReason,
+  reasoningTriggerPresentation = 'label',
   openRequest = 0,
   onRequestMenuClosed,
 }) => {
@@ -1664,10 +1665,6 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     catalogReasoningPresets,
   );
   const effectiveReasoningDescriptor = selectedReasoningDescriptor ?? defaultReasoningDescriptor;
-  const currentReasoningLabel = reasoningSelectionLabel(
-    isAcpSession ? effectiveReasoningDescriptor : selectedReasoningDescriptor,
-    t,
-  );
   const isNativeModelSelection = !externalSelection && !isAcpSession;
   const modelInformationLoading = availability.status === 'loading'
     || (isNativeModelSelection && configLoadState === 'ready' && catalogLoadState === 'loading')
@@ -2666,6 +2663,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const displayedModel = externalSelection ? externalCurrentModel
     : isAcpSession ? (isAcpDraft || isManagedAcp ? acpCurrentModel : acpCurrentModel ?? acpAvailableModels[0] ?? null) : currentModel;
   const isAcpSelection = isAcpSession && !externalSelection;
+  const controlPreset = isAcpSelection ? effectiveReasoningDescriptor : selectedReasoningDescriptor;
+  // An ACP effort variant changes the concrete ID, not the owning model family.
+  const effortModelId = isAcpSelection
+    ? acpGroupedCatalog?.findGroupByModelId(acpActiveModelId)?.memberIds[0] ?? currentModelId
+    : externalSelection ? currentModelId : concreteModelId;
+  const effortTargetKey = JSON.stringify([routingIdentity, externalSelection?.providerLabel, effortModelId]);
   const showAcpStatusTrigger = isAcpSelection && (!acpOptions
     || (acpAvailableModels.length === 0 && !acpFastMode && !acpMode && !acpReasoning));
   const showModelChoices = !isAcpSelection || acpAvailableModels.length > 0 || showAcpStatusTrigger;
@@ -3005,20 +3008,35 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           {isAcpSelection && acpFastMode?.enabled && (
             <Icon glyph={Zap} size="xs" className="openbitfun-model-selector__fast-icon" />
           )}
-          {hasReasoningSettings && (
-            <span
-              className="openbitfun-model-selector__trigger-reasoning"
-              data-testid="chat-model-selector-trigger-reasoning"
-              data-openbitfun-component="model-selector"
-              data-openbitfun-part="reasoningSummary"
-            >
-              <span className="sr-only">{t('reasoningSelector.title')}: </span>
-              {currentReasoningLabel}
-            </span>
-          )}
           <Icon name="chevron-down" size="xs" className="openbitfun-model-selector__chevron" data-testid="chat-model-selector-dropdown-indicator" />
         </button>
       </Tooltip>
+      )}
+
+      {hasReasoningSettings && isSceneActive && (
+        <div
+          className="openbitfun-model-selector__trigger-reasoning"
+          data-testid="chat-model-selector-trigger-reasoning"
+          data-openbitfun-component="model-selector"
+          data-openbitfun-part="reasoningSummary"
+        >
+          <ReasoningPresetSelector
+            key={effortTargetKey}
+            projection={reasoningProjection}
+            selectedPreset={controlPreset?.id}
+            allowDefaultReset={!isAcpSelection}
+            disabled={pickerDisabled}
+            loading={reasoningLoading}
+            triggerPresentation={reasoningTriggerPresentation}
+            dropdownPlacement={dropdownPlacement}
+            modelMenuOpen={dropdownOpen}
+            onRequestOpen={() => {
+              requestOwnsMenuRef.current = false;
+              setDropdownOpen(false);
+            }}
+            onSelect={handleSelectReasoningPresetFromControl}
+          />
+        </div>
       )}
 
       {showAcpModeSelector && acpMode && (
@@ -3546,9 +3564,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     )}
                     {showPanelReasoningSettings && (
                       <ReasoningIntensityControl
-                        key={`${sessionId ?? ''}:${currentModelId}`}
+                        key={effortTargetKey}
                         presets={catalogReasoningPresets}
-                        selectedPreset={isAcpSelection ? effectiveReasoningDescriptor : selectedReasoningDescriptor}
+                        selectedPreset={controlPreset}
                         allowDefaultReset={!isAcpSelection}
                         presentation="settings-row"
                         active={dropdownOpen}

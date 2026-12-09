@@ -96,17 +96,12 @@ $model-mode-dust-sizes: ();
   }
 
   &__trigger-reasoning {
-    flex-shrink: 0;
-    margin-inline-start: 1px;
-    padding-inline-start: 7px;
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    max-inline-size: 7rem;
+    padding-inline-start: var(--openbitfun-space-1);
     border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
-    color: var(--openbitfun-color-content-secondary);
-    font-size: var(--openbitfun-type-flow-control-font-size);
-    font-weight: var(--openbitfun-type-body-sm-font-weight);
-    line-height: var(--openbitfun-type-body-sm-line-height);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   &__fast-icon {
@@ -272,6 +267,11 @@ $model-mode-dust-sizes: ();
     }
 
     &[data-menu-level='settings'] {
+      // Allow a full row of stop labels while the inline rail is visible.
+      &:has(.openbitfun-reasoning-control[data-expanded='true']) {
+        --openbitfun-overlay-menu-inline-size: min(21rem, calc(100vw - 16px));
+      }
+
       // The homepage is one compact settings card; detail menus retain their insets.
       --openbitfun-overlay-menu-surface-padding: 0px;
       --openbitfun-overlay-menu-scrollbar-gap: 0px;
