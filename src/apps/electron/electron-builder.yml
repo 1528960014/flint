@@ -6,6 +6,7 @@ directories:
   output: release
 
 asar: true
+afterPack: ./verify-packaged-daemon.cjs
 
 files:
   - dist/main.js

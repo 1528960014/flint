@@ -88,9 +88,11 @@ let sendFromProbe: (() => Promise<void>) | undefined;
 let sendDraftFromProbe: (() => Promise<void>) | undefined;
 let sendWithClearedComposerFromProbe: (() => Promise<void>) | undefined;
 
-function Probe({ sendImmediately }: { sendImmediately?: boolean } = {}) {
+function Probe({ sendImmediately, readInitialEffort }: { sendImmediately?: boolean;
+  readInitialEffort?: () => { modelName: string; reasoningPreset: string; reasoningModelId: string };
+} = {}) {
   const { sendMessage } = useMessageSender({
-    contexts: [],
+    contexts: [], readInitialEffort,
     onClearContexts: mocks.onClearContexts,
   });
   sendFromProbe = () => sendMessage('hello', { sendImmediately });
@@ -180,6 +182,33 @@ describe('useMessageSender', () => {
       }),
     );
     expect(mocks.onClearContexts).toHaveBeenCalledOnce();
+  });
+
+  it('materializes exactly the composer-owned logical selector, deployment and effort on ordinary send', async () => {
+    const selection = { modelName: 'fast', reasoningModelId: 'deployment-a', reasoningPreset: 'max' };
+    const readInitialEffort = vi.fn(() => selection);
+    await act(async () => root.render(<Probe readInitialEffort={readInitialEffort} />));
+    await act(async () => sendFromProbe?.());
+    expect(readInitialEffort).toHaveBeenCalledOnce();
+    expect(mocks.createChatSession).toHaveBeenCalledExactlyOnceWith({ workspacePath: '/workspace/project', ...selection }, 'Standard');
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('does not create or send after an async preference read outlives the composer choice', async () => {
+    let finish!: (v: string) => void;
+    mocks.getSendPreference.mockReturnValue(new Promise<string>(done => { finish = done; }));
+    let active = true;
+    const reader = () => {
+      if (!active) throw new Error('Composer selection changed');
+      return { modelName: 'fast', reasoningModelId: 'a', reasoningPreset: 'high' };
+    };
+    await act(async () => root.render(<Probe readInitialEffort={reader} />));
+    const pending = sendFromProbe!();
+    active = false;
+    finish('immediate');
+    await expect(pending).rejects.toThrow('Composer selection changed');
+    expect(mocks.createChatSession).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
   it.each(['immediate', 'queue'])('passes the %s composer preference to the authoritative submission', async behavior => {

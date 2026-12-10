@@ -93,6 +93,9 @@ pub struct AcpSessionOptions {
     /// agent has never advertised a selectable model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_disconnected: bool,
+    /// Live observations are not receipts for failed or outstanding selections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selection_unconfirmed: bool,
     /// The host has no agent-provided options snapshot for this session yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_initial_options: bool,

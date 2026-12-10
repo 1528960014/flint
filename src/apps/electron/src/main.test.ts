@@ -358,6 +358,7 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
       platform?: NodeJS.Platform;
       outDir?: string;
       repoRootDir?: string;
+      verify?: (bin: string) => void;
     }) => { status: 'missing' | 'skipped' | 'staged'; outPath?: string; sourcePath?: string };
   };
 
@@ -368,6 +369,8 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
     const exeName = 'flint-daemon';
     const sourceBin = path.join(cargoTarget, 'release', exeName);
     const outBin = path.join(outDir, exeName);
+    const verified: string[] = [];
+    const verify = (bin: string) => { assert.equal(bin, outBin); verified.push(fs.readFileSync(bin, 'utf8')); };
 
     fs.mkdirSync(path.dirname(sourceBin), { recursive: true });
     fs.mkdirSync(outDir, { recursive: true });
@@ -385,7 +388,7 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
       env: { CARGO_TARGET_DIR: cargoTarget },
       platform: 'linux',
       outDir,
-      repoRootDir: tmpDir,
+      repoRootDir: tmpDir, verify,
     });
     assert.equal(skipped.status, 'skipped');
     assert.equal(fs.readFileSync(outBin, 'utf8'), 'newer-remote-build');
@@ -396,7 +399,7 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
       env: { CARGO_TARGET_DIR: cargoTarget },
       platform: 'linux',
       outDir,
-      repoRootDir: tmpDir,
+      repoRootDir: tmpDir, verify,
     });
     assert.equal(forced.status, 'staged');
     assert.equal(fs.readFileSync(outBin, 'utf8'), 'older-local-build');
@@ -410,9 +413,10 @@ test('stage-daemon skips overwriting a newer dist/bin binary unless --force or F
       env: { FLINT_DAEMON_BIN: sourceBin },
       platform: 'linux',
       outDir,
-      repoRootDir: tmpDir,
+      repoRootDir: tmpDir, verify,
     });
     assert.equal(explicit.status, 'staged');
+    assert.deepEqual(verified, ['newer-remote-build', 'older-local-build', 'older-local-build']);
     assert.equal(fs.readFileSync(outBin, 'utf8'), 'older-local-build');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

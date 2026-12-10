@@ -6,7 +6,7 @@ import { activateSurface, getActiveSurfaceScope } from '@/infrastructure/peer-de
 import { act, cloneElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModelSelector } from './ModelSelector';
+import { ModelSelector, type ModelSelectorAvailability } from './ModelSelector';
 import { DefaultModelConfig } from '@/infrastructure/config/components/DefaultModelConfig';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { getRecentReasoningPreset } from '../utils/reasoningPresets';
@@ -41,9 +41,9 @@ vi.mock('@/infrastructure/api/service-api/ModelPoolAPI', async importOriginal =>
 beforeEach(() => {
   poolApiMocks.supported = false;
   poolApiMocks.btwSupported = true;
-  poolApiMocks.target.mockReset().mockResolvedValue({ selection: { kind: 'model', model_ref: 'acme-fast' } });
+  poolApiMocks.target.mockReset().mockImplementation(async ({ sessionId }) => ({ sessionId, selection: { kind: 'model', model_ref: 'acme-fast' }, reasoningPreset: null }));
   poolApiMocks.select.mockReset().mockImplementation(async (_request, selection) => {
-    const target = { selection };
+    const target = { selection, sessionId: _request.sessionId, reasoningPreset: null };
     poolApiMocks.target.mockResolvedValue(target);
     return target;
   });
@@ -244,6 +244,8 @@ describe('ModelSelector provider levels', () => {
     '[data-testid="chat-model-selector-options"]',
   );
 
+  let observed: ModelSelectorAvailability;
+  const onAvailability = (value: ModelSelectorAvailability) => { observed = value; };
   const renderSelector = async (
     models: unknown[] = CATALOG_MODELS,
     modeModel = 'primary',
@@ -261,6 +263,7 @@ describe('ModelSelector provider levels', () => {
       root.render(
         <ModelSelector
           currentMode='Standard'
+          onAvailabilityChange={onAvailability}
           sessionId={sessionId}
           reasoningTriggerPresentation="label"
         />,
@@ -288,7 +291,7 @@ describe('ModelSelector provider levels', () => {
     aiApiMocks.getModelCatalog.mockReset();
     vi.mocked(agentAPI.updateSessionModel).mockReset().mockImplementation(async request => {
       if (request.routingMode) routingHost.mode = request.routingMode as 'manual' | 'smart';
-      poolApiMocks.target.mockResolvedValue({ selection: { kind: 'model', model_ref: request.modelName } });
+      poolApiMocks.target.mockResolvedValue({ sessionId: request.sessionId, selection: { kind: 'model', model_ref: request.modelName }, reasoningPreset: request.reasoningPreset ?? null, reasoningModelId: request.reasoningPreset ? request.expectedDeploymentId : undefined });
     });
     notificationStore.clearActiveNotifications();
     notificationStore.clearHistory();
@@ -917,7 +920,7 @@ describe('ModelSelector provider levels', () => {
     expect(agentAPI.updateSessionModel).not.toHaveBeenCalled();
   });
 
-  it('offers and remembers reasoning presets before a session is created', async () => {
+  it('binds a pre-session reasoning choice only to this composer, logical slot and deployment', async () => {
     aiApiMocks.getModelCatalog.mockResolvedValue({
       version: 1,
       default_models: { primary: 'acme-fast' },
@@ -949,11 +952,17 @@ describe('ModelSelector provider levels', () => {
       )?.click();
     });
 
-    expect(getRecentReasoningPreset('acme-fast')).toBe('high');
+    const selected = observed.readInitialEffort!;
+    expect(selected()).toEqual({ modelName: 'primary', reasoningModelId: 'acme-fast', reasoningPreset: 'high' });
+    expect(getRecentReasoningPreset('acme-fast')).toBeUndefined();
     expect(flowChatStoreMocks.store.updateSessionReasoningPreset).not.toHaveBeenCalled();
     expect(container.querySelector(
       '[data-testid="chat-model-selector-trigger-reasoning"]',
     )?.textContent).toContain('reasoningSelector.levels.high');
+    await act(async () => { root.render(null); });
+    expect(selected).toThrow(/no longer current/);
+    await renderSelector();
+    expect(observed.readInitialEffort).toBeUndefined();
   });
 
   it('marks an explicit BTW model choice without changing future main-session defaults', async () => {
@@ -1018,11 +1027,11 @@ describe('ModelSelector provider levels', () => {
     expect(manualRow.querySelectorAll('[data-testid="chat-model-selector-settings-reasoning"]')).toHaveLength(1);
     expect(document.body.querySelector('[data-reasoning-mode="manual"] [data-openbitfun-name="reasoning-auto"]')).toBeNull();
     await openReasoning();
-    expect(getRecentReasoningPreset('acme-fast')).toBe('high');
+    expect(observed.readInitialEffort?.().reasoningPreset).toBe('high');
     await act(async () => {
       document.body.querySelector<HTMLButtonElement>('[data-openbitfun-value="preset:off"]')!.click();
     });
-    expect(getRecentReasoningPreset('acme-fast')).toBe('off');
+    expect(observed.readInitialEffort?.().reasoningPreset).toBe('off');
     expect(slider()).toBeNull();
     expect(document.body.querySelector('[data-testid="chat-model-selector-settings-reasoning"]')?.textContent)
       .toBe('modelSelector.home.effortreasoningSelector.levels.off');
@@ -1045,15 +1054,15 @@ describe('ModelSelector provider levels', () => {
 
 
 
-  it('rolls back an unpinned selection and context limit when the session update fails', async () => {
+  it('does not publish an unacknowledged model or context limit when the session update fails', async () => {
     flowChatStoreMocks.sessions.set('session-a', { config: {} });
     vi.mocked(agentAPI.updateSessionModel).mockRejectedValueOnce(new Error('session write failed'));
     await renderSelector(CATALOG_MODELS, 'umbra-main', 'session-a');
     await openMenu();
     await openProvider('provider-acme');
     await act(async () => modelOption('acme-deep')!.click());
-    expect(flowChatStoreMocks.store.updateSessionModelName).toHaveBeenLastCalledWith('session-a', undefined);
-    expect(flowChatStoreMocks.store.updateSessionMaxContextTokens).toHaveBeenLastCalledWith('session-a', undefined);
+    expect(flowChatStoreMocks.store.updateSessionModelName).not.toHaveBeenCalled();
+    expect(flowChatStoreMocks.store.updateSessionMaxContextTokens).not.toHaveBeenCalled();
     expect(configManager.setConfig).not.toHaveBeenCalled();
   });
 

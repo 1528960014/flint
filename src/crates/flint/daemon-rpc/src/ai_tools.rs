@@ -232,6 +232,8 @@ pub struct ModelPoolBinding {
 pub struct SessionModelTarget {
     pub session_id: String,
     pub selection: ModelSelection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_model_id: Option<String>,
     #[serde(default)]
     pub reasoning_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1710,6 +1712,7 @@ async fn load_configured_models_map(config_store: &ConfigStore) -> HashMap<Strin
 /// Thread-safe, atomically persisted store for the AI Tools & Developer Workflow
 /// command pack (Model Pools, Snapshots, Managed Worktrees, Token Usage).
 pub struct AiToolsStore {
+    kernel: Option<Arc<crate::kernel::DaemonKernelManager>>,
     base_dir: PathBuf,
     config_store: Arc<ConfigStore>,
     model_pool_lock: Mutex<()>,
@@ -1723,6 +1726,7 @@ impl AiToolsStore {
     /// Creates an isolated store rooted at `base_dir` sharing `config_store`.
     pub fn new(base_dir: PathBuf, config_store: Arc<ConfigStore>) -> Self {
         Self {
+            kernel: None,
             base_dir,
             config_store,
             model_pool_lock: Mutex::new(()),
@@ -1731,6 +1735,11 @@ impl AiToolsStore {
             worktree_lock: Mutex::new(()),
             token_usage_lock: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn with_kernel(mut self, kernel: Arc<crate::kernel::DaemonKernelManager>) -> Self {
+        self.kernel = Some(kernel);
+        self
     }
 
     /// Creates a store resolved from `FLINT_DATA_DIR` / OS defaults, sharing `config_store`.
@@ -2034,12 +2043,16 @@ impl AiToolsStore {
         Ok(())
     }
 
-    pub async fn get_session_model_target(
+    async fn get_session_model_target(
         &self,
+        scope: crate::sessions::SessionScope,
         session_id: &str,
     ) -> Result<SessionModelTarget, String> {
         if session_id.trim().is_empty() {
             return Err("sessionId is required".to_string());
+        }
+        if let Some(kernel) = &self.kernel {
+            return kernel.read_native_model_target(scope, session_id).await;
         }
         let _guard = self.model_pool_lock.lock().await;
         let targets: HashMap<String, SessionModelTarget> =
@@ -2059,13 +2072,15 @@ impl AiToolsStore {
         Ok(SessionModelTarget {
             session_id: session_id.to_string(),
             selection: default_selection,
+            reasoning_model_id: None,
             reasoning_preset: None,
             binding: None,
         })
     }
 
-    pub async fn update_session_model_target(
+    async fn update_session_model_target(
         &self,
+        scope: crate::sessions::SessionScope,
         session_id: &str,
         selection: ModelSelection,
         reasoning_preset: Option<String>,
@@ -2094,15 +2109,34 @@ impl AiToolsStore {
             }
         };
 
+        if matches!(&selection, ModelSelection::Pool { .. }) && reasoning_preset.is_some() {
+            return Err("A fixed-model reasoning override cannot be applied to a model pool".into());
+        }
+        if let Some(kernel) = &self.kernel {
+            let fixed = match &selection {
+                ModelSelection::Model { model_ref } => model_ref.clone(),
+                ModelSelection::Pool { .. } => binding.as_ref().ok_or("Model pool has no members")?.model_id.clone(),
+            };
+            let receipt = kernel.update_scoped_model_selection(
+                scope, session_id, &fixed, crate::kernel::SelectionGuard { require_target: true, ..Default::default() }, Some(reasoning_preset), None, binding, Some(events),
+            ).await?;
+            let target = SessionModelTarget {
+                session_id: session_id.to_owned(), selection,
+                reasoning_model_id: receipt["reasoningModelId"].as_str().map(str::to_owned),
+                reasoning_preset: receipt["reasoningPreset"].as_str().map(str::to_owned),
+                binding: serde_json::from_value(receipt["modelPoolBinding"].clone()).map_err(|e| e.to_string())?,
+            };
+            events.emit("model_pool://target_changed", serialize_json(&target, "session model target")?);
+            return Ok(target);
+        }
+
         let mut targets: HashMap<String, SessionModelTarget> =
             read_json_or_default(&self.session_targets_path());
-        let previous_preset = targets
-            .get(session_id)
-            .and_then(|t| t.reasoning_preset.clone());
         let target = SessionModelTarget {
             session_id: session_id.to_string(),
             selection,
-            reasoning_preset: reasoning_preset.or(previous_preset),
+            reasoning_model_id: None,
+            reasoning_preset,
             binding,
         };
         targets.insert(session_id.to_string(), target.clone());
@@ -3096,7 +3130,7 @@ fn register_model_pool_commands(router: &mut DaemonRouter, store: Arc<AiToolsSto
                 let req = unwrap_request(&params);
                 let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
-                let target = store.get_session_model_target(session_id).await?;
+                let target = store.get_session_model_target(crate::sessions::SessionScope::from_value(req), session_id).await?;
                 serialize_json(target, "session model target")
             }
         });
@@ -3120,7 +3154,7 @@ fn register_model_pool_commands(router: &mut DaemonRouter, store: Arc<AiToolsSto
                     get_non_empty_str(req, &["reasoningPreset", "reasoning_preset"])
                         .map(str::to_string);
                 let target = store
-                    .update_session_model_target(session_id, selection, reasoning_preset, &events)
+                    .update_session_model_target(crate::sessions::SessionScope::from_value(req), session_id, selection, reasoning_preset, &events)
                     .await?;
                 serialize_json(target, "session model target")
             }

@@ -104,6 +104,9 @@ pub struct ResolvedModelConfig {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub default_reasoning_effort: Option<String>,
+    /// Opaque preset ID and human label from the same catalog used to compile the request.
+    pub reasoning_choices: Vec<(String, String)>,
+    pub catalog_request: Option<crate::config::CatalogRequestPolicy>,
 }
 
 /// Pluggable model catalog injected by Flint Desktop (`ConfigService`) or standalone CLI (`EnvModelCatalog`).
@@ -140,13 +143,8 @@ impl ModelCatalogProvider for EnvModelCatalog {
                 self.default_cfg.api_base
             )),
             context_window: self.default_cfg.context_window,
-            supported_reasoning_efforts: Some(vec![
-                "off".into(),
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-                "xhigh".into(),
-            ]),
+            // A standalone endpoint has no host capability catalog.
+            supported_reasoning_efforts: None,
         }]
     }
 
@@ -170,14 +168,21 @@ impl ModelCatalogProvider for EnvModelCatalog {
             context_window: self.default_cfg.context_window,
             max_output_tokens: self.default_cfg.max_output_tokens,
             default_reasoning_effort: self.default_cfg.reasoning_effort.clone(),
+            reasoning_choices: vec![],
+            catalog_request: self.default_cfg.catalog_request.clone(),
         })
     }
+}
+
+struct SessionModel {
+    id: String,
+    choices: Vec<(String, String)>,
 }
 
 struct LiveSession {
     session_id: String,
     cwd: PathBuf,
-    current_model_id: Mutex<String>,
+    model: Mutex<SessionModel>,
     agent: Mutex<FreehandAgent>,
     control: AgentControlHandle,
     active_turn: AtomicBool,
@@ -463,7 +468,7 @@ impl FreehandAcpServer {
             .or_else(|| catalog_entries.first().map(|m| m.id.clone()))
             .unwrap_or_else(|| "gpt-6-astra".to_string());
 
-        let mut cfg = FreehandConfig {
+        let cfg = FreehandConfig {
             workdir: cwd.clone(),
             progress_updates: true,
             // Interactive Desktop ACP sessions should fail fast with a visible error rather
@@ -472,42 +477,46 @@ impl FreehandAcpServer {
             request_max_retries: 2,
             ..Default::default()
         };
-        if let Some(resolved) = self.catalog.resolve_model(&default_id).await {
-            apply_resolved_model(&mut cfg, &resolved);
-        }
-
         let session_dir = self.sessions_root.join(session_id);
+        let restoring = session_dir.join("config.json").is_file();
         let mut agent = FreehandAgent::open(session_dir.clone(), Some(cfg))
             .map_err(|e| Error::internal_error().data(e.to_string()))?;
         // Ensure workdir and interactive retry bounds match ACP mode even on reloaded sessions.
         agent.cfg.workdir = cwd.clone();
         agent.cfg.unbounded_connection_retries = false;
         agent.cfg.request_max_retries = agent.cfg.request_max_retries.min(2);
-        // Refresh live credentials/base_url/proxy if the model exists in catalog.
-        let current_model_id = if let Some(resolved) = self.catalog.resolve_model(&default_id).await {
-            if agent.items.is_empty() {
-                apply_resolved_model(&mut agent.cfg, &resolved);
-                agent.save_config();
-                resolved.id
+        // Restore a saved binding even when the user chose a model before the first
+        // prompt. Do not reuse another provider's credentials for a duplicate model name.
+        let mut binding = None;
+        if restoring {
+            if let Some(id) = agent.cfg.metadata.get("acp_catalog_model_id") {
+                binding = self.catalog.resolve_model(id).await.filter(|r| &r.id == id);
             } else {
-                // Keep session's existing model, refresh key/headers/proxy if matching entry exists in catalog.
-                let matched = catalog_entries
-                    .iter()
-                    .find(|e| e.id == agent.cfg.model || e.name == agent.cfg.model)
-                    .map(|e| e.id.clone())
-                    .unwrap_or_else(|| default_id.clone());
-                if let Some(r) = self.catalog.resolve_model(&matched).await {
-                    agent.cfg.api_key = r.api_key;
-                    agent.cfg.custom_headers = r.custom_headers;
-                    agent.cfg.proxy_url = r.proxy_url;
-                    agent.cfg.proxy_username = r.proxy_username;
-                    agent.cfg.proxy_password = r.proxy_password;
+                // Migration from configs written before ACP recorded the catalog ID.
+                for entry in catalog_entries.iter().filter(|e| e.id == agent.cfg.model || e.name == agent.cfg.model) {
+                    if let Some(r) = self.catalog.resolve_model(&entry.id).await {
+                        if r.provider == agent.cfg.provider && r.api_base == agent.cfg.api_base
+                            && r.request_url == agent.cfg.request_url
+                        {
+                            binding = Some(r);
+                            break;
+                        }
+                    }
                 }
-                matched
             }
-        } else {
-            default_id.clone()
+        }
+        let saved = binding.as_ref().and(agent.cfg.reasoning_effort.clone());
+        let resolved = match binding {
+            Some(r) => r,
+            None => self.catalog.resolve_model(&default_id).await.ok_or_else(|| {
+                Error::invalid_params().data("No enabled Freehand model available")
+            })?,
         };
+        apply_resolved_model(&mut agent.cfg, &resolved);
+        if saved.as_ref().is_some_and(|id| resolved.reasoning_choices.iter().any(|(key, _)| key == id)) {
+            agent.cfg.reasoning_effort = saved;
+        }
+        agent.save_config();
 
         // Start per-session zero-tax MCP loopback bridge if any MCP servers were provided.
         let mcp_map = convert_acp_mcp_servers(mcp_servers);
@@ -541,13 +550,13 @@ impl FreehandAcpServer {
         agent.set_approval_gate(gate);
 
         let control = agent.control_handle();
-        let config_options = build_config_options(&agent.cfg);
-        let models = build_model_state(&current_model_id, &catalog_entries);
+        let config_options = build_config_options(&agent.cfg, &resolved.reasoning_choices);
+        let models = build_model_state(&resolved.id, &catalog_entries);
 
         let live = Arc::new(LiveSession {
             session_id: session_id.to_string(),
             cwd,
-            current_model_id: Mutex::new(current_model_id),
+            model: Mutex::new(SessionModel { id: resolved.id, choices: resolved.reasoning_choices }),
             agent: Mutex::new(agent),
             control,
             active_turn: AtomicBool::new(false),
@@ -618,16 +627,15 @@ impl FreehandAcpServer {
         let mut new_cfg = agent.cfg.clone();
         apply_resolved_model(&mut new_cfg, &resolved);
         agent.switch_model(new_cfg);
-        *live.current_model_id.lock().await = resolved.id;
-
-        let updated_opts = build_config_options(&agent.cfg);
-        let _ = send_session_update(
+        let updated_opts = build_config_options(&agent.cfg, &resolved.reasoning_choices);
+        *live.model.lock().await = SessionModel { id: resolved.id, choices: resolved.reasoning_choices };
+        send_session_update(
             &live.connection,
             &sid,
             SessionUpdate::ConfigOptionUpdate(
                 agent_client_protocol::schema::ConfigOptionUpdate::new(updated_opts),
             ),
-        );
+        )?;
         Ok(SetSessionModelResponse::new())
     }
 
@@ -644,6 +652,7 @@ impl FreehandAcpServer {
             .clone();
 
         let mut agent = live.agent.lock().await;
+        let model = live.model.lock().await;
         match config_id.as_str() {
             "thinking" => {
                 let val = request
@@ -651,18 +660,10 @@ impl FreehandAcpServer {
                     .as_value_id()
                     .ok_or_else(|| Error::invalid_params().data("thinking requires a string value"))?
                     .to_string();
-                let normalized = match val.trim().to_ascii_lowercase().as_str() {
-                    "off" | "none" | "disabled" => "off",
-                    "minimal" | "min" | "low" => "low",
-                    "medium" | "med" => "medium",
-                    "high" => "high",
-                    "xhigh" | "max" | "maximum" => "xhigh",
-                    other => {
-                        return Err(Error::invalid_params()
-                            .data(format!("unsupported thinking effort '{other}'")))
-                    }
-                };
-                agent.cfg.reasoning_effort = Some(normalized.to_string());
+                if !model.choices.iter().any(|(id, _)| id == &val) {
+                    return Err(Error::invalid_params().data(format!("unsupported thinking effort '{val}' for this model")));
+                }
+                agent.cfg.reasoning_effort = Some(val);
                 agent.save_config();
             }
             "permission_policy" => {
@@ -701,7 +702,7 @@ impl FreehandAcpServer {
         }
 
         Ok(SetSessionConfigOptionResponse::new(build_config_options(
-            &agent.cfg,
+            &agent.cfg, &model.choices,
         )))
     }
 
@@ -786,12 +787,12 @@ impl FreehandAcpServer {
         }
 
         // Refresh latest API key and proxy settings from catalog right before running the turn.
-        let model_id = live.current_model_id.lock().await.clone();
         let mcp_note = live.mcp_note.lock().await.clone();
 
         live.active_turn.store(true, Ordering::SeqCst);
         let outcome = {
             let mut agent = live.agent.lock().await;
+            let model_id = live.model.lock().await.id.clone();
             if let Some(resolved) = self.catalog.resolve_model(&model_id).await {
                 if resolved.api_key.is_some() {
                     agent.cfg.api_key = resolved.api_key;
@@ -1077,6 +1078,7 @@ impl BashApprovalGate for AcpBashApprovalGate {
 }
 
 fn apply_resolved_model(cfg: &mut FreehandConfig, resolved: &ResolvedModelConfig) {
+    cfg.metadata.insert("acp_catalog_model_id".into(), resolved.id.clone());
     cfg.model = resolved.model_name.clone();
     cfg.provider = resolved.provider;
     cfg.api_base = resolved.api_base.clone();
@@ -1089,9 +1091,9 @@ fn apply_resolved_model(cfg: &mut FreehandConfig, resolved: &ResolvedModelConfig
     cfg.proxy_password = resolved.proxy_password.clone();
     cfg.context_window = resolved.context_window;
     cfg.max_output_tokens = resolved.max_output_tokens;
-    if let Some(ref eff) = resolved.default_reasoning_effort {
-        cfg.reasoning_effort = Some(eff.clone());
-    }
+    cfg.catalog_request = resolved.catalog_request.clone();
+    cfg.reasoning_effort = resolved.default_reasoning_effort.clone()
+        .or_else(|| resolved.reasoning_choices.first().map(|(id, _)| id.clone()));
 }
 
 fn build_model_state(
@@ -1119,27 +1121,7 @@ fn build_model_state(
     SessionModelState::new(current_model_id.to_string(), infos)
 }
 
-fn build_config_options(cfg: &FreehandConfig) -> Vec<SessionConfigOption> {
-    let current_effort = cfg
-        .reasoning_effort
-        .as_deref()
-        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "disabled" => "off",
-            "minimal" | "low" => "low",
-            "medium" => "medium",
-            "high" => "high",
-            "xhigh" | "max" => "xhigh",
-            _ => "high",
-        })
-        .unwrap_or("high");
-
-    let thinking_opts = vec![
-        SessionConfigSelectOption::new("off", "Off"),
-        SessionConfigSelectOption::new("low", "Low"),
-        SessionConfigSelectOption::new("medium", "Medium"),
-        SessionConfigSelectOption::new("high", "High"),
-        SessionConfigSelectOption::new("xhigh", "XHigh"),
-    ];
+fn build_config_options(cfg: &FreehandConfig, choices: &[(String, String)]) -> Vec<SessionConfigOption> {
     let perm_opts = vec![
         SessionConfigSelectOption::new("smart", "Smart (auto read-only)")
             .description("Auto-approve read-only inspection; ask before mutating commands"),
@@ -1149,10 +1131,16 @@ fn build_config_options(cfg: &FreehandConfig) -> Vec<SessionConfigOption> {
             .description("Run all bash commands without prompting (pure Freehand mode)"),
     ];
 
-    vec![
-        SessionConfigOption::select("thinking", "Thinking", current_effort, thinking_opts)
-            .description("Reasoning effort sent to the model")
-            .category(SessionConfigOptionCategory::ThoughtLevel),
+    let mut options = Vec::new();
+    if let Some(selected) = cfg.reasoning_effort.as_ref().filter(|id| choices.iter().any(|(key, _)| key == *id)) {
+        let values: Vec<_> = choices.iter().map(|(id, label)| {
+            SessionConfigSelectOption::new(id.clone(), label.clone())
+        }).collect();
+        options.push(SessionConfigOption::select("thinking", "Thinking", selected.clone(), values)
+            .description("Reasoning preset sent to the model")
+            .category(SessionConfigOptionCategory::ThoughtLevel));
+    }
+    options.extend([
         SessionConfigOption::select(
             "permission_policy",
             "Shell Policy",
@@ -1174,7 +1162,8 @@ fn build_config_options(cfg: &FreehandConfig) -> Vec<SessionConfigOption> {
             cfg.progress_updates,
         )
         .description("Remind the model to share brief updates during long tasks"),
-    ]
+    ]);
+    options
 }
 
 fn parse_bool_config_value(val: &SessionConfigOptionValue) -> Result<bool> {

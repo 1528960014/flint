@@ -18,6 +18,7 @@ interface ReasoningPresetSelectorProps {
   projection?: ReasoningCatalogProjection | null;
   selectedPreset?: string | null;
   allowDefaultReset?: boolean;
+  requireConfirmation?: boolean;
   disabled?: boolean;
   loading?: boolean;
   triggerPresentation?: 'meter' | 'label';
@@ -28,7 +29,7 @@ interface ReasoningPresetSelectorProps {
 }
 
 export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = ({
-  projection, selectedPreset, allowDefaultReset = true, disabled, loading,
+  projection, selectedPreset, allowDefaultReset = true, requireConfirmation, disabled, loading,
   triggerPresentation = 'meter', dropdownPlacement = 'top', modelMenuOpen, onRequestOpen, onSelect,
 }) => {
   const { t } = useI18n('flow-chat');
@@ -118,7 +119,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
 
   async function select(value: string) {
     const choice = choices.find(item => item.value === value);
-    if (!open || locked || pendingRef.current || !choice || choice.presetId === (selectedPreset ?? null)) return;
+    if (!open || locked || pendingRef.current || !choice || (!requireConfirmation && choice.presetId === (selectedPreset ?? null))) return;
     pendingRef.current = true;
     setPending(true);
     try {

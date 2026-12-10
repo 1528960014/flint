@@ -573,12 +573,22 @@ impl FreehandAgent {
             if let Ok(raw) = fs::read_to_string(&p) {
                 match serde_json::from_str::<FreehandConfig>(&raw) {
                     Ok(mut loaded) => {
-                        // Preserve runtime-injected API key & custom headers if disk omits them.
-                        if loaded.api_key.is_none() {
-                            loaded.api_key = self.cfg.api_key.clone();
-                        }
-                        if loaded.custom_headers.is_empty() && !self.cfg.custom_headers.is_empty() {
-                            loaded.custom_headers = self.cfg.custom_headers.clone();
+                        // Only inherit transient credentials and policy for the same binding.
+                        // start_locked reloads this file before each prompt.
+                        if loaded.provider == self.cfg.provider && loaded.model == self.cfg.model
+                            && loaded.api_base == self.cfg.api_base && loaded.request_url == self.cfg.request_url
+                            && loaded.metadata.get("acp_catalog_model_id") == self.cfg.metadata.get("acp_catalog_model_id")
+                        {
+                            if loaded.api_key.is_none() {
+                                loaded.api_key.clone_from(&self.cfg.api_key);
+                            }
+                            if loaded.custom_headers.is_empty() {
+                                loaded.custom_headers.clone_from(&self.cfg.custom_headers);
+                            }
+                            loaded.catalog_request.clone_from(&self.cfg.catalog_request);
+                            loaded.proxy_url.clone_from(&self.cfg.proxy_url);
+                            loaded.proxy_username.clone_from(&self.cfg.proxy_username);
+                            loaded.proxy_password.clone_from(&self.cfg.proxy_password);
                         }
                         self.cfg = loaded;
                     }
@@ -2400,7 +2410,7 @@ impl FreehandAgent {
             // Skip heavy reasoning on compaction calls (confirmed Flint design decision).
             let mut sum_cfg = self.cfg.clone();
             sum_cfg.max_output_tokens = Some(cap as u32);
-            sum_cfg.reasoning_effort = Some("off".to_string());
+            sum_cfg.reasoning_effort = sum_cfg.catalog_request.is_none().then(|| "off".into());
             sum_cfg.reasoning_summary = None;
             sum_cfg.parallel_tool_calls = true;
             if let Some(ref mut extra) = sum_cfg.request_extra {

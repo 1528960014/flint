@@ -1349,6 +1349,7 @@ struct CreateSessionInput {
     model_name: String,
     reasoning_preset: Option<String>,
     session_kind: SessionKind,
+    reasoning_model_id: Option<String>,
     project_workspace_path: Option<String>,
     relationship: Option<SessionRelationship>,
     extra: Map<String, Value>,
@@ -2076,7 +2077,9 @@ impl SessionStore {
             tool_call_count: 0,
             status: SessionStatus::Active,
             tags: Vec::new(),
-            custom_metadata: None,
+            custom_metadata: input.reasoning_preset.map(|id| serde_json::json!({
+                "reasoningPreset": id, "reasoningModelId": input.reasoning_model_id,
+            })),
             current_context_usage: None,
             relationship: input.relationship,
             todos: None,
@@ -2743,6 +2746,95 @@ impl SessionStore {
             .await
     }
 
+    /// Resolve the execution owner independently of the history viewer, which can
+    /// search unrelated projects. Raw kernel sessions may not have a record yet.
+    pub(super) async fn native_selection_record(
+        &self,
+        requested: SessionScope,
+        sid: &str,
+    ) -> Result<(Option<PathBuf>, Option<SessionMetadata>), String> {
+        validate_session_id(sid)?;
+        let scope = self.enrich_scope(requested.clone()).await;
+        if crate::chat_ai::is_acp_session_id_prefix(sid)
+            || scope.remote_connection_id.is_some()
+            || scope.remote_ssh_host.as_deref().is_some_and(|h| !h.eq_ignore_ascii_case("localhost"))
+        {
+            return Err("Session is not owned by the local native engine".into());
+        }
+
+        let scoped = !scope.is_empty();
+        let requested_dir = if scoped {
+            Some(self.resolve_sessions_dir_async(&scope, false).await?.dir)
+        } else {
+            None
+        };
+        let id = sid.to_owned();
+        let read = |dir: PathBuf| {
+            let id = id.clone();
+            tokio::task::spawn_blocking(move || read_session_metadata(&dir, &id))
+        };
+        let mut dir = requested_dir.clone();
+        let mut record = None;
+        if let Some(path) = &dir {
+            record = read(path.clone()).await.map_err(|e| e.to_string())??;
+        }
+        if record.is_none() {
+            if let Some(found) = self.locate_session_dir_async(&SessionScope::default(), sid).await? {
+                record = read(found.dir.clone()).await.map_err(|e| e.to_string())??;
+                dir = Some(found.dir);
+            }
+        }
+        if let Some(meta) = &record {
+            if meta.session_id != sid || meta.remote_connection_id.is_some()
+                || meta.remote_ssh_host.as_deref().is_some_and(|h| !h.eq_ignore_ascii_case("localhost"))
+                || crate::chat_ai::is_acp_session_metadata(sid, meta)
+            {
+                return Err("Session is not owned by the local native engine".into());
+            }
+            let ids = [meta.workspace_id.as_deref(), meta.project_workspace_id.as_deref()];
+            let execution_path = meta.extra.get("executionTarget")
+                .or_else(|| meta.custom_metadata.as_ref()?.get("executionTarget"))
+                .and_then(|target| target.get("rootPath").or_else(|| target.get("root_path")))
+                .and_then(Value::as_str);
+            let paths = [meta.workspace_path.as_deref(), meta.project_workspace_path.as_deref(), execution_path];
+            let matches_path = |requested: &str| paths.iter().flatten().any(|p|
+                normalize_path_key(p, None, None) == normalize_path_key(requested, None, None));
+            // Linked worktrees can use the execution or the owning project
+            // identity. A cross-bucket legacy lookup needs positive proof.
+            let foreign_bucket = scoped && requested_dir != dir;
+            if [scope.workspace_id.as_deref(), requested.project_workspace_id.as_deref()].into_iter().flatten()
+                .any(|id| ids.iter().any(Option::is_some) && !ids.contains(&Some(id)))
+                || [scope.workspace_path.as_deref(), requested.project_workspace_path.as_deref()].into_iter().flatten()
+                    .any(|p| paths.iter().any(Option::is_some) && !matches_path(p))
+                || (foreign_bucket && !scope.workspace_path.as_deref().is_some_and(matches_path))
+            {
+                return Err("Session does not belong to the selected workspace".into());
+            }
+        }
+        Ok((dir, record))
+    }
+
+    /// One serialized read/modify/write for selectors and reused native workers.
+    pub(super) async fn update_native_selection<T: Send + 'static>(
+        &self,
+        scope: SessionScope,
+        session_id: &str,
+        update: impl FnOnce(&mut SessionMetadata) -> Result<T, String> + Send + 'static,
+    ) -> Result<Option<T>, String> {
+        let scoped = !scope.is_empty();
+        let _io_guard = self.io_lock.lock().await;
+        let (dir, record) = self.native_selection_record(scope, session_id).await?;
+        let (Some(dir), Some(mut metadata)) = (dir, record) else {
+            return if scoped { Err("Session not found in the selected workspace".into()) } else { Ok(None) };
+        };
+        tokio::task::spawn_blocking(move || {
+            let result = update(&mut metadata)?;
+            write_session_metadata(&dir, &metadata)?;
+            rebuild_and_write_index(&dir, now_unix_ms())?;
+            Ok(Some(result))
+        }).await.map_err(|err| format!("Failed to persist session selection: {err}"))?
+    }
+
     /// Persists a session's model / reasoning / routing selection into its
     /// on-disk `metadata.json` (if persisted) under `self.io_lock` and rebuilds
     /// the bucket index so un-opened sessions retain model switches across restarts.
@@ -2751,23 +2843,14 @@ impl SessionStore {
         scope: SessionScope,
         session_id: &str,
         model_id: &str,
+        resolved_model_id: &str,
         reasoning_preset: Option<Option<String>>,
         routing_mode: Option<String>,
-    ) -> Result<bool, String> {
-        validate_session_id(session_id)?;
-        let scope = self.enrich_scope(scope).await;
-        let _io_guard = self.io_lock.lock().await;
-        let Some(resolved) = self.locate_session_dir_async(&scope, session_id).await? else {
-            return Ok(false);
-        };
-        let bucket_dir = resolved.dir;
-        let sid = session_id.to_string();
-        let model_owned = model_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let Some(mut metadata) = read_session_metadata(&bucket_dir, &sid)? else {
-                return Ok::<bool, String>(false);
-            };
-            let now = now_unix_ms();
+        pool_binding: Option<crate::ai_tools::ModelPoolBinding>,
+    ) -> Result<(), String> {
+        let model_owned = model_id.to_owned();
+        let deployment = resolved_model_id.to_owned();
+        self.update_native_selection(scope, session_id, move |metadata| {
             metadata.model_name = model_owned;
             let mut custom = metadata
                 .custom_metadata
@@ -2775,13 +2858,20 @@ impl SessionStore {
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            if let Some(binding) = pool_binding {
+                custom.insert("modelPoolBinding".into(), serde_json::to_value(binding).map_err(|e| e.to_string())?);
+            } else {
+                custom.remove("modelPoolBinding");
+            }
             if let Some(opt_reasoning) = reasoning_preset {
+                custom.remove("reasoning_preset");
                 match opt_reasoning
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
                     Some(preset) => {
+                        custom.insert("reasoningModelId".to_string(), Value::String(deployment));
                         custom.insert(
                             "reasoningPreset".to_string(),
                             Value::String(preset.to_string()),
@@ -2789,6 +2879,7 @@ impl SessionStore {
                     }
                     None => {
                         custom.remove("reasoningPreset");
+                        custom.remove("reasoningModelId");
                     }
                 }
             }
@@ -2804,12 +2895,8 @@ impl SessionStore {
             } else {
                 Some(Value::Object(custom))
             };
-            write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
-            Ok(true)
-        })
-        .await
-        .map_err(|err| format!("Failed to persist session model selection: {err}"))?
+            Ok(())
+        }).await.map(|_| ())
     }
 
     async fn set_session_archived(
@@ -4253,7 +4340,7 @@ fn metadata_to_session_response(meta: &SessionMetadata) -> SessionResponse {
         session_name: meta.session_name.clone(),
         agent_type: meta.agent_type.clone(),
         model_name: (!meta.model_name.trim().is_empty()).then(|| meta.model_name.clone()),
-        reasoning_preset: None,
+        reasoning_preset: crate::kernel::NativeExecutionSelection::from_metadata(Some(meta)).reasoning,
         last_user_dialog_agent_type: meta.last_user_dialog_agent_type.clone(),
         last_submitted_agent_type: meta.last_submitted_agent_type.clone(),
         state: "Idle".to_string(),
@@ -4782,6 +4869,7 @@ fn parse_create_session_input(req: &Value) -> Result<(SessionScope, CreateSessio
             agent_type,
             model_name,
             reasoning_preset,
+            reasoning_model_id: req.get("config").and_then(|c| str_field(c, &["reasoningModelId", "reasoning_model_id"])),
             session_kind,
             project_workspace_path,
             relationship,
@@ -4820,11 +4908,13 @@ pub fn register_session_commands_with_kernel(
 ) {
     {
         let store = Arc::clone(&store);
+        let kernel = kernel_manager.clone();
         router.register("create_session", move |params, events| {
             let store = Arc::clone(&store);
+            let kernel = kernel.clone();
             async move {
                 let req = unwrap_request(&params);
-                let (scope, input) = parse_create_session_input(req)?;
+                let (scope, mut input) = parse_create_session_input(req)?;
                 if let (Some(acp_bridge), Some(ws_store)) =
                     (store.get_acp_bridge(), store.get_workspace_store())
                 {
@@ -4878,6 +4968,19 @@ pub fn register_session_commands_with_kernel(
                             ));
                         }
                     }
+                }
+                if let (Some(kernel), Some(preset)) = (kernel, input.reasoning_preset.as_deref()) {
+                    use flint_kernel::ModelCatalogPort;
+                    let selector = if input.model_name.is_empty() { "primary" } else { &input.model_name };
+                    let model = kernel.catalog().resolve_model(selector).await
+                        .ok_or_else(|| format!("Cannot bind reasoning to unresolved model `{selector}`"))?;
+                    if input.reasoning_model_id.as_ref().is_some_and(|id| id != &model.id) {
+                        return Err("Draft model deployment changed before applying reasoning".into());
+                    }
+                    if !kernel.catalog().reasoning_preset_support(&model.id).await.supports(preset) {
+                        return Err(format!("Unsupported reasoning preset `{preset}` for model `{}`", model.id));
+                    }
+                    input.reasoning_model_id = Some(model.id);
                 }
                 let resp = store.create_session(scope, input, &events).await?;
                 serde_json::to_value(resp)

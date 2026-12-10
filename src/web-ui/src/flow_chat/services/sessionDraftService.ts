@@ -11,7 +11,7 @@ import { requireSessionOwningWorkspaceId } from '../utils/sessionOrdering';
 import { initializeSessionTitleMetadata } from './sessionTitleMetadata';
 import { createDefaultSessionTitleDescriptor } from '../utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
-import { isAcpAgentType, isAcpFlowSession } from '../utils/acpSession';
+import { acpAgentTypeFromSession, isAcpAgentType, isAcpFlowSession } from '../utils/acpSession';
 
 const pendingCreations = new Map<string, Promise<void>>();
 
@@ -81,7 +81,9 @@ export function selectDraftWorkspace(context: FlowChatContext, sessionId: string
       ...current,
       draft: { ...current.draft!, workspaceId },
       // The choice belongs to one repository; do not carry it to an unrelated root.
-      config: { ...current.config, worktreeIsolationRequested: undefined },
+      config: { ...current.config, worktreeIsolationRequested: undefined,
+        modelName: undefined, reasoningPreset: undefined, reasoningModelId: undefined,
+        modelPoolId: undefined, modelPoolBinding: undefined, modelPoolSelectionPending: false },
     }) };
   });
 }
@@ -140,11 +142,12 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
         }
       }
       response ??= await agentAPI.createSession({
-        sessionId, requestId: sessionId, sessionName: session.title ?? '', agentType: session.mode ?? 'Standard',
+        sessionId, requestId: sessionId, sessionName: session.title ?? '', agentType: acpAgentTypeFromSession(session) ?? session.mode ?? 'Standard',
         workspaceId: target.id, workspacePath: target.rootPath, projectWorkspacePath: project.rootPath,
         remoteConnectionId: remote ? target.connectionId : undefined,
         remoteSshHost: remote ? target.sshHost : undefined,
         config: { modelName: session.config.modelName, reasoningPreset: session.config.reasoningPreset,
+          reasoningModelId: session.config.reasoningModelId,
           enableTools: true, safeMode: true, autoCompact: session.config.autoCompact ?? true, enableContextCompression: session.config.enableContextCompression ?? true,
           remoteConnectionId: remote ? target.connectionId : undefined,
           remoteSshHost: remote ? target.sshHost : undefined },
@@ -198,7 +201,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
       if (support?.apiVersion === 1 && (ready.draft.modelRouting === 'manual' || support.available === true)) {
         await agentAPI.updateSessionModel({ ...request, routingMode: ready.draft.modelRouting,
           modelName: ready.draft.modelRouting === 'smart' ? 'primary' : ready.config.modelName ?? 'primary',
-          reasoningPreset: ready.config.reasoningPreset ?? null });
+          ...(ready.draft.modelRouting === 'smart' ? { reasoningPreset: null } : {}) });
         scope.assertCurrent('apply draft model routing');
       }
     }

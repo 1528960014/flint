@@ -19,7 +19,7 @@ use flint_freehand::{
 use futures::io::{AsyncRead as FuturesAsyncRead, AsyncWrite as FuturesAsyncWrite};
 use openbitfun_core::service::config::types::{AIModelConfig, GlobalConfig, ProxyConfig};
 use openbitfun_core::service::config::ConfigService;
-use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
+use openbitfun_core::util::errors::OpenBitFunResult;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use super::config::{AcpClientRequirementProbe, AcpRequirementProbeItem};
@@ -61,27 +61,22 @@ impl FlintModelCatalog {
         Self { config_service }
     }
 
-    async fn load_enabled_models(&self) -> Vec<AIModelConfig> {
-        let Ok(global) = self.config_service.get_config::<GlobalConfig>(None).await else {
-            return Vec::new();
-        };
-        global
-            .ai
-            .models
-            .into_iter()
-            .filter(|m| m.enabled && !m.model_name.trim().is_empty())
-            .collect()
+    async fn entries(&self) -> OpenBitFunResult<Vec<ModelCatalogEntry>> {
+        let global: GlobalConfig = self.config_service.get_config(None).await?;
+        let mut entries = Vec::new();
+        for model in global.ai.models.iter().filter(|m| m.enabled && !m.model_name.trim().is_empty()) {
+            if let Some(entry) = ai_model_to_catalog_entry(model).await {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
     }
 }
 
 #[async_trait]
 impl ModelCatalogProvider for FlintModelCatalog {
     async fn list_models(&self) -> Vec<ModelCatalogEntry> {
-        self.load_enabled_models()
-            .await
-            .into_iter()
-            .filter_map(|m| ai_model_to_catalog_entry(&m))
-            .collect()
+        self.entries().await.unwrap_or_default()
     }
 
     async fn default_model_id(&self) -> Option<String> {
@@ -118,7 +113,8 @@ impl ModelCatalogProvider for FlintModelCatalog {
             .ai
             .models
             .iter()
-            .find(|m| m.enabled && (m.id == model_id || m.model_name == model_id || m.name == model_id))
+            .find(|m| m.enabled && m.id == model_id)
+            .or_else(|| global.ai.models.iter().find(|m| m.enabled && (m.model_name == model_id || m.name == model_id)))
             .or_else(|| {
                 let resolved_id = if model_id.eq_ignore_ascii_case("primary") {
                     global.ai.resolve_model_selection("primary")
@@ -133,7 +129,7 @@ impl ModelCatalogProvider for FlintModelCatalog {
                     .iter()
                     .find(|m| m.enabled && m.id == resolved_id)
             })?;
-        ai_model_to_resolved(found, &global.ai.proxy)
+        ai_model_to_resolved(found, &global.ai.proxy).await
     }
 }
 
@@ -141,28 +137,15 @@ impl ModelCatalogProvider for FlintModelCatalog {
 pub(super) async fn list_freehand_models(
     config_service: &Arc<ConfigService>,
 ) -> OpenBitFunResult<Vec<AcpSessionModelOption>> {
-    let global = config_service
-        .get_config::<GlobalConfig>(None)
-        .await
-        .map_err(|e| OpenBitFunError::service(format!("Failed to load Flint AI models: {e}")))?;
-
-    Ok(global
-        .ai
-        .models
-        .iter()
-        .filter(|m| m.enabled && !m.model_name.trim().is_empty())
-        .filter_map(|m| {
-            let entry = ai_model_to_catalog_entry(m)?;
-            Some(AcpSessionModelOption {
-                id: entry.id,
-                name: entry.name,
-                provider_name: entry.provider_label,
-                description: entry.description,
-                supported_reasoning_efforts: entry.supported_reasoning_efforts,
-                context_window: entry.context_window,
-            })
-        })
-        .collect())
+    let catalog = FlintModelCatalog::new(Arc::clone(config_service));
+    Ok(catalog.entries().await?.into_iter().map(|entry| AcpSessionModelOption {
+        id: entry.id,
+        name: entry.name,
+        provider_name: entry.provider_label,
+        description: entry.description,
+        supported_reasoning_efforts: entry.supported_reasoning_efforts,
+        context_window: entry.context_window,
+    }).collect())
 }
 
 /// Spawn an in-process `FreehandAcpServer` connected over `tokio::io::duplex`.
@@ -191,13 +174,7 @@ pub(super) fn open_in_process_transport(
 }
 
 fn map_provider_kind(provider: &str) -> Option<ProviderKind> {
-    let norm = provider.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "response" | "responses" | "openai-responses" => Some(ProviderKind::OpenAiResponses),
-        "anthropic" | "claude" => Some(ProviderKind::Anthropic),
-        "openai" | "openai-chat" | "chat" | "gemini" | "google" => Some(ProviderKind::OpenAiChat),
-        _ => ProviderKind::parse_flexible(&norm),
-    }
+    ProviderKind::from_catalog_provider(provider)
 }
 
 fn extract_provider_display_name(model: &AIModelConfig, kind: ProviderKind) -> String {
@@ -241,7 +218,7 @@ fn extract_provider_display_name(model: &AIModelConfig, kind: ProviderKind) -> S
     kind.display_name().to_string()
 }
 
-fn ai_model_to_catalog_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry> {
+async fn ai_model_to_catalog_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry> {
     let kind = map_provider_kind(&model.provider)?;
     let display_name = if model.model_name.trim().is_empty() {
         model.name.trim().to_string()
@@ -250,15 +227,8 @@ fn ai_model_to_catalog_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry>
     };
     let provider_label = extract_provider_display_name(model, kind);
 
-    let supported_efforts = model.supported_reasoning_efforts.clone().or_else(|| {
-        Some(vec![
-            "off".to_string(),
-            "low".to_string(),
-            "medium".to_string(),
-            "high".to_string(),
-            "xhigh".to_string(),
-        ])
-    });
+    let projection = openbitfun_core::project_local_model_reasoning(model).await;
+    let supported_efforts = projection.presets.into_iter().map(|p| p.id).collect();
 
     Some(ModelCatalogEntry {
         id: model.id.clone(),
@@ -266,27 +236,25 @@ fn ai_model_to_catalog_entry(model: &AIModelConfig) -> Option<ModelCatalogEntry>
         provider_label: Some(provider_label.clone()),
         description: Some(format!("{provider_label} / {display_name}")),
         context_window: model.context_window.filter(|&w| w > 0).map(u64::from),
-        supported_reasoning_efforts: supported_efforts,
+        supported_reasoning_efforts: Some(supported_efforts),
     })
 }
 
-fn ai_model_to_resolved(
+async fn ai_model_to_resolved(
     model: &AIModelConfig,
     proxy: &ProxyConfig,
 ) -> Option<ResolvedModelConfig> {
-    let provider = map_provider_kind(&model.provider)?;
+    let provider = map_provider_kind(&model.provider)?
+        .for_endpoint(model.request_url.as_deref().unwrap_or(&model.base_url));
     let api_key = (!model.api_key.trim().is_empty()).then(|| model.api_key.clone());
     let custom_headers: HashMap<String, String> = model.custom_headers.clone().unwrap_or_default();
-    let default_effort = model
-        .reasoning
-        .as_ref()
-        .and_then(|r| serde_json::to_value(r).ok())
-        .and_then(|v| {
-            v.get("default_preset")
-                .or_else(|| v.get("defaultPreset"))
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_ascii_lowercase())
-        });
+    let projection = openbitfun_core::project_local_model_reasoning(model).await;
+    let default_effort = projection.default_preset.clone();
+    let reasoning_choices = projection.presets.iter().map(|p| (p.id.clone(), p.label.clone())).collect();
+    let options = openbitfun_core::catalog_request_options(model, projection);
+    let policy = flint_freehand::config::CatalogRequestPolicy::new(move |body, id| {
+        options.apply(body, id).map_err(|e| e.to_string())
+    });
     let (proxy_url, proxy_username, proxy_password) =
         if proxy.enabled && !proxy.url.trim().is_empty() {
             (
@@ -318,6 +286,8 @@ fn ai_model_to_resolved(
         context_window: model.context_window.filter(|&w| w > 0).map(u64::from),
         max_output_tokens: model.max_tokens.filter(|&t| t > 0),
         default_reasoning_effort: default_effort,
+        reasoning_choices,
+        catalog_request: Some(policy),
     })
 }
 
@@ -348,11 +318,11 @@ mod tests {
         assert_eq!(map_provider_kind("anthropic"), Some(ProviderKind::Anthropic));
         assert_eq!(map_provider_kind("claude"), Some(ProviderKind::Anthropic));
         assert_eq!(map_provider_kind("openai"), Some(ProviderKind::OpenAiChat));
-        assert_eq!(map_provider_kind("gemini"), Some(ProviderKind::OpenAiChat));
+        assert_eq!(map_provider_kind("gemini"), Some(ProviderKind::GeminiNative));
     }
 
-    #[test]
-    fn converts_flint_ai_model_config_to_catalog_and_resolved_config() {
+    #[tokio::test]
+    async fn converts_flint_ai_model_config_to_catalog_and_resolved_config() {
         let mut headers = HashMap::new();
         headers.insert("X-Channel".to_string(), "acme".to_string());
         let mut model: AIModelConfig = serde_json::from_value(serde_json::json!({
@@ -374,7 +344,7 @@ mod tests {
         .expect("deserialize AIModelConfig");
         model.custom_headers = Some(headers);
 
-        let entry = ai_model_to_catalog_entry(&model).expect("catalog entry");
+        let entry = ai_model_to_catalog_entry(&model).await.expect("catalog entry");
         assert_eq!(entry.id, "mdl_astra");
         assert_eq!(entry.name, "gpt-6.2-astra");
         assert_eq!(entry.provider_label.as_deref(), Some("Acme"));
@@ -394,7 +364,7 @@ mod tests {
             "capabilities": []
         }))
         .expect("deserialize channel model");
-        let channel_entry = ai_model_to_catalog_entry(&channel_model).expect("channel catalog entry");
+        let channel_entry = ai_model_to_catalog_entry(&channel_model).await.expect("channel catalog entry");
         assert_eq!(channel_entry.name, "glm-5");
         assert_eq!(channel_entry.provider_label.as_deref(), Some("ProviderA"));
         assert_eq!(channel_entry.description.as_deref(), Some("ProviderA / glm-5"));
@@ -405,7 +375,7 @@ mod tests {
             username: Some("alice".to_string()),
             password: Some("secret".to_string()),
         };
-        let resolved = ai_model_to_resolved(&model, &proxy).expect("resolved config");
+        let resolved = ai_model_to_resolved(&model, &proxy).await.expect("resolved config");
         assert_eq!(resolved.provider, ProviderKind::OpenAiResponses);
         assert_eq!(resolved.model_name, "gpt-6.2-astra");
         assert_eq!(

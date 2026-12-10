@@ -149,10 +149,10 @@ if ($ResolvedDaemon) {
     Write-Host "[flint-electron] Daemon:   $ResolvedDaemon" -ForegroundColor Green
 } else {
     if ($SmokeTest.IsPresent) {
-        Write-Error 'flint-daemon.exe not found. Build it first with: cargo build -p flint-daemon'
+        Write-Error 'flint-daemon.exe not found. Build it first with: node src/apps/electron/build-daemon.mjs'
         exit 1
     }
-    Write-Warning 'flint-daemon.exe not found; launching in UI-only preview mode. Build with: cargo build -p flint-daemon'
+    Write-Warning 'flint-daemon.exe not found; launching in UI-only preview mode. Build with: node src/apps/electron/build-daemon.mjs'
 }
 
 # 4. Resolve renderer target (FLINT_RENDERER_URL or built web-ui dist).

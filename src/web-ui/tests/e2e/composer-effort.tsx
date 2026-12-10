@@ -19,8 +19,9 @@ const query = new URLSearchParams(location.search);
 const theme = query.get('theme') ?? 'flint-paper';
 const lang = query.get('lang') === 'en' ? 'en-US' : 'zh-CN';
 const expanded = query.has('expanded');
-const levels = query.has('seven') ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'max'];
-const model = 'Standard · Local chat';
+const acp = query.has('acp-six');
+const levels = acp || query.has('seven') ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'max'];
+const model = acp ? 'ACP · Local fixture' : 'Standard · Local chat';
 const fixture = Object.assign(window, { effortWrites: [] as (string | null)[], editorRenders: 0 });
 i18nAPI.getCurrentLanguage = async () => lang;
 const reasoningCatalog: ExternalModelSelection['reasoningCatalog'] = {
@@ -46,7 +47,8 @@ function Fixture() {
     <ComposerEffortSurface className="openbitfun-chat-input__box" data-openbitfun-component="chat-input" data-openbitfun-part="box">
       <ChatComposer className="openbitfun-chat-input__composer" layout={expanded ? 'expanded' : 'compact'} endActions={
         <div className="openbitfun-chat-input__actions-right">
-          <div className="openbitfun-chat-input__model-action"><ModelSelector currentMode="Standard" externalSelection={selection}
+          <div className="openbitfun-chat-input__model-action"><ModelSelector currentMode={acp ? 'acp:fixture' : 'Standard'}
+            sessionId={acp ? 'effort-fixture' : undefined} externalSelection={acp ? undefined : selection}
             reasoningTriggerPresentation="label" dropdownPlacement={expanded ? 'bottom' : 'top'} /></div>
           <span className="openbitfun-chat-input__send-action" data-openbitfun-action="send"><ChatComposerActionButton
             className="openbitfun-chat-input__send-button" aria-label={lang === 'en-US' ? 'Send' : '发送'}
@@ -58,6 +60,24 @@ function Fixture() {
 }
 async function mount() {
   await i18nService.initialize();
+  if (acp) {
+    const { ACPClientAPI } = await import('@/infrastructure/api/service-api/ACPClientAPI');
+    const { FlowChatStore } = await import('@/flow_chat/store/FlowChatStore');
+    FlowChatStore.getInstance().createSession('effort-fixture', { agentType: 'acp:fixture', modelName: model });
+    let currentValue = 'medium';
+    const options = () => ({ currentModelId: model, availableModels: [{ id: model, name: model }],
+      configOptions: [{ type: 'select' as const, id: 'thinking', category: 'thought_level', name: 'Thinking',
+        currentValue, options: levels.map(value => ({ value, name: value })) }] });
+    ACPClientAPI.getSessionOptions = async () => options();
+    ACPClientAPI.onSessionOptionsChanged = () => () => {};
+    ACPClientAPI.setSessionConfigOption = async request => {
+      if (request.expectedModelId !== model || request.configId !== 'thinking'
+        || request.value.type !== 'select' || !levels.includes(request.value.value)) throw new Error('Unexpected fixture write');
+      currentValue = request.value.value;
+      fixture.effortWrites.push(currentValue);
+      return options();
+    };
+  }
   await appearanceRuntime.initialize(buildBuiltinAppearance(builtinAppearancePalettes.find(p => p.id === theme)!));
   document.documentElement.lang = lang;
   document.documentElement.dir = query.has('rtl') ? 'rtl' : 'ltr';

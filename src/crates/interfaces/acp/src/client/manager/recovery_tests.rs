@@ -63,10 +63,14 @@ impl TestSession {
     }
 
     async fn save_history(&self, custom: serde_json::Value) -> OpenBitFunResult<()> {
+        self.save_client_history("opencode", custom).await
+    }
+
+    async fn save_client_history(&self, client: &str, custom: serde_json::Value) -> OpenBitFunResult<()> {
         let mut metadata = SessionMetadata::new(
             CHAT.into(),
             "chat".into(),
-            "acp:opencode".into(),
+            format!("acp:{client}"),
             "primary".into(),
         );
         metadata.custom_metadata = Some(custom);
@@ -221,6 +225,136 @@ impl TestSession {
             )
             .await
     }
+}
+
+// In-memory ACP peer, with the real session store. This verifies protocol
+// receipts and prompt admission, not an online provider request.
+fn selection_options(model: &str, effort: &str) -> serde_json::Value {
+    json!([
+        {"id":"model","name":"Model","category":"model","type":"select","currentValue":model,
+         "options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]},
+        {"id":"thinking","name":"Reasoning","category":"thought_level","type":"select","currentValue":effort,
+         "options":[{"value":"low","name":"Low"},{"value":"Exact","name":"High"}]}
+    ])
+}
+
+impl TestSession {
+    async fn options(&self) -> OpenBitFunResult<AcpSessionOptions> {
+        let path = self.root.path();
+        self.service.get_session_options("opencode", Some(path.display().to_string()), None,
+            Some(path.into()), CHAT.into()).await
+    }
+
+    async fn select_effort(&self, client: &str, value: &str) -> OpenBitFunResult<AcpSessionOptions> {
+        let path = self.root.path();
+        self.service.set_session_config_option(SetAcpSessionConfigOptionRequest {
+            client_id: client.into(), session_id: CHAT.into(), workspace_id: None,
+            workspace_path: Some(path.display().to_string()), remote_connection_id: None,
+            remote_ssh_host: None, expected_model_id: Some("a".into()), config_id: "thinking".into(),
+            value: AcpSessionConfigValue::Select { value: value.into() },
+        }, Some(path.into())).await
+    }
+
+    async fn selection_fields(&self) -> OpenBitFunResult<serde_json::Value> {
+        Ok(self.storage.load_session_metadata(self.root.path(), CHAT).await?
+            .expect("persisted session").custom_metadata.expect("selection fields"))
+    }
+}
+
+#[tokio::test]
+async fn failed_selection_needs_a_matching_receipt_even_after_notifications_and_restart() -> OpenBitFunResult<()> {
+    let mut s = TestSession::new().await?;
+    s.save_history(json!({})).await?;
+    let mut peer = s.connect(None).await;
+    let (options, _) = tokio::join!(s.options(), peer.reply("session/new",
+        json!({"result":{"sessionId":"original","configOptions":selection_options("a","low")}})));
+    assert_eq!(confirmed_thought(&options?).as_deref(), Some("low"));
+    let saved = s.selection_fields().await?["acpSessionOptions"].clone();
+    assert!(!saved.is_null());
+    let wrong_engine = s.select_effort("omp", "Exact").await.unwrap_err();
+    assert!(wrong_engine.to_string().contains("engine changed"));
+    assert!(s.selection_fields().await?.get("acpSelectionUnconfirmed").is_none());
+
+    let mut missing_model = selection_options("a", "Exact");
+    missing_model.as_array_mut().unwrap().remove(0);
+    for response in [
+        json!({"error":{"code":-32603,"message":"refused"}}),
+        json!({"result":{"configOptions":[]}}),
+        json!({"result":{"configOptions":missing_model}}),
+        json!({"result":{"configOptions":selection_options("b","Exact")}}),
+        json!({"result":{"configOptions":selection_options("a","low")}}),
+    ] {
+        let (rejected, write) = tokio::join!(s.select_effort("opencode", "Exact"),
+            peer.reply("session/set_config_option", response));
+        assert_eq!(write["value"], "Exact");
+        assert!(rejected.is_err(), "bad receipt accepted: {rejected:?}");
+        assert!(s.prompt("must not send").await.unwrap_err().to_string().contains("unconfirmed"));
+        let fields = s.selection_fields().await?;
+        assert_eq!(fields["acpSelectionUnconfirmed"], true);
+        assert_eq!(fields["acpSessionOptions"], saved);
+    }
+
+    // No response: let the real 25-second RPC deadline elapse on the test clock.
+    let (timed_out, ()) = tokio::join!(s.select_effort("opencode", "Exact"), async {
+        assert_eq!(peer.request().await["method"], "session/set_config_option");
+        tokio::time::pause();
+        tokio::time::advance(SESSION_RPC_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+    });
+    assert!(matches!(timed_out, Err(OpenBitFunError::Timeout(_))));
+    peer.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"original",
+        "update":{"sessionUpdate":"config_option_update","configOptions":selection_options("a","Exact")}}})).await;
+    tokio::task::yield_now().await;
+    assert!(s.options().await?.selection_unconfirmed);
+    let fields = s.selection_fields().await?;
+    assert_eq!(fields["acpSessionOptions"], saved);
+    drop(peer);
+    s.restart()?;
+    let mut fresh = s.connect(None).await;
+    let (blocked, _) = tokio::join!(s.prompt("still must not send"), fresh.reply("session/resume",
+        json!({"result":{"configOptions":selection_options("a","Exact")}})));
+    assert!(blocked.unwrap_err().to_string().contains("unconfirmed"));
+    assert_eq!(s.selection_fields().await?["acpSessionOptions"], saved);
+    let (confirmed, _) = tokio::join!(s.select_effort("opencode", "Exact"), fresh.reply(
+        "session/set_config_option", json!({"result":{"configOptions":selection_options("a","Exact")}})));
+    assert!(!confirmed?.selection_unconfirmed);
+    assert!(s.selection_fields().await?.get("acpSelectionUnconfirmed").is_none());
+    let (sent, request) = tokio::join!(s.prompt("confirmed now"), fresh.finish_with_text("ok", "end_turn"));
+    assert_eq!(sent?, "ok");
+    assert_eq!(request["prompt"][0]["text"], "confirmed now");
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_reasoning_mismatch_does_not_become_a_bound_default_on_retry() -> OpenBitFunResult<()> {
+    let mut s = TestSession::new().await?;
+    s.save_history(json!({"acpDefaultModelId":"a","acpDefaultReasoningPreset":"Exact"})).await?;
+    for expect_success in [false, true] {
+        s.restart()?;
+        let mut peer = s.connect(None).await;
+        let (result, ()) = tokio::join!(s.prompt("first turn"), async {
+            peer.reply("session/new", json!({"result":{"sessionId":"original",
+                "configOptions":selection_options("b","low")}})).await;
+            let model = peer.reply("session/set_config_option",
+                json!({"result":{"configOptions":selection_options("a","low")}})).await;
+            assert_eq!(model["value"], "a");
+            let effort = peer.reply("session/set_config_option",
+                json!({"result":{"configOptions":selection_options("a",if expect_success {"Exact"} else {"low"})}})).await;
+            assert_eq!(effort["value"], "Exact");
+            if expect_success {
+                peer.finish_with_text("ok", "end_turn").await;
+            }
+        });
+        if expect_success {
+            assert_eq!(result?, "ok");
+        } else {
+            assert!(result.unwrap_err().to_string().contains("did not confirm"));
+            let fields = s.selection_fields().await?;
+            assert!(fields.get("acpRemoteSessionId").is_none());
+            assert_eq!(fields["acpDefaultReasoningPreset"], "Exact");
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -2159,7 +2293,7 @@ async fn releasing_while_the_admitted_turn_loads_never_sends_its_prompt() -> Ope
 async fn antigravity_busy_resume_does_not_fall_back_to_load() -> OpenBitFunResult<()> {
     let fixture = TestSession::new().await?;
     fixture
-        .save_history(json!({"acpRemoteSessionId": "original"}))
+        .save_client_history(antigravity::ID, json!({"acpRemoteSessionId": "original"}))
         .await?;
     let mut agent = Harness::new().await;
     let key = session_client_connection_id(antigravity::ID, CHAT);

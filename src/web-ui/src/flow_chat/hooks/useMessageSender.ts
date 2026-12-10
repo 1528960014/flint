@@ -51,6 +51,8 @@ const log = createLogger('FlowChat');
 interface UseMessageSenderProps {
   /** Current session ID */
   currentSessionId?: string;
+  /** Checked at the moment this composer creates its first draft. */
+  readInitialEffort?: () => { modelName: string; reasoningPreset: string; reasoningModelId: string };
   /** Context items */
   contexts: ContextItem[];
   /** Clear contexts callback */
@@ -111,6 +113,7 @@ export function useMessageSender(props: UseMessageSenderProps): UseMessageSender
   const canSetInitialBtwTarget = supportsBtwModelPools();
   const {
     currentSessionId,
+    readInitialEffort,
     contexts,
     onClearContexts,
     onSuccess,
@@ -176,7 +179,7 @@ export function useMessageSender(props: UseMessageSenderProps): UseMessageSender
         const agentType = currentAgentType || 'Standard';
         const sessionConfig = flowChatSessionConfigForCurrentWorkspace();
 
-        sessionId = await flowChatManager.createChatDraft(sessionConfig, agentType);
+        sessionId = await flowChatManager.createChatDraft({ ...sessionConfig, ...readInitialEffort?.() }, agentType);
         agentTypeForSend =
           FlowChatManager.getInstance().getFlowChatState().sessions.get(sessionId)?.mode ||
           agentType;
@@ -366,6 +369,7 @@ export function useMessageSender(props: UseMessageSenderProps): UseMessageSender
     canSetInitialBtwModel,
     canSetInitialBtwTarget,
     currentSessionId,
+    readInitialEffort,
     contexts,
     onClearContexts,
     onSuccess,

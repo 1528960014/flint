@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { once } from 'node:events';
 import { modelId, modelKey } from './sandbox.mjs';
-import { note, probeReply, summary } from './model-server.mjs';
+import { effortPrompt, note, probeReply, summary } from './model-server.mjs';
 
 const acpId = 'gate-acp-archive';
 const acpReply = 'Archived ACP reply from the sandbox.';
@@ -160,6 +160,36 @@ async function switchSession({ evaluate, wait }, { sessionId, workspaceId, mode 
   }, { sessionId, mode, modelId, acpReply }));
 }
 
+async function selectEffortAndSend({ evaluate, wait, wc, root, rpc }, target) {
+  const click = (description, selector) => wait(description, () => evaluate(selector => {
+    const el = [...document.querySelectorAll(selector)].find(e => !e.disabled && e.checkVisibility() && e.getClientRects().length);
+    if (!el) return false;
+    el.click(); return true;
+  }, selector));
+  await click('open composer effort slider', '[data-testid="chat-reasoning-preset-selector-btn"]');
+  await click('select advertised Max', '[data-testid="chat-reasoning-preset-selector-menu"] button[data-openbitfun-value="preset:max"]');
+  await wait('confirmed Max in composer', () => evaluate(() => [...document.querySelectorAll('[data-testid="chat-model-selector-trigger-reasoning"]')]
+    .some(e => e.checkVisibility() && e.innerText.toLowerCase().includes('max'))));
+  fs.writeFileSync(path.join(root, 'composer-max.png'), (await wc.capturePage()).toPNG());
+  await wait('focus chat input after effort selection', () => evaluate(() => {
+    const field = [...document.querySelectorAll('[data-testid="chat-input-textarea"]')].find(e => e.isContentEditable && e.checkVisibility());
+    field?.focus();
+    return !!field && document.activeElement === field;
+  }));
+  await wc.debugger.sendCommand('Input.insertText', { text: effortPrompt });
+  await evaluate(() => { window.gateEvents.length = 0; });
+  await click('send ordinary composer turn', '[data-testid="chat-input-send-btn"]');
+  const turnId = await wait('new ordinary composer turn completed', () => evaluate(() =>
+    window.gateEvents.find(e => e.name === 'dialog-turn-completed')?.payload.turnId));
+  // History writes follow the streamed completion; wait for the matching
+  // ordinary record rather than racing the renderer's persistence queue.
+  await wait('matching ordinary turn persisted', async () => {
+    const view = await rpc('restore_session_view', target);
+    return view.turns.some(t => t.turnId === turnId && t.kind !== 'manual_compaction' &&
+      JSON.stringify(t.userMessage ?? '').includes(effortPrompt));
+  });
+}
+
 export async function exercise(ctx) {
   const { rpc, wc, root } = ctx;
   const project = await rpc('open_workspace', { path: path.join(root, 'workspace') });
@@ -186,4 +216,5 @@ export async function exercise(ctx) {
   for (const session of [...native.slice(1), readonly, { ...scope, sessionId: acpId, mode: 'acp' }, native[0]]) {
     await switchSession(ctx, session);
   }
+  await selectEffortAndSend(ctx, { ...scope, sessionId: native[0].sessionId });
 }

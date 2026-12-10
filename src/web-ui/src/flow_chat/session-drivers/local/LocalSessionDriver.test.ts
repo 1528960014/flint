@@ -80,7 +80,6 @@ vi.mock('../../services/flow-chat-manager/PersistenceModule', () => ({
 vi.mock('../../utils/modelSync', () => ({ syncSessionModelSelection: vi.fn() }));
 vi.mock('../../utils/modelResolution', () => ({
   getModelMaxTokens: vi.fn(async () => 32000),
-  resolveReasoningPresetForSessionCreation: vi.fn(async () => 'balanced'),
 }));
 vi.mock('../../services/sessionTitleMetadata', () => ({
   initializeSessionTitleMetadata: vi.fn(async (_id, descriptor) => descriptor),
@@ -114,11 +113,20 @@ describe('localSessionDriver conversation creation', () => {
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession.mock.calls[0][0]).toBe('reserved-session');
     expect(createSession.mock.calls[0][1]).toMatchObject({
-      workspaceId: 'project', modelName: 'selected-model', reasoningPreset: 'balanced',
+      workspaceId: 'project', modelName: 'selected-model', reasoningPreset: undefined,
     });
     expect(createSession.mock.calls[0].at(-1)).toEqual({
       workspaceId: 'project', phase: 'editing', turnId: expect.any(String),
     });
+  });
+
+  it('reserves the chosen deployment and effort for this draft only', async () => {
+    const createSession = vi.fn();
+    const context = { flowChatStore: { createSession } } as any;
+    await localSessionDriver.createSession(context, { ...seed(), config: { modelName: 'deploy-b', reasoningPreset: 'high' } });
+    await localSessionDriver.createSession(context, { ...seed(), draftId: 'another', config: { modelName: 'deploy-b' } });
+    expect(createSession.mock.calls.map(call => [call[1].modelName, call[1].reasoningPreset]))
+      .toEqual([['deploy-b', 'high'], ['deploy-b', undefined]]);
   });
 
   it('stores the default pool as pending intent until a draft is materialized', async () => {

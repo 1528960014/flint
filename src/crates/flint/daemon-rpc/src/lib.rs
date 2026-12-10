@@ -377,16 +377,15 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&config_store),
     ));
     let flint_native_store = Arc::new(flint_native::FlintNativeStore::with_roots(roots.clone()));
-    let ai_tools_store = Arc::new(ai_tools::AiToolsStore::new(
-        base_dir.clone(),
-        Arc::clone(&config_store),
-    ));
     let kernel_manager = Arc::new(kernel::DaemonKernelManager::new(
         base_dir.clone(),
         Arc::clone(&config_store),
         Arc::clone(&workspace_store),
         Arc::clone(&session_store),
     ));
+    let ai_tools_store = Arc::new(ai_tools::AiToolsStore::new(
+        base_dir.clone(), Arc::clone(&config_store),
+    ).with_kernel(Arc::clone(&kernel_manager)));
     let infra_ext_store = Arc::new(infra_ext::InfraExtStore::new(
         base_dir,
         Arc::clone(&config_store),

@@ -83,17 +83,16 @@ pub struct GlobalConfigManager;
 impl GlobalConfigManager {
     /// Initializes the global configuration service.
     pub async fn initialize() -> OpenBitFunResult<()> {
+        // Serialize first use. A failed validation must leave initialization retryable.
+        static INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _initializing = INIT.lock().await;
         if Self::is_initialized() {
             debug!("Global config service already initialized, skipping");
             return Ok(());
         }
 
-        let (sender, _) = tokio::sync::broadcast::channel(100);
-        CONFIG_UPDATE_SENDER.set(sender).map_err(|_| {
-            OpenBitFunError::config("Failed to initialize config update sender".to_string())
-        })?;
-
         let config_service = Arc::new(ConfigService::new().await?);
+        CONFIG_UPDATE_SENDER.get_or_init(|| tokio::sync::broadcast::channel(100).0);
         let service_wrapper = Arc::new(RwLock::new(Some(Arc::clone(&config_service))));
 
         GLOBAL_CONFIG_SERVICE.set(service_wrapper).map_err(|_| {

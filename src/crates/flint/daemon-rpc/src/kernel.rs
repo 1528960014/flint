@@ -198,18 +198,21 @@ pub struct ModelReasoningSupport {
 }
 
 impl ModelReasoningSupport {
+    /// Prefer the exact catalog ID; legacy callers may capitalize standard levels.
+    fn canonical(&self, preset: &str) -> Option<String> {
+        let id = preset.trim();
+        if id.is_empty() || self.explicitly_disabled {
+            return None;
+        }
+        let Some(ids) = &self.supported_presets else { return Some(id.to_owned()) };
+        if ids.iter().any(|p| p == id) { return Some(id.to_owned()); }
+        let lower = id.to_ascii_lowercase();
+        (matches!(lower.as_str(), "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+            && ids.contains(&lower)).then_some(lower)
+    }
+
     pub fn supports(&self, preset: &str) -> bool {
-        let trimmed = preset.trim();
-        if trimmed.is_empty() {
-            return true;
-        }
-        if self.explicitly_disabled {
-            return false;
-        }
-        match &self.supported_presets {
-            Some(list) => list.iter().any(|p| p.eq_ignore_ascii_case(trimmed)),
-            None => true,
-        }
+        self.canonical(preset).is_some()
     }
 }
 
@@ -502,6 +505,13 @@ impl DaemonModelCatalog {
         }
     }
 
+    fn find_model<'a>(models: &'a [ParsedModel], key: &str) -> Option<&'a ParsedModel> {
+        models.iter().find(|m| m.id == key).or_else(|| {
+            models.iter().find(|m| m.model_name == key || m.name == key ||
+                (!m.provider_raw.is_empty() && format!("{}/{}", m.provider_raw, m.model_name).eq_ignore_ascii_case(key)))
+        })
+    }
+
     /// Inspect reasoning-preset capability metadata for `model_id` (matching by id, model_name,
     /// name, `provider/model_name`, or named default slot).
     pub async fn reasoning_preset_support(&self, model_id: &str) -> ModelReasoningSupport {
@@ -513,16 +523,7 @@ impl DaemonModelCatalog {
         let providers = Self::parse_providers(&ai);
         let models = Self::parse_models(&ai, &providers).await;
 
-        let find_direct = |needle: &str| {
-            models.iter().find(|m| {
-                m.id == needle
-                    || m.model_name == needle
-                    || m.name == needle
-                    || (!m.provider_raw.is_empty()
-                        && format!("{}/{}", m.provider_raw, m.model_name)
-                            .eq_ignore_ascii_case(needle))
-            })
-        };
+        let find_direct = |needle: &str| Self::find_model(&models, needle);
 
         let found = find_direct(requested).or_else(|| {
             let slot = match requested.to_ascii_lowercase().as_str() {
@@ -579,10 +580,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
         let models = Self::parse_models(&ai, &providers).await;
 
         if let Some(primary_id) = Self::resolve_default_slot(&ai, "primary") {
-            if let Some(found) = models
-                .iter()
-                .find(|m| m.id == primary_id || m.model_name == primary_id)
-            {
+            if let Some(found) = Self::find_model(&models, &primary_id) {
                 return Some(found.id.clone());
             }
         }
@@ -600,20 +598,13 @@ impl ModelCatalogPort for DaemonModelCatalog {
         let proxy = Self::parse_proxy(&ai);
 
         // 1. Direct match by id, model_name, name, or `provider/model_name`.
-        if let Some(found) = models.iter().find(|m| {
-            m.id == requested
-                || m.model_name == requested
-                || m.name == requested
-                || (!m.provider_raw.is_empty()
-                    && format!("{}/{}", m.provider_raw, m.model_name)
-                        .eq_ignore_ascii_case(requested))
-        }) {
+        if let Some(found) = Self::find_model(&models, requested) {
             return Some(Self::to_resolved(found, &proxy));
         }
 
         // 2. Named default slots (`primary`, `fast`, `economy`, `default`).
         let slot = match requested.to_ascii_lowercase().as_str() {
-            "primary" | "default" => Some("primary"),
+            "primary" | "default" | "auto" => Some("primary"),
             "fast" => Some("fast"),
             "economy" => Some("economy"),
             _ => None,
@@ -622,10 +613,7 @@ impl ModelCatalogPort for DaemonModelCatalog {
             if let Some(slot_target) = Self::resolve_default_slot(&ai, slot_name)
                 .or_else(|| Self::resolve_default_slot(&ai, "primary"))
             {
-                if let Some(found) = models
-                    .iter()
-                    .find(|m| m.id == slot_target || m.model_name == slot_target)
-                {
+                if let Some(found) = Self::find_model(&models, &slot_target) {
                     return Some(Self::to_resolved(found, &proxy));
                 }
             }
@@ -2756,7 +2744,32 @@ pub(crate) struct NativeExecutionSelection {
     pub tier: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct SelectionGuard<'a> {
+    pub(crate) require_target: bool,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) deployment: Option<&'a str>,
+}
+
+impl<'a> SelectionGuard<'a> {
+    fn from_request(req: &'a Value) -> Self {
+        Self {
+            require_target: false,
+            model: value_str(req, &["expectedModelId", "expected_model_id"]),
+            deployment: value_str(req, &["expectedDeploymentId", "expected_deployment_id"]),
+        }
+    }
+}
+
 impl NativeExecutionSelection {
+    // Legacy concrete selectors are safe without the new binding. A legacy
+    // symbolic selector with no binding must not inherit a former slot's effort.
+    fn effort_owner(meta: Option<&crate::sessions::SessionMetadata>) -> Option<&str> {
+        let meta = meta?;
+        meta.custom_metadata.as_ref().and_then(|m| m.get("reasoningModelId"))
+            .and_then(Value::as_str).or(Some(meta.model_name.as_str()))
+    }
+
     pub(crate) fn from_metadata(meta: Option<&crate::sessions::SessionMetadata>) -> Self {
         let custom = |camel: &str, snake: &str| {
             let data = meta?.custom_metadata.as_ref()?;
@@ -2771,7 +2784,7 @@ impl NativeExecutionSelection {
             preset: map_agent_type_to_preset(meta.map_or("standard", |m| &m.agent_type)),
             model: meta
                 .map(|m| m.model_name.trim())
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("primary"))
+                .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             reasoning: custom("reasoningPreset", "reasoning_preset"),
             tier: custom("serviceTier", "service_tier"),
@@ -2813,6 +2826,10 @@ pub struct KernelSessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionModelSelectionState {
+    // Different projects may import the same session ID. A live kernel is
+    // keyed by ID, so fail closed instead of installing another owner's values.
+    #[serde(skip)]
+    owner: Option<PathBuf>,
     model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_preset: Option<String>,
@@ -3861,18 +3878,11 @@ impl DaemonKernelManager {
         workspace_path: Option<&str>,
         workspace_id: Option<&str>,
         session_id: &str,
+        metadata: Option<&crate::sessions::SessionMetadata>,
     ) -> PathBuf {
         // 1. Honor persisted validated `executionTarget.rootPath` (e.g. bound worktree)
         //    so execution never silently falls back to the main repository checkout.
-        let scope = crate::sessions::SessionScope {
-            workspace_id: workspace_id.map(ToOwned::to_owned),
-            workspace_path: workspace_path.map(ToOwned::to_owned),
-            project_workspace_id: None,
-            project_workspace_path: None,
-            remote_connection_id: None,
-            remote_ssh_host: None,
-        };
-        if let Ok(Some(meta)) = self.session_store.load_session_metadata(scope, session_id).await {
+        if let Some(meta) = metadata {
             let bound_exec_root = meta
                 .extra
                 .get("executionTarget")
@@ -3918,6 +3928,39 @@ impl DaemonKernelManager {
         cfg.metadata
             .insert("catalog_model_id".into(), resolved.id.clone());
         resolved.apply_to(cfg);
+    }
+
+    fn checked_native_cache(&self, sid: &str, owner: Option<&Path>) -> Result<Option<SessionModelSelectionState>, String> {
+        let cached = self.session_model_selections.get(sid).map(|s| s.value().clone());
+        if let Some((previous, requested)) = cached.as_ref().and_then(|s| s.owner.as_deref()).zip(owner) {
+            if previous != requested {
+                return Err("Session is active under a different workspace".into());
+            }
+        }
+        Ok(cached)
+    }
+
+    fn cache_applied_selection(&self, sid: &str, owner: Option<PathBuf>, id: String, cfg: &KernelConfig) {
+        let mut entry = self.session_model_selections.entry(sid.to_owned()).or_insert_with(|| SessionModelSelectionState {
+            owner: None, model_id: id.clone(), reasoning_preset: None, service_tier: None, routing_mode: None,
+        });
+        if owner.is_some() {
+            entry.owner = owner;
+        }
+        entry.model_id = id;
+        entry.reasoning_preset.clone_from(&cfg.reasoning_effort);
+        entry.service_tier.clone_from(&cfg.service_tier);
+    }
+
+    async fn checked_session_effort(&self, sid: &str, model: Option<&str>, effort: Option<String>, events: &DaemonEventBus) -> Option<String> {
+        let id = effort?;
+        let Some(model) = model else { return Some(id) };
+        let applied = self.catalog.reasoning_preset_support(model).await.canonical(&id);
+        if applied.is_none() {
+            self.emit_session_reasoning_preset_auto_cleared(events, sid, &id,
+                &format!("Reasoning preset `{id}` is not supported by model `{model}`"));
+        }
+        applied
     }
 
     /// Resolves `requested_model` directly from `DaemonModelCatalog`, falling back to
@@ -4002,7 +4045,7 @@ impl DaemonKernelManager {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
+            .map(str::to_owned);
         let requested_service_tier = req
             .service_tier
             .as_deref()
@@ -4012,11 +4055,18 @@ impl DaemonKernelManager {
 
         // Two cold requests must not create independent in-memory writers for one JSONL.
         let cold_guard = if !self.has_session(&session_id) {
-            use std::hash::{Hash, Hasher};
-            let mut hash = std::hash::DefaultHasher::new();
-            session_id.hash(&mut hash);
-            Some(self.cold_open[hash.finish() as usize % self.cold_open.len()].lock().await)
+            Some(self.selection_gate(&session_id).lock().await)
         } else { None };
+        let (owner, metadata) = self.session_store.native_selection_record(crate::sessions::SessionScope {
+            workspace_id: req.workspace_id.clone(),
+            workspace_path: req.workspace_path.clone(),
+            remote_connection_id: req.remote_connection_id.clone(),
+            ..Default::default()
+        }, &session_id).await?;
+        let cached = self.checked_native_cache(&session_id, owner.as_deref())?;
+        let saved = NativeExecutionSelection::from_metadata(metadata.as_ref());
+        let saved_slot = saved.model.as_deref().filter(|id|
+            matches!(id.to_ascii_lowercase().as_str(), "primary" | "fast" | "default" | "auto" | "economy"));
         // Idempotent open: if already live in memory, optionally hot-swap preset, model, reasoning, or service_tier.
         if let Some(existing) = self.sessions.get(&session_id).map(|e| Arc::clone(e.value())) {
             drop(cold_guard);
@@ -4029,89 +4079,30 @@ impl DaemonKernelManager {
             if guard.preset_id() != preset_id {
                 self.registry.apply_to_session(&mut guard, &preset_id).await?;
             }
-            let mut active_model_id_for_check = self
-                .session_model_selections
-                .get(&session_id)
-                .map(|e| e.value().model_id.clone());
-            if let Some(model_id) = req.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
+            let mut model_key = guard.config().metadata.get("catalog_model_id").cloned();
+            let mut effort = guard.config().reasoning_effort.clone();
+            if let Some(model_id) = req.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).or(saved_slot) {
                 let (resolved, fell_back_from) = self.resolve_model_with_fallback(model_id).await?;
-                let resolved_id = resolved.id.clone();
-                let provider = resolved.provider;
-                let model_name = resolved.model_name.clone();
-                guard.switch_model(provider, model_name);
+                let id = resolved.id.clone();
+                if model_key.as_ref() != Some(&id) || fell_back_from.is_some() {
+                    effort = None;
+                }
+                guard.switch_model(resolved.provider, resolved.model_name.clone());
                 Self::apply_resolved_model(guard.config_mut(), resolved);
-                if let Some(sel) = self.session_model_selections.get(&session_id) {
-                    guard.config_mut().reasoning_effort = sel.reasoning_preset.clone();
-                }
-                active_model_id_for_check = Some(resolved_id.clone());
                 if let Some(prev) = fell_back_from {
-                    self.emit_session_model_fallback_applied(
-                        &events,
-                        &session_id,
-                        &prev,
-                        &resolved_id,
-                        &format!(
-                            "Configured model `{prev}` is unavailable; fell back to `{resolved_id}`"
-                        ),
-                    );
+                    self.emit_session_model_fallback_applied(&events, &session_id, &prev, &id,
+                        &format!("Configured model `{prev}` is unavailable; fell back to `{id}`"));
                 }
+                model_key = Some(id);
             }
-            if let Some(effort) = requested_reasoning.clone() {
-                guard.config_mut().reasoning_effort = Some(effort.clone());
-                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                    sel.reasoning_preset = Some(effort);
-                } else {
-                    self.session_model_selections.insert(
-                        session_id.clone(),
-                        SessionModelSelectionState {
-                            model_id: active_model_id_for_check
-                                .clone()
-                                .unwrap_or_else(|| guard.config().model.clone()),
-                            reasoning_preset: Some(effort),
-                            service_tier: requested_service_tier.clone(),
-                            routing_mode: None,
-                        },
-                    );
-                }
+            let effort = requested_reasoning.or(effort);
+            let applied = self.checked_session_effort(&session_id, model_key.as_deref(), effort, &events).await;
+            guard.config_mut().reasoning_effort = applied;
+            if let Some(tier) = requested_service_tier {
+                guard.config_mut().service_tier = Some(tier);
             }
-            if let Some(tier) = requested_service_tier.clone() {
-                guard.config_mut().service_tier = Some(tier.clone());
-                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                    sel.service_tier = Some(tier);
-                } else {
-                    self.session_model_selections.insert(
-                        session_id.clone(),
-                        SessionModelSelectionState {
-                            model_id: active_model_id_for_check
-                                .clone()
-                                .unwrap_or_else(|| guard.config().model.clone()),
-                            reasoning_preset: guard.config().reasoning_effort.clone(),
-                            service_tier: Some(tier),
-                            routing_mode: None,
-                        },
-                    );
-                }
-            }
-            if let (Some(model_key), Some(active_preset)) = (
-                active_model_id_for_check.as_deref(),
-                guard.config().reasoning_effort.clone(),
-            ) {
-                let support = self.catalog.reasoning_preset_support(model_key).await;
-                if !support.supports(&active_preset) {
-                    guard.config_mut().reasoning_effort = None;
-                    if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                        sel.reasoning_preset = None;
-                    }
-                    self.emit_session_reasoning_preset_auto_cleared(
-                        &events,
-                        &session_id,
-                        &active_preset,
-                        &format!(
-                            "Reasoning preset `{active_preset}` is not supported by model `{model_key}`"
-                        ),
-                    );
-                }
+            if let Some(id) = model_key {
+                self.cache_applied_selection(&session_id, owner, id, guard.config());
             }
             let attached_orch = self.orchestration_hook.lock().ok().and_then(|g| g.clone());
             Self::sync_orchestration_tools_into_session(
@@ -4124,25 +4115,15 @@ impl DaemonKernelManager {
             return Ok((summarize(&session_id, &guard), NativeExecutionSelection::applied(&guard)));
         }
 
-        let explicit_model = req
-            .model_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                self.session_model_selections
-                    .get(&session_id)
-                    .map(|e| e.value().model_id.clone())
-            });
-
-        let workspace_dir = self
-            .resolve_workspace_dir(
-                req.workspace_path.as_deref(),
-                req.workspace_id.as_deref(),
-                &session_id,
-            )
-            .await;
+        // A cached Auto (None) is authoritative. Never pair a disk override with
+        // the credentials or capabilities of a different deployment.
+        let prior_deployment = cached.as_ref().map(|s| s.model_id.as_str())
+            .or_else(|| NativeExecutionSelection::effort_owner(metadata.as_ref()));
+        let prior_effort = cached.as_ref().map(|s| s.reasoning_preset.clone()).unwrap_or(saved.reasoning);
+        let explicit_model = req.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            .map(str::to_owned).or(saved.model).or_else(|| cached.as_ref().map(|s| s.model_id.clone()));
+        let workspace_dir = self.resolve_workspace_dir(req.workspace_path.as_deref(),
+            req.workspace_id.as_deref(), &session_id, metadata.as_ref()).await;
 
         let mut cfg = KernelConfig {
             workdir: workspace_dir.clone(),
@@ -4156,9 +4137,6 @@ impl DaemonKernelManager {
             Self::apply_resolved_model(&mut cfg, resolved);
             resolved_model_id = Some(resolved_id.clone());
             if let Some(prev) = fell_back_from {
-                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                    sel.model_id = resolved_id.clone();
-                }
                 self.emit_session_model_fallback_applied(
                     &events,
                     &session_id,
@@ -4176,66 +4154,12 @@ impl DaemonKernelManager {
             }
         }
 
-        if let Some(effort) = requested_reasoning.clone().or_else(|| {
-            self.session_model_selections
-                .get(&session_id)
-                .and_then(|sel| sel.value().reasoning_preset.clone())
-        }) {
-            cfg.reasoning_effort = Some(effort);
-        }
-
-        if let Some(tier) = requested_service_tier.clone().or_else(|| {
-            self.session_model_selections
-                .get(&session_id)
-                .and_then(|sel| sel.value().service_tier.clone())
-        }) {
-            cfg.service_tier = Some(tier);
-        }
-
-        if requested_reasoning.is_some() || requested_service_tier.is_some() {
-            let model_for_state = resolved_model_id
-                .clone()
-                .unwrap_or_else(|| cfg.model.clone());
-            self.session_model_selections
-                .entry(session_id.clone())
-                .and_modify(|sel| {
-                    if let Some(effort) = requested_reasoning.clone() {
-                        sel.reasoning_preset = Some(effort);
-                    }
-                    if let Some(tier) = requested_service_tier.clone() {
-                        sel.service_tier = Some(tier);
-                    }
-                })
-                .or_insert_with(|| SessionModelSelectionState {
-                    model_id: model_for_state,
-                    reasoning_preset: requested_reasoning.clone(),
-                    service_tier: requested_service_tier.clone(),
-                    routing_mode: None,
-                });
-        }
-
-        if let (Some(model_id_for_check), Some(active_preset)) = (
-            resolved_model_id.as_deref(),
-            cfg.reasoning_effort.clone(),
-        ) {
-            let support = self
-                .catalog
-                .reasoning_preset_support(model_id_for_check)
-                .await;
-            if !support.supports(&active_preset) {
-                cfg.reasoning_effort = None;
-                if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
-                    sel.reasoning_preset = None;
-                }
-                self.emit_session_reasoning_preset_auto_cleared(
-                    &events,
-                    &session_id,
-                    &active_preset,
-                    &format!(
-                        "Reasoning preset `{active_preset}` is not supported by model `{model_id_for_check}`"
-                    ),
-                );
-            }
+        let same_model = prior_deployment == resolved_model_id.as_deref();
+        let effort = requested_reasoning.or(if same_model { prior_effort } else { None });
+        cfg.reasoning_effort = self.checked_session_effort(&session_id, resolved_model_id.as_deref(), effort, &events).await;
+        cfg.service_tier = requested_service_tier.or_else(|| cached.and_then(|s| s.service_tier)).or(saved.tier);
+        if let Some(id) = resolved_model_id {
+            self.cache_applied_selection(&session_id, owner, id, &cfg);
         }
 
         if let Some(policy_str) = req.permission_policy.as_deref() {
@@ -5021,6 +4945,13 @@ impl DaemonKernelManager {
         results
     }
 
+    fn selection_gate(&self, session_id: &str) -> &Mutex<()> {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::hash::DefaultHasher::new();
+        session_id.hash(&mut hash);
+        &self.cold_open[hash.finish() as usize % self.cold_open.len()]
+    }
+
     pub async fn update_session_model_selection(
         &self,
         session_id: &str,
@@ -5046,6 +4977,56 @@ impl DaemonKernelManager {
         routing_mode: Option<String>,
         events: Option<&DaemonEventBus>,
     ) -> Result<Value, String> {
+        self.update_scoped_model_selection(Default::default(), session_id, model_id, Default::default(), reasoning_preset, routing_mode, None, events).await
+    }
+
+    /// Observe the scoped execution record, not the default for future sessions.
+    pub(crate) async fn read_native_model_target(
+        &self, scope: crate::sessions::SessionScope, sid: &str,
+    ) -> Result<crate::ai_tools::SessionModelTarget, String> {
+        use crate::ai_tools::{ModelPoolBinding, ModelSelection, SessionModelTarget};
+        let _guard = self.selection_gate(sid).lock().await;
+        let (owner, record) = self.session_store.native_selection_record(scope, sid).await?;
+        let cached = self.checked_native_cache(sid, owner.as_deref())?;
+        if record.is_none() && cached.is_none() {
+            return Err("Session not found in the selected workspace".into());
+        }
+        let meta = record.as_ref();
+        let saved = NativeExecutionSelection::from_metadata(meta);
+        let model_ref = saved.model.or_else(|| cached.as_ref().map(|s| s.model_id.clone())).unwrap_or_else(|| "primary".into());
+        let binding = meta.and_then(|m| m.custom_metadata.as_ref()?.get("modelPoolBinding"))
+            .map(|v| serde_json::from_value::<ModelPoolBinding>(v.clone())).transpose().map_err(|e| e.to_string())?;
+        let selection = if let Some(b) = &binding {
+            if b.model_id != model_ref { return Err("Model pool binding does not match the session deployment".into()); }
+            ModelSelection::Pool { pool_id: b.pool_id.clone() }
+        } else { ModelSelection::Model { model_ref: model_ref.clone() } };
+        let mut reasoning_preset = None;
+        let mut reasoning_model_id = None;
+        if binding.is_none() {
+            let (effort, bound) = if meta.is_some() {
+                (saved.reasoning.as_deref(), NativeExecutionSelection::effort_owner(meta))
+            } else { (cached.as_ref().and_then(|s| s.reasoning_preset.as_deref()), Some(model_ref.as_str())) };
+            if let (Some(id), Some(bound)) = (effort, bound) {
+                if self.catalog.resolve_model(&model_ref).await.is_some_and(|m| m.id == bound) {
+                    reasoning_preset = self.catalog.reasoning_preset_support(bound).await.canonical(id);
+                    reasoning_model_id = reasoning_preset.as_ref().map(|_| bound.to_owned());
+                }
+            }
+        }
+        Ok(SessionModelTarget { session_id: sid.to_owned(), selection, reasoning_preset, reasoning_model_id, binding })
+    }
+
+    pub(crate) async fn update_scoped_model_selection(
+        &self,
+        scope: crate::sessions::SessionScope,
+        session_id: &str,
+        model_id: &str,
+        guard: SelectionGuard<'_>,
+        reasoning_preset: Option<Option<String>>,
+        routing_mode: Option<String>,
+        mut pool_binding: Option<crate::ai_tools::ModelPoolBinding>,
+        events: Option<&DaemonEventBus>,
+    ) -> Result<Value, String> {
         let sid = session_id.trim();
         if sid.is_empty() {
             return Err("sessionId is required".to_string());
@@ -5055,6 +5036,9 @@ impl DaemonKernelManager {
             return Err("modelName or modelId is required".to_string());
         }
 
+        // Serialize a selection's check, disk update and live-cache update with
+        // other setters (and a cold open) for the same session.
+        let _selection_guard = self.selection_gate(sid).lock().await;
         let mut normalized_reasoning = reasoning_preset.as_ref().and_then(|opt| {
             opt.as_deref()
                 .map(str::trim)
@@ -5076,54 +5060,89 @@ impl DaemonKernelManager {
 
         // Check whether the resulting reasoning preset is supported by the target model;
         // auto-clear it and emit `agentic://session-reasoning-preset-auto-cleared` if not.
-        let prev_saved_reasoning = self
-            .session_model_selections
-            .get(sid)
-            .and_then(|e| e.value().reasoning_preset.clone());
-        let effective_candidate_reasoning = if reasoning_preset.is_some() {
-            normalized_reasoning.clone()
-        } else {
-            prev_saved_reasoning.clone()
-        };
-        let mut persist_reasoning_arg = reasoning_preset.clone();
-        let mut auto_cleared_preset: Option<String> = None;
-        if let Some(candidate) = effective_candidate_reasoning {
-            let model_key = resolved_model
-                .as_ref()
-                .map(|m| m.id.as_str())
-                .unwrap_or(clean_model.as_str());
-            let support = self.catalog.reasoning_preset_support(model_key).await;
-            if !support.supports(&candidate) {
-                auto_cleared_preset = Some(candidate);
-                normalized_reasoning = None;
-                persist_reasoning_arg = Some(None);
+        let (owner, metadata) = self.session_store.native_selection_record(scope.clone(), sid).await?;
+        let cached = self.checked_native_cache(sid, owner.as_deref())?;
+        let saved = NativeExecutionSelection::from_metadata(metadata.as_ref());
+        let prev_model = saved.model.as_deref().or_else(|| cached.as_ref().map(|s| s.model_id.as_str()));
+        let prev_deployment = cached.as_ref().map(|s| s.model_id.as_str())
+            .or_else(|| NativeExecutionSelection::effort_owner(metadata.as_ref()));
+        let prev_reasoning = cached.as_ref().map(|s| s.reasoning_preset.clone()).unwrap_or(saved.reasoning);
+        if guard.require_target && metadata.is_none() && cached.is_none() {
+            return Err("Session not found in the selected workspace".into());
+        }
+        if let Some(expected) = guard.model {
+            if metadata.as_ref().and_then(|m| m.custom_metadata.as_ref()?.get("modelPoolBinding")).is_some() {
+                return Err("Session model changed to a model pool".into());
+            }
+            let previous = prev_model.unwrap_or("primary");
+            if previous != expected && (guard.deployment.is_some() || !self.catalog.resolve_model(previous).await.zip(
+                self.catalog.resolve_model(expected).await
+            ).is_some_and(|(old, wanted)| old.id == wanted.id)) {
+                return Err("Session model changed before applying reasoning".into());
             }
         }
+        let model_key = resolved_model.as_ref().map(|m| m.id.as_str()).unwrap_or(&clean_model);
+        if guard.deployment.is_some_and(|expected| resolved_model.as_ref().map(|m| m.id.as_str()) != Some(expected)) {
+            return Err("Draft or session model deployment changed before applying reasoning".into());
+        }
+        let switched = prev_deployment.is_some_and(|id| id != model_key);
+        if reasoning_preset.is_none() && !switched {
+            normalized_reasoning = prev_reasoning;
+        }
+        let mut auto_cleared_preset = None;
+        if let Some(candidate) = normalized_reasoning.as_deref() {
+            let support = self.catalog.reasoning_preset_support(model_key).await;
+            let canonical = support.canonical(candidate);
+            if canonical.is_none() {
+                if reasoning_preset.is_some() && support.supported_presets.as_ref().is_some_and(|list| !list.is_empty()) {
+                    return Err(format!("Unsupported reasoning preset `{candidate}` for model `{model_key}`"));
+                }
+                auto_cleared_preset = Some(candidate.to_owned());
+            }
+            normalized_reasoning = canonical;
+        }
+        if let Some(binding) = pool_binding.as_mut() {
+            if metadata.is_none() {
+                return Err("A pool binding needs a persisted session target".into());
+            }
+            if resolved_model.as_ref().map(|m| &m.id) != Some(&binding.model_id) {
+                return Err("Model pool member is not an available deployment".into());
+            }
+            binding.generation = metadata.as_ref().and_then(|m| m.custom_metadata.as_ref()?
+                .get("modelPoolBinding")?.get("generation")?.as_u64()).unwrap_or(0).saturating_add(1);
+        }
+        let persist_reasoning_arg = Some(normalized_reasoning.clone());
 
         // Persist selection to on-disk metadata.json before mutating in-memory
         // caches so un-opened sessions retain model & reasoning changes across restarts.
-        let _ = self
-            .session_store
-            .persist_session_model_selection(
-                crate::sessions::SessionScope::default(),
+        let live_only = metadata.is_none() && owner.is_some() && cached.as_ref().and_then(|s| s.owner.as_ref()) == owner.as_ref()
+            && self.has_session(sid);
+        if !live_only {
+            self.session_store.persist_session_model_selection(
+                scope,
                 sid,
                 &clean_model,
+                model_key,
                 persist_reasoning_arg.clone(),
                 routing_mode.clone(),
-            )
-            .await?;
+                pool_binding.clone(),
+            ).await?;
+        }
 
         let mut next_state = self
             .session_model_selections
             .get(sid)
             .map(|e| e.value().clone())
             .unwrap_or(SessionModelSelectionState {
-                model_id: clean_model.clone(),
+                owner: None, model_id: clean_model.clone(),
                 reasoning_preset: None,
                 service_tier: None,
                 routing_mode: None,
             });
-        next_state.model_id = clean_model.clone();
+        if owner.is_some() {
+            next_state.owner = owner;
+        }
+        next_state.model_id = model_key.to_owned();
         if persist_reasoning_arg.is_some() {
             next_state.reasoning_preset = normalized_reasoning.clone();
         }
@@ -5161,7 +5180,9 @@ impl DaemonKernelManager {
         Ok(json!({
             "success": true,
             "sessionId": sid,
-            "modelId": next_state.model_id,
+            "modelId": clean_model,
+            "modelPoolBinding": pool_binding,
+            "reasoningModelId": next_state.reasoning_preset.as_ref().map(|_| &next_state.model_id),
             "reasoningPreset": next_state.reasoning_preset,
             "routingMode": next_state.routing_mode,
         }))
@@ -6094,11 +6115,14 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     .map(|v| v.as_str().map(ToString::to_string));
                 let routing_mode =
                     value_str(req, &["routingMode", "routing_mode"]).map(ToString::to_string);
-                mgr.update_session_model_selection_with_events(
+                mgr.update_scoped_model_selection(
+                    crate::sessions::SessionScope::from_value(req),
                     session_id,
                     model_name,
+                    SelectionGuard::from_request(req),
                     reasoning_preset,
                     routing_mode,
+                    None,
                     Some(&events),
                 )
                 .await
@@ -6130,11 +6154,14 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let routing_mode = value_str(sel_obj, &["routingMode", "routing_mode"])
                     .or_else(|| value_str(req, &["routingMode", "routing_mode"]))
                     .map(ToString::to_string);
-                mgr.update_session_model_selection_with_events(
+                mgr.update_scoped_model_selection(
+                    crate::sessions::SessionScope::from_value(req),
                     session_id,
                     model_id,
+                    SelectionGuard::from_request(req),
                     reasoning_preset,
                     routing_mode,
+                    None,
                     Some(&events),
                 )
                 .await
@@ -7116,7 +7143,10 @@ mod tests {
         let mut router = DaemonRouter::new();
         register_kernel_commands(&mut router, Arc::clone(&manager));
 
-        // Pre-configure model & mode before opening session
+        // Pre-configure with an advertised ID; budget-based catalogs need not
+        // contain the literal "medium". The ACK and the open must agree.
+        let preset = manager.catalog.reasoning_preset_support("claude-sonnet").await
+            .supported_presets.unwrap().into_iter().find(|id| id != "off").expect("advertised effort");
         let m1 = router
             .dispatch(
                 "update_session_model_selection",
@@ -7125,7 +7155,7 @@ mod tests {
                         "sessionId": "sess-fc",
                         "selection": {
                             "modelId": "claude-sonnet",
-                            "reasoningPreset": "medium"
+                            "reasoningPreset": preset
                         }
                     }
                 }),
@@ -7133,6 +7163,7 @@ mod tests {
             )
             .await;
         assert!(m1.error.is_none(), "{:?}", m1.error);
+        assert_eq!(m1.result.unwrap()["reasoningPreset"], preset);
 
         let mode1 = router
             .dispatch(
@@ -7162,6 +7193,9 @@ mod tests {
         assert_eq!(summary.preset_id, "research");
         assert_eq!(summary.model, "claude-sonnet-4-5");
         assert_eq!(summary.provider, "anthropic");
+
+        let session = Arc::clone(manager.sessions.get("sess-fc").unwrap().value());
+        assert_eq!(session.lock().await.config().reasoning_effort.as_deref(), Some(preset.as_str()));
 
         // Hot-swap model via update_session_model
         let m2 = router
@@ -8081,15 +8115,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(applied.tier.as_deref(), Some("priority"));
-        let dir = mgr
-            .session_store
-            .resolve_storage_directory(None, Some(ws), Some(sid))
-            .await
-            .unwrap();
         persist_reused_native_selection(
             &mgr.session_store,
             &events,
-            dir,
             None,
             Some(ws),
             sid,

@@ -26,6 +26,7 @@ export interface SessionModelTarget {
   selection: ModelSelection;
   /** Absent on legacy hosts, null when the host uses its default reasoning. */
   reasoningPreset?: string | null;
+  reasoningModelId?: string | null;
   binding?: ModelPoolBinding;
 }
 export interface ModelPoolMemberStatus {

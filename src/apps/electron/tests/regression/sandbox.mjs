@@ -81,7 +81,7 @@ export function seed(root, env) {
     // Populate optional cold-start preferences explicitly: a missing get_config path is
     // a rejected RPC, even when its renderer caller silently falls back.
     app: { language: 'en-US', close_button_behavior: 'quit', external_session_discovery: {}, assistant_default_sessions: {},
-      flow_chat: { show_permission_mode_control: true, auto_show_selection_toolbar: false },
+      flow_chat: { send_during_turn: 'immediate', show_permission_mode_control: true, auto_show_selection_toolbar: false },
       keybindings: {}, ai_experience: {}, project_defaults: {}, logging: { level: 'warn',
         include_sensitive_diagnostics: false, flow_chat_diagnostics: false },
       notifications: { dialog_completion_notify: false, permission_request_notify: false } },

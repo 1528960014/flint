@@ -1,6 +1,3 @@
-use agent_client_protocol::schema::{
-    SessionConfigKind, SessionConfigOption, SessionConfigSelectOptions,
-};
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
 
 use super::session_options::{AcpSessionConfigKind, AcpSessionOptions};
@@ -67,16 +64,6 @@ fn normalize_effort(value: &str) -> &str {
     }
 }
 
-fn fallback_effort_alias(value: &str) -> Option<&'static str> {
-    match value {
-        "minimal" => Some("low"),
-        "low" => Some("minimal"),
-        "xhigh" => Some("max"),
-        "max" => Some("xhigh"),
-        _ => None,
-    }
-}
-
 pub(super) fn normalize_options(options: &mut AcpSessionOptions) {
     options.config_options.retain_mut(|option| {
         let AcpSessionConfigKind::Select {
@@ -97,103 +84,32 @@ pub(super) fn normalize_options(options: &mut AcpSessionOptions) {
         if option.id != THINKING {
             return true;
         }
-        let mut selected = normalize_effort(current_value).to_owned();
-        options.retain(|candidate| EFFORTS.contains(&normalize_effort(&candidate.value)));
-        // Keep OMP's full per-model adaptive effort tiers in canonical order
-        // (off -> minimal -> low -> medium -> high -> xhigh -> max -> auto).
+        // Rank familiar choices for presentation without rewriting the peer's
+        // config values (or dropping a new tier introduced by a newer OMP).
         options.sort_by_key(|candidate| {
-            let normalized = normalize_effort(&candidate.value);
-            (
-                EFFORTS.iter().position(|effort| *effort == normalized),
-                candidate.value != normalized,
-            )
+            EFFORTS.iter().position(|effort| *effort == normalize_effort(&candidate.value))
+                .unwrap_or(EFFORTS.len())
         });
-        for candidate in options.iter_mut() {
-            let normalized = normalize_effort(&candidate.value);
-            candidate.name = match normalized {
-                "off" => "Off",
-                "minimal" => "Minimal",
-                "low" => "Low",
-                "medium" => "Medium",
-                "high" => "High",
-                "xhigh" => "XHigh",
-                "max" => "Max",
-                "auto" => "Auto",
-                _ => unreachable!("OMP options were filtered to supported efforts"),
-            }
-            .into();
-            if normalized != candidate.value {
-                candidate.value = normalized.into();
+        let mut seen = std::collections::HashSet::new();
+        options.retain(|item| !item.value.trim().is_empty() && seen.insert(item.value.clone()));
+        // OMP 19.4.8 publishes Off + Auto even for reasoning:false models.
+        // Without any realizable effort neither of these is an intensity choice.
+        if !options.iter().any(|item| !matches!(normalize_effort(&item.value), "off" | "auto" | "default")) {
+            return false;
+        }
+        if current_value == "default" && !options.iter().any(|c| c.value == *current_value) {
+            if let Some(default) = options.iter().find(|c| c.value == "auto").or(options.first()) {
+                current_value.clone_from(&default.value);
             }
         }
-        options.dedup_by(|right, left| right.value == left.value);
-        if !EFFORTS.contains(&selected.as_str())
-            || !options.iter().any(|candidate| candidate.value == selected)
-        {
-            // OMP reports `default` when the model has no explicit selection.
-            selected = if options.iter().any(|candidate| candidate.value == "auto") {
-                "auto".into()
-            } else if options.iter().any(|candidate| candidate.value == "off") {
-                "off".into()
-            } else {
-                options
-                    .first()
-                    .map(|candidate| candidate.value.clone())
-                    .unwrap_or_else(|| "off".into())
-            };
-        }
-        *current_value = selected;
-        options
-            .iter()
-            .any(|candidate| candidate.value == *current_value)
-            && options.len() > 1
+        options.len() > 1 && options.iter().any(|c| c.value == *current_value)
     });
-}
-
-pub(super) fn resolve_thinking_value(
-    option: &SessionConfigOption,
-    value: &mut String,
-) -> OpenBitFunResult<()> {
-    if let SessionConfigKind::Select(select) = &option.kind {
-        let candidates = match &select.options {
-            SessionConfigSelectOptions::Ungrouped(options) => Some(options.as_slice()),
-            _ => None,
-        };
-        if let Some(candidates) = candidates {
-            let normalized = normalize_effort(value).to_owned();
-            if let Some(candidate) = candidates
-                .iter()
-                .find(|candidate| candidate.value.0.as_ref() == value.as_str())
-            {
-                *value = candidate.value.to_string();
-                return Ok(());
-            }
-            if let Some(candidate) = candidates
-                .iter()
-                .find(|candidate| normalize_effort(candidate.value.0.as_ref()) == normalized)
-            {
-                *value = candidate.value.to_string();
-                return Ok(());
-            }
-            if let Some(alias) = fallback_effort_alias(&normalized) {
-                if let Some(candidate) = candidates
-                    .iter()
-                    .find(|candidate| normalize_effort(candidate.value.0.as_ref()) == alias)
-                {
-                    *value = candidate.value.to_string();
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Err(OpenBitFunError::validation(format!(
-        "OMP does not advertise thinking level '{value}' for this model"
-    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_client_protocol::schema::SessionConfigOption;
     use crate::client::session_options::session_options_from_state;
     use serde_json::json;
 
@@ -235,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn omp_thinking_aliases_round_trip_without_fabricating_controls() {
+    fn omp_publishes_advertised_thinking_ids_without_fabricating_controls() {
         let default = json!({"value":"default","name":"Default"});
         let mode = |plan| {
             let mut choices = vec![default.clone()];
@@ -273,20 +189,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["off", "minimal", "high", "xhigh", "auto"]
         );
-        let mut value = "xhigh".to_owned();
-        resolve_thinking_value(&wire[1], &mut value).unwrap();
-        assert_eq!(value, "xhigh");
-        let mut alias_value = "max".to_owned();
-        resolve_thinking_value(&wire[1], &mut alias_value).unwrap();
-        assert_eq!(alias_value, "xhigh");
-        assert!(resolve_thinking_value(&wire[1], &mut "medium".into()).is_err());
-
         let wire =
             serde_json::from_value::<Vec<SessionConfigOption>>(json!([mode(true), thinking]))
                 .unwrap();
         let mut options = session_options_from_state(None, &wire, None);
         normalize_options(&mut options);
         assert_eq!(options.config_options[0].id, "mode");
+    }
+
+    #[test]
+    fn omp_plain_model_off_plus_auto_is_not_a_reasoning_control() {
+        let wire: Vec<SessionConfigOption> = serde_json::from_value(json!([{
+            "id":"thinking","name":"Thinking","type":"select","currentValue":"off",
+            "options":[{"value":"off","name":"Off"},{"value":"auto","name":"Auto"}]
+        }])).unwrap();
+        let mut options = session_options_from_state(None, &wire, None);
+        normalize_options(&mut options);
+        assert!(options.config_options.is_empty());
     }
 
     #[test]

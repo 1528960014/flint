@@ -330,7 +330,7 @@ describe('ModelSelector external transport reuse', () => {
     expect(agentAPI.updateSessionModel).toHaveBeenLastCalledWith(expect.objectContaining({
       sessionId: 'miniapp-session',
       modelName: 'model-b',
-      reasoningPreset: 'medium',
+      reasoningPreset: null,
       workspacePath: '/tmp/project',
       includeInternal: true,
     }));

@@ -6,6 +6,7 @@
  * `E:\DevCache\cargo-target`, or `<repo>/target`.
  */
 import fs from 'node:fs';
+import { verifyDaemon } from './verify-daemon.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,6 +41,7 @@ export function runStageDaemon({
   platform = process.platform,
   outDir = path.join(__dirname, 'dist', 'bin'),
   repoRootDir = repoRoot,
+  verify = verifyDaemon,
 } = {}) {
   const isWin = platform === 'win32';
   const exeName = isWin ? 'flint-daemon.exe' : 'flint-daemon';
@@ -75,9 +77,9 @@ export function runStageDaemon({
     });
   };
 
-  pushProfile('release');
-  if (allowDebug) {
-    pushProfile('debug');
+  if (!hasExplicitBin) {
+    pushProfile('release');
+    if (allowDebug) pushProfile('debug');
   }
 
   const resolved = candidates.find(entry => entry.path && fs.existsSync(entry.path));
@@ -88,7 +90,7 @@ export function runStageDaemon({
       console.error(`  - (${entry.label}) ${entry.path}`);
     }
     console.error(
-      '[stage-daemon] Build it first with: cargo build -p flint-daemon --release (or set FLINT_DAEMON_BIN).',
+      '[stage-daemon] Build it first with: node src/apps/electron/build-daemon.mjs (or set FLINT_DAEMON_BIN).',
     );
     return { status: 'missing' };
   }
@@ -109,6 +111,7 @@ export function runStageDaemon({
     force,
   });
   if (overwriteDecision.skip) {
+    verify(outPath);
     console.log(
       `[stage-daemon] Keeping existing newer ${exeName} at ${outPath} ` +
         `(${new Date(overwriteDecision.outMtimeMs).toISOString()}) instead of older ` +
@@ -123,6 +126,7 @@ export function runStageDaemon({
     fs.chmodSync(outPath, 0o755);
   }
 
+  verify(outPath);
   const stats = fs.statSync(outPath);
   console.log(
     `[stage-daemon] Staged ${exeName} (${(stats.size / (1024 * 1024)).toFixed(2)} MiB) from ${resolved.path} -> ${outPath}`,

@@ -38,7 +38,7 @@ export interface BoostSkillItem {
 }
 
 export interface ChatInputSendActionProps {
-  derivedState: SessionDerivedState | null;
+  derivedState: Pick<SessionDerivedState, 'sendButtonMode' | 'hasQueuedInput'> | null;
   hasInterruptedTurnRecovery: boolean;
   isInterruptedTurnRecoveryInFlight: boolean;
   hasSendableInput: boolean;

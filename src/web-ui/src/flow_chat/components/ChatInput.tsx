@@ -347,6 +347,7 @@ import {
   useChatInputVoice,
 } from './composer/ChatInputVoiceSlot';
 
+const UNBOUND_SEND_STATE = { sendButtonMode: 'send', hasQueuedInput: false } as const;
 const log = createLogger('ChatInput');
 
 function manualCompactionTurnId(): string {
@@ -1109,6 +1110,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     ? (registration?.workspacePath || '').trim()
     : draftWorkspaceId ? draftTargetWorkspace?.rootPath ?? ''
     : conversationScope ? (currentSession?.workspacePath ?? '') : currentWorkspacePath;
+  // The floating composer can have a workspace but no Session yet. Its first
+  // ordinary send creates the draft; it cannot wait for that draft's machine.
+  // A bound Session with a missing snapshot, however, must stay disabled.
+  const sendActionState = derivedState ?? (effectiveTargetSessionId === null && !registration && workspacePath
+    ? UNBOUND_SEND_STATE : null);
   const sessionBoundWorkspacePath = (
     (!draftWorkspaceId && !hasRegisteredWorkspace && effectiveTargetSession?.workspacePath)
     || workspacePath
@@ -2064,6 +2070,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   ]);
 
   const { sendMessage } = useMessageSender({
+    readInitialEffort: modelAvailability.readInitialEffort,
     currentSessionId: effectiveTargetSessionId || undefined,
     contexts,
     onClearContexts: clearContexts,
@@ -4813,13 +4820,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, []);
 
   const handleSendOrCancel = useCallback(async (messageOverride?: string) => {
-    if (workspaceSubmittingRef.current) return;
-    if (!derivedState) return;
+    if (workspaceSubmittingRef.current || !sendActionState) return;
     if (caps.transferInFlight) return;
     if (isInterruptedTurnRecoveryInFlight) return;
     const submissionScope = getActiveSurfaceScope();
     
-    const { sendButtonMode } = derivedState;
+    const { sendButtonMode } = sendActionState;
     const draftTrimmed = getComposerSubmissionText(
       messageOverride ?? inputState.value,
       annotationOnlyMessage,
@@ -4999,7 +5005,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
 
       const flintDeliveryMode = canUseFlintQueue && messageOverride === undefined
-        && (derivedState.isProcessing || (isAcpInputSession && orchestrationQueueRef.current.hasQueued))
+        && (derivedState?.isProcessing || (isAcpInputSession && orchestrationQueueRef.current.hasQueued))
         ? orchestrationQueueRef.current.deliveryMode : undefined;
       // Keep submissions that need composer metadata on the full dialog path.
       const useFlintDelivery = flintDeliveryMode !== undefined && (isAcpInputSession || (
@@ -5121,6 +5127,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     annotationOnlyMessage,
     imageOnlyMessage,
     derivedState,
+    sendActionState,
     dispatchInput,
     handleCancelCurrentTask,
     transition,
@@ -5882,6 +5889,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             (derivedState?.isProcessing || caps.transferInFlight) && 'processing',
           ].filter(Boolean).join(' ')}
           data-testid="chat-input-container"
+          data-composer-target={effectiveTargetSessionId === null ? 'unbound'
+            : isUnmaterializedSessionDraft(effectiveTargetSession) ? 'draft' : 'bound'}
+          data-composer-session-id={effectiveTargetSessionId ?? undefined}
           aria-busy={caps.transferInFlight}
         >
         <ExternalHistoryNotice session={effectiveTargetSession} active={isSceneActive} />
@@ -6172,7 +6182,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   voiceDictation={voiceDictation}
                   voiceDisabled={!targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight}
                   sendAction={{
-                    derivedState,
+                    derivedState: sendActionState,
                     hasInterruptedTurnRecovery: Boolean(interruptedTurnRecovery),
                     isInterruptedTurnRecoveryInFlight,
                     hasSendableInput,

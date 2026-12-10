@@ -1,3 +1,5 @@
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { isElectronRuntime, isTauriRuntime } from '@/infrastructure/runtime/environment';
 import { invokePrepared } from './invokePrepared';
 import { workspaceHistoryRequest, workspaceIdRequest } from './legacyWorkspaceCompatibility';
 import { translateAgentIdentityFields } from '../../../../../shared/agent-harness/wire';
@@ -58,6 +60,7 @@ export interface SessionReasoningPresetAutoClearedEvent {
 export interface SessionConfig {
   modelName?: string;
   reasoningPreset?: string;
+  reasoningModelId?: string;
   maxContextTokens?: number;
   autoCompact?: boolean;
   enableTools?: boolean;
@@ -491,6 +494,8 @@ export type ModelRoutingStatusRequest = Partial<Pick<UpdateSessionModelRequest,
   'sessionId' | 'workspaceId' | 'workspacePath' | 'remoteConnectionId' | 'remoteSshHost' | 'includeInternal'>> & { probe?: boolean };
 
 export interface UpdateSessionModelRequest {
+  expectedModelId?: string;
+  expectedDeploymentId?: string;
   sessionId: string;
   modelName: string;
   reasoningPreset?: string | null;
@@ -1295,7 +1300,19 @@ export class AgentAPI {
 
   async updateSessionModel(request: UpdateSessionModelRequest): Promise<void> {
     try {
-      await api.invoke<void>('update_session_model', { request });
+      const scope = getActiveSurfaceScope();
+      const receipt = await api.invoke<{
+        success: boolean; sessionId: string; modelId: string; reasoningPreset?: string | null; reasoningModelId?: string | null;
+      } | null>('update_session_model', { request }, { retries: 0 });
+      scope.assertCurrent('update session model');
+      // The original Tauri command returns unit. Electron's daemon responds with
+      // the applied values; RPC completion alone is not a selection receipt.
+      if (receipt == null && scope.surfaceId === 'local' && isTauriRuntime() && !isElectronRuntime()) return;
+      if (receipt?.success !== true || receipt.sessionId !== request.sessionId || receipt.modelId !== request.modelName
+        || (request.reasoningPreset && request.expectedDeploymentId && receipt.reasoningModelId !== request.expectedDeploymentId)
+        || (request.reasoningPreset !== undefined && receipt.reasoningPreset !== request.reasoningPreset)) {
+        throw new Error('The execution host did not confirm the requested session model and reasoning');
+      }
     } catch (error) {
       throw createTauriCommandError('update_session_model', error, request);
     }

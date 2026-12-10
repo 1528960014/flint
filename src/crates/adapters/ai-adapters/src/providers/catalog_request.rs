@@ -46,7 +46,7 @@ impl CatalogRequestOptions {
             self.projection
                 .presets
                 .iter()
-                .find(|p| p.id.eq_ignore_ascii_case(id))
+                .find(|p| p.id == id)
         };
         let limit = body["max_tokens"]
             .as_u64()

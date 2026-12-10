@@ -1604,7 +1604,7 @@ describe('MessageModule model synchronization', () => {
     mockUpdateSessionModel.mockResolvedValue(undefined);
   });
 
-  it('sends the exact selected account ID with the original remote routing', async () => {
+  it('resolves the exact selected account context without an unguarded legacy setter', async () => {
     mockGetConfigs.mockResolvedValue({
       'ai.models': sameNameModels, 'ai.default_models': { primary: 'model-first' },
     });
@@ -1614,10 +1614,7 @@ describe('MessageModule model synchronization', () => {
     expect(mockGetConfigs).toHaveBeenCalledWith(['ai.models', 'ai.default_models']);
     expect(context.flowChatStore.updateSessionModelName).not.toHaveBeenCalled();
     expect(context.flowChatStore.updateSessionMaxContextTokens).toHaveBeenCalledWith(session.sessionId, 64000);
-    expect(mockUpdateSessionModel).toHaveBeenCalledWith(expect.objectContaining({
-      modelName: 'asdf', remoteConnectionId: 'ssh-1', remoteSshHost: 'example.test',
-      workspacePath: '/remote/repo',
-    }));
+    expect(mockUpdateSessionModel).not.toHaveBeenCalled();
   });
 
   it.each(['MOCK-8000', 'asdf', 'removed-model'])('does not replace unavailable ID %s with a name match or Primary', async modelName => {
@@ -1659,15 +1656,7 @@ describe('MessageModule model synchronization', () => {
 
     expect(updateSessionModelName).not.toHaveBeenCalled();
     expect(updateSessionMaxContextTokens).toHaveBeenCalledWith('session-primary', 32000);
-    expect(mockUpdateSessionModel).toHaveBeenCalledWith({
-      sessionId: 'session-primary',
-      modelName: 'primary',
-      reasoningPreset: 'high',
-      workspacePath: '/remote/repo',
-      remoteConnectionId: 'ssh-1',
-      remoteSshHost: 'example.test',
-      includeInternal: true,
-    });
+    expect(mockUpdateSessionModel).not.toHaveBeenCalled();
   });
 
   it('migrates a legacy session without a model to the current mode default', async () => {
@@ -1691,15 +1680,7 @@ describe('MessageModule model synchronization', () => {
 
     expect(updateSessionModelName).toHaveBeenCalledWith('legacy-session', 'model-b');
     expect(updateSessionMaxContextTokens).toHaveBeenCalledWith('legacy-session', 64000);
-    expect(mockUpdateSessionModel).toHaveBeenCalledWith({
-      sessionId: 'legacy-session',
-      modelName: 'model-b',
-      reasoningPreset: null,
-      workspacePath: '/local/repo',
-      remoteConnectionId: undefined,
-      remoteSshHost: undefined,
-      includeInternal: false,
-    });
+    expect(mockUpdateSessionModel).not.toHaveBeenCalled();
   });
 });
 

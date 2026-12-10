@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as runtime from '@/infrastructure/runtime/environment';
+import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { agentAPI } from './AgentAPI';
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -14,6 +16,46 @@ describe('AgentAPI', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockResolvedValue(undefined);
+  });
+
+  describe('session model receipts', () => {
+    const request = { sessionId: 's', modelName: 'm', reasoningPreset: 'low' };
+    const receipt = { success: true, sessionId: 's', modelId: 'm', reasoningPreset: 'low' };
+    beforeEach(() => { activateSurface('local'); });
+    afterEach(() => { vi.restoreAllMocks(); activateSurface('local'); });
+    it.each([null, {}, { ...receipt, success: false }, { ...receipt, success: 'true' },
+      { ...receipt, sessionId: 'other' }, { ...receipt, modelId: 'other' }, { ...receipt, reasoningPreset: null }])(
+      'rejects a missing, mismatched or unsuccessful daemon ACK (%j)', async bad => {
+        vi.spyOn(runtime, 'isElectronRuntime').mockReturnValue(true);
+        invokeMock.mockResolvedValueOnce(bad);
+        await expect(agentAPI.updateSessionModel(request)).rejects.toThrow(/did not confirm/);
+        expect(invokeMock).toHaveBeenCalledExactlyOnceWith('update_session_model', { request }, { retries: 0 });
+      });
+    it('requires an explicit null ACK for Auto', async () => {
+      const auto = { ...request, reasoningPreset: null };
+      invokeMock.mockResolvedValueOnce({ success: true, sessionId: 's', modelId: 'm' });
+      await expect(agentAPI.updateSessionModel(auto)).rejects.toThrow(/did not confirm/);
+      invokeMock.mockResolvedValueOnce({ ...receipt, reasoningPreset: null });
+      await expect(agentAPI.updateSessionModel(auto)).resolves.toBeUndefined();
+    });
+    it('accepts a legacy local Tauri unit, never a peer or Electron unit', async () => {
+      vi.spyOn(runtime, 'isTauriRuntime').mockReturnValue(true);
+      const electron = vi.spyOn(runtime, 'isElectronRuntime').mockReturnValue(false);
+      await expect(agentAPI.updateSessionModel(request)).resolves.toBeUndefined();
+      electron.mockReturnValue(true);
+      await expect(agentAPI.updateSessionModel(request)).rejects.toThrow(/did not confirm/);
+      electron.mockReturnValue(false);
+      activateSurface('peer-a');
+      await expect(agentAPI.updateSessionModel(request)).rejects.toThrow(/did not confirm/);
+    });
+    it('rejects even a matching ACK after leaving and returning to the same surface', async () => {
+      let finish!: (v: typeof receipt) => void;
+      invokeMock.mockImplementationOnce(() => new Promise(r => { finish = r; }));
+      const pending = agentAPI.updateSessionModel(request);
+      activateSurface('peer-a'); activateSurface('local');
+      finish(receipt);
+      await expect(pending).rejects.toMatchObject({ isSurfaceChangedError: true });
+    });
   });
 
   it('lists sessions by workspace ID without sending a filesystem identity', async () => {

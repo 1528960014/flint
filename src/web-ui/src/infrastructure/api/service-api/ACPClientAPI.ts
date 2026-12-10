@@ -116,6 +116,7 @@ export interface GetAcpSessionOptionsRequest {
 }
 
 export interface SetAcpSessionModelRequest {
+  expectedModelId?: string;
   sessionId: string;
   clientId: string;
   /** Workspace identity; authoritative when present. Paths below are IO projections. */
@@ -138,6 +139,7 @@ export interface SetAcpSessionConfigOptionRequest {
   workspacePath?: string;
   remoteConnectionId?: string;
   remoteSshHost?: string;
+  expectedModelId?: string;
   configId: string;
   value: AcpSessionConfigValue;
 }
@@ -186,6 +188,7 @@ export interface AcpContextUsage {
 }
 
 export interface AcpSessionOptions {
+  selectionUnconfirmed?: boolean;
   agentDisconnected?: boolean;
   needsInitialOptions?: boolean;
   /** Included by newer hosts to share the initial metadata read. Missing means use the commands endpoint. */

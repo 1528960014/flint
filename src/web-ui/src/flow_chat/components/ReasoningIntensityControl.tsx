@@ -12,6 +12,7 @@ interface ReasoningIntensityControlProps {
   presets: ReasoningPresetDescriptor[];
   selectedPreset?: ReasoningPresetDescriptor;
   allowDefaultReset?: boolean;
+  requireConfirmation?: boolean;
   active?: boolean;
   disabled?: boolean;
   presentation?: 'compact' | 'settings-row';
@@ -24,6 +25,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
   presets,
   selectedPreset,
   allowDefaultReset = true,
+  requireConfirmation,
   active = true,
   disabled = false,
   presentation = 'compact',
@@ -79,7 +81,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
     const choice = choices.find(item => item.value === value);
     if (!expanded || locked || pendingRef.current || !choice) return;
     const keepExpanded = effortCrystalActive;
-    if (value === selectedValue && (choice.presetId ?? undefined) === selectedPreset?.id) {
+    if (!requireConfirmation && value === selectedValue && (choice.presetId ?? undefined) === selectedPreset?.id) {
       if (!keepExpanded) collapse();
       return;
     }
