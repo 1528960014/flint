@@ -291,6 +291,11 @@ pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<Shel
 
     #[cfg(windows)]
     {
+        // A nested Git Bash login otherwise rebuilds PATH from the parent's
+        // stale ORIGINAL_PATH and drops this session's MCP shim directory.
+        if req.shell.flavor == ShellFlavor::Bash {
+            cmd.env_remove("ORIGINAL_PATH");
+        }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

@@ -573,12 +573,31 @@ impl FreehandAgent {
             if let Ok(raw) = fs::read_to_string(&p) {
                 match serde_json::from_str::<FreehandConfig>(&raw) {
                     Ok(mut loaded) => {
-                        // Preserve runtime-injected API key & custom headers if disk omits them.
-                        if loaded.api_key.is_none() {
-                            loaded.api_key = self.cfg.api_key.clone();
-                        }
-                        if loaded.custom_headers.is_empty() && !self.cfg.custom_headers.is_empty() {
-                            loaded.custom_headers = self.cfg.custom_headers.clone();
+                        // Only inherit transient credentials and proxy settings for the same binding.
+                        // Reloading config.json after a model switch must never leak the prior model's secrets.
+                        if loaded.provider == self.cfg.provider
+                            && loaded.model == self.cfg.model
+                            && loaded.api_base == self.cfg.api_base
+                            && loaded.request_url == self.cfg.request_url
+                            && loaded.metadata.get("acp_catalog_model_id")
+                                == self.cfg.metadata.get("acp_catalog_model_id")
+                        {
+                            if loaded.api_key.is_none() {
+                                loaded.api_key.clone_from(&self.cfg.api_key);
+                            }
+                            if loaded.custom_headers.is_empty() && !self.cfg.custom_headers.is_empty()
+                            {
+                                loaded.custom_headers.clone_from(&self.cfg.custom_headers);
+                            }
+                            if loaded.proxy_url.is_none() {
+                                loaded.proxy_url.clone_from(&self.cfg.proxy_url);
+                            }
+                            if loaded.proxy_username.is_none() {
+                                loaded.proxy_username.clone_from(&self.cfg.proxy_username);
+                            }
+                            if loaded.proxy_password.is_none() {
+                                loaded.proxy_password.clone_from(&self.cfg.proxy_password);
+                            }
                         }
                         self.cfg = loaded;
                     }

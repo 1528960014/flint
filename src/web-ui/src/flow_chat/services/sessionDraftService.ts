@@ -11,7 +11,7 @@ import { requireSessionOwningWorkspaceId } from '../utils/sessionOrdering';
 import { initializeSessionTitleMetadata } from './sessionTitleMetadata';
 import { createDefaultSessionTitleDescriptor } from '../utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
-import { isAcpAgentType, isAcpFlowSession } from '../utils/acpSession';
+import { acpAgentTypeFromSession, isAcpAgentType, isAcpFlowSession } from '../utils/acpSession';
 
 const pendingCreations = new Map<string, Promise<void>>();
 
@@ -81,7 +81,15 @@ export function selectDraftWorkspace(context: FlowChatContext, sessionId: string
       ...current,
       draft: { ...current.draft!, workspaceId },
       // The choice belongs to one repository; do not carry it to an unrelated root.
-      config: { ...current.config, worktreeIsolationRequested: undefined },
+      config: {
+        ...current.config,
+        worktreeIsolationRequested: undefined,
+        modelName: undefined,
+        reasoningPreset: undefined,
+        modelPoolId: undefined,
+        modelPoolBinding: undefined,
+        modelPoolSelectionPending: false,
+      },
     }) };
   });
 }
@@ -140,7 +148,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
         }
       }
       response ??= await agentAPI.createSession({
-        sessionId, requestId: sessionId, sessionName: session.title ?? '', agentType: session.mode ?? 'Standard',
+        sessionId, requestId: sessionId, sessionName: session.title ?? '', agentType: acpAgentTypeFromSession(session) ?? session.mode ?? 'Standard',
         workspaceId: target.id, workspacePath: target.rootPath, projectWorkspacePath: project.rootPath,
         remoteConnectionId: remote ? target.connectionId : undefined,
         remoteSshHost: remote ? target.sshHost : undefined,

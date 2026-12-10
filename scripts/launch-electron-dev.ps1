@@ -148,7 +148,7 @@ if ($ResolvedDaemon) {
         Write-Error 'flint-daemon.exe not found at the selected source. Check -DaemonBin, FLINT_DAEMON_BIN or the Cargo target.'
         exit 1
     }
-    Write-Warning 'flint-daemon.exe not found; launching in UI-only preview mode. Build with: cargo build -p flint-daemon'
+    Write-Warning 'flint-daemon.exe not found; launching in UI-only preview mode. Build with: node src/apps/electron/build-daemon.mjs'
 }
 
 # 4. Resolve renderer target (FLINT_RENDERER_URL or built web-ui dist).

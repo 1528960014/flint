@@ -184,9 +184,17 @@ fi\n"
   [string]$Op = '',\r\n\
   [string]$Server = '',\r\n\
   [string]$Tool = '',\r\n\
-  [string]$ArgsJson = ''\r\n\
+  [string]$ArgsJson = '',\r\n\
+  [switch]$FromCmd\r\n\
 )\r\n\
 $ErrorActionPreference = 'Stop'\r\n\
+if ($FromCmd) {{\r\n\
+  $raw = [string]$env:FLINT_MCP_BATCH_ARG\r\n\
+  if ($raw.Length -ge 2 -and $raw[0] -eq [char]34 -and $raw[-1] -eq [char]34) {{\r\n\
+    $inner = $raw.Substring(1, $raw.Length - 2)\r\n\
+    $ArgsJson = [regex]::Replace($inner, '(\\\\*)(\\x22\\x22|\\x22)', {{ param($m) ('\\' * ($m.Groups[1].Length -shr 1)) + [char]34 }})\r\n\
+  }} else {{ $ArgsJson = $raw }}\r\n\
+}}\r\n\
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)\r\n\
 try {{ [Console]::OutputEncoding = $utf8NoBom }} catch {{}}\r\n\
 $OutputEncoding = $utf8NoBom\r\n\
@@ -274,8 +282,13 @@ if ($opLower -eq 'tools') {{\r\n\
         fs::write(&ps1_path, ps1_body)?;
 
         let cmd_path = bin_dir.join("flint-mcp.cmd");
+        // Batch arguments use doubled quotes; powershell.exe -File parses the command
+        // line again using different rules. Keep the JSON quoted in a scoped Unicode
+        // environment variable instead of interpolating it into another command.
         let cmd_body = "@echo off\r\n\
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0flint-mcp.ps1\" %*\r\n\
+setlocal DisableDelayedExpansion\r\n\
+set FLINT_MCP_BATCH_ARG=%4\r\n\
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0flint-mcp.ps1\" %1 %2 %3 -FromCmd\r\n\
 exit /b %ERRORLEVEL%\r\n";
         fs::write(&cmd_path, cmd_body)?;
     }
@@ -801,6 +814,9 @@ mod tests {
             // Test `flint-mcp.cmd` invoked directly with a UTF-8 Chinese + special-char JSON arg.
             let cmd_expected = json!({
                 "title": "CMD中文测试",
+                "special": "!@#%&|^<>()_+-=🐾",
+                "path": r#"C:\dir\file"#,
+                "empty": "",
                 "multiline": "第一行\n第二行",
                 "quote": "带\"引号\"文本"
             });

@@ -89,6 +89,14 @@ describe('new conversation workspace ownership', () => {
     expect(ports.permission).not.toHaveBeenCalled();
   });
 
+  it('sends the configured ACP engine and opaque effort on first create even if mode is still Claw', async () => {
+    const h = harness({ mode: 'Claw', config: { agentType: 'acp:freehand', modelName: 'b', reasoningPreset: 'ExactCase' } });
+    await materializeSessionDraft(h.context, 'reserved');
+    expect(ports.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentType: 'acp:freehand', config: expect.objectContaining({ modelName: 'b', reasoningPreset: 'ExactCase' }),
+    }));
+  });
+
   it('can materialize a known assistant opened from its catalog before workspace activation finishes', async () => {
     ports.workspaces.delete('a');
     ports.assistants.push({ id: 'a', rootPath: '/assistants/a', workspaceKind: 'assistant' } as WorkspaceInfo);
@@ -252,6 +260,21 @@ describe('new conversation workspace ownership', () => {
     expect(ports.create).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'remote',
       workspacePath: '/srv/app', remoteConnectionId: 'ssh-b', remoteSshHost: 'host-b' }));
     expect(h.read().remoteConnectionId).toBe('ssh-b');
+  });
+
+  it('clears host-specific model and effort even when two SSH workspaces share a root path', async () => {
+    for (const id of ['a', 'b']) ports.workspaces.set(id, {
+      id, rootPath: '/srv/project', workspaceKind: 'remote', connectionId: 'ssh-' + id, sshHost: id,
+    } as WorkspaceInfo);
+    const h = harness({ mode: 'acp:omp', config: { modelName: 'same-id', reasoningPreset: 'ExactCase' } });
+    selectDraftWorkspace(h.context, 'reserved', 'b');
+    expect(h.read().config.modelName).toBeUndefined();
+    expect(h.read().config.reasoningPreset).toBeUndefined();
+    await materializeSessionDraft(h.context, 'reserved');
+    expect(ports.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workspaceId: 'b', remoteConnectionId: 'ssh-b', remoteSshHost: 'b', agentType: 'acp:omp',
+      config: expect.objectContaining({ modelName: undefined, reasoningPreset: undefined }),
+    }));
   });
 
   it('applies draft permission mode on ACP session materialization without querying native model routing', async () => {

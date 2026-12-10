@@ -89,7 +89,7 @@ export function seed(root, env) {
     acp_clients: { acpClients: { gate: { name: 'Gate ACP', command: process.execPath, enabled: true,
       args: [path.join(shell, 'tests/regression/acp-fixture.mjs'), path.join(root, 'acp-pids')] } } },
     tool_permissions: { policy: { preset: 'ask', rules: [] }, interaction: { auto_approve_ask: false } },
-    product_id: 'openbitfun', schema_version: 1, version: '0.1.0', last_modified: Date.now(),
+    product_id: 'flint', schema_version: 1, version: '0.1.0', last_modified: Date.now(),
     appearance: { selection: 'system' }, font: { uiSize: { level: 'normal' } }, editor: {}, terminal: {}, workspace: {},
     ai: { agent_model_selections: { mode: { kind: 'model', model_ref: modelId },
       subagents: { default: { kind: 'inherit' }, fork: { kind: 'inherit' }, builtin: {} } }, computer_use_enabled: false,

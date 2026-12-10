@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyDaemon } from './verify-daemon.mjs';
 
 const scriptPath = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(scriptPath);
@@ -43,6 +44,7 @@ export function runStageDaemon({
   repoRootDir = repoRoot,
   preserveNewerOutput = true, // Developer helper contract; CLI and builder always replace.
   allowDebug = argv.includes('--allow-debug') || env.FLINT_ALLOW_DEBUG_DAEMON === '1',
+  verify = null,
 } = {}) {
   const isWin = platform === 'win32';
   const exeName = isWin ? 'flint-daemon.exe' : 'flint-daemon';
@@ -122,6 +124,9 @@ export function runStageDaemon({
   console.log(
     `[stage-daemon] Staged ${exeName} (${(stats.size / (1024 * 1024)).toFixed(2)} MiB) from ${resolved.path} -> ${outPath}`,
   );
+  if (typeof verify === 'function' && platform === process.platform) {
+    verify(outPath);
+  }
   return { status: 'staged', outPath, sourcePath: resolved.path };
 }
 
@@ -144,6 +149,10 @@ export async function afterPack({ appOutDir, electronPlatformName, packager, tar
     platform: electronPlatformName,
     outDir,
     preserveNewerOutput: false,
+    verify:
+      electronPlatformName === process.platform && process.env.FLINT_SKIP_DAEMON_VERIFY !== '1'
+        ? verifyDaemon
+        : null,
   });
   if (result.status !== 'staged' || fs.readdirSync(outDir).length !== 1) {
     throw new Error('[stage-daemon] Expected only the selected daemon in the bundle bin directory.');
@@ -164,7 +173,10 @@ const isMainModule = import.meta.main ?? (
 );
 
 if (isMainModule) {
-  const result = runStageDaemon({ preserveNewerOutput: false });
+  const result = runStageDaemon({
+    preserveNewerOutput: false,
+    verify: process.env.FLINT_SKIP_DAEMON_VERIFY === '1' ? null : verifyDaemon,
+  });
   if (result.status === 'missing') {
     process.exit(1);
   }
