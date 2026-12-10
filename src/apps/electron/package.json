@@ -14,6 +14,7 @@
     "qa:sandbox": "node ../../../scripts/qa/electron-sandbox-verify.mjs",
     "smoke": "pnpm run build && node tests/regression/run.mjs smoke",
     "regression": "pnpm run build && node tests/regression/run.mjs",
+    "perf:baseline": "node tests/perf/run.mjs",
     "dev": "npm run build && electron .",
     "start": "electron .",
     "stage:daemon": "node stage-daemon.mjs",

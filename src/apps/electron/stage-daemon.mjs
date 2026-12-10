@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
- * Stages the compiled Rust `flint-daemon` sidecar binary into `dist/bin/`
- * prior to `electron-builder` packaging so `electron-builder.yml` works
- * seamlessly regardless of whether Cargo builds into `CARGO_TARGET_DIR`,
- * `E:\DevCache\cargo-target`, or `<repo>/target`.
+ * Stages the compiled Rust `flint-daemon` from an explicit source or the
+ * checkout's Cargo target. The CLI writes dist/bin; electron-builder writes
+ * directly into the target bundle without consuming the development output.
  */
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const scriptPath = fs.realpathSync(fileURLToPath(import.meta.url));
+const __dirname = path.dirname(scriptPath);
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 
 /**
@@ -40,56 +41,45 @@ export function runStageDaemon({
   platform = process.platform,
   outDir = path.join(__dirname, 'dist', 'bin'),
   repoRootDir = repoRoot,
+  preserveNewerOutput = true, // Developer helper contract; CLI and builder always replace.
+  allowDebug = argv.includes('--allow-debug') || env.FLINT_ALLOW_DEBUG_DAEMON === '1',
 } = {}) {
   const isWin = platform === 'win32';
   const exeName = isWin ? 'flint-daemon.exe' : 'flint-daemon';
-  const allowDebug = argv.includes('--allow-debug') || env.FLINT_ALLOW_DEBUG_DAEMON === '1';
   const force = argv.includes('--force');
-  const hasExplicitBin = Boolean(env.FLINT_DAEMON_BIN);
+  const hasExplicitBin = env.FLINT_DAEMON_BIN != null;
 
-  const candidates = [];
+  const targetDir = env.CARGO_TARGET_DIR ?? path.join(repoRootDir, 'target');
+  const profiles = allowDebug ? ['release', 'debug'] : ['release'];
+  // An explicit configuration is authoritative. A typo must not pick some
+  // other binary merely because it happens to exist on the build machine.
+  const candidates = hasExplicitBin
+    ? [{ profile: 'custom', path: path.resolve(env.FLINT_DAEMON_BIN) }]
+    : (targetDir.trim() ? profiles : []).map(profile => ({ profile, path: path.resolve(targetDir, profile, exeName) }));
 
-  if (env.FLINT_DAEMON_BIN) {
-    candidates.push({ label: 'FLINT_DAEMON_BIN', profile: 'custom', path: env.FLINT_DAEMON_BIN });
-  }
-
-  const pushProfile = profile => {
-    if (env.CARGO_TARGET_DIR) {
-      candidates.push({
-        label: `CARGO_TARGET_DIR/${profile}`,
-        profile,
-        path: path.join(env.CARGO_TARGET_DIR, profile, exeName),
-      });
+  let resolved;
+  for (const candidate of candidates) {
+    try {
+      const real = fs.realpathSync(candidate.path);
+      const stat = fs.statSync(real);
+      if (!stat.isFile() || stat.size === 0) break;
+      if (!hasExplicitBin) {
+        // Only the selected Cargo profile is a source. In particular, a
+        // redirected checkout target must not lead back into staged output.
+        const root = env.CARGO_TARGET_DIR
+          ? fs.realpathSync(targetDir)
+          : path.join(fs.realpathSync(repoRootDir), 'target');
+        const relative = path.relative(path.join(root, candidate.profile), real);
+        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) break;
+      }
+      resolved = { ...candidate, path: real };
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     }
-    if (isWin) {
-      candidates.push({
-        label: `E:\\DevCache\\cargo-target\\${profile}`,
-        profile,
-        path: path.join('E:\\DevCache\\cargo-target', profile, exeName),
-      });
-    }
-    candidates.push({
-      label: `target/${profile}`,
-      profile,
-      path: path.join(repoRootDir, 'target', profile, exeName),
-    });
-  };
-
-  pushProfile('release');
-  if (allowDebug) {
-    pushProfile('debug');
   }
-
-  const resolved = candidates.find(entry => entry.path && fs.existsSync(entry.path));
   if (!resolved) {
-    console.error('[stage-daemon] Could not locate compiled flint-daemon binary.');
-    console.error('[stage-daemon] Checked locations:');
-    for (const entry of candidates) {
-      console.error(`  - (${entry.label}) ${entry.path}`);
-    }
-    console.error(
-      '[stage-daemon] Build it first with: cargo build -p flint-daemon --release (or set FLINT_DAEMON_BIN).',
-    );
+    console.error('[stage-daemon] No valid sidecar at the configured source. Build the repository release target or set FLINT_DAEMON_BIN.');
     return { status: 'missing' };
   }
 
@@ -102,13 +92,13 @@ export function runStageDaemon({
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, exeName);
 
-  const overwriteDecision = shouldSkipStagingOverwrite({
+  const overwriteDecision = preserveNewerOutput && shouldSkipStagingOverwrite({
     outPath,
     resolvedPath: resolved.path,
     hasExplicitBin,
     force,
   });
-  if (overwriteDecision.skip) {
+  if (overwriteDecision && overwriteDecision.skip) {
     console.log(
       `[stage-daemon] Keeping existing newer ${exeName} at ${outPath} ` +
         `(${new Date(overwriteDecision.outMtimeMs).toISOString()}) instead of older ` +
@@ -118,9 +108,14 @@ export function runStageDaemon({
     return { status: 'skipped', outPath, sourcePath: resolved.path };
   }
 
-  fs.copyFileSync(resolved.path, outPath);
-  if (!isWin) {
-    fs.chmodSync(outPath, 0o755);
+  // Replace the directory entry rather than following a stale destination symlink.
+  const tmp = path.join(outDir, `.${exeName}.${randomUUID()}.tmp`);
+  try {
+    fs.copyFileSync(resolved.path, tmp, fs.constants.COPYFILE_EXCL);
+    if (!isWin) fs.chmodSync(tmp, 0o755);
+    fs.renameSync(tmp, outPath);
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 
   const stats = fs.statSync(outPath);
@@ -130,12 +125,46 @@ export function runStageDaemon({
   return { status: 'staged', outPath, sourcePath: resolved.path };
 }
 
-const isMainModule =
-  typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Builder hook: do not rely on a previous CLI invocation or its host platform.
+export async function afterPack({ appOutDir, electronPlatformName, packager, targets }) {
+  const resourcesDir = packager.getResourcesDir(appOutDir);
+  const outDir = path.join(resourcesDir, 'bin');
+  const relative = path.relative(appOutDir, resourcesDir);
+  const expected = path.resolve(fs.realpathSync(appOutDir), relative);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+      path.relative(expected, fs.realpathSync(resourcesDir)) !== '' ||
+      fs.lstatSync(outDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error('[stage-daemon] Refusing a redirected bundle resources directory.');
+  }
+  // Only the unpacked development command opts into a Cargo debug fallback.
+  const unpacked = process.argv.includes('--dir') && targets.every(target => target.name === 'dir');
+  const result = runStageDaemon({
+    argv: [],
+    allowDebug: unpacked, // An inherited development environment must not change a release source.
+    platform: electronPlatformName,
+    outDir,
+    preserveNewerOutput: false,
+  });
+  if (result.status !== 'staged' || fs.readdirSync(outDir).length !== 1) {
+    throw new Error('[stage-daemon] Expected only the selected daemon in the bundle bin directory.');
+  }
+  // Windows normally signs extraResources executables during the copy step.
+  if (electronPlatformName === 'win32') {
+    const { signAndEditExecutable, signExecutable } = packager.platformSpecificBuildOptions;
+    if (signAndEditExecutable !== false && signExecutable !== false) {
+      const sign = packager.signIf ?? packager.sign;
+      await sign.call(packager, result.outPath);
+    }
+  }
+}
+
+const isMainModule = import.meta.main ?? (
+  typeof process.argv[1] === 'string' && fs.existsSync(process.argv[1]) &&
+  path.relative(fs.realpathSync(process.argv[1]), scriptPath) === ''
+);
 
 if (isMainModule) {
-  const result = runStageDaemon();
+  const result = runStageDaemon({ preserveNewerOutput: false });
   if (result.status === 'missing') {
     process.exit(1);
   }

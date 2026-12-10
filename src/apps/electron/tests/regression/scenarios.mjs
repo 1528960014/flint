@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { once } from 'node:events';
 import { modelId, modelKey } from './sandbox.mjs';
-import { note, probeReply, summary } from './model-server.mjs';
+import { note, probeReply, summary, uiTurns } from './model-server.mjs';
 
 const acpId = 'gate-acp-archive';
 const acpReply = 'Archived ACP reply from the sandbox.';
@@ -158,6 +158,50 @@ async function switchSession({ evaluate, wait }, { sessionId, workspaceId, mode 
     const reasoning = shown('[data-testid="chat-model-selector-trigger-reasoning"]');
     return name?.innerText.trim() === modelId && reasoning?.innerText.toLowerCase().includes(mode === 'read_only' ? 'max' : 'auto');
   }, { sessionId, mode, modelId, acpReply }));
+}
+
+export async function exerciseUiChat(ctx) {
+  const { rpc, wc, root, evaluate, wait } = ctx;
+  const project = await rpc('open_workspace', { path: path.join(root, 'workspace') });
+  const scope = { workspaceId: project.id, workspacePath: project.rootPath, sessionId: 'gate-ui-chat' };
+  await rpc('create_session', { ...scope, sessionName: 'Gate UI chat', agentType: 'agentic',
+    config: { modelName: modelId } });
+  const loaded = once(wc, 'did-finish-load');
+  wc.reload();
+  await loaded;
+  await switchSession(ctx, { ...scope, mode: 'ask' });
+
+  const click = selector => wait('enabled control: ' + selector, () => evaluate(selector => {
+    const button = [...document.querySelectorAll(selector)].find(el => el.checkVisibility() && !el.disabled);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, selector));
+  async function send({ prompt, reply }) {
+    await wait('editable GUI composer', () => evaluate(() => {
+      const field = [...document.querySelectorAll('[data-testid="chat-input-textarea"]')]
+        .find(e => e.isContentEditable && e.checkVisibility());
+      field?.focus();
+      return !!field && field === document.activeElement;
+    }));
+    await wc.debugger.sendCommand('Input.insertText', { text: prompt });
+    await click('[data-testid="chat-input-send-btn"]');
+    await wait('visible local reply and idle composer: ' + reply, () => evaluate(reply => {
+      const shown = selector => [...document.querySelectorAll(selector)].filter(el => el.checkVisibility());
+      return shown('[data-testid="chat-assistant-message"]').some(el => el.innerText.includes(reply))
+        && !shown('[data-testid="chat-input-cancel-btn"]').length;
+    }, reply));
+  }
+
+  await send(uiTurns[0]);
+  await click('[data-testid="chat-model-selector-btn"]');
+  await click('[data-testid="chat-model-selector-settings-model"]');
+  const next = uiTurns[1];
+  await click('[data-testid="chat-model-selector-option"][data-model-id="' + next.model + '"]');
+  await wait('switched model label', () => evaluate(model =>
+    [...document.querySelectorAll('[data-testid="chat-model-selector-btn"] [data-openbitfun-part="name"]')]
+      .some(el => el.checkVisibility() && el.innerText.trim() === model), next.model));
+  await send(next);
 }
 
 export async function exercise(ctx) {

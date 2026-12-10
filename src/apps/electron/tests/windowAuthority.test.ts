@@ -22,6 +22,11 @@ class TestWindow extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('closed'); }
   show() { this.visible = true; }
   focus() {}
+  hide() { this.visible = false; }
+  bounds = { x: 0, y: 0, width: 360, height: 240 };
+  getBounds() { return { ...this.bounds }; }
+  setPosition(x: number, y: number) { Object.assign(this.bounds, { x, y }); }
+  setContentSize(width: number, height: number) { Object.assign(this.bounds, { width, height }); }
   isVisible() { return this.visible; }
   isFocused() { return false; }
   isMinimized() { return false; }
@@ -41,7 +46,7 @@ mock.module('electron', { namedExports: {
     on: (ch: string, cb: Handler) => listeners.set(ch, cb),
   },
   clipboard: {}, dialog: {}, Menu: {}, nativeImage: {}, nativeTheme: {}, Notification: {},
-  powerSaveBlocker: {}, screen: {}, session: {}, shell: {}, net: {}, protocol: {}, Tray: class {},
+  powerSaveBlocker: {}, screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) }, session: {}, shell: {}, net: {}, protocol: {}, Tray: class {},
   contextBridge: {}, ipcRenderer: {}, webUtils: {},
 } });
 
@@ -55,14 +60,14 @@ function setup() {
   main.frame.url = 'flint://app/index.html';
   manager.registerMainWindow(main as unknown as Electron.BrowserWindow);
   registerIpcHandlers(manager);
-  const open = (label: string, url?: string, kind?: 'spark-pip' | 'desktop-card') => {
-    manager.openAuxiliaryWindow({ label, url, kind });
+  const open = async (label: string, url?: string, kind?: 'spark-pip' | 'desktop-card') => {
+    await manager.openAuxiliaryWindow({ label, url, kind });
     return manager.getWindowByLabel(label) as unknown as TestWindow;
   };
   return { manager, main, open };
 }
 
-test('PiP and preview display their documents without a desktop preload or role argument', () => {
+test('PiP and preview display their documents without a desktop preload or role argument', async () => {
   const { open } = setup();
   for (const [label, url, kind] of [
     ['spark-pip', 'spark://timer.localhost/?surface=pip', 'spark-pip'],
@@ -70,7 +75,7 @@ test('PiP and preview display their documents without a desktop preload or role 
     ['ordinary', 'spark://timer.localhost/', undefined],
     ['pip-web', 'https://example.invalid/', 'spark-pip'],
   ] as const) {
-    const win = open(label, url, kind);
+    const win = await open(label, url, kind);
     assert.equal(win.url, url);
     assert.deepEqual(win.options.webPreferences, { contextIsolation: true, nodeIntegration: false, sandbox: true });
     win.destroy();
@@ -87,8 +92,8 @@ test('PiP and preview display their documents without a desktop preload or role 
 
 test('registered IPC handlers check the sender, role and current top frame before dispatch', async () => {
   const { manager, main, open } = setup();
-  const pip = open('spark-pip', 'spark://timer.localhost/', 'spark-pip');
-  const preview = open('preview', 'flint-preview://report/');
+  const pip = await open('spark-pip', 'spark://timer.localhost/', 'spark-pip');
+  const preview = await open('preview', 'flint-preview://report/');
   const unknown = new TestWindow();
   unknown.frame.url = main.frame.url;
   // A trusted URL alone (including after navigation in an auxiliary window) is not a principal.
@@ -106,14 +111,14 @@ test('registered IPC handlers check the sender, role and current top frame befor
   assert.equal(pip.options.webPreferences?.preload, undefined);
   assert.equal(await handles.get(C.PATH_JOIN)!(main.event, ['a', 'b']), path.join('a', 'b'));
 
-  const card = open('desktop-card-x', undefined, 'desktop-card');
+  const card = await open('desktop-card-x', undefined, 'desktop-card');
   card.frame.url = 'flint://app/index.html?openbitfunWindow=desktop-card&cardId=x';
   assert.equal(manager.allowsIpc(card.event as unknown as Electron.IpcMainEvent, C.TRANSPORT_INVOKE,
     ['desktop_card_get', { request: { cardId: 'x' } }]), true);
   assert.throws(() => invoke(card.event, 'desktop_card_get', { request: { cardId: 'y' } }), /denied/);
   assert.throws(() => invoke(card.event, 'debug_devtools_available'), /denied/);
   assert.throws(() => handles.get(C.FS_EXISTS)!(card.event, '.'), /denied/);
-  const replacement = open('desktop-card-x', 'flint-preview://report/', 'desktop-card');
+  const replacement = await open('desktop-card-x', 'flint-preview://report/', 'desktop-card');
   assert.ok(card.destroyed);
   assert.equal(replacement.options.webPreferences?.preload, undefined);
 
@@ -127,11 +132,11 @@ test('registered IPC handlers check the sender, role and current top frame befor
   }
 });
 
-test('global and targeted host events never reach PiP, preview or an untrusted main document', () => {
+test('global and targeted host events never reach PiP, preview or an untrusted main document', async () => {
   const { manager, main, open } = setup();
-  const pip = open('spark-pip', 'spark://timer.localhost/', 'spark-pip');
-  const preview = open('preview', 'flint-preview://report/');
-  const card = open('desktop-card-x', undefined, 'desktop-card');
+  const pip = await open('spark-pip', 'spark://timer.localhost/', 'spark-pip');
+  const preview = await open('preview', 'flint-preview://report/');
+  const card = await open('desktop-card-x', undefined, 'desktop-card');
   card.frame.url = 'flint://app/index.html';
   const sessionEvent = { event: 'session://changed', payload: { id: 'fixture' } };
   manager.broadcastHostEvent(sessionEvent);

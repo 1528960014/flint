@@ -9,7 +9,7 @@ const root = createRoot();
 try {
   const env = sandboxEnv(root, daemon, 9);
   const { status, error } = spawnSync(process.execPath,
-    ['--experimental-test-module-mocks', '--test', ...process.argv.slice(2), 'src/*.test.ts'],
+    ['--experimental-test-module-mocks', '--test', ...process.argv.slice(2), 'src/*.test.ts', 'tests/unit/*.test.ts'],
     { cwd: shell, stdio: 'inherit', windowsHide: true, env });
   if (error) throw error;
   process.exitCode = status ?? 1;

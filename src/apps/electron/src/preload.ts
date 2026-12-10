@@ -19,10 +19,17 @@ import {
 
 type EventListener = (payload: unknown) => void;
 
+interface FileDropCoordinates {
+  /** Physical pixels, also understood by older renderers. */
+  position: { x: number; y: number };
+  /** Original DOM client coordinates when supplied by Electron. */
+  clientPosition?: { x: number; y: number };
+}
+
 export type PreloadFileDropPayload =
-  | { type: 'enter'; paths: string[]; position: { x: number; y: number } }
-  | { type: 'over'; position: { x: number; y: number } }
-  | { type: 'drop'; paths: string[]; position: { x: number; y: number } }
+  | ({ type: 'enter'; paths: string[] } & FileDropCoordinates)
+  | ({ type: 'over' } & FileDropCoordinates)
+  | ({ type: 'drop'; paths: string[] } & FileDropCoordinates)
   | { type: 'leave' };
 
 export interface PreloadIpcLike {
@@ -137,8 +144,8 @@ function toPhysicalDragPosition(
   const rawDpr = win?.devicePixelRatio;
   const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
   return {
-    x: Math.round(event.clientX * dpr),
-    y: Math.round(event.clientY * dpr),
+    x: event.clientX * dpr,
+    y: event.clientY * dpr,
   };
 }
 
@@ -147,13 +154,14 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
   const resolvePath = deps.getPathForFile ?? defaultResolvePathForFile;
   const winTarget = deps.win ?? (typeof window !== 'undefined' ? (window as unknown as PreloadWindowTargetLike) : undefined);
 
+  let nextThemeWatch = 0;
   const eventSubscribers = new Map<string, Set<EventListener>>();
   let hostEventHandler: ((event: IpcRendererEvent, envelope: HostEventEnvelope) => void) | null = null;
 
   const windowEventSubscribers = new Map<string, Set<(payload: unknown) => void>>();
   const windowEventHandlers = new Map<string, (event: IpcRendererEvent, payload: unknown) => void>();
 
-  const fileDropSubscribers = new Set<(payload: PreloadFileDropPayload) => void>();
+  const fileDropSubscribers = new Map<(payload: PreloadFileDropPayload) => void, boolean>();
   let fileDropHandlers: {
     onDragEnter: (event: DragEvent) => void;
     onDragOver: (event: DragEvent) => void;
@@ -165,10 +173,13 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
   let activeDragCleanup: (() => void) | null = null;
   let pagehideInstalled = false;
 
-  const dispatchFileDrop = (payload: PreloadFileDropPayload): void => {
-    for (const subscriber of [...fileDropSubscribers]) {
+  const dispatchFileDrop = (payload: PreloadFileDropPayload, event?: DragEvent): void => {
+    const withClientPosition = event && payload.type !== 'leave'
+      ? { ...payload, clientPosition: { x: event.clientX, y: event.clientY } }
+      : payload;
+    for (const [subscriber, includeClientPosition] of [...fileDropSubscribers]) {
       try {
-        subscriber(payload);
+        subscriber(includeClientPosition ? withClientPosition : payload);
       } catch (error) {
         console.error('[FlintElectronPreload] File drop listener error:', error);
       }
@@ -205,7 +216,7 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
           type: 'enter',
           paths: extractDroppedFilePaths(event.dataTransfer, resolvePath),
           position: toPhysicalDragPosition(event, winTarget),
-        });
+        }, event);
       }
     };
 
@@ -218,7 +229,7 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
       dispatchFileDrop({
         type: 'over',
         position: toPhysicalDragPosition(event, winTarget),
-      });
+      }, event);
     };
 
     const onDragLeave = (event: DragEvent): void => {
@@ -246,7 +257,7 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
         type: 'drop',
         paths: extractDroppedFilePaths(event.dataTransfer, resolvePath),
         position: toPhysicalDragPosition(event, winTarget),
-      });
+      }, event);
     };
 
     fileDropHandlers = { onDragEnter, onDragOver, onDragLeave, onDrop, onDragReset };
@@ -525,6 +536,32 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
     },
 
     fs: {
+      async watchThemes(listener: (kind: 'changed' | 'invalidated') => void): Promise<() => void> {
+        const token = ++nextThemeWatch;
+        let closed = false;
+        const receive = (_event: IpcRendererEvent, source: unknown, kind: unknown): void => {
+          if (closed || source !== token || (kind !== 'changed' && kind !== 'invalidated')) return;
+          if (kind === 'invalidated') detach();
+          listener(kind);
+        };
+        function detach(): void {
+          closed = true;
+          ipc.removeListener('flint:fs:theme-event', receive);
+        }
+        ipc.on('flint:fs:theme-event', receive);
+        try {
+          await ipc.invoke('flint:fs:watch-themes', token);
+        } catch (error) {
+          detach();
+          throw error;
+        }
+        return () => {
+          if (closed) return;
+          detach();
+          // Navigation/window destruction also releases the native handle.
+          void ipc.invoke('flint:fs:unwatch-themes', token).catch(() => {});
+        };
+      },
       async readFile(targetPath: string): Promise<Uint8Array> {
         const buffer = (await ipc.invoke(IPC_CHANNELS.FS_READ_FILE, targetPath)) as
           | Buffer
@@ -645,9 +682,12 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
           listener(focused),
         );
       },
-      onDragDropEvent: (listener: (payload: PreloadFileDropPayload) => void): (() => void) => {
+      onDragDropEvent: (
+        listener: (payload: PreloadFileDropPayload) => void,
+        { includeClientPosition = false } = {},
+      ): (() => void) => {
         ensurePagehideCleanup();
-        fileDropSubscribers.add(listener);
+        fileDropSubscribers.set(listener, includeClientPosition);
         if (fileDropSubscribers.size === 1) {
           ensureFileDropBridge();
         }

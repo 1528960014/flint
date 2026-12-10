@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 export const shell = fileURLToPath(new URL('../../', import.meta.url));
 export const modelId = 'gate-model';
+export const switchedModelId = 'gate-second-model';
 export const modelKey = 'local-fixture-only';
 
 export function resolveDaemon(required = true) {
@@ -80,18 +81,20 @@ export function seed(root, env) {
   fs.writeFileSync(env.FLINT_CONFIG_PATH, JSON.stringify({
     // Populate optional cold-start preferences explicitly: a missing get_config path is
     // a rejected RPC, even when its renderer caller silently falls back.
-    app: { language: 'en-US', close_button_behavior: 'quit', external_session_discovery: {}, assistant_default_sessions: {},
-      flow_chat: { show_permission_mode_control: true, auto_show_selection_toolbar: false },
+    app: { language: 'en-US', close_button_behavior: 'quit', auto_update: false, external_session_discovery: {}, assistant_default_sessions: {},
+      flow_chat: { show_permission_mode_control: true, auto_show_selection_toolbar: false, send_during_turn: 'immediate' },
       keybindings: {}, ai_experience: {}, project_defaults: {}, logging: { level: 'warn',
         include_sensitive_diagnostics: false, flow_chat_diagnostics: false },
       notifications: { dialog_completion_notify: false, permission_request_notify: false } },
     acp_clients: { acpClients: { gate: { name: 'Gate ACP', command: process.execPath, enabled: true,
       args: [path.join(shell, 'tests/regression/acp-fixture.mjs'), path.join(root, 'acp-pids')] } } },
     tool_permissions: { policy: { preset: 'ask', rules: [] }, interaction: { auto_approve_ask: false } },
-    product_id: 'flint', schema_version: 1, version: '0.1.0', last_modified: Date.now(),
+    product_id: 'openbitfun', schema_version: 1, version: '0.1.0', last_modified: Date.now(),
     appearance: { selection: 'system' }, font: { uiSize: { level: 'normal' } }, editor: {}, terminal: {}, workspace: {},
     ai: { agent_model_selections: { mode: { kind: 'model', model_ref: modelId },
-      subagents: { default: { kind: 'inherit' }, fork: { kind: 'inherit' }, builtin: {} } }, computer_use_enabled: false, models: [model], default_models: { primary: modelId, fast: modelId },
+      subagents: { default: { kind: 'inherit' }, fork: { kind: 'inherit' }, builtin: {} } }, computer_use_enabled: false,
+      models: [model, { ...model, id: switchedModelId, name: switchedModelId, model_name: switchedModelId }],
+      default_models: { primary: modelId, fast: modelId },
       compaction: { keep_recent_tokens: 1 } },
   }));
   file('workspace/.flint/skills/gate-skill/SKILL.md',

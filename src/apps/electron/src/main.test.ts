@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import type { IpcMainInvokeEvent } from 'electron';
 import test, { mock } from 'node:test';
 import {
   buildDaemonSpawnEnv,
+  FlintDaemonClient,
   DaemonRpcError,
   resolveBundledDshProfileDir,
   resolveBundledFlashgrepBin,
 } from './daemonClient.ts';
 
+const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 mock.module('electron', {
   namedExports: {
     app: {
@@ -22,7 +28,10 @@ mock.module('electron', {
     BrowserWindow: class {},
     clipboard: {},
     dialog: {},
-    ipcMain: { handle: () => {}, on: () => {} },
+    ipcMain: { handle: (channel: string, cb: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(channel, cb), on: () => {} },
+    contextBridge: {},
+    ipcRenderer: {},
+    webUtils: {},
     Menu: { buildFromTemplate: () => ({}), setApplicationMenu: () => {} },
     nativeImage: {},
     nativeTheme: { shouldUseDarkColors: false },
@@ -44,7 +53,12 @@ mock.module('electron', {
 });
 
 const {
+  desktopDaemonArgs,
+  applyStartupCloseBehavior,
   attachMainWindowReveal,
+  createQuitLifecycle,
+  handleDesktopHtmlPreview,
+  minimizeMainWindowToTray,
   buildSaveDialogOptions,
   computeMoveBounds,
   computeResizeBounds,
@@ -53,14 +67,119 @@ const {
   extractDaemonErrorInfo,
   extractSafeUpdateReleaseUrl,
   formatElectronLogLine,
+  splitDaemonInvokeArgs,
   isExpectedQuietInvokeError,
   mapInBatches,
   parseDesktopCardChangedPayload,
   planAppUpdateApplyAction,
   resolveDaemonBinaryPath,
   resolveSandboxUserDataDir,
+  registerIpcHandlers,
   validatePathJoinParts,
 } = await import('./main.ts');
+
+test('renderer veto keeps the daemon and tray usable, including after an aborted restart', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const stopped = new Promise<void>(resolve => { release = resolve; });
+  const beforeQuit = { preventDefault: mock.fn() };
+  const closeMain = () => { calls.push('close-main'); };
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const lifecycle = createQuitLifecycle({
+    quit: () => { calls.push('quit'); lifecycle.beforeQuit(beforeQuit, closeMain); },
+    cleanup: async () => { calls.push('destroy-tray/stop-daemon'); await stopped; },
+    exit: relaunch => { calls.push(relaunch ? 'relaunch' : 'exit'); },
+  });
+  const veto = { preventDefault: mock.fn() };
+
+  lifecycle.request(true, async () => { calls.push('vetoed-installer'); });
+  lifecycle.request(true);
+  await flush();
+  await flush();
+  assert.equal(beforeQuit.preventDefault.mock.callCount(), 1); // Auxiliary windows stay open.
+  assert.equal(lifecycle.closingWindows, true);
+  lifecycle.onUnloadVeto(veto, () => false);
+  assert.equal(veto.preventDefault.mock.callCount(), 0);
+  assert.equal(lifecycle.closingWindows, false);
+  assert.equal(lifecycle.committed, false);
+  assert.deepEqual(calls, ['quit', 'close-main']);
+
+  lifecycle.request(false, async () => { calls.push('handoff'); });
+  await flush();
+  await flush();
+  lifecycle.onUnloadVeto(veto, () => true);
+  assert.equal(veto.preventDefault.mock.callCount(), 1);
+  assert.equal(lifecycle.committed, false);
+  assert.deepEqual(calls, ['quit', 'close-main', 'quit', 'close-main']);
+  lifecycle.mainClosed();
+  await flush();
+  assert.equal(beforeQuit.preventDefault.mock.callCount(), 2); // Second pass may now close the rest.
+  const event = { preventDefault: mock.fn() };
+  const finish = lifecycle.willQuit(event); // Electron emits this only after beforeunload accepted.
+  await lifecycle.willQuit(event);
+  assert.equal(event.preventDefault.mock.callCount(), 2);
+  assert.equal(lifecycle.committed, true);
+  assert.deepEqual(calls, ['quit', 'close-main', 'quit', 'close-main', 'quit', 'destroy-tray/stop-daemon']);
+  release();
+  await finish;
+  assert.deepEqual(calls.slice(-3), ['destroy-tray/stop-daemon', 'handoff', 'exit']);
+  assert.ok(!calls.includes('vetoed-installer'));
+});
+
+test('preview HEAD never requests file bytes; concurrent GET decodes the same #/% filename once', async () => {
+  const url = 'flint-preview://preview-id/docs/a%23b%2525.html?previewToken=fixture';
+  const calls: unknown[] = [];
+  const invoke = async <T>(command: string, params?: Record<string, unknown>): Promise<T> => {
+    const request = params?.request as { sessionId: string; resourcePath: string; metadataOnly: boolean };
+    assert.equal(command, 'html_preview_read_resource');
+    assert.equal(request.resourcePath, 'docs/a#b%25.html');
+    calls.push(request.metadataOnly);
+    return { ok: true, resource: { metadata: { mimeType: 'text/html' },
+      dataBase64: request.metadataOnly ? null : Buffer.from('page').toString('base64') } } as T;
+  };
+  const [head, get] = await Promise.all(['HEAD', 'GET'].map(method =>
+    handleDesktopHtmlPreview(new Request(url, { method }), invoke),
+  ));
+  assert.deepEqual(calls, [true, false]);
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get('content-type'), get.headers.get('content-type'));
+  assert.equal(await get.text(), 'page');
+});
+
+test('startup ask honors the decision, including cancel, without hiding a trayless window', async () => {
+  const calls: string[] = [];
+  const target = { hide: () => { calls.push('hide'); }, minimize: () => { calls.push('minimize'); }, isDestroyed: () => false };
+  for (const choice of ['cancel', 'minimize_to_tray', 'quit'] as const) {
+    await applyStartupCloseBehavior('ask', {
+      ask: async () => { calls.push('ask'); return choice; },
+      quit: () => { calls.push('quit'); },
+      minimizeToTray: () => minimizeMainWindowToTray(target, () => null),
+    });
+  }
+  assert.deepEqual(calls, ['ask', 'ask', 'minimize', 'ask', 'quit']);
+  const ask = mock.fn(async () => 'cancel' as const);
+  await applyStartupCloseBehavior('minimize_to_tray', {
+    ask, quit: () => assert.fail(),
+    minimizeToTray: () => minimizeMainWindowToTray(target, () => ({
+      setUnreadCount() {}, getUnreadCount: () => 0, setLocale() {}, getLocale: () => 'en', destroy() {},
+    })),
+  });
+  assert.equal(ask.mock.callCount(), 0);
+  assert.equal(calls.at(-1), 'hide');
+});
+
+test('only an interactive desktop requests daemon memory maintenance', () => {
+  assert.deepEqual(desktopDaemonArgs(false, false, {}, []), ['--stdio', '--memory2-maintenance']);
+  assert.deepEqual(desktopDaemonArgs(true, false, {}, []), ['--stdio']);
+  assert.deepEqual(desktopDaemonArgs(false, true, {}, []), ['--stdio']);
+  for (const env of [{ FLINT_ELECTRON_QA_HEADLESS: '1' }, { NODE_ENV: 'test' }, { NODE_TEST_CONTEXT: 'child-v8' }]) {
+    assert.deepEqual(desktopDaemonArgs(false, false, env, []), ['--stdio']);
+  }
+  for (const flag of ['--headless', '--headless=new']) {
+    assert.deepEqual(desktopDaemonArgs(false, false, {}, [flag]), ['--stdio']);
+  }
+});
 
 test('isolated Electron user data requires all Flint storage overrides', () => {
   const root = path.resolve('qa-sandbox');
@@ -74,6 +193,81 @@ test('isolated Electron user data requires all Flint storage overrides', () => {
   assert.equal(resolveSandboxUserDataDir(env), env.FLINT_ELECTRON_USER_DATA_DIR);
   for (const key of Object.keys(env)) {
     assert.throws(() => resolveSandboxUserDataDir({ ...env, [key]: 'relative' }), new RegExp(key));
+  }
+});
+
+test('themes preload IPC watches only the real themes root, debounces changes and releases its owner', async () => {
+  const { createDesktopHostBridge } = await import('./preload.ts');
+  const data = await fs.mkdtemp(path.join(os.tmpdir(), 'flint-native-theme-watch-'));
+  const previous = process.env.FLINT_DATA_DIR;
+  process.env.FLINT_DATA_DIR = data;
+  const sender = Object.assign(new EventEmitter(), { id: 12, isDestroyed: () => false });
+  const renderer = new EventEmitter();
+  const frame = { detached: false, send: (channel: string, ...args: unknown[]) => renderer.emit(channel, {}, ...args) };
+  const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  let trusted = true;
+  registerIpcHandlers({ allowsIpc: () => trusted } as unknown as Parameters<typeof registerIpcHandlers>[0]);
+  const host = createDesktopHostBridge({ ipc: {
+    invoke: async (channel, ...args) => handlers.get(channel)!(event, ...args),
+    send: () => {},
+    on: (channel, cb) => renderer.on(channel, cb),
+    removeListener: (channel, cb) => renderer.off(channel, cb),
+  } });
+  const received = new EventEmitter();
+  const next = (name: string) => once(received, name, { signal: AbortSignal.timeout(5_000) });
+  let changes = 0;
+  const notify = (kind: 'changed' | 'invalidated') => {
+    if (kind === 'changed') changes++;
+    received.emit(kind);
+  };
+  let stop: (() => void) | undefined;
+  try {
+    trusted = false;
+    await assert.rejects(host.fs.watchThemes(notify), /denied/);
+    assert.equal(renderer.listenerCount('flint:fs:theme-event'), 0);
+    trusted = true;
+    stop = await host.fs.watchThemes(notify);
+    const file = path.join(data, 'themes', 'fixture.json');
+    await fs.writeFile(path.join(data, 'unrelated'), 'outside');
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(changes, 0);
+    let changed = next('changed');
+    await fs.writeFile(file, '{}');
+    await fs.writeFile(file, '{"color":1}');
+    await changed;
+    assert.equal(changes, 1);
+    changed = next('changed');
+    await fs.writeFile(file, '{"color":2}');
+    await changed;
+    changed = next('changed');
+    await fs.unlink(file);
+    await changed;
+    assert.equal(changes, 3);
+    const invalidated = next('invalidated');
+    await fs.rename(path.join(data, 'themes'), path.join(data, 'moved-themes'));
+    await invalidated;
+    stop();
+    assert.equal(sender.listenerCount('destroyed'), 0);
+    assert.equal(renderer.listenerCount('flint:fs:theme-event'), 0);
+
+    // Reject a symlink/junction rather than watching outside the app data root.
+    const root = path.join(data, 'themes');
+    const elsewhere = path.join(data, 'not-themes');
+    await fs.mkdir(elsewhere);
+    await fs.symlink(elsewhere, root, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(host.fs.watchThemes(notify));
+    await fs.unlink(root);
+    stop = await host.fs.watchThemes(notify);
+    await fs.writeFile(file, 'queued');
+    sender.emit('destroyed');
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(changes, 3);
+    assert.equal(sender.listenerCount('did-start-navigation'), 0);
+  } finally {
+    stop?.();
+    if (previous === undefined) delete process.env.FLINT_DATA_DIR;
+    else process.env.FLINT_DATA_DIR = previous;
+    await fs.rm(data, { recursive: true, force: true });
   }
 });
 
@@ -281,7 +475,7 @@ test('computeMoveBounds preserves exact width and height across fractional DPI m
   });
 });
 
-test('resolveDaemonBinaryPath honors FLINT_DAEMON_BIN and otherwise prefers newest binary across dist/bin and Cargo targets', async () => {
+test('resolveDaemonBinaryPath honors FLINT_DAEMON_BIN and uses only the configured Cargo tree in fixed order', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-daemon-resolve-'));
@@ -318,7 +512,7 @@ test('resolveDaemonBinaryPath honors FLINT_DAEMON_BIN and otherwise prefers newe
       '/explicit/flint-daemon',
     );
 
-    // Newer dist/bin wins over older Cargo release/debug
+    // Even a newer staged binary cannot supersede an explicitly selected Cargo tree.
     assert.equal(
       resolveDaemonBinaryPath({
         env: { CARGO_TARGET_DIR: cargoTarget },
@@ -326,10 +520,16 @@ test('resolveDaemonBinaryPath honors FLINT_DAEMON_BIN and otherwise prefers newe
         resourcesPath: path.join(tmpDir, 'missing-resources'),
         baseDir,
       }),
-      distBin,
+      releaseBin,
     );
 
-    // When Cargo release is rebuilt newer than dist/bin, Cargo release wins
+    // A missing explicit cache cannot fall back to the staged binary. An
+    // installed shell cannot fall back to development candidates at all.
+    const local = { baseDir, resourcesPath: path.join(tmpDir, 'missing-resources'), platform: 'linux' as const };
+    assert.equal(resolveDaemonBinaryPath({ ...local, env: { CARGO_TARGET_DIR: path.join(tmpDir, 'absent') } }), undefined);
+    assert.equal(resolveDaemonBinaryPath({ ...local, packaged: true, env: { CARGO_TARGET_DIR: cargoTarget } }), undefined);
+
+    // Selection is stable across rebuild timestamps.
     const tNewest = new Date(Date.now() + 10_000);
     fs.utimesSync(releaseBin, tNewest, tNewest);
     assert.equal(
@@ -650,7 +850,7 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
     openExternal: async url => {
       openedExternals.push(url);
     },
-    quitApp: () => {
+    requestInstallerQuit: async () => {
       quitCount += 1;
     },
     warn: () => {},
@@ -658,24 +858,39 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   assert.deepEqual(openedExternals, [releaseUrl]);
   assert.equal(quitCount, 0);
 
-  // 2. NSIS installer launches and quits cleanly
+  // Unchecked/old manifests may only open the release page.
+  const sha256 = 'a'.repeat(64);
+  for (const checksumVerified of [undefined, false]) {
+    assert.deepEqual(planAppUpdateApplyAction({ releaseUrl, staged: { stageDir,
+      assetPath: setupExe, applyMode: 'launch-installer', binarySha256: sha256, checksumVerified },
+    }, { isFileSync }), { kind: 'open-release-url', releaseUrl });
+  }
+  // Verified NSIS requests a cancellable quit; never openPath the installer.
   const installerAction = planAppUpdateApplyAction(
     {
       installMode: 'nsis',
-      stageDir,
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
       assetPath: setupExe,
       artifactKind: 'nsis-installer',
       applyMode: 'launch-installer',
-      releaseUrl,
+      }, releaseUrl,
     },
     { isFileSync },
   );
   assert.deepEqual(installerAction, {
     kind: 'launch-installer',
     assetPath: setupExe,
-    shouldQuit: true,
+    sha256,
   });
 
+  const verified = { checksumVerified: true, binarySha256: sha256, stageDir, assetPath: setupExe,
+    artifactKind: 'nsis-installer', applyMode: 'launch-installer' };
+  for (const payload of [
+    { staged: { ...verified, artifactKind: 'portable-exe' }, releaseUrl },
+    { staged: { ...verified, applyMode: 'reveal-package' }, releaseUrl },
+    { staged: verified, installMode: 'portable', releaseUrl },
+  ]) assert.deepEqual(planAppUpdateApplyAction(payload, { isFileSync }), { kind: 'open-release-url', releaseUrl });
+  assert.equal(planAppUpdateApplyAction({ staged: verified, __openbitfunSourceDeviceId: 'peer' }, { isFileSync }).kind, 'noop');
   const openedPaths: string[] = [];
   await executeAppUpdateApplyAction(installerAction, {
     openPath: async p => {
@@ -684,23 +899,23 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
     },
     showItemInFolder: () => {},
     openExternal: async () => {},
-    quitApp: () => {
+    requestInstallerQuit: async () => {
       quitCount += 1;
     },
     warn: () => {},
   });
-  assert.deepEqual(openedPaths, [setupExe]);
+  assert.deepEqual(openedPaths, []);
   assert.equal(quitCount, 1);
 
   // 3. Portable executable reveals in folder without force-quitting
   const portableAction = planAppUpdateApplyAction(
     {
       installMode: 'portable',
-      stageDir,
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
       assetPath: portableExe,
       artifactKind: 'portable-exe',
       applyMode: 'reveal-package',
-      releaseUrl,
+      }, releaseUrl,
     },
     { isFileSync },
   );
@@ -711,7 +926,7 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
     openPath: async () => '',
     showItemInFolder: p => revealedPaths.push(p),
     openExternal: async () => {},
-    quitApp: () => {
+    requestInstallerQuit: async () => {
       quitCount += 1;
     },
   });
@@ -721,11 +936,11 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   // 4. macOS DMG opens package directly
   const dmgAction = planAppUpdateApplyAction(
     {
-      stageDir,
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
       assetPath: macDmg,
       artifactKind: 'dmg',
       applyMode: 'open-package',
-      releaseUrl,
+      }, releaseUrl,
     },
     { isFileSync },
   );
@@ -734,10 +949,10 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   // 5. Path traversal outside stageDir is rejected and falls back to safe GitHub release URL
   const traversalAction = planAppUpdateApplyAction(
     {
-      stageDir,
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
       assetPath: escapedExe,
       applyMode: 'launch-installer',
-      releaseUrl,
+      }, releaseUrl,
     },
     { isFileSync },
   );
@@ -746,12 +961,91 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   // 6. Missing file with unsafe URL becomes noop
   const noopAction = planAppUpdateApplyAction(
     {
-      stageDir,
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
       assetPath: path.join(stageDir, 'missing.exe'),
       applyMode: 'launch-installer',
-      releaseUrl: 'https://evil.example.com/payload.exe',
+      }, releaseUrl: 'https://evil.example.com/payload.exe',
     },
     { isFileSync },
   );
   assert.equal(noopAction.kind, 'noop');
+});
+
+test('Electron carries zero/custom transfer deadlines through IPC without putting them on the wire', async t => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', "require('node:readline').createInterface({input:process.stdin}).on('line', l => { const r=JSON.parse(l); if (r.method === 'daemon_shutdown') process.exit(); if (!r.params?.hang) console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result:r.params})); })"],
+    onHostEvent: () => {},
+  });
+  client.start();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cmd = 'remote_download_to_local_path';
+    const invoke = (ms: number | undefined, params: Record<string, unknown>) => {
+      const wire = splitDaemonInvokeArgs(cmd, {
+        ...params, ...(ms !== undefined ? { __flintDaemonTimeoutMs: ms } : {}),
+      });
+      return client.invoke(cmd, wire.params, wire.timeoutMs);
+    };
+    const unlimited = invoke(0, { transferId: 'slow-download' });
+    const extended = invoke(240_000, { transferId: 'long-deadline' });
+    const normal = assert.rejects(invoke(undefined, { hang: true }), /120000ms/);
+    const short = assert.rejects(invoke(30, { hang: true }), /30ms/);
+    t.mock.timers.tick(120_001);
+    await Promise.all([normal, short]);
+    assert.deepEqual(await unlimited, { transferId: 'slow-download' });
+    assert.deepEqual(await extended, { transferId: 'long-deadline' });
+    assert.throws(() => splitDaemonInvokeArgs(cmd, { __flintDaemonTimeoutMs: -1 }), /override/);
+  } finally {
+    t.mock.timers.reset();
+    await client.stopAndWait();
+  }
+});
+
+test('stderr, structured RPC errors and session diagnostics never publish fixture credentials', async () => {
+  assert.match(formatElectronLogLine('daemon', 'warn', 'task-runner: disk-full'), /task-runner: disk-full/);
+  const marker = 'fixture-sensitive';
+  const lines = [
+    'Authorization: Bearer fixture-sensitive-one',
+    'authorization: Basic fixture-sensitive-two',
+    'https://fixture-sensitive-user:pw@example.invalid/health',
+    '{"api_key":"fixture-sensitive-three"}',
+    "accessToken='fixture-sensitive-four' password: fixture-sensitive-five",
+    'secret="fixture-sensitive-six with spaces"',
+    'rejected sk-proj-fixture-sensitive-seven',
+    'ghp_fixture-sensitive-eight',
+    'https://fixture-sensitive-' + '界'.repeat(5000) + '@example.invalid',
+  ];
+  const logs: string[] = [];
+  const script = [
+    "process.stderr.write(JSON.parse(process.env.FIXTURE_LINES).join(String.fromCharCode(10)) + String.fromCharCode(10));",
+    "process.stderr.write('missing runtime' + String.fromCharCode(10));",
+    "require('node:readline').createInterface({input:process.stdin}).on('line', line => {",
+    "const r=JSON.parse(line); if(r.method==='daemon_shutdown') process.exit();",
+    "console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,error:{code:-32,message:'Authorization: Basic fixture-sensitive-one',data:{password:'fixture-sensitive-two',diagnostic:'https://fixture-sensitive-user:pw@example.invalid',retryable:true}}})); });",
+  ].join(' ');
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath, args: ['-e', script], env: { FIXTURE_LINES: JSON.stringify(lines) },
+    onHostEvent: () => {}, onLog: (_level, msg) => logs.push(msg),
+  });
+  client.start();
+  try {
+    await assert.rejects(client.invoke('fixture'), err => {
+      assert.ok(err instanceof DaemonRpcError);
+      assert.ok(!err.message.includes(marker));
+      assert.ok(!JSON.stringify(extractDaemonErrorInfo(err)).includes(marker));
+      assert.deepEqual((err.data as Record<string, unknown>).retryable, true);
+      return true;
+    });
+  } finally { await client.stopAndWait(); }
+  assert.ok(logs.some(line => line.includes('missing runtime')));
+  assert.ok(logs.some(line => /exceeded 4096/.test(line)));
+  assert.ok(!logs.join('\n').includes(marker));
+  for (const source of ['electron', 'webview', 'daemon'] as const) {
+    for (const line of lines) {
+      const result = formatElectronLogLine(source, 'warn', line);
+      assert.ok(!result.includes(marker));
+      assert.ok(Buffer.byteLength(result) < 4096);
+    }
+  }
 });

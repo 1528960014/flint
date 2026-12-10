@@ -6,9 +6,10 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import electron from 'electron';
 import { createRoot, resolveDaemon, sandboxEnv, seed, shell } from './sandbox.mjs';
-import { startModelServer } from './model-server.mjs';
+import { startModelServer, uiTurns } from './model-server.mjs';
 
 const smoke = process.argv[2] === 'smoke';
+const uiChat = process.argv[2] === 'ui-chat';
 // Smoke can still exercise the next track. Regression targets the shipped composer
 // on the legacy track regardless of the user's persisted preferences or dev URLs.
 const next = smoke && !process.argv.includes('--ui-legacy') &&
@@ -42,6 +43,7 @@ try {
     '--disable-background-networking', '--disable-component-update',
     '--proxy-server=' + env.HTTP_PROXY, '--proxy-bypass-list=localhost;127.0.0.1;[::1]'];
   if (smoke) args.push('--flint-smoke-test');
+  if (uiChat) args.push('--gate-ui-chat');
   console.log('Testing ' + daemon);
   child = spawn(electron, args, { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
@@ -73,9 +75,14 @@ try {
     assert.deepEqual(report.errors, { boundaries: [], pageErrors: [], consoleErrors: [], rpcErrors: [] });
     assert.ok(report.completed && !report.failure, 'Regression scenarios did not complete');
     assert.deepEqual(report.exit, { code: 0, signal: null, forced: false }, 'Daemon did not shut down gracefully');
-    assert.ok(acpPids.length, 'Real daemon did not launch the local ACP fixture');
-    for (const kind of ['discovery', 'probe', 'history', 'summary']) assert.ok(server.calls.includes(kind), 'Missing HTTP request: ' + kind);
-    console.log('PASS five session types, native RPCs, local model discovery and /compact; zero unexpected errors');
+    if (uiChat) {
+      assert.deepEqual(server.uiCalls, uiTurns.map(({ prompt, model }) => ({ prompt, model })));
+      console.log('PASS GUI prompts and visible loopback replies before and after model switch');
+    } else {
+      assert.ok(acpPids.length, 'Real daemon did not launch the local ACP fixture');
+      for (const kind of ['discovery', 'probe', 'history', 'summary']) assert.ok(server.calls.includes(kind), 'Missing HTTP request: ' + kind);
+      console.log('PASS five session types, native RPCs, local model discovery and /compact; zero unexpected errors');
+    }
   }
   console.log('PASS lifecycle: daemon PID ' + pids[0] + ' is gone');
 } finally {

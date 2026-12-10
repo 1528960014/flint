@@ -43,3 +43,24 @@ pnpm --dir src/apps/electron run regression
 每轮新建并清理临时目录，重定向 Flint、OpenBitFun、OS 用户目录及 Chromium profile，不继承用户模型凭据或开发服务器地址。模型和更新源仅使用随机端口的 loopback HTTP 服务，ACP 使用本地 stdio 夹具，不需要联网或登录。失败时命令非零退出并打印场景或错误明细。
 
 配套检查：`pnpm --dir src/apps/electron typecheck`、`pnpm --dir src/apps/electron test`、`pnpm --dir src/apps/electron smoke`。单测也使用隔离目录，有真实 daemon 时自动运行对应的可选用例；smoke 保留首屏探针，不能替代 regression。
+
+## Windows 前台性能基线
+
+在**可交互、未锁屏的 Windows 桌面**上预留约两分钟前台时间，在仓库根目录运行：
+
+```powershell
+pnpm --dir src/apps/electron run perf:baseline
+# 可选：在已有的本地目录下创建独立结果目录（不会覆盖旧报告）
+pnpm --dir src/apps/electron run perf:baseline --out D:\PerfResults
+```
+
+此命令不安装、不重编、不打包。需要已安装的 Electron、可用的 Windows PowerShell、壳内 `dist/main.js`、`dist/preload.js`、**同壳的** `dist/bin/flint-daemon.exe` 和仓库根 `dist/index.html`。它直接启动生产 package，不使用开发服务器、其它 Cargo target 或运行中的 daemon。启动时比对本次子进程 PID 与 `daemon_ping.pid`，校验实际提供的 index 和主模块 SHA-256，以及 profile、硬件适配器和 GPU 合成状态。
+
+- **隔离**：复用 `tests/regression/sandbox.mjs` 的全新临时 HOME、APPDATA、Flint 配置/数据、工作区及 Chromium userData/sessionData。模型/更新源是本轮随机 loopback 端口；代理不转发，Chromium 拦截其它 HTTP(S)/WS(S) 请求。不读取用户模型凭据，不连接现有 Chrome，不提交对话或派发任务。
+- **负载**：欢迎页、个人概览、普通三轮会话各静置 16 秒；随后通过 CDP 连续输入 96 字符、对读回验证过的 96 轮历史发送 48 次滚轮、在短/长会话之间切换 8 次、进入 Super-Agent，并对本地 Markdown 预览做 3 次局部刷新。分别检查草稿内容、实际滚动距离、选中行和已水合的 turn、预览子树重挂载与文件版本。夹具写入、切页准备、探针校准不计入静置时间。
+- **口径**：硬件合成窗口保持可见、聚焦。静置时不启动连续探针 RAF，仅计算主文档应用实际执行的 RAF 回调；静置的帧间隔是有应用回调的帧之间的间距，**不是屏幕 FPS**。交互时额外使用独立 RAF 帧时钟，不计入应用 RAF 次数。Long Task 取 `duration > 50 ms`，P95 用最近秩；无样本为 `—`，不填零。
+- **四层对时**：主进程单调时钟为公共时间线，CDP 往返校准 renderer 时间；隐藏的 PowerShell 采样器每秒及每个窗口两端只读取这次实例的已知 PID。CPU 为累计处理器时间的差值（毫秒，不是整机占用率）；内存为工作集 / 私有提交字节。GPU 有多个 PID 时按同一采样点求和。IPC 分别计生产壳调用（`rpc:` 命令或通道）及送达主帧的 `event:` 推送，不包含 CDP 探针或 Chromium 内部 IPC。
+- **报告**：默认写到命令打印的 `%TEMP%\flint-perf-baseline-*\`。`baseline.md` 提供分场景 CPU、内存、RAF、IPC Top、长任务和帧间隔表；`baseline.json` 保留产物指纹、机器/显示信息、逐 PID 样本、时钟边界、CDP 指标、帧时间戳、IPC 事件名和交互证据。比较时保持产物、显示器刷新率/缩放、电源模式及前台负载一致。
+- **门禁含义**：验证数据是否可信，不预设性能达标线。采样时不要切走、最小化或遮挡窗口。失焦、缺少场景证据、PID/计数器异常、daemon 重启/强杀/残留均不算通过。仅在进程退出并清理临时 profile 后发布有效报告；失败轮次非零退出，诊断文件为 `invalid.json`。
+
+统计口径可单独验证：`node --test src/apps/electron/tests/perf/report.test.mjs`（不启动桌面）。

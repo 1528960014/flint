@@ -13,6 +13,10 @@ export interface TrayLocaleStrings {
   restartApp: string;
   quitApp: string;
   markAllRead: string;
+  minimizeToTray: string;
+  cancel: string;
+  closePrompt: string;
+  discardPrompt: string;
 }
 
 const STRINGS_ZH_CN: TrayLocaleStrings = {
@@ -20,6 +24,10 @@ const STRINGS_ZH_CN: TrayLocaleStrings = {
   restartApp: '重启应用',
   quitApp: '退出',
   markAllRead: '全部标为已读',
+  minimizeToTray: '最小化到托盘',
+  cancel: '取消',
+  closePrompt: '退出Flint，还是最小化到托盘继续运行？',
+  discardPrompt: '有尚未保存的更改。放弃更改并退出Flint？',
 };
 
 const STRINGS_ZH_TW: TrayLocaleStrings = {
@@ -27,6 +35,10 @@ const STRINGS_ZH_TW: TrayLocaleStrings = {
   restartApp: '重啟應用',
   quitApp: '退出',
   markAllRead: '全部標為已讀',
+  minimizeToTray: '最小化至系統匣',
+  cancel: '取消',
+  closePrompt: '結束Flint，還是最小化至系統匣繼續執行？',
+  discardPrompt: '有尚未儲存的變更。放棄變更並結束Flint？',
 };
 
 const STRINGS_EN_US: TrayLocaleStrings = {
@@ -34,6 +46,10 @@ const STRINGS_EN_US: TrayLocaleStrings = {
   restartApp: 'Restart application',
   quitApp: 'Quit',
   markAllRead: 'Mark all as read',
+  minimizeToTray: 'Minimize to Tray',
+  cancel: 'Cancel',
+  closePrompt: 'Quit Flint or keep it running in the system tray?',
+  discardPrompt: 'There are unsaved changes. Discard them and quit Flint?',
 };
 
 export function resolveTrayStrings(locale?: string | null): TrayLocaleStrings {

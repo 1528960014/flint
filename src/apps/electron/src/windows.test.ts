@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { mock } from 'node:test';
+import test, { mock, type TestContext } from 'node:test';
 import { IPC_CHANNELS } from './protocol.ts';
 
 class MockWebContents extends EventEmitter {
@@ -64,6 +64,11 @@ class MockBrowserWindow extends EventEmitter {
 
   show(): void {
     this.visible = true;
+  }
+
+  hide(): void {
+    this.visible = false;
+    this.focused = false;
   }
 
   focus(): void {
@@ -158,6 +163,7 @@ mock.module('electron', {
 
 const {
   FlintWindowManager,
+  createFlintAppProtocolHandler,
   handleFlintAppProtocolRequest,
   handleFlintPreviewProtocolRequest,
   handleSparkProtocolRequest,
@@ -167,9 +173,54 @@ const {
   resolveDevRendererUrl,
   resolveRendererDistIndexPath,
   resolveSafeChildPath,
+  resetWindowCachesForTests,
   resolveSparksRootDir,
   resolveUiTrack,
 } = await import('./windows.ts');
+
+test('preview script permission comes only from the session, including HEAD and direct navigations', async () => {
+  for (const enabled of [false, true]) {
+    const res = await handleFlintPreviewProtocolRequest(new Request(
+      'flint-preview://fixture/index.html?allowScripts=true', { method: 'HEAD' }
+    ), { daemonInvoke: async <T,>(_cmd: string, args?: Record<string, unknown>) => {
+      assert.equal((args?.request as { metadataOnly: boolean }).metadataOnly, true);
+      return { ok: true, resource: { metadata: { mimeType: 'text/html', scriptsAllowed: enabled } } } as T;
+    } });
+    const policy = res.headers.get('content-security-policy')!;
+    assert.match(policy, enabled ? /sandbox allow-scripts;/ : /sandbox;/);
+    assert.match(policy, /connect-src 'none'/);
+    assert.doesNotMatch(policy.split('frame-ancestors')[0], /https?:|wss?:|allow-same-origin/);
+  }
+  const win = new MockBrowserWindow();
+  const manager = new FlintWindowManager('/fixture/preload.js');
+  manager.registerMainWindow(win as unknown as Electron.BrowserWindow);
+  for (const target of ['https://unused.invalid/', 'flint-preview://other/site.html', 'flint-preview://fixture/page.html']) {
+    let prevented = false;
+    win.webContents.emit('will-frame-navigate', {
+      url: target, frame: { url: 'flint-preview://fixture/index.html' }, preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, !target.startsWith('flint-preview://fixture/'));
+  }
+});
+
+test('app protocol rejects directory links without SPA fallback or a pathname re-open', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-resources-'));
+  try {
+    const dir = path.join(tmp, 'dist');
+    const outside = path.join(tmp, 'other');
+    fs.mkdirSync(dir); fs.mkdirSync(outside);
+    const index = path.join(dir, 'index.html');
+    fs.writeFileSync(index, 'fixture');
+    fs.writeFileSync(path.join(outside, 'fixture.js'), 'outside');
+    fs.symlinkSync(outside, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const resource of ['linked/fixture.js', 'linked/missing-route']) {
+      for (const method of ['GET','HEAD']) {
+        const res = await handleFlintAppProtocolRequest(new Request('flint://app/' + resource, { method }), { distIndexPath: index });
+        assert.equal(res.status, 403);
+      }
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
 
 test('registerFlintAppSchemePrivileges registers flint, spark, and flint-preview', () => {
   registeredSchemes.length = 0;
@@ -231,26 +282,113 @@ test('origin isolation: external URLs omit preload and are excluded from broadca
   assert.equal(extWin.isDestroyed(), true);
 });
 
-test('spark-pip clamps bounds and did-fail-load cleans up invisible auxiliary window', () => {
-  MockBrowserWindow.instances.length = 0;
-  const manager = new FlintWindowManager('/abs/preload.js');
+const pipOptions = {
+  label: 'spark-pip',
+  kind: 'spark-pip',
+  url: 'spark://timer.localhost/?surface=pip',
+} as const;
 
-  manager.openAuxiliaryWindow({
-    label: 'spark-pip',
-    kind: 'spark-pip',
-    url: 'spark://timer.localhost/?surface=pip',
-    width: 50,
-    height: 2000,
+// Each invocation gets its own promise, even for repeated loads of the same URL.
+function controlPipLoads(t: TestContext) {
+  const loads: Array<{ resolve: () => void; reject: (reason: Error) => void }> = [];
+  t.mock.method(MockBrowserWindow.prototype, 'loadURL', function (this: MockBrowserWindow, url: string) {
+    this.loadedUrls.push(url);
+    return new Promise<void>((resolve, reject) => loads.push({ resolve, reject }));
   });
-  const pipWin = MockBrowserWindow.instances.at(-1)!;
-  assert.equal(pipWin.bounds.width, 280); // clamped to PIP_MIN_WIDTH
-  assert.equal(pipWin.bounds.height, 640); // clamped to PIP_MAX_HEIGHT
-  assert.equal(pipWin.alwaysOnTop, true);
+  return loads;
+}
 
-  // Main-frame load failure before did-finish-load destroys window & removes from registry
-  pipWin.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'spark://timer.localhost/', true);
-  assert.equal(pipWin.isDestroyed(), true);
+test('spark-pip clamps bounds, stays hidden and retires the window on initial load failure', async t => {
+  const loads = controlPipLoads(t);
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const opened = manager.openAuxiliaryWindow({ ...pipOptions, width: 50, height: 2000 });
+  const win = MockBrowserWindow.instances.at(-1)!;
+  assert.equal(win.bounds.width, 280);
+  assert.equal(win.bounds.height, 640);
+  assert.equal(win.alwaysOnTop, true);
+  win.emit('ready-to-show');
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.visible, false);
+
+  loads[0].reject(new Error('navigation failed'));
+  await assert.rejects(Promise.resolve(opened), /navigation failed/);
+  assert.equal(win.isDestroyed(), true);
   assert.equal(manager.getWindowByLabel('spark-pip'), null);
+});
+
+test('spark-pip reuse waits for its own load before reveal and retires a failed replacement', async t => {
+  const loads = controlPipLoads(t);
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const opened = manager.openAuxiliaryWindow(pipOptions);
+  const win = MockBrowserWindow.instances.at(-1)!;
+  loads[0].resolve();
+  assert.equal((await opened).focused, true);
+
+  const url = 'spark://other.localhost/?surface=pip';
+  const reused = manager.openAuxiliaryWindow({ ...pipOptions, url, focus: false });
+  assert.equal(MockBrowserWindow.instances.at(-1), win);
+  assert.equal(win.visible, false);
+  loads[1].resolve();
+  const summary = await reused;
+  assert.equal(summary.visible, true);
+  assert.equal(summary.focused, false);
+  assert.deepEqual(win.loadedUrls, [pipOptions.url, url]);
+
+  const failed = manager.openAuxiliaryWindow(pipOptions);
+  assert.equal(win.visible, false);
+  loads[2].reject(new Error('replacement failed'));
+  await assert.rejects(Promise.resolve(failed), /replacement failed/);
+  assert.equal(win.isDestroyed(), true);
+  assert.equal(manager.getWindowByLabel('spark-pip'), null);
+});
+
+test('spark-pip same-URL supersession ignores stale success before and stale failure after the winner', async t => {
+  const loads = controlPipLoads(t);
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const first = manager.openAuxiliaryWindow(pipOptions);
+  const win = MockBrowserWindow.instances.at(-1)!;
+  const second = manager.openAuxiliaryWindow(pipOptions);
+  const winner = manager.openAuxiliaryWindow({ ...pipOptions, focus: false });
+  await Promise.all([
+    assert.rejects(Promise.resolve(first), /superseded/),
+    assert.rejects(Promise.resolve(second), /superseded/),
+  ]);
+
+  loads[0].resolve();
+  win.webContents.emit('did-finish-load');
+  await Promise.resolve();
+  assert.equal(win.visible, false);
+  loads[2].resolve();
+  assert.equal((await winner).visible, true);
+  loads[1].reject(new Error('stale failure'));
+  win.webContents.emit('did-fail-load', {}, -105, 'failed', pipOptions.url, true);
+  await Promise.resolve();
+  assert.equal(manager.getWindowByLabel('spark-pip'), win);
+  assert.equal(win.visible, true);
+  assert.equal(win.focused, false);
+});
+
+test('closing a pending spark-pip cancels open without waiting for navigation', async t => {
+  const loads = controlPipLoads(t);
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const pending = manager.openAuxiliaryWindow(pipOptions);
+  const closed = MockBrowserWindow.instances.at(-1)!;
+  manager.closeWindowByLabel(pipOptions.label);
+  await assert.rejects(Promise.resolve(pending), /closed/);
+  const replacement = manager.openAuxiliaryWindow(pipOptions);
+  loads[1].resolve();
+  assert.equal((await replacement).visible, true);
+  loads[0].resolve();
+  await Promise.resolve();
+  assert.equal(closed.visible, false);
+  assert.notEqual(manager.getWindowByLabel('spark-pip'), closed);
+});
+
+test('non-PiP opens and reuses still return synchronous summaries', () => {
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const options = { label: 'ordinary', kind: 'auxiliary', url: 'https://example.com/' } as const;
+  assert.equal(manager.openAuxiliaryWindow(options).label, 'ordinary');
+  assert.equal(manager.openAuxiliaryWindow(options).visible, true);
 });
 
 test('resize events are coalesced and timer is cleared on closed', async () => {
@@ -287,26 +425,23 @@ test('flint:// protocol handler blocks path traversal with 403 and serves dist a
     fs.writeFileSync(path.join(distDir, 'assets', 'app.js'), 'console.log(1)', 'utf8');
     fs.writeFileSync(path.join(tempDir, 'secret.txt'), 'TOP_SECRET', 'utf8');
 
-    const fetchFile = async (filePath: string) =>
-      new Response(fs.readFileSync(filePath), { status: 200 });
-
     const okRes = await handleFlintAppProtocolRequest(
       new Request('flint://app/assets/app.js'),
-      { distIndexPath: distIndex, fetchFile },
+      { distIndexPath: distIndex },
     );
     assert.equal(okRes.status, 200);
     assert.equal(await okRes.text(), 'console.log(1)');
 
     const spaFallback = await handleFlintAppProtocolRequest(
       new Request('flint://app/settings/general'),
-      { distIndexPath: distIndex, fetchFile },
+      { distIndexPath: distIndex },
     );
     assert.equal(spaFallback.status, 200);
     assert.match(await spaFallback.text(), /Flint/);
 
     const missingAsset = await handleFlintAppProtocolRequest(
       new Request('flint://app/assets/missing.js'),
-      { distIndexPath: distIndex, fetchFile },
+      { distIndexPath: distIndex },
     );
     assert.equal(missingAsset.status, 404);
 
@@ -318,7 +453,6 @@ test('flint:// protocol handler blocks path traversal with 403 and serves dist a
     ]) {
       const res = await handleFlintAppProtocolRequest(badReq, {
         distIndexPath: distIndex,
-        fetchFile,
       });
       assert.equal(res.status, 403, `Expected 403 for ${badReq.url}`);
     }
@@ -350,7 +484,25 @@ test('spark:// protocol handler serves isolated spark HTML/assets and blocks pri
     );
     assert.equal(htmlRes.status, 200);
     assert.match(await htmlRes.text(), /Spark OK/);
-    assert.match(htmlRes.headers.get('content-security-policy') ?? '', /frame-ancestors/);
+    const defaultCsp = htmlRes.headers.get('content-security-policy') ?? '';
+    assert.match(defaultCsp, /frame-ancestors/);
+    assert.match(defaultCsp, /connect-src 'self';/);
+    assert.doesNotMatch(defaultCsp.split('frame-ancestors')[0], /https?:|wss?:|unsafe-eval/);
+
+    const readPolicy = async (record: unknown) => {
+      fs.writeFileSync(path.join(appDir, 'spark.json'), JSON.stringify(record));
+      const res = await handleSparkProtocolRequest(new Request('spark://my-spark.localhost/'), { sparksRoot });
+      assert.equal(res.status, 200);
+      return res.headers.get('content-security-policy')!.split('frame-ancestors')[0];
+    };
+    const permitted = await readPolicy({ permissions: { net: { allow: ['images.example.invalid'] } } });
+    assert.match(permitted, /connect-src 'self' https:\/\/images\.example\.invalid:\*/);
+    assert.match(permitted, /img-src [^;]*https:\/\/\*\.images\.example\.invalid:\*/);
+    for (const record of [
+      { permissions: { net: { allow: 'bad' } } },
+      { permissions: { net: { allow: ['example.invalid; invalid'] } } },
+      { runtime_profile: 'unknown', permissions: { net: { allow: ['*'] } } },
+    ]) assert.doesNotMatch(await readPolicy(record), /https?:|wss?:/);
 
     const assetRes = await handleSparkProtocolRequest(
       new Request('spark://my-spark.localhost/assets/icon.svg'),
@@ -358,6 +510,15 @@ test('spark:// protocol handler serves isolated spark HTML/assets and blocks pri
     );
     assert.equal(assetRes.status, 200);
     assert.equal(await assetRes.text(), '<svg></svg>');
+
+    // The host-generated record, not a tag in the document, sets market CSP.
+    fs.writeFileSync(path.join(appDir, 'spark.json'), JSON.stringify({ runtime_profile: 'market_strict' }));
+    const reviewed = await handleSparkProtocolRequest(new Request('spark://my-spark.localhost/'), { sparksRoot });
+    assert.equal(reviewed.status, 200);
+    const policy = reviewed.headers.get('content-security-policy') ?? '';
+    assert.match(policy, /connect-src 'none'/);
+    assert.match(policy, /worker-src 'none'/);
+    assert.doesNotMatch(policy, /unsafe-eval/);
 
     for (const blockedUrl of [
       'spark://my-spark.localhost/data.db',
@@ -376,6 +537,34 @@ test('spark:// protocol handler serves isolated spark HTML/assets and blocks pri
     assert.equal(postRes.status, 405);
   } finally {
     fs.rmSync(sparksRoot, { recursive: true, force: true });
+  }
+});
+
+test('spark:// rejects linked path components, including the Spark directory and HTML fallback', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spark-resource-boundary-'));
+  try {
+    const sparksRoot = path.join(root, 'sparks');
+    const assets = path.join(sparksRoot, 'demo', 'assets');
+    const sibling = path.join(root, 'sibling');
+    fs.mkdirSync(assets, { recursive: true });
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(path.join(sibling, 'example.txt'), 'fixture');
+    fs.writeFileSync(path.join(sibling, 'compiled.html'), '<p>fixture</p>');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(sibling, path.join(assets, 'nested'), linkType);
+    fs.symlinkSync(sibling, path.join(sparksRoot, 'linked'), linkType);
+    let daemonReads = 0;
+    const options = { sparksRoot, daemonInvoke: async () => { daemonReads++; throw new Error('unexpected fallback'); } };
+    for (const method of ['HEAD', 'GET']) {
+      for (const url of ['spark://demo.localhost/assets/nested/example.txt',
+        'spark://linked.localhost/', 'spark://linked.localhost/health']) {
+        const response = await handleSparkProtocolRequest(new Request(url, { method }), options);
+        assert.equal(response.status, 403, `${method} ${url}`);
+      }
+    }
+    assert.equal(daemonReads, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -446,6 +635,11 @@ test('flint-preview:// protocol handler proxies daemon resources and blocks path
   );
   assert.equal(okRes.status, 200);
   assert.equal(await okRes.text(), '<h1>Preview</h1>');
+  const csp = okRes.headers.get('content-security-policy')!;
+  assert.match(csp, /script-src 'none'/);
+  assert.match(csp, /connect-src 'none'/);
+  assert.match(csp, /(?:^|; )sandbox;/);
+  assert.doesNotMatch(csp.split('frame-ancestors')[0], /https?:|wss?:|allow-same-origin/);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, 'html_preview_read_resource');
 
@@ -499,7 +693,6 @@ test('resolveActiveWorkbenchIndexPath serves confirmed revision when allowWorkbe
     const res = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'), {
       allowWorkbenchRevision: true,
       env,
-      fetchFile: async filePath => new Response(fs.readFileSync(filePath), { status: 200 }),
     });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), '<html>Workbench Rev 42</html>');
@@ -571,7 +764,7 @@ test('will-navigate blocks non-internal URLs in internal windows and opens http/
   assert.equal(openedExternalUrls.length, 3);
 });
 
-test('FLINT_UI_NEXT dual-track resolution, dev URL priority, and workbench hijack bypass', async () => {
+test('FLINT_UI_NEXT dual-track resolution, dev URL priority, and workbench hijack bypass', async t => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ui-track-'));
   try {
     // 1) Precedence: CLI > env > config/ui-track.json > legacy default
@@ -613,19 +806,31 @@ test('FLINT_UI_NEXT dual-track resolution, dev URL priority, and workbench hijac
       'utf8',
     );
 
-    const nextDistIndex = resolveRendererDistIndexPath('next');
-    assert.match(nextDistIndex.replace(/\\/g, '/'), /web-ui-next\/dist\/index\.html$/);
+    const resources = path.join(tempRoot, 'resources');
+    const nextDist = path.join(resources, 'web-ui-next', 'dist');
+    const nextDistIndex = path.join(nextDist, 'index.html');
+    const nextDocument = '<html>Next renderer</html>';
+    fs.mkdirSync(nextDist, { recursive: true });
+    fs.writeFileSync(nextDistIndex, nextDocument, 'utf8');
+    const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    Object.defineProperty(process, 'resourcesPath', { configurable: true, value: resources });
+    resetWindowCachesForTests();
+    t.after(() => {
+      if (originalResources) Object.defineProperty(process, 'resourcesPath', originalResources);
+      else Reflect.deleteProperty(process, 'resourcesPath');
+      resetWindowCachesForTests();
+    });
+    assert.equal(resolveRendererDistIndexPath('next'), nextDistIndex);
 
     const res = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'), {
       uiTrack: 'next',
       allowWorkbenchRevision: true,
       env: { FLINT_DATA_DIR: tempRoot } as NodeJS.ProcessEnv,
-      fetchFile: async filePath => new Response(`served:${filePath}`, { status: 200 }),
     });
     assert.equal(res.status, 200);
     const body = await res.text();
     assert.ok(!body.includes('Legacy Workbench Hijack'));
-    assert.match(body.replace(/\\/g, '/'), /web-ui-next\/dist\/index\.html$/);
+    assert.equal(body, nextDocument);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -654,4 +859,17 @@ test('attachAuxiliaryWindowReveal falls back when ready-to-show stalls and cance
   closedWin.destroy();
   await new Promise(resolve => setTimeout(resolve, 55));
   assert.equal(closedWin.visible, false);
+});
+
+test('document navigation pins both positive and negative workbench lookups', async () => {
+  let probes = 0;
+  const handler = createFlintAppProtocolHandler({ allowWorkbenchRevision: true }, () => {
+    probes++;
+    return probes === 1 ? null : path.resolve('missing-revision', 'index.html');
+  });
+  for (let nav = 1; nav <= 2; nav++) {
+    await handler(new Request('flint://app/index.html'));
+    await Promise.all(Array.from({ length: 300 }, (_, i) => handler(new Request('flint://app/assets/' + i + '.js'))));
+    assert.equal(probes, nav);
+  }
 });

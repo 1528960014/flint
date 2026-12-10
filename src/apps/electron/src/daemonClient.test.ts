@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -37,6 +38,10 @@ rl.on('line', (line) => {
     const mid = Math.floor(raw.length / 2);
     process.stdout.write(raw.slice(0, mid));
     setTimeout(() => process.stdout.write(raw.slice(mid)), 5);
+  } else if (req.method === 'slipwing_browser_connect' && !req.params?.waitForApproval) {
+    setTimeout(() => process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: req.id, result: 'approved',
+    }) + '\\n'), 80);
   } else if (req.method === 'fail') {
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
@@ -204,12 +209,91 @@ test('FlintDaemonClient cleans up pending request on timeout', async () => {
   client.start();
   try {
     await assert.rejects(() => client.invoke('hang'), /timed out after 60ms/);
-    const ok = await client.invoke<{ echoed: { ok: boolean } }>('echo', { ok: true });
+    // Only the hanging request is under test; the mock process may still be
+    // starting on a loaded host when that 60ms timer fires.
+    const ok = await client.invoke<{ echoed: { ok: boolean } }>('echo', { ok: true }, 5_000);
     assert.deepEqual(ok, { echoed: { ok: true } });
   } finally {
     client.stop();
   }
 });
+
+test('Chrome approval outlives the ordinary IPC timeout without relaxing unrelated commands', async () => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 20,
+    onHostEvent: () => {},
+  });
+  client.start();
+  try {
+    assert.equal(await client.invoke('slipwing_browser_connect'), 'approved');
+    await assert.rejects(client.invoke('hang'), /timed out after 20ms/);
+  } finally {
+    await client.stopAndWait();
+  }
+});
+
+test('the Chrome RPC timer gives the 125s daemon deadline time to return, but is still bounded', async t => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath, args: ['-e', MOCK_DAEMON_SCRIPT], onHostEvent: () => {},
+  });
+  client.start();
+  try {
+    await client.invoke('echo', {}, 5_000);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let pending = true;
+    const approval = client.invoke('slipwing_browser_connect', { waitForApproval: true })
+      .finally(() => { pending = false; });
+    const rejected = assert.rejects(approval, /timed out after 130000ms/);
+    t.mock.timers.tick(125_000);
+    await Promise.resolve();
+    assert.equal(pending, true);
+    t.mock.timers.tick(5_000);
+    await rejected;
+  } finally {
+    t.mock.timers.reset();
+    await client.stopAndWait();
+  }
+});
+
+for (const graceMs of [0, 80]) {
+  test(`Windows forced daemon shutdown releases a descendant's listener (grace=${graceMs})`,
+    { skip: process.platform !== 'win32', timeout: 20_000 }, async () => {
+      // No real daemon, Chrome, or user-owned processes. The fixture ignores
+      // daemon_shutdown/EOF, and self-expires even if the assertion fails.
+      const listener = `
+        const server = require('node:net').createServer();
+        server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+        setTimeout(() => process.exit(), 15000).unref();
+      `;
+      const wrapper = `
+        const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(listener)}],
+          { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+        const port = new Promise(resolve => require('node:readline').createInterface({input: child.stdout})
+          .once('line', line => resolve(Number(line))));
+        require('node:readline').createInterface({input: process.stdin}).on('line', async line => {
+          const req = JSON.parse(line);
+          if (req.method === 'port') console.log(JSON.stringify({jsonrpc: '2.0', id: req.id, result: await port}));
+        });
+      `;
+      const client = new FlintDaemonClient({ binaryPath: process.execPath, args: ['-e', wrapper],
+        onHostEvent: () => {}, requestTimeoutMs: 5_000 });
+      client.start();
+      try {
+        const port = await client.invoke<number>('port');
+        assert.ok(port > 0);
+        await client.stopAndWait(graceMs);
+        const probe = createServer();
+        await new Promise<void>((resolve, reject) => {
+          probe.once('error', reject);
+          probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
+        });
+      } finally {
+        await client.stopAndWait(0);
+      }
+    });
+}
 
 test('FlintDaemonClient rejects pending requests when daemon exits mid-request', async () => {
   const client = new FlintDaemonClient({
@@ -742,14 +826,23 @@ test(
       assert.ok(Array.isArray(modelCatalog.models));
 
       const routingStatus = (await client.invoke('get_model_routing_status')) as {
-        available: boolean;
+        apiVersion: number; available: boolean; ready: boolean; mode: string; issue: string;
       };
-      assert.equal(routingStatus.available, true);
+      assert.equal(routingStatus.apiVersion, 1);
+      assert.equal(routingStatus.available, false);
+      assert.equal(routingStatus.ready, false);
+      assert.equal(routingStatus.mode, 'manual');
+      assert.match(routingStatus.issue, /unavailable/i);
 
       const extScm = (await client.invoke('get_external_source_control_snapshot')) as {
-        control?: { schemaVersion?: number };
+        schemaVersion: number; status: string; code: string; supportedCommands: string[];
+        hostCapabilities: { canExecuteExternalAssets: boolean };
       };
-      assert.equal(extScm.control?.schemaVersion, 1);
+      assert.equal(extScm.schemaVersion, 1);
+      assert.equal(extScm.status, 'unsupported');
+      assert.equal(extScm.code, 'host_capability_unavailable');
+      assert.deepEqual(extScm.supportedCommands, []);
+      assert.equal(extScm.hostCapabilities.canExecuteExternalAssets, false);
 
       const updateStatus = (await client.invoke('app_update_get_status')) as {
         currentVersion?: string;

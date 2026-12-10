@@ -8,7 +8,6 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
-  Notification,
   powerSaveBlocker,
   screen,
   shell,
@@ -19,11 +18,12 @@ import {
   type SaveDialogOptions,
 } from 'electron';
 import fsSync from 'node:fs';
+import { handOffInstaller } from './installerHandoff.ts';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DaemonRpcError, FlintDaemonClient } from './daemonClient.ts';
+import { DaemonRpcError, FlintDaemonClient, safeDiagnosticData, safeDiagnosticText } from './daemonClient.ts';
 import {
   IPC_CHANNELS,
   type HostEventEnvelope,
@@ -39,7 +39,9 @@ import {
   type WindowSizePayload,
   type WindowTitleBarStyle,
 } from './protocol.ts';
-import { createFlintTray, type FlintTrayController } from './tray.ts';
+import { notificationMode, NotificationOverlay } from './notificationOverlay.ts';
+import { createFlintTray, resolveTrayStrings, type FlintTrayController } from './tray.ts';
+import { openPassiveDesktopCard } from './passiveDesktopCard.ts';
 import {
   encodeBootstrapArg,
   loadStartupBootstrapState,
@@ -49,6 +51,8 @@ import {
 import {
   DESKTOP_CARD_WINDOW_PREFIX,
   FlintWindowManager,
+  handleFlintPreviewProtocolRequest,
+  type DaemonInvokeFn,
   MAIN_WINDOW_LABEL,
   registerFlintAppProtocolHandler,
   registerFlintAppSchemePrivileges,
@@ -163,10 +167,88 @@ const isHiddenSandboxWindow = sandboxUserDataDir !== null && process.env.FLINT_E
 let mainWindow: BrowserWindow | null = null;
 let trayController: FlintTrayController | null = null;
 let preventSleepBlockerId: number | null = null;
-let isQuitting = false;
-let isQuittingAfterCleanup = false;
-let isRestarting = false;
-let shutdownCleanupPromise: Promise<void> | null = null;
+// before-quit starts a cancellable close; will-quit is the first point at
+// which Electron guarantees that every renderer accepted its beforeunload.
+export function createQuitLifecycle(host: {
+  quit: () => void;
+  cleanup: () => Promise<void>;
+  exit: (restart: boolean) => void;
+}) {
+  let phase: 'running' | 'requested' | 'checking-main' | 'closing' | 'cleanup' = 'running';
+  let restart = false;
+  let afterCleanup: (() => Promise<void>) | undefined;
+  return {
+    get closingWindows() { return phase === 'checking-main' || phase === 'closing' || phase === 'cleanup'; },
+    get committed() { return phase === 'cleanup'; },
+    request(relaunch = false, onConfirmedQuit?: () => Promise<void>) {
+      if (phase !== 'running') return;
+      phase = 'requested';
+      restart = relaunch;
+      afterCleanup = onConfirmedQuit;
+      // Deliver the IPC response before the first window can close.
+      setImmediate(() => { if (phase === 'requested') host.quit(); });
+    },
+    beforeQuit(event: { preventDefault(): void }, closeMain: (() => void) | null) {
+      if (phase === 'closing' || phase === 'cleanup') return;
+      if (!closeMain) {
+        phase = 'closing';
+        return;
+      }
+      // app.quit() otherwise closes auxiliary windows before a dirty main
+      // renderer has even received beforeunload. Let only its owner close first.
+      event.preventDefault();
+      if (phase === 'checking-main') return;
+      phase = 'checking-main';
+      setImmediate(() => { if (phase === 'checking-main') closeMain(); });
+    },
+    mainClosed() {
+      if (phase !== 'checking-main') return;
+      phase = 'closing';
+      setImmediate(() => { if (phase === 'closing') host.quit(); });
+    },
+    onUnloadVeto(event: { preventDefault(): void }, confirmDiscard: () => boolean) {
+      if (phase !== 'closing' && phase !== 'checking-main') return;
+      let discard = false;
+      try {
+        discard = confirmDiscard();
+      } catch (error) {
+        console.warn('[flint:quit] Could not confirm discard; keeping the window open:', error);
+      } finally {
+        if (discard) {
+          // For will-prevent-unload, preventDefault overrides the renderer's veto.
+          event.preventDefault();
+        } else {
+          phase = 'running';
+          restart = false;
+          afterCleanup = undefined;
+        }
+      }
+    },
+    async willQuit(event: { preventDefault(): void }) {
+      event.preventDefault();
+      if (phase === 'cleanup') return;
+      phase = 'cleanup';
+      try {
+        await host.cleanup();
+        await afterCleanup?.();
+      } catch (error) {
+        console.warn('[flint:quit] Shutdown or post-exit handoff failed:', error);
+      } finally {
+        afterCleanup = undefined;
+        host.exit(restart);
+      }
+    },
+  };
+}
+
+const quitLifecycle = createQuitLifecycle({
+  quit: () => app.quit(),
+  cleanup: () => cleanupProcessResourcesAsync(),
+  exit: restart => {
+    if (restart) app.relaunch();
+    app.exit(0);
+  },
+});
 let isMainWindowTransientGeometry = false;
 let pendingTrayUnreadCount = 0;
 let currentAppLocale = 'zh-CN';
@@ -180,6 +262,16 @@ interface ActiveDragState {
 const activeUiTrack: UiTrack = resolveUiTrack(process.env, process.argv);
 const activeWindowDrags = new WeakMap<BrowserWindow, ActiveDragState>();
 const windowManager = new FlintWindowManager(undefined, activeUiTrack);
+const notificationOverlay = new NotificationOverlay({
+  mode: notificationMode(isSmokeTestMode, sandboxUserDataDir !== null),
+  activate: () => {
+    const target = resolveMainWindowTarget();
+    if (quitLifecycle.committed || !target || target.isDestroyed()) return;
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  },
+});
 
 // ─── Exported Pure Helpers (also covered by unit tests) ───────────────────────
 
@@ -270,7 +362,7 @@ export function extractDaemonErrorInfo(error: unknown): {
   code?: number | string;
   data?: unknown;
 } {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = safeDiagnosticText(error instanceof Error ? error.message : String(error));
   if (error instanceof DaemonRpcError) {
     return {
       error: message,
@@ -282,7 +374,7 @@ export function extractDaemonErrorInfo(error: unknown): {
     const rec = error as Record<string, unknown>;
     const code =
       typeof rec.code === 'number' || typeof rec.code === 'string' ? rec.code : undefined;
-    const data = 'data' in rec ? rec.data : undefined;
+    const data = 'data' in rec ? safeDiagnosticData(rec.data) : undefined;
     return {
       error: message,
       ...(code !== undefined ? { code } : {}),
@@ -422,7 +514,8 @@ export function extractSafeUpdateReleaseUrl(payload: unknown): string | null {
     const parsed = new URL(trimmed);
     if (
       parsed.protocol === 'https:' &&
-      parsed.hostname.toLowerCase() === 'github.com'
+      parsed.host.toLowerCase() === 'github.com' && !parsed.username && !parsed.password &&
+      /^\/[\w.-]+\/[\w.-]+\/releases(?:\/tag\/[^/]+)?\/?$/.test(parsed.pathname)
     ) {
       return parsed.toString();
     }
@@ -434,7 +527,7 @@ export function extractSafeUpdateReleaseUrl(payload: unknown): string | null {
 
 export type AppUpdateApplyAction =
   | { kind: 'blocked-unpacked-direct'; releaseUrl: string | null }
-  | { kind: 'launch-installer'; assetPath: string; shouldQuit: boolean }
+  | { kind: 'launch-installer'; assetPath: string; sha256: string }
   | { kind: 'open-package'; assetPath: string }
   | { kind: 'reveal-package'; assetPath: string }
   | { kind: 'open-release-url'; releaseUrl: string }
@@ -474,6 +567,7 @@ export function planAppUpdateApplyAction(
   options: PlanAppUpdateApplyOptions = {},
 ): AppUpdateApplyAction {
   const rec = asPlainRecord(payload);
+  if (rec && '__openbitfunSourceDeviceId' in rec) return { kind: 'noop', reason: 'Updater is controller-local' };
   const staged = asPlainRecord(rec?.staged);
   const releaseUrl = extractSafeUpdateReleaseUrl(rec) ?? extractSafeUpdateReleaseUrl(staged);
   const installMode = extractNonEmptyString(rec, staged, ['installMode', 'install_mode']);
@@ -482,8 +576,14 @@ export function planAppUpdateApplyAction(
     return { kind: 'blocked-unpacked-direct', releaseUrl };
   }
 
-  const stageDir = extractNonEmptyString(rec, staged, ['stageDir', 'stage_dir']);
-  const assetPath = extractNonEmptyString(rec, staged, ['assetPath', 'asset_path']);
+  const sha256 = staged?.binarySha256;
+  if (staged?.checksumVerified !== true || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) {
+    return releaseUrl ? { kind: 'open-release-url', releaseUrl }
+      : { kind: 'noop', reason: 'No publisher-verified staged update' };
+  }
+
+  const stageDir = extractNonEmptyString(null, staged, ['stageDir', 'stage_dir']);
+  const assetPath = extractNonEmptyString(null, staged, ['assetPath', 'asset_path']);
   const isFileSync = options.isFileSync ?? defaultIsFileSync;
 
   if (stageDir && assetPath && path.isAbsolute(stageDir) && path.isAbsolute(assetPath)) {
@@ -497,15 +597,17 @@ export function planAppUpdateApplyAction(
       !path.isAbsolute(rel);
 
     if (safelyContained && isFileSync(resolvedAssetPath)) {
-      const applyMode = extractNonEmptyString(rec, staged, ['applyMode', 'apply_mode']);
-      const artifactKind = extractNonEmptyString(rec, staged, ['artifactKind', 'artifact_kind']);
+      const applyMode = extractNonEmptyString(null, staged, ['applyMode', 'apply_mode']);
+      const artifactKind = extractNonEmptyString(null, staged, ['artifactKind', 'artifact_kind']);
       const ext = path.extname(resolvedAssetPath).toLowerCase();
 
-      if (
-        (applyMode === 'launch-installer' || artifactKind === 'nsis-installer') &&
-        (ext === '.exe' || ext === '.msi' || ext === '.pkg')
-      ) {
-        return { kind: 'launch-installer', assetPath: resolvedAssetPath, shouldQuit: true };
+      if (applyMode === 'launch-installer' || artifactKind === 'nsis-installer') {
+        if (applyMode === 'launch-installer' && artifactKind === 'nsis-installer' &&
+            installMode !== 'portable' && /-setup\.exe$/i.test(path.basename(resolvedAssetPath))) {
+          return { kind: 'launch-installer', assetPath: resolvedAssetPath, sha256 };
+        }
+        return releaseUrl ? { kind: 'open-release-url', releaseUrl }
+          : { kind: 'noop', reason: 'Inconsistent installer metadata' };
       }
       if (
         (applyMode === 'open-package' || artifactKind === 'dmg' || artifactKind === 'archive') &&
@@ -530,7 +632,7 @@ export interface ExecuteAppUpdateApplyDeps {
   openPath: (targetPath: string) => Promise<string>;
   showItemInFolder: (targetPath: string) => void;
   openExternal: (url: string) => Promise<void>;
-  quitApp: () => void;
+  requestInstallerQuit: (path: string, sha256: string) => Promise<void>;
   warn?: (message: string) => void;
 }
 
@@ -548,18 +650,9 @@ export async function executeAppUpdateApplyAction(
       }
       return action.kind;
     }
-    case 'launch-installer': {
-      const openErr = await deps.openPath(action.assetPath);
-      if (openErr) {
-        deps.warn?.(`[flint:update] Failed to launch installer (${action.assetPath}): ${openErr}`);
-        deps.showItemInFolder(action.assetPath);
-        return action.kind;
-      }
-      if (action.shouldQuit) {
-        deps.quitApp();
-      }
+    case 'launch-installer':
+      await deps.requestInstallerQuit(action.assetPath, action.sha256);
       return action.kind;
-    }
     case 'open-package': {
       const openErr = await deps.openPath(action.assetPath);
       if (openErr) {
@@ -616,16 +709,8 @@ function setLaunchAtLoginEnabled(enabled: boolean): void {
   }
 }
 
-async function restartFlintApp(): Promise<void> {
-  if (isSmokeTestMode || isRestarting) {
-    return;
-  }
-  isRestarting = true;
-  isQuitting = true;
-  isQuittingAfterCleanup = true;
-  await cleanupProcessResourcesAsync();
-  app.relaunch();
-  app.exit(0);
+function requestAppQuit(restart = false): void {
+  if (!isSmokeTestMode) quitLifecycle.request(restart);
 }
 
 function ensureTrayInitialized(): FlintTrayController | null {
@@ -633,24 +718,76 @@ function ensureTrayInitialized(): FlintTrayController | null {
   if (trayController) {
     return trayController;
   }
-  trayController = createFlintTray({
-    getMainWindow: () => resolveMainWindowTarget(),
-    broadcastHostEvent: envelope => windowManager.broadcastHostEvent(envelope),
-    locale: currentAppLocale,
-    onRestart: () => {
-      void restartFlintApp();
-    },
-    onQuit: () => {
-      if (!isSmokeTestMode) {
-        isQuitting = true;
-        setImmediate(() => app.quit());
-      }
-    },
-  });
+  try {
+    trayController = createFlintTray({
+      getMainWindow: () => resolveMainWindowTarget(),
+      broadcastHostEvent: envelope => windowManager.broadcastHostEvent(envelope),
+      locale: currentAppLocale,
+      onRestart: () => requestAppQuit(true),
+      onQuit: () => requestAppQuit(),
+    });
+  } catch (error) {
+    console.warn('[flint:tray] Could not initialize tray:', error);
+    return null;
+  }
   if (trayController && pendingTrayUnreadCount > 0) {
     trayController.setUnreadCount(pendingTrayUnreadCount);
   }
   return trayController;
+}
+
+// Never strand the last window if tray creation fails (including headless or
+// isolated profiles). Minimizing keeps a native taskbar/Dock recovery path.
+export function minimizeMainWindowToTray(
+  target: Pick<BrowserWindow, 'hide' | 'minimize' | 'isDestroyed'> | null,
+  ensureTray: () => FlintTrayController | null = ensureTrayInitialized,
+): void {
+  if (!target || target.isDestroyed()) return;
+  if (ensureTray()) target.hide();
+  else target.minimize();
+}
+
+type CloseDecision = 'quit' | 'minimize_to_tray' | 'cancel';
+export async function applyStartupCloseBehavior(behavior: unknown, actions: {
+  ask: () => Promise<CloseDecision>;
+  quit: () => void;
+  minimizeToTray: () => void;
+}): Promise<void> {
+  const decision = behavior === 'quit' || behavior === 'minimize_to_tray' ? behavior : await actions.ask();
+  if (decision === 'quit') actions.quit();
+  if (decision === 'minimize_to_tray') actions.minimizeToTray();
+}
+
+let startupClosePending = false;
+async function closeDuringStartup(target: BrowserWindow): Promise<void> {
+  if (startupClosePending || quitLifecycle.closingWindows) return;
+  startupClosePending = true;
+  try {
+    // When the daemon isn't ready, ask rather than guessing the saved choice.
+    let behavior: unknown = 'ask';
+    if (daemonClient.isRunning()) {
+      try {
+        behavior = (await daemonClient.invoke('get_config', {
+          request: { path: 'app.close_button_behavior', skipRetryOnNotFound: true },
+        })) ?? 'minimize_to_tray';
+      } catch { /* keep the safe interactive fallback */ }
+    }
+    if (target.isDestroyed() || quitLifecycle.closingWindows) return;
+    await applyStartupCloseBehavior(behavior, {
+      ask: async () => {
+        const strings = resolveTrayStrings(currentAppLocale);
+        const { response } = await dialog.showMessageBox(target, {
+          type: 'question', title: 'Flint', message: strings.closePrompt,
+          buttons: [strings.minimizeToTray, strings.quitApp, strings.cancel], defaultId: 0, cancelId: 2,
+        });
+        return response === 0 ? 'minimize_to_tray' : response === 1 ? 'quit' : 'cancel';
+      },
+      quit: () => requestAppQuit(),
+      minimizeToTray: () => minimizeMainWindowToTray(target),
+    });
+  } finally {
+    startupClosePending = false;
+  }
 }
 
 function applyMacosApplicationMenu(mode: 'system' | 'renderer'): void {
@@ -714,6 +851,7 @@ function applyMacosApplicationMenu(mode: 'system' | 'renderer'): void {
 }
 
 export interface ResolveDaemonBinaryOptions {
+  packaged?: boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   resourcesPath?: string;
@@ -729,55 +867,38 @@ export function resolveDaemonBinaryPath(
   const baseDir = options.baseDir ?? __dirname;
 
   if (env.FLINT_DAEMON_BIN) {
-    return env.FLINT_DAEMON_BIN;
+    return path.isAbsolute(env.FLINT_DAEMON_BIN) ? env.FLINT_DAEMON_BIN : path.resolve(env.FLINT_DAEMON_BIN);
   }
   const exeName = platform === 'win32' ? 'flint-daemon.exe' : 'flint-daemon';
 
-  const packagedCandidate = resourcesPath ? path.join(resourcesPath, 'bin', exeName) : '';
-  if (packagedCandidate && fsSync.existsSync(packagedCandidate)) {
-    return packagedCandidate;
-  }
-
-  const cargoTargetDir = env.CARGO_TARGET_DIR;
-  const devCandidates = [
-    path.join(baseDir, 'bin', exeName),
-    ...(cargoTargetDir
-      ? [
-          path.join(cargoTargetDir, 'release', exeName),
-          path.join(cargoTargetDir, 'debug', exeName),
-        ]
-      : []),
-    ...(platform === 'win32'
-      ? [
-          path.join('E:\\DevCache\\cargo-target', 'release', exeName),
-          path.join('E:\\DevCache\\cargo-target', 'debug', exeName),
-        ]
-      : []),
-    path.resolve(baseDir, '..', '..', '..', '..', 'target', 'release', exeName),
-    path.resolve(baseDir, '..', '..', '..', '..', 'target', 'debug', exeName),
-  ];
-
-  let bestCandidate: string | undefined;
-  let bestMtimeMs = -Infinity;
-  const seen = new Set<string>();
-  for (const candidate of devCandidates) {
-    if (!candidate) continue;
-    const normalized = path.resolve(candidate);
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    if (!fsSync.existsSync(candidate)) continue;
-    let mtimeMs = 0;
+  // A missing packaged sidecar must not send an installed shell searching
+  // parent directories for a development build.
+  const select = (root: string, subdir: string): string | undefined => {
     try {
-      mtimeMs = fsSync.statSync(candidate).mtimeMs;
+      const candidate = path.join(fsSync.realpathSync(root), subdir, exeName);
+      if (path.relative(candidate, fsSync.realpathSync(candidate)) === '' && fsSync.statSync(candidate).isFile()) {
+        return candidate;
+      }
     } catch {
-      continue;
+      // Missing or redirected candidate: never search by executable basename.
     }
-    if (bestCandidate === undefined || mtimeMs > bestMtimeMs) {
-      bestCandidate = candidate;
-      bestMtimeMs = mtimeMs;
-    }
+    return undefined;
+  };
+  const packaged = resourcesPath ? select(resourcesPath, 'bin') : undefined;
+  if (packaged || (options.packaged ?? app.isPackaged)) return packaged;
+
+  // Only an explicit setting may select an external build tree. Timestamps
+  // are neither provenance nor a build contract.
+  if (env.CARGO_TARGET_DIR !== undefined) {
+    if (!env.CARGO_TARGET_DIR.trim()) return undefined;
+    return select(env.CARGO_TARGET_DIR, 'release') ?? select(env.CARGO_TARGET_DIR, 'debug');
   }
-  return bestCandidate;
+  const staged = select(baseDir, 'bin');
+  if (staged) return staged;
+  const checkout = path.resolve(baseDir, '../../../..');
+  if (path.relative(checkout, path.dirname(baseDir)) !== path.join('src', 'apps', 'electron') ||
+      !fsSync.existsSync(path.join(checkout, 'Cargo.toml'))) return undefined;
+  return select(checkout, 'target/release') ?? select(checkout, 'target/debug');
 }
 
 const resolvedDaemonBinaryPath = resolveDaemonBinaryPath();
@@ -814,7 +935,7 @@ function handleDesktopCardChanged(payload: unknown): void {
       ? card.position.y
       : undefined;
 
-  windowManager.openAuxiliaryWindow({
+  openPassiveDesktopCard(windowManager, {
     label,
     kind: 'desktop-card',
     title,
@@ -899,14 +1020,11 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
   const payload = asPlainRecord(envelope.payload);
   switch (envelope.event) {
     case 'flint://window-minimize-to-tray': {
-      resolveMainWindowTarget()?.hide();
+      minimizeMainWindowToTray(resolveMainWindowTarget());
       break;
     }
     case 'flint://app-quit': {
-      if (!isSmokeTestMode) {
-        isQuitting = true;
-        setImmediate(() => app.quit());
-      }
+      requestAppQuit();
       break;
     }
     case 'flint://tray-unread-count': {
@@ -947,7 +1065,7 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
           target.maximize();
         }
       } else if (action === 'close') {
-        target.close();
+        void closeDuringStartup(target).catch(error => console.warn('[flint:startup] Close failed:', error));
       }
       break;
     }
@@ -956,14 +1074,7 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
       break;
     }
     case 'flint://system-notification': {
-      if (Notification.isSupported()) {
-        const title =
-          typeof payload?.title === 'string' && payload.title.trim()
-            ? payload.title
-            : 'Flint';
-        const body = typeof payload?.body === 'string' ? payload.body : undefined;
-        new Notification({ title, ...(body ? { body } : {}) }).show();
-      }
+      if (!quitLifecycle.committed) notificationOverlay.show(payload);
       break;
     }
     case 'flint://open-html-file': {
@@ -979,7 +1090,7 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
       break;
     }
     case 'desktop-card://changed': {
-      if (!isSmokeTestMode) {
+      if (!quitLifecycle.closingWindows && !isSmokeTestMode) {
         handleDesktopCardChanged(envelope.payload);
       }
       break;
@@ -994,14 +1105,17 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
         openPath: targetPath => shell.openPath(targetPath),
         showItemInFolder: targetPath => shell.showItemInFolder(targetPath),
         openExternal: url => shell.openExternal(url),
-        quitApp: () => {
-          if (!isSmokeTestMode) {
-            isQuitting = true;
-            setImmediate(() => app.quit());
-          }
+        requestInstallerQuit: async (installer, sha256) => {
+          if (isSmokeTestMode || process.platform !== 'win32') return;
+          const strings = resolveTrayStrings(currentAppLocale);
+          const { response } = await dialog.showMessageBox({
+            type: 'question', message: strings.quitApp, detail: path.basename(installer),
+            buttons: [strings.cancel, strings.quitApp], defaultId: 0, cancelId: 0,
+          });
+          if (response === 1) quitLifecycle.request(false, () => handOffInstaller(installer, sha256));
         },
         warn: msg => console.warn(msg),
-      });
+      }).catch(error => console.warn("[flint:update] Apply failed:", error));
       break;
     }
     default:
@@ -1009,9 +1123,21 @@ function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
   }
 }
 
+// A CLI switch, not inherited environment: headless probes (including ones
+// launched from a live daemon terminal) must not inherit permission to digest.
+export function desktopDaemonArgs(
+  smoke: boolean, sandbox: boolean, env: NodeJS.ProcessEnv, argv: readonly string[],
+): string[] {
+  const headless = env.FLINT_ELECTRON_QA_HEADLESS === '1'
+    || argv.some(arg => arg === '--headless' || arg.startsWith('--headless='));
+  const testing = env.NODE_ENV === 'test' || env.NODE_TEST_CONTEXT !== undefined;
+  return smoke || sandbox || headless || testing ? ['--stdio'] : ['--stdio', '--memory2-maintenance'];
+}
+
 const daemonClient = new FlintDaemonClient({
   binaryPath: resolvedDaemonBinaryPath,
   autoRestart: !isSmokeTestMode,
+  args: desktopDaemonArgs(isSmokeTestMode, sandboxUserDataDir !== null, process.env, process.argv),
   maxRestartAttempts: 5,
   restartBaseDelayMs: 500,
   onStateChange: (state, detail, attempt) => {
@@ -1020,7 +1146,7 @@ const daemonClient = new FlintDaemonClient({
     } else {
       appendElectronMainLogLine(
         state === 'disconnected' ? 'warn' : 'info',
-        `daemon state=${state}${detail ? ` detail=${detail}` : ''}${attempt ? ` attempt=${attempt}` : ''}${isQuitting ? ' quitting=true' : ''}`,
+        `daemon state=${state}${detail ? ` detail=${detail}` : ''}${attempt ? ` attempt=${attempt}` : ''}${quitLifecycle.committed ? ' quitting=true' : ''}`,
       );
     }
     windowManager.broadcastHostEvent({
@@ -1029,7 +1155,7 @@ const daemonClient = new FlintDaemonClient({
         state,
         detail: detail ?? null,
         attempt: attempt ?? 0,
-        quitting: isQuitting,
+        quitting: quitLifecycle.committed,
       },
     });
   },
@@ -1280,21 +1406,17 @@ async function tryHandleNativeHostCommand(
 
     case 'hide_main_window_after_close_request':
     case 'minimize_to_tray': {
-      const target = resolveMainWindowTarget();
-      target?.hide();
+      minimizeMainWindowToTray(resolveMainWindowTarget());
       return { handled: true, value: null };
     }
 
     case 'quit_app': {
-      if (!isSmokeTestMode) {
-        isQuitting = true;
-        setImmediate(() => app.quit());
-      }
+      requestAppQuit();
       return { handled: true, value: null };
     }
 
     case 'restart_app': {
-      void restartFlintApp();
+      requestAppQuit(true);
       return { handled: true, value: null };
     }
 
@@ -1363,30 +1485,7 @@ async function tryHandleNativeHostCommand(
         }
         isMaximized = !isMaximized;
       } else if (action === 'close') {
-        let behavior = 'minimize_to_tray';
-        if (daemonClient.isRunning()) {
-          try {
-            const configured = await daemonClient.invoke<unknown>('get_config', {
-              request: { path: 'app.close_button_behavior', skipRetryOnNotFound: true },
-            });
-            if (typeof configured === 'string' && configured.trim()) {
-              behavior = configured.trim();
-            }
-          } catch {
-            // Default to minimize_to_tray when unconfigured.
-          }
-        }
-        if (behavior === 'quit') {
-          if (!isSmokeTestMode) {
-            isQuitting = true;
-            setImmediate(() => app.quit());
-          }
-        } else {
-          if (!isSmokeTestMode) {
-            ensureTrayInitialized();
-          }
-          target.hide();
-        }
+        await closeDuringStartup(target);
       }
       return { handled: true, value: { isMaximized } };
     }
@@ -1541,6 +1640,89 @@ async function tryHandleNativeHostCommand(
   }
 }
 
+/** IPC-only metadata, never part of a daemon/Tauri product request. */
+export function splitDaemonInvokeArgs(command: string, args: unknown): {
+  params?: Record<string, unknown>; timeoutMs?: number;
+} {
+  const params = asPlainRecord(args) ?? undefined;
+  if (!params || !Object.hasOwn(params, '__flintDaemonTimeoutMs')) return { params };
+  const { __flintDaemonTimeoutMs: timeoutMs, ...rest } = params;
+  if (!['remote_download_to_local_path', 'remote_upload_from_local_path', 'dispatch_submit'].includes(command)
+      || typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs)
+      || timeoutMs < 0 || timeoutMs > 0x7fffffff) {
+    throw new RangeError('Invalid daemon timeout override');
+  }
+  return { params: rest, timeoutMs };
+}
+
+type ThemeWatchEvent = 'changed' | 'invalidated';
+
+function themesDirectory(dataRoot: string): string {
+  return path.join(dataRoot, 'themes');
+}
+
+function themeDirectoryIdentity(root: string): fsSync.BigIntStats {
+  const stat = fsSync.lstatSync(root, { bigint: true });
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Themes path must be a real directory');
+  return stat;
+}
+
+/** Non-recursive and host-selected: there is no renderer-supplied watch path. */
+function watchThemesDirectory(dataRoot: string, notify: (event: ThemeWatchEvent) => void): () => void {
+  const root = themesDirectory(dataRoot);
+  fsSync.mkdirSync(root, { recursive: true });
+  const identity = themeDirectoryIdentity(root);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let parent: fsSync.FSWatcher | undefined;
+  const sameDirectory = (): boolean => {
+    try {
+      const current = themeDirectoryIdentity(root);
+      return current.dev === identity.dev && current.ino === identity.ino;
+    } catch {
+      return false;
+    }
+  };
+  const watcher = fsSync.watch(root, { persistent: false }, () => {
+    // Report one rescan per burst, even for atomic file replacements.
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!sameDirectory()) return invalidate();
+      if (!closed) notify('changed');
+    }, 250);
+  });
+  function close(): void {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    watcher.close();
+    parent?.close();
+  }
+  function invalidate(): void {
+    if (closed) return;
+    close();
+    notify('invalidated');
+  }
+  watcher.on('error', invalidate);
+  watcher.on('close', invalidate);
+  try {
+    // Windows can silently keep watching the old directory after a rename.
+    // Only its fixed directory entry matters here; no sibling names leave main.
+    parent = fsSync.watch(dataRoot, { persistent: false }, (event, name) => {
+      if (event === 'rename' && (!name || name.toLowerCase() === 'themes') && !sameDirectory()) {
+        invalidate();
+      }
+    });
+    parent.on('error', invalidate);
+    parent.on('close', invalidate);
+    if (!sameDirectory()) throw new Error('Themes directory changed during watch setup');
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return close;
+}
+
 export function registerIpcHandlers(windows: FlintWindowManager = windowManager): void {
   // Registration is the channel allowlist. Authorize before any native action,
   // event emission or daemon fallback, not only inside TRANSPORT_INVOKE.
@@ -1558,8 +1740,8 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
         if (intercepted.handled) {
           return { ok: true, value: intercepted.value };
         }
-        const daemonArgs = asPlainRecord(args) ?? undefined;
-        if (isQuitting && !daemonClient.isRunning()) {
+        const { params: daemonArgs, timeoutMs } = splitDaemonInvokeArgs(command, args);
+        if (quitLifecycle.committed && !daemonClient.isRunning()) {
           // beforeunload can unregister after stopAndWait. The surface is already
           // detached with its owning daemon; match the daemon's idempotent null reply.
           if (command === 'mark_openbitfun_control_surface_unready') return { ok: true, value: null };
@@ -1569,12 +1751,12 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
             code: 'app_quitting',
           };
         }
-        const value = await daemonClient.invoke(command, daemonArgs);
+        const value = await daemonClient.invoke(command, daemonArgs, timeoutMs);
         return { ok: true, value };
       } catch (error) {
         const info = extractDaemonErrorInfo(error);
         if (
-          !isQuitting &&
+          !quitLifecycle.committed &&
           !isExpectedQuietInvokeError(command, args, info.error, info.code, info.data)
         ) {
           console.warn(`[flint:invoke] ${command} failed: ${info.error}`);
@@ -1672,6 +1854,45 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
     }
   });
 
+  // At most one native watcher per trusted renderer. A late unlisten from a
+  // previous document/subscription cannot close its successor.
+  const themeWatches = new Map<number, { token: number; close: () => void }>();
+  handle('flint:fs:watch-themes', (event, token: number) => {
+    if (!Number.isSafeInteger(token) || token <= 0) throw new TypeError('Invalid theme watch token');
+    const { sender, senderFrame } = event;
+    if (!senderFrame) throw new Error('Missing theme watch owner');
+    const owner = sender.id;
+    themeWatches.get(owner)?.close();
+    const stop = watchThemesDirectory(resolveFlintDataDir(), kind => {
+      if (kind === 'invalidated') close();
+      if (!sender.isDestroyed() && !senderFrame.detached) {
+        try {
+          senderFrame.send('flint:fs:theme-event', token, kind);
+        } catch {
+          close(); // The document may already be unloading.
+        }
+      }
+    });
+    function onNavigation(details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void {
+      if (details.isMainFrame && !details.isSameDocument) close();
+    }
+    function close(): void {
+      stop();
+      themeWatches.delete(owner);
+      sender.removeListener('destroyed', close);
+      sender.removeListener('render-process-gone', close);
+      sender.removeListener('did-start-navigation', onNavigation);
+    }
+    themeWatches.set(owner, { token, close });
+    sender.once('destroyed', close);
+    sender.once('render-process-gone', close);
+    sender.on('did-start-navigation', onNavigation);
+  });
+  handle('flint:fs:unwatch-themes', ({ sender }, token: number) => {
+    const current = themeWatches.get(sender.id);
+    if (current && current.token === token) current.close();
+  });
+
   handle(IPC_CHANNELS.FS_READ_FILE, async (_event, targetPath: string) => {
     return fs.readFile(targetPath);
   });
@@ -1704,6 +1925,11 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
   );
 
   handle(IPC_CHANNELS.FS_READ_DIR, async (_event, targetPath: string) => {
+    // Keep the same root boundary during the initial/fallback scan, even
+    // when attaching a watcher failed because themes is a link.
+    if (path.resolve(targetPath) === path.resolve(themesDirectory(resolveFlintDataDir()))) {
+      themeDirectoryIdentity(targetPath);
+    }
     const entries = await fs.readdir(targetPath, { withFileTypes: true });
     return mapInBatches(entries, FS_READ_DIR_STAT_BATCH_SIZE, async entry => {
       const fullPath = path.join(targetPath, entry.name);
@@ -1971,6 +2197,7 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
 
   ipcMain.on(IPC_CHANNELS.LOG_FORWARD, (event, level: string, message: string) => {
     if (!windows.allowsIpc(event, IPC_CHANNELS.LOG_FORWARD, [])) return;
+    message = safeDiagnosticText(String(message));
     appendRendererLogLine(level, message);
     if (level === 'error') {
       console.error(`[renderer:error] ${message}`);
@@ -1997,7 +2224,7 @@ export function formatElectronLogLine(
   message: string,
   timestampIso: string = new Date().toISOString(),
 ): string {
-  return `[${timestampIso}][${level.toUpperCase()}][${source}] ${message}\n`;
+  return `[${timestampIso}][${level.toUpperCase()}][${source}] ${safeDiagnosticText(message)}\n`;
 }
 
 export function createElectronSessionLogPaths(
@@ -2150,7 +2377,7 @@ function createMainWindow(options?: {
     });
 
     win.on('close', event => {
-      if (isQuitting || isSmokeTestMode) {
+      if (quitLifecycle.closingWindows || isSmokeTestMode) {
         return;
       }
       event.preventDefault();
@@ -2176,6 +2403,7 @@ function createMainWindow(options?: {
     stopWindowDragLoop(win);
     if (mainWindow === win) {
       mainWindow = null;
+      quitLifecycle.mainClosed();
     }
   });
 
@@ -2184,6 +2412,16 @@ function createMainWindow(options?: {
   }
 
   return win;
+}
+
+/** Compatibility delegate; GET/HEAD and security policy have one protocol owner. */
+export function handleDesktopHtmlPreview(request: Request, invoke: DaemonInvokeFn): Promise<Response> {
+  return handleFlintPreviewProtocolRequest(request, { daemonInvoke: invoke });
+}
+
+function registerDesktopProtocols(allowWorkbenchRevision: boolean): void {
+  const daemonInvoke: DaemonInvokeFn = (cmd, args) => daemonClient.invoke(cmd, args);
+  registerFlintAppProtocolHandler({ daemonInvoke, allowWorkbenchRevision, uiTrack: activeUiTrack });
 }
 
 interface SmokeProbeBridgeResult {
@@ -2285,11 +2523,7 @@ async function runSmokeTest(): Promise<void> {
   }, SMOKE_TEST_TIMEOUT_MS);
 
   try {
-    registerFlintAppProtocolHandler({
-      daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
-      allowWorkbenchRevision: false,
-      uiTrack: activeUiTrack,
-    });
+    registerDesktopProtocols(false);
     registerIpcHandlers();
     daemonClient.start();
 
@@ -2300,7 +2534,7 @@ async function runSmokeTest(): Promise<void> {
     const onConsoleMessage = (details: Electron.Event & { level: string; message: string; sourceId: string; lineNumber: number }) => {
       if (details.level === 'error') {
         const location = details.sourceId ? ` (${details.sourceId}:${details.lineNumber})` : '';
-        const formatted = `${details.message}${location}`;
+        const formatted = safeDiagnosticText(`${details.message}${location}`);
         consoleErrors.push(formatted);
         console.error(`[smoke:console-error] ${formatted}`);
         if (details.message.startsWith('Uncaught ')) {
@@ -2309,7 +2543,7 @@ async function runSmokeTest(): Promise<void> {
       }
     };
     const onPreloadError = (_event: Electron.Event, preloadPath: string, error: Error) => {
-      const formatted = `preload-error (${preloadPath}): ${error?.message ?? String(error)}`;
+      const formatted = safeDiagnosticText(`preload-error (${preloadPath}): ${error?.message ?? String(error)}`);
       pageErrors.push(formatted);
       console.error(`[smoke:preload-error] ${formatted}`);
     };
@@ -2583,40 +2817,19 @@ async function syncStartupConfigSideEffects(
 }
 
 function cleanupNonDaemonProcessResources(): void {
+  notificationOverlay.dispose();
   setPreventSleepActive(false);
   trayController?.destroy();
   trayController = null;
 }
 
-function cleanupProcessResources(): void {
-  cleanupNonDaemonProcessResources();
-  daemonClient.stop();
-}
-
 async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<void> {
-  if (shutdownCleanupPromise) {
-    return shutdownCleanupPromise;
-  }
   appendElectronMainLogLine('info', 'Shutting down Electron host and flint-daemon');
-  // Notify live renderer windows before stopping flint-daemon so unload hooks
-  // treat subsequent shutdown rejections as expected teardown rather than errors.
-  windowManager.broadcastHostEvent({
-    event: 'flint://daemon-status',
-    payload: {
-      state: 'stopped',
-      detail: 'app_quitting',
-      attempt: 0,
-      quitting: true,
-    },
-  });
-  cleanupNonDaemonProcessResources();
-  const pending = daemonClient.stopAndWait(graceMs).finally(() => {
-    if (shutdownCleanupPromise === pending) {
-      shutdownCleanupPromise = null;
-    }
-  });
-  shutdownCleanupPromise = pending;
-  return pending;
+  try {
+    cleanupNonDaemonProcessResources();
+  } finally {
+    await daemonClient.stopAndWait(graceMs);
+  }
 }
 
 const SPARK_IDB_MIGRATION_DELAY_MS = 6_000;
@@ -2695,15 +2908,13 @@ function bootstrapElectronMain(): void {
 
   registerFlintAppSchemePrivileges();
 
+  // Signals, tray, updater, restart, and native menu quit share the same veto.
   const onTerminationSignal = (): void => {
-    isQuitting = true;
-    void cleanupProcessResourcesAsync().finally(() => {
-      isQuittingAfterCleanup = true;
-      app.quit();
-    });
+    if (isSmokeTestMode) void cleanupProcessResourcesAsync().finally(() => app.exit(0));
+    else app.quit();
   };
-  process.once('SIGINT', onTerminationSignal);
-  process.once('SIGTERM', onTerminationSignal);
+  process.on('SIGINT', onTerminationSignal);
+  process.on('SIGTERM', onTerminationSignal);
 
   if (isSmokeTestMode) {
     initElectronSessionLogFile();
@@ -2723,6 +2934,7 @@ function bootstrapElectronMain(): void {
   initElectronSessionLogFile();
 
   app.on('second-instance', () => {
+    if (quitLifecycle.closingWindows) return;
     const target = resolveMainWindowTarget();
     if (target) {
       if (target.isMinimized()) target.restore();
@@ -2733,11 +2945,7 @@ function bootstrapElectronMain(): void {
 
   void app.whenReady().then(() => {
     recordElectronStartupMilestone('app_ready');
-    registerFlintAppProtocolHandler({
-      daemonInvoke: (cmd, args) => daemonClient.invoke(cmd, args),
-      allowWorkbenchRevision: activeUiTrack !== 'next',
-      uiTrack: activeUiTrack,
-    });
+    registerDesktopProtocols(activeUiTrack !== 'next');
     registerIpcHandlers();
     applyMacosApplicationMenu('system');
     daemonClient.start();
@@ -2766,13 +2974,14 @@ function bootstrapElectronMain(): void {
       legacySyncTimer.unref?.();
     }
     const trayFallbackTimer = setTimeout(() => {
-      if (!isQuitting && !isSmokeTestMode) {
+      if (!quitLifecycle.committed && !isSmokeTestMode) {
         ensureTrayInitialized();
       }
     }, TRAY_STARTUP_FALLBACK_MS);
     trayFallbackTimer.unref?.();
 
     app.on('activate', () => {
+      if (quitLifecycle.closingWindows) return;
       const target = resolveMainWindowTarget();
       if (target && !target.isDestroyed()) {
         if (target.isMinimized()) target.restore();
@@ -2787,15 +2996,24 @@ function bootstrapElectronMain(): void {
   });
 
   app.on('before-quit', event => {
-    isQuitting = true;
-    if (isQuittingAfterCleanup) {
-      return;
-    }
-    event.preventDefault();
-    void cleanupProcessResourcesAsync().finally(() => {
-      isQuittingAfterCleanup = true;
-      app.quit();
+    const win = mainWindow;
+    quitLifecycle.beforeQuit(event, win && !win.isDestroyed() ? () => win.close() : null);
+  });
+  app.on('browser-window-created', (_event, win) => {
+    win.webContents.on('will-prevent-unload', event => {
+      quitLifecycle.onUnloadVeto(event, () => {
+        if (win.isMinimized()) win.restore();
+        if (!win.isVisible()) win.show();
+        const strings = resolveTrayStrings(currentAppLocale);
+        return dialog.showMessageBoxSync(win, {
+          type: 'warning', title: 'Flint', message: strings.discardPrompt,
+          buttons: [strings.cancel, strings.quitApp], cancelId: 0, defaultId: 0,
+        }) === 1;
+      });
     });
+  });
+  app.on('will-quit', event => {
+    void quitLifecycle.willQuit(event);
   });
 
   app.on('window-all-closed', () => {

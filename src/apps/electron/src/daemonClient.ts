@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,38 @@ import {
 export const MAX_DAEMON_LINE_BYTES = 64 * 1024 * 1024; // 64 MiB
 const OVERFLOW_PREVIEW_BYTES = 512;
 const DEFAULT_SHUTDOWN_GRACE_MS = 50;
+// Only the interactive Chrome approval command gets this longer deadline. Leave
+// room for the daemon to report a CLI timeout over stdio before the UI expires.
+const SLIPWING_CONNECT_RPC_TIMEOUT_MS = 130_000;
+const RESTART_STABLE_MS = 30_000;
+const LAGGED_EVENT = 'flint://event-stream-lagged';
+
+// The stdio daemon writes the routing fields before params/result/error. Only
+// trust this top-level header, never an id or method found inside a payload.
+const overflowHeader = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?(?:"method"\s*:\s*"host\/event"|"id"\s*:\s*"([^"]+)"\s*,\s*"(?:result|error)"\s*:)/;
+
+const DIAGNOSTIC_LINE_BYTES = 4096;
+const REDACTED = '[credential-bearing diagnostic redacted]';
+const sensitiveKey = /(?:authorization|api[_-]?key|token|secret|password|passwd)$/i;
+const credentialLine = /(?:authorization|api[_-]?key|token|secret|password|passwd)[\x5c'"\s]*[:=]|\b(?:bearer|basic)\s+\S|:\/\/[^\s/?#]*@|\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[bp]-|AIza|AKIA|ASIA)[a-z0-9_-]+/i;
+
+// Treat the whole credential-bearing line as private (including quoted and
+// escaped values). In particular, never keep an oversized URL's raw prefix.
+export function safeDiagnosticText(text: string): string {
+  return text.split('\n').map(line => {
+    if (Buffer.byteLength(line) > DIAGNOSTIC_LINE_BYTES) return '[oversized diagnostic line omitted]';
+    return credentialLine.test(line) ? REDACTED : line;
+  }).join('\n');
+}
+
+export function safeDiagnosticData(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return safeDiagnosticText(value);
+  if (!value || typeof value !== 'object') return value;
+  if (depth >= 32) return '[nested diagnostic omitted]';
+  if (Array.isArray(value)) return value.map(item => safeDiagnosticData(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [safeDiagnosticText(key), sensitiveKey.test(key) ? REDACTED : safeDiagnosticData(item, depth + 1)]));
+}
 
 /**
  * Structured error preserving JSON-RPC `{ code, message, data }` returned by
@@ -25,15 +57,14 @@ export class DaemonRpcError extends Error {
   readonly rpcMessage: string;
 
   constructor(error: DaemonErrorObject) {
-    const formatted =
-      error.data !== undefined
-        ? `${error.message}: ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data)}`
-        : error.message;
-    super(formatted);
+    const message = safeDiagnosticText(String(error.message));
+    const data = safeDiagnosticData(error.data);
+    super(safeDiagnosticText(data === undefined ? message
+      : `${message}: ${typeof data === 'string' ? data : JSON.stringify(data)}`));
     this.name = 'DaemonRpcError';
     this.code = error.code;
-    this.data = error.data;
-    this.rpcMessage = error.message;
+    this.data = data;
+    this.rpcMessage = message;
   }
 }
 
@@ -326,11 +357,54 @@ export interface FlintDaemonClientOptions {
   onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
+function hasExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForDaemonExit(
+  child: ChildProcessWithoutNullStreams, ms: number, unref: boolean,
+): Promise<boolean> {
+  if (hasExited(child)) return Promise.resolve(true);
+  if (ms <= 0) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = (exited: boolean): void => {
+      clearTimeout(timer);
+      child.removeListener('exit', onExit);
+      child.removeListener('error', onError);
+      resolve(exited);
+    };
+    const onExit = (): void => finish(true);
+    const onError = (): void => finish(hasExited(child) || child.pid === undefined);
+    const timer = setTimeout(() => finish(hasExited(child)), ms);
+    if (unref) timer.unref();
+    child.once('exit', onExit);
+    child.once('error', onError);
+  });
+}
+
+async function forceTerminateDaemon(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (hasExited(child) || child.pid === undefined) return;
+  if (process.platform !== 'win32') {
+    child.kill();
+    return;
+  }
+  // Use the PID of the captured child, never an image name or the PID of a
+  // replacement daemon. Killing the parent first would orphan its descendants.
+  const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+  await new Promise<void>((resolve, reject) => {
+    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, error => {
+      // The daemon may have completed graceful shutdown while taskkill started.
+      if (error && !hasExited(child)) reject(error);
+      else resolve();
+    });
+  });
+}
+
 interface PendingRequest {
   command: string;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
 }
 
 /**
@@ -346,6 +420,7 @@ export class FlintDaemonClient {
   private lastStateAttempt: number | undefined = undefined;
   private stopping = false;
   private shutdownPromise: Promise<void> | null = null;
+  private maxRequestBytes = MAX_DAEMON_LINE_BYTES;
   private restartAttempts = 0;
   private restartTimer: NodeJS.Timeout | null = null;
   private readonly options: FlintDaemonClientOptions;
@@ -356,7 +431,11 @@ export class FlintDaemonClient {
   private readonly restartBaseDelayMs: number;
 
   constructor(options: FlintDaemonClientOptions) {
-    this.options = options;
+    const { onLog } = options;
+    this.options = {
+      ...options,
+      onLog: onLog ? (level, message) => onLog(level, safeDiagnosticText(message)) : undefined,
+    };
     this.timeoutMs = options.requestTimeoutMs ?? 120_000;
     this.shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
     this.autoRestart = options.autoRestart ?? false;
@@ -393,9 +472,14 @@ export class FlintDaemonClient {
     }
   }
 
-  private scheduleAutoRestart(reason: string): void {
-    if (!this.autoRestart || this.stopping) {
+  private scheduleAutoRestart(reason: string, readySince: number | undefined): void {
+    if (!this.autoRestart || this.stopping || this.process !== null) {
       return;
+    }
+    // Account for uptime at failure, so there is no reset timer that could
+    // outlive this child. Time spent starting does not count as healthy.
+    if (readySince !== undefined && performance.now() - readySince >= RESTART_STABLE_MS) {
+      this.restartAttempts = 0;
     }
     if (this.restartAttempts >= this.maxRestartAttempts) {
       this.options.onLog?.(
@@ -409,11 +493,6 @@ export class FlintDaemonClient {
     const attempt = this.restartAttempts + 1;
     this.restartAttempts = attempt;
     const delayMs = Math.min(8_000, this.restartBaseDelayMs * Math.pow(2, attempt - 1));
-    this.setConnectionState('recovering', reason, attempt);
-    this.options.onLog?.(
-      'warn',
-      `Scheduling flint-daemon restart attempt ${attempt}/${this.maxRestartAttempts} in ${delayMs}ms (${reason})`,
-    );
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
       if (this.stopping || this.isRunning()) {
@@ -422,6 +501,11 @@ export class FlintDaemonClient {
       this.start();
     }, delayMs);
     this.restartTimer.unref();
+    this.setConnectionState('recovering', reason, attempt);
+    this.options.onLog?.(
+      'warn',
+      `Scheduling flint-daemon restart attempt ${attempt}/${this.maxRestartAttempts} in ${delayMs}ms (${reason})`,
+    );
   }
 
   isRunning(): boolean {
@@ -463,11 +547,25 @@ export class FlintDaemonClient {
       }),
     });
     this.process = child;
+    this.maxRequestBytes = MAX_DAEMON_LINE_BYTES;
 
+    let readySince: number | undefined;
+    const onReady = (payload: unknown): boolean => {
+      if (readySince !== undefined || !this.isRunning()) return false;
+      const limit = (payload as { maxRequestBytes?: unknown } | null)?.maxRequestBytes;
+      if (typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) {
+        this.maxRequestBytes = Math.min(limit, MAX_DAEMON_LINE_BYTES);
+      }
+      readySince = performance.now();
+      this.setConnectionState('ready');
+      return this.process === child;
+    };
     const stdoutSplitter = createNdjsonLineSplitter(
-      line => this.handleStdoutLine(line),
+      line => {
+        if (this.process === child) this.handleStdoutLine(line, onReady);
+      },
       (limit, prefix) => {
-        this.handleStdoutOverflow(limit, prefix);
+        if (this.process === child) this.handleStdoutOverflow(limit, prefix);
       },
       this.options.maxLineBytes ?? MAX_DAEMON_LINE_BYTES,
     );
@@ -481,9 +579,10 @@ export class FlintDaemonClient {
       limit => {
         this.options.onLog?.(
           'warn',
-          `flint-daemon stderr line exceeded ${limit} bytes and was truncated`,
+          `flint-daemon stderr line exceeded ${limit} bytes and was omitted`,
         );
       },
+      DIAGNOSTIC_LINE_BYTES,
     );
 
     const onStdoutData = (chunk: Buffer) => stdoutSplitter.push(chunk);
@@ -523,40 +622,32 @@ export class FlintDaemonClient {
     };
 
     const onChildError = (error: Error) => {
-      this.options.onLog?.('error', `flint-daemon process error: ${error.message}`);
-      const isCurrent = this.process === child;
-      if (isCurrent) {
-        this.process = null;
-      }
       cleanupChild();
-      if (isCurrent) {
-        this.setConnectionState('disconnected', error.message);
-        this.rejectAllPending(new Error(`flint-daemon process error: ${error.message}`));
-        const errCode = (error as NodeJS.ErrnoException).code;
-        if (errCode !== 'ENOENT' && errCode !== 'EACCES') {
-          this.scheduleAutoRestart(`process error: ${error.message}`);
-        }
+      if (this.process !== child) return;
+      this.process = null;
+      const reason = safeDiagnosticText(`process error: ${error.message}`);
+      this.rejectAllPending(new Error(`flint-daemon ${reason}`));
+      this.options.onLog?.('error', `flint-daemon ${reason}`);
+      this.setConnectionState('disconnected', safeDiagnosticText(error.message));
+      const errCode = (error as NodeJS.ErrnoException).code;
+      if (errCode !== 'ENOENT' && errCode !== 'EACCES') {
+        this.scheduleAutoRestart(reason, readySince);
       }
     };
 
     const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      this.options.onLog?.(
-        'warn',
-        `flint-daemon exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`,
-      );
-      const isCurrent = this.process === child;
-      if (isCurrent) {
-        this.process = null;
+      if (this.process === child) {
+        stdoutSplitter.flush();
+        stderrSplitter.flush();
       }
-      stdoutSplitter.flush();
-      stderrSplitter.flush();
       cleanupChild();
-      if (isCurrent) {
-        const reason = `exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
-        this.setConnectionState('disconnected', reason);
-        this.rejectAllPending(new Error(`flint-daemon ${reason}`));
-        this.scheduleAutoRestart(reason);
-      }
+      if (this.process !== child) return;
+      this.process = null;
+      const reason = `exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+      this.rejectAllPending(new Error(`flint-daemon ${reason}`));
+      this.options.onLog?.('warn', `flint-daemon ${reason}`);
+      this.setConnectionState('disconnected', reason);
+      this.scheduleAutoRestart(reason, readySince);
     };
 
     this.activeCleanup = cleanupChild;
@@ -571,7 +662,13 @@ export class FlintDaemonClient {
     child.on('exit', onChildExit);
   }
 
-  async invoke<T = unknown>(command: string, params?: Record<string, unknown>): Promise<T> {
+  async invoke<T = unknown>(
+    command: string, params?: Record<string, unknown>,
+    timeoutMs = command === 'slipwing_browser_connect' ? SLIPWING_CONNECT_RPC_TIMEOUT_MS : this.timeoutMs,
+  ): Promise<T> {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fffffff) {
+      throw new RangeError('Invalid daemon request timeout (expected 0–2147483647 ms)');
+    }
     const child = this.process;
     if (!this.isRunning() || !child) {
       throw new Error(
@@ -591,11 +688,17 @@ export class FlintDaemonClient {
       ...(params !== undefined ? { params } : {}),
     };
 
+    // A truncated frame has no trustworthy id on the daemon side. Reject locally
+    // before allocating a pending slot, including for calls with no timeout.
+    const json = JSON.stringify(frame);
+    if (Buffer.byteLength(json, 'utf8') > this.maxRequestBytes) {
+      throw new RangeError('flint-daemon request frame exceeds ' + this.maxRequestBytes + ' bytes');
+    }
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === 0 ? undefined : setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`flint-daemon request '${command}' timed out after ${this.timeoutMs}ms`));
-      }, this.timeoutMs);
+        reject(new Error(`flint-daemon request '${command}' timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
 
       this.pending.set(id, {
         command,
@@ -612,7 +715,7 @@ export class FlintDaemonClient {
         entry.reject(new Error(`Failed to write command '${command}' to flint-daemon: ${err.message}`));
       };
 
-      const line = `${JSON.stringify(frame)}\n`;
+      const line = `${json}\n`;
       try {
         child.stdin.write(line, 'utf8', err => {
           if (err) {
@@ -626,7 +729,9 @@ export class FlintDaemonClient {
   }
 
   stop(): void {
-    void this.initiateStop(this.shutdownGraceMs, true);
+    void this.initiateStop(this.shutdownGraceMs, true).catch(error => {
+      this.options.onLog?.('error', `Failed to stop flint-daemon: ${error}`);
+    });
   }
 
   /**
@@ -653,7 +758,7 @@ export class FlintDaemonClient {
     const cleanup = this.activeCleanup;
     this.activeCleanup = null;
 
-    if (!child || child.killed || child.exitCode !== null || child.signalCode !== null) {
+    if (!child || hasExited(child)) {
       cleanup?.();
       return Promise.resolve();
     }
@@ -672,58 +777,17 @@ export class FlintDaemonClient {
       // Ignore broken pipe on shutdown.
     }
 
-    if (graceMs <= 0) {
+    const promise = (async () => {
       try {
-        child.kill();
-      } catch {
-        // Ignore errors when child already exited.
-      }
-      cleanup?.();
-      return Promise.resolve();
-    }
-
-    const promise = new Promise<void>(resolve => {
-      let finished = false;
-      let postKillTimer: NodeJS.Timeout | null = null;
-
-      const finish = (): void => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(killTimer);
-        if (postKillTimer !== null) {
-          clearTimeout(postKillTimer);
-          postKillTimer = null;
+        if (await waitForDaemonExit(child, graceMs, unrefTimers)) return;
+        await forceTerminateDaemon(child);
+        if (!await waitForDaemonExit(child, 2_000, unrefTimers)) {
+          throw new Error('Daemon exit was not confirmed after forced termination');
         }
-        child.removeListener('exit', finish);
-        child.removeListener('error', finish);
+      } finally {
         cleanup?.();
-        resolve();
-      };
-
-      const killTimer = setTimeout(() => {
-        if (finished) return;
-        if (!child.killed && child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill();
-          } catch {
-            // Ignore errors when child already exited.
-          }
-        }
-        if (unrefTimers) {
-          finish();
-          return;
-        }
-        // Give the OS a brief moment to emit 'exit' after kill before settling.
-        postKillTimer = setTimeout(finish, 200);
-        postKillTimer.unref();
-      }, graceMs);
-
-      if (unrefTimers) {
-        killTimer.unref();
       }
-      child.once('exit', finish);
-      child.once('error', finish);
-    });
+    })();
 
     const tracked = promise.finally(() => {
       if (this.shutdownPromise === tracked) {
@@ -734,7 +798,7 @@ export class FlintDaemonClient {
     return tracked;
   }
 
-  private handleStdoutLine(line: string): void {
+  private handleStdoutLine(line: string, onReady: (payload: unknown) => boolean): void {
     const trimmed = line.trim();
     if (!trimmed) return;
 
@@ -744,17 +808,14 @@ export class FlintDaemonClient {
     } catch {
       this.options.onLog?.(
         'warn',
-        `Ignored non-JSON stdout line from flint-daemon: ${trimmed.slice(0, 200)}`,
+        'Ignored non-JSON stdout line from flint-daemon',
       );
       return;
     }
 
     if (isDaemonNotificationFrame(parsed)) {
-      if (parsed.params.event === 'flint://daemon-ready') {
-        this.restartAttempts = 0;
-        this.setConnectionState('ready');
-      }
-      this.options.onHostEvent(parsed.params);
+      if (parsed.params.event === 'flint://daemon-ready' && !onReady(parsed.params.payload)) return;
+      this.emitHostEvent(parsed.params);
       return;
     }
 
@@ -778,62 +839,44 @@ export class FlintDaemonClient {
       `flint-daemon stdout line exceeded ${limit} bytes and was discarded`,
     );
 
-    if (this.pending.size === 0) {
-      return;
-    }
-
-    // Try to correlate the discarded response frame to its exact pending request id.
-    const idMatch = prefix ? /"id"\s*:\s*"([^"]+)"/.exec(prefix) : null;
-    if (idMatch && idMatch[1]) {
-      const entry = this.pending.get(idMatch[1]);
+    const header = overflowHeader.exec(prefix ?? '');
+    const responseId = header?.[1];
+    if (responseId !== undefined) {
+      const entry = this.pending.get(responseId);
       if (entry) {
         clearTimeout(entry.timer);
-        this.pending.delete(idMatch[1]);
-        entry.reject(
-          new Error(
-            `flint-daemon response for '${entry.command}' exceeded maximum line size (${limit} bytes)`,
-          ),
-        );
-        return;
-      }
-    }
-
-    // Ignore host/event notifications if we can tell the oversized frame was an event,
-    // but emit a lag signal so the renderer knows an event frame was dropped.
-    if (prefix && /"method"\s*:\s*"host\/event"/.test(prefix)) {
-      this.options.onHostEvent({
-        event: 'flint://event-stream-lagged',
-        payload: { droppedCount: 1, reason: 'oversized_event_frame', limitBytes: limit },
-      });
-      return;
-    }
-
-    // Fail fast when there is only one in-flight request (unambiguous correlation).
-    if (this.pending.size === 1) {
-      const [onlyId, entry] = this.pending.entries().next().value as [string, PendingRequest];
-      clearTimeout(entry.timer);
-      this.pending.delete(onlyId);
-      entry.reject(
-        new Error(
+        this.pending.delete(responseId);
+        entry.reject(new Error(
           `flint-daemon response for '${entry.command}' exceeded maximum line size (${limit} bytes)`,
-        ),
-      );
+        ));
+      }
       return;
     }
 
-    // When multiple concurrent requests are in flight and the oversized frame
-    // could not be correlated to a specific request id, do NOT blast unrelated
-    // pending requests; emit a stream-lag signal and let only the truly missing
-    // request time out cleanly.
-    this.options.onHostEvent({
-      event: 'flint://event-stream-lagged',
+    // Even with no RPCs pending a dropped event requires renderer backfill.
+    // An unknown prefix could also be an event, not a reply to the sole caller.
+    this.emitHostEvent({
+      event: LAGGED_EVENT,
       payload: {
-        droppedCount: 1,
-        reason: 'uncorrelated_oversized_frame',
+        dropped: 1,
+        reason: header ? 'oversized_event_frame' : 'uncorrelated_oversized_frame',
         limitBytes: limit,
-        inFlightRequests: this.pending.size,
+        ...(!header && { inFlightRequests: this.pending.size }),
       },
     });
+  }
+
+  private emitHostEvent(envelope: HostEventEnvelope): void {
+    const { event, payload } = envelope;
+    if (event === LAGGED_EVENT && payload && typeof payload === 'object') {
+      // Older daemons/listeners use droppedCount; the renderer SDK uses dropped.
+      const { dropped, droppedCount } = payload as { dropped?: number; droppedCount?: number };
+      const count = droppedCount ?? dropped;
+      if (typeof count === 'number') {
+        envelope = { ...envelope, payload: { ...payload, dropped: count, droppedCount: count } };
+      }
+    }
+    this.options.onHostEvent(envelope);
   }
 
   private rejectAllPending(error: Error): void {

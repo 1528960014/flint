@@ -7,7 +7,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { app, ipcMain, session } from 'electron';
-import { exercise } from './scenarios.mjs';
+import { exercise, exerciseUiChat } from './scenarios.mjs';
 
 const env = process.env;
 const root = env.FLINT_GATE_ROOT;
@@ -70,6 +70,7 @@ ipcMain.handle = (channel, listener) => register(channel, channel !== 'flint:tra
   });
 
 const smoke = process.argv.includes('--flint-smoke-test');
+const uiChat = process.argv.includes('--gate-ui-chat');
 const observedDocuments = new Map();
 ipcMain.on('gate:watching', ({ sender }) => observedDocuments.set(sender.id, (observedDocuments.get(sender.id) || 0) + 1));
 ipcMain.on('gate:boundary', (_event, detail) => errors.boundaries.push(detail));
@@ -121,7 +122,7 @@ if (!smoke) void (async () => {
     assert.equal((await rpc('get_system_info')).homeDir, env.HOME);
     assert.equal(await evaluate(() => window.__FLINT_DESKTOP_HOST__.path.homeDir()), env.HOME);
     assert.equal(path.resolve(await evaluate(() => window.__FLINT_DESKTOP_HOST__.path.appDataDir())), env.FLINT_DATA_DIR);
-    await exercise({ root, wc, rpc, wait, evaluate, compactReceipts, expectRejection: async (cmd, request, message) => {
+    await (uiChat ? exerciseUiChat : exercise)({ root, wc, rpc, wait, evaluate, compactReceipts, expectRejection: async (cmd, request, message) => {
       let seen = 0;
       expectedRejection = (c, args, res) => c === cmd && JSON.stringify(args?.request) === JSON.stringify(request)
         && message.test(res.error) && ++seen === 1;

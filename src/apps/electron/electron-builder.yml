@@ -7,19 +7,25 @@ directories:
 
 asar: true
 
+# The esbuild bundles have no npm externals today. Do not fall back to the
+# workspace's production tree when the standalone shell declares none.
+beforeBuild: ./collect-shell-dependencies.mjs
+
 files:
   - dist/main.js
   - dist/preload.js
   - package.json
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.d.{ts,cts,mts}"
+  - "!node_modules/**/{README*,CHANGELOG*}"
+  - "!node_modules/**/{test,tests,__tests__,doc,docs}/**/*"
+  - "!node_modules/**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
+
+# Copy only the selected target's daemon directly from its validated source.
+# Never use the shared development dist/bin directory as a release input.
+afterPack: ./stage-daemon.mjs
 
 extraResources:
-  # Rust flint-daemon sidecar binary (staged into dist/bin by stage-daemon.mjs from
-  # FLINT_DAEMON_BIN, CARGO_TARGET_DIR/release, E:\DevCache\cargo-target\release, or ../../../target/release)
-  - from: dist/bin
-    to: bin
-    filter:
-      - flint-daemon
-      - flint-daemon.exe
   # Built web-ui static bundle (vite outDir: ../../dist relative to src/web-ui)
   - from: ../../../dist
     to: web-ui/dist

@@ -256,6 +256,25 @@ test('preload file-drop bridge uses subscriber refcount and cleans up on pagehid
   assert.equal(ipc.listenerCount(IPC_CHANNELS.TRANSPORT_EVENT), 0);
 });
 
+test('file-drop positions preserve the release point at 150% DPI', () => {
+  const win = new MockWindowTarget();
+  win.devicePixelRatio = 1.5;
+  const bridge = createDesktopHostBridge({ ipc: new MockIpc(), win });
+  const events: unknown[] = [];
+  const stop = bridge.window.onDragDropEvent(payload => events.push(payload));
+  const drag = { dataTransfer: { types: ['Files'] }, preventDefault() {} };
+
+  win.dispatch('dragenter', { ...drag, clientX: 11, clientY: 21 });
+  win.dispatch('dragover', { ...drag, clientX: 13, clientY: 23 });
+  win.dispatch('drop', { ...drag, clientX: 15, clientY: 25 });
+  assert.deepEqual(events, [
+    { type: 'enter', paths: [], position: { x: 16.5, y: 31.5 } },
+    { type: 'over', position: { x: 19.5, y: 34.5 } },
+    { type: 'drop', paths: [], position: { x: 22.5, y: 37.5 } },
+  ]);
+  stop();
+});
+
 test('preload startDragging and startResizeDragging wire start/stop IPC channels', async () => {
   const ipc = new MockIpc();
   const win = new MockWindowTarget();

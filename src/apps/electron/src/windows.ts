@@ -1,6 +1,5 @@
 import {
   BrowserWindow,
-  net,
   protocol,
   screen,
   shell,
@@ -180,6 +179,7 @@ interface ManagedWindowEntry {
   window: BrowserWindow;
   role: WindowRole;
   isDecorated: boolean;
+  cancelPipNavigation?: () => void;
 }
 
 export type DaemonInvokeFn = <T = unknown>(
@@ -195,7 +195,6 @@ export interface ProtocolHandlerOptions {
   allowWorkbenchRevision?: boolean;
   uiTrack?: UiTrack;
   env?: NodeJS.ProcessEnv;
-  fetchFile?: (filePath: string) => Promise<Response>;
 }
 
 export function resetWindowCachesForTests(): void {
@@ -344,7 +343,7 @@ export function resolveActiveWorkbenchIndexPath(
       revisionId.startsWith('bundled-') ||
       (bundledRevisionId && revisionId === bundledRevisionId) ||
       !/^[A-Za-z0-9._-]{1,128}$/.test(revisionId) ||
-      revisionId.includes('..')
+      (revisionId === '.' || revisionId.includes('..'))
     ) {
       return null;
     }
@@ -593,6 +592,70 @@ export function resolveSafeChildPath(
   return isInside ? candidate : null;
 }
 
+// The lexical helper is also used for remote preview paths (which do not exist
+// locally). Spark disk reads additionally validate from the installation root,
+// not from assets/: either the Spark or assets directory can itself be a junction.
+class UnsafeLocalResource extends Error {}
+
+async function readLocalResource(
+  rootDir: string,
+  relativePath: string,
+  metadataOnly = false,
+): Promise<Buffer<ArrayBuffer> | null> {
+  const root = path.resolve(rootDir);
+  const parts = relativePath.split('/');
+  if (!resolveSafeChildPath(root, relativePath) || parts.some(part =>
+    !part || part === '.' || (process.platform === 'win32' &&
+      (/[.: ]$|[:<>|?*"]/u.test(part) || /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))))) {
+    throw new UnsafeLocalResource();
+  }
+
+  try {
+    const realParent = await fsPromises.realpath(path.dirname(root));
+    const expectedRoot = path.join(realParent, path.basename(root));
+    const checkChain = async () => {
+      let current = expectedRoot;
+      let stat = await fsPromises.lstat(current, { bigint: true });
+      for (const part of parts) {
+        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new UnsafeLocalResource();
+        current = path.join(current, part);
+        stat = await fsPromises.lstat(current, { bigint: true });
+      }
+      if (!stat.isFile() || stat.isSymbolicLink() ||
+          path.relative(current, await fsPromises.realpath(current)) !== '') {
+        throw new UnsafeLocalResource();
+      }
+      return { current, stat };
+    };
+    const before = await checkChain();
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const handle = await fsPromises.open(before.current, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+    try {
+      // Never re-open the pathname for the actual read. A replaced/junctioned
+      // component between inspection and open must not hand us another file.
+      const opened = await handle.stat({ bigint: true });
+      const after = await checkChain();
+      if (!opened.isFile() || [before.stat, after.stat].some(s => s.dev !== opened.dev || s.ino !== opened.ino)) {
+        throw new UnsafeLocalResource();
+      }
+      return metadataOnly ? Buffer.alloc(0) : await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP' || code === 'ENOTDIR') throw new UnsafeLocalResource();
+    throw error;
+  }
+}
+
+function sparkResourceFailure(error: unknown): Response {
+  return error instanceof UnsafeLocalResource
+    ? new Response('Forbidden', { status: 403 })
+    : new Response('Spark resource unavailable', { status: 500 });
+}
+
 function hasRawTraversal(rawUrl: string): boolean {
   const withoutScheme = rawUrl.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
   const pathPart = withoutScheme.split(/[?#]/, 1)[0] ?? '';
@@ -640,10 +703,6 @@ function buildFrameAncestors(): string {
   return origins.join(' ');
 }
 
-function defaultFetchFile(filePath: string): Promise<Response> {
-  return net.fetch(pathToFileURL(filePath).toString());
-}
-
 /**
  * Returns the validated spark id when `rawUrl` targets the internal
  * one-time migration host page (`flint://app/__flint-migrate-host?spark=<id>`).
@@ -659,26 +718,49 @@ export function readMigrationHostSparkId(rawUrl: string): string | null {
   }
 }
 
+/** A document navigation selects one revision. A miss is a real selection
+ * (bundled UI), not a reason to synchronously reopen state.json on every asset. */
+export function createFlintAppProtocolHandler(
+  options?: ProtocolHandlerOptions,
+  resolveWorkbench = resolveActiveWorkbenchIndexPath,
+): (request: Request) => Promise<Response> {
+  let selected: string | null | undefined;
+  return request => {
+    if (options?.uiTrack !== 'next' && options?.allowWorkbenchRevision && !options.distIndexPath &&
+        (selected === undefined || request.mode === 'navigate' || request.destination === 'document' ||
+         request.headers.get('sec-fetch-dest') === 'document' ||
+         ['/', '/index.html'].includes(new URL(request.url).pathname))) {
+      selected = resolveWorkbench(options.env);
+    }
+    return handleFlintAppProtocolRequest(request, options, selected ?? null);
+  };
+}
+
 export async function handleFlintAppProtocolRequest(
   request: Request,
   options?: ProtocolHandlerOptions,
+  selectedWorkbench?: string | null,
 ): Promise<Response> {
   const uiTrack: UiTrack = options?.uiTrack ?? 'legacy';
   // Never allow legacy frontend-workbench revisions to hijack the next UI track.
   const allowWorkbench = uiTrack !== 'next' && Boolean(options?.allowWorkbenchRevision);
   const workbenchIndex =
     !options?.distIndexPath && allowWorkbench
-      ? resolveActiveWorkbenchIndexPath(options?.env)
+      ? (selectedWorkbench === undefined ? resolveActiveWorkbenchIndexPath(options?.env) : selectedWorkbench)
       : null;
   const distIndex = options?.distIndexPath ?? workbenchIndex ?? resolveRendererDistIndexPath(uiTrack);
   const distDir = path.dirname(distIndex);
-  const fetchFile = options?.fetchFile ?? defaultFetchFile;
+  const resourceRoot = workbenchIndex ? resolveFlintDataDir(options?.env) : distDir;
+  const prefix = workbenchIndex ? path.relative(resourceRoot, distDir).split(path.sep).join('/') + '/' : '';
+  const readAsset = (rel: string, head = false) => readLocalResource(resourceRoot, prefix + rel, head);
+  const indexName = path.basename(distIndex);
+  const head = request.method === 'HEAD';
 
   let distIndexExists = false;
   try {
-    const stat = await fsPromises.stat(distIndex);
-    distIndexExists = stat.isFile();
-  } catch {
+    distIndexExists = Boolean(await readAsset(indexName, true));
+  } catch (err) {
+    if (err instanceof UnsafeLocalResource) return new Response('Forbidden', { status: 403 });
     distIndexExists = false;
   }
 
@@ -721,7 +803,7 @@ export async function handleFlintAppProtocolRequest(
     return new Response('Forbidden', { status: 403 });
   }
 
-  let relativePath = 'index.html';
+  let relativePath = indexName;
   try {
     const parsed = new URL(request.url);
     const decoded = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
@@ -729,28 +811,33 @@ export async function handleFlintAppProtocolRequest(
       relativePath = decoded;
     }
   } catch {
-    relativePath = 'index.html';
-  }
-
-  const candidate = resolveSafeChildPath(distDir, relativePath);
-  if (!candidate) {
-    return new Response('Forbidden', { status: 403 });
+    return new Response('Bad Request', { status: 400 });
   }
 
   try {
-    const stat = await fsPromises.stat(candidate);
-    if (stat.isFile()) {
-      return await fetchFile(candidate);
+    let bytes = await readAsset(relativePath, head);
+    if (bytes === null && !path.extname(relativePath)) {
+      relativePath = indexName;
+      bytes = await readAsset(indexName, head);
     }
-  } catch {
-    // Fall through to SPA fallback or 404.
+    if (bytes === null) return new Response('Not Found', { status: 404 });
+    return new Response(head ? null : bytes, { headers: { 'content-type': mimeTypeForPath(relativePath) } });
+  } catch (err) {
+    return new Response(err instanceof UnsafeLocalResource ? 'Forbidden' : 'Resource unavailable',
+      { status: err instanceof UnsafeLocalResource ? 403 : 500 });
   }
+}
 
-  if (!path.extname(relativePath)) {
-    return fetchFile(distIndex);
-  }
-
-  return new Response('Not Found', { status: 404 });
+// CSP host sources are syntax, not escaped text. Only a known, approved
+// net.allow shape may contribute sources; never interpolate arbitrary tokens.
+function approvedNetworkSources(permissions: unknown): string[] {
+  const allow = (permissions as { net?: { allow?: unknown } } | null)?.net?.allow;
+  if (!Array.isArray(allow) || !allow.every(host => typeof host === 'string' && (
+    host === '*' || (host.length <= 253 && host.split('.').every((label: string) =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))))) return [];
+  if (allow.includes('*')) return ['https:', 'http:'];
+  return [...new Set((allow as string[]).flatMap(host =>
+    ['https', 'http'].flatMap(scheme => [`${scheme}://${host}:*`, `${scheme}://*.${host}:*`])))];
 }
 
 export async function handleSparkProtocolRequest(
@@ -793,17 +880,12 @@ export async function handleSparkProtocolRequest(
 
   if (pathname === '/health') {
     if (sparkId) {
-      const compiledPath = path.join(sparksRoot, sparkId, 'compiled.html');
-      const sparkJsonPath = path.join(sparksRoot, sparkId, 'spark.json');
-      let exists = false;
+      let exists: boolean;
       try {
-        exists = (await fsPromises.stat(compiledPath)).isFile();
-      } catch {
-        try {
-          exists = (await fsPromises.stat(sparkJsonPath)).isFile();
-        } catch {
-          exists = false;
-        }
+        exists = Boolean(await readLocalResource(sparksRoot, `${sparkId}/compiled.html`, true)
+          ?? await readLocalResource(sparksRoot, `${sparkId}/spark.json`, true));
+      } catch (error) {
+        return sparkResourceFailure(error);
       }
       const body = method === 'HEAD' ? null : JSON.stringify({
         ok: exists,
@@ -827,24 +909,21 @@ export async function handleSparkProtocolRequest(
       return new Response('Not Found', { status: 404 });
     }
     const fileName = pathname.slice('/_shared/'.length);
-    const sharedFile = resolveSafeChildPath(sharedDir, fileName);
-    if (!sharedFile) {
-      return new Response('Forbidden', { status: 403 });
-    }
     try {
-      const content = await fsPromises.readFile(sharedFile);
+      const content = await readLocalResource(sharedDir, fileName, method === 'HEAD');
+      if (!content) return new Response('Not Found', { status: 404 });
       return new Response(method === 'HEAD' ? null : content, {
         status: 200,
         headers: {
-          'content-type': mimeTypeForPath(sharedFile),
+          'content-type': mimeTypeForPath(fileName),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'referrer-policy': 'no-referrer',
           'cross-origin-resource-policy': 'cross-origin',
         },
       });
-    } catch {
-      return new Response('Not Found', { status: 404 });
+    } catch (error) {
+      return sparkResourceFailure(error);
     }
   }
 
@@ -874,21 +953,13 @@ export async function handleSparkProtocolRequest(
     if (!decodedRel) {
       return new Response('Bad Request', { status: 400 });
     }
-    const assetsRoot = path.join(sparksRoot, sparkId, 'assets');
-    const target = resolveSafeChildPath(assetsRoot, decodedRel);
-    if (!target) {
-      return new Response('Forbidden', { status: 403 });
-    }
     try {
-      const stat = await fsPromises.lstat(target);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        return new Response('Not Found', { status: 404 });
-      }
-      const bytes = method === 'HEAD' ? null : await fsPromises.readFile(target);
-      return new Response(bytes, {
+      const bytes = await readLocalResource(sparksRoot, `${sparkId}/assets/${decodedRel}`, method === 'HEAD');
+      if (!bytes) return new Response('Not Found', { status: 404 });
+      return new Response(method === 'HEAD' ? null : bytes, {
         status: 200,
         headers: {
-          'content-type': mimeTypeForPath(target),
+          'content-type': mimeTypeForPath(decodedRel),
           'content-security-policy': "default-src 'none'; sandbox",
           'cross-origin-resource-policy': 'cross-origin',
           'cache-control': 'no-store',
@@ -896,48 +967,44 @@ export async function handleSparkProtocolRequest(
           'referrer-policy': 'no-referrer',
         },
       });
-    } catch {
-      return new Response('Not Found', { status: 404 });
+    } catch (error) {
+      return sparkResourceFailure(error);
     }
   }
 
   if (pathname === '/' || pathname === '/index.html' || pathname === '') {
     let html: string | null = null;
-    const compiledPath = path.join(sparksRoot, sparkId, 'compiled.html');
+    let marketStrict = false;
+    let network: string[] = [];
+    type RuntimeRecord = {
+      compiled_html?: unknown;
+      compiledHtml?: unknown;
+      runtime_profile?: unknown;
+      runtimeProfile?: unknown;
+      permissions?: unknown;
+    };
+    const applyRecord = (record: RuntimeRecord) => {
+      const profile = record.runtime_profile ?? record.runtimeProfile;
+      marketStrict ||= profile === 'market_strict';
+      network = (profile == null || profile === 'compatibility') ? approvedNetworkSources(record.permissions) : [];
+      const candidate = record.compiled_html ?? record.compiledHtml;
+      if (html === null && typeof candidate === 'string' && candidate.length > 0) html = candidate;
+    };
     try {
-      const raw = await fsPromises.readFile(compiledPath, 'utf8');
-      if (raw.length > 0) html = raw;
-    } catch {
-      // Try daemon-managed spark.json next.
-    }
-
-    if (html === null) {
-      const sparkJsonPath = path.join(sparksRoot, sparkId, 'spark.json');
-      try {
-        const rawJson = await fsPromises.readFile(sparkJsonPath, 'utf8');
-        const parsedJson = JSON.parse(rawJson) as {
-          compiled_html?: unknown;
-          compiledHtml?: unknown;
-        };
-        const candidate = parsedJson.compiled_html ?? parsedJson.compiledHtml;
-        if (typeof candidate === 'string' && candidate.length > 0) {
-          html = candidate;
-        }
-      } catch {
-        // Fallback to daemon RPC below if configured.
-      }
+      const compiled = await readLocalResource(sparksRoot, `${sparkId}/compiled.html`);
+      if (compiled?.length) html = compiled.toString('utf8');
+      const record = await readLocalResource(sparksRoot, `${sparkId}/spark.json`)
+        ?? await readLocalResource(sparksRoot, `${sparkId}/meta.json`);
+      if (record) applyRecord(JSON.parse(record.toString('utf8')) as RuntimeRecord);
+    } catch (error) {
+      // In particular, never turn a rejected path into a second read via RPC.
+      return sparkResourceFailure(error);
     }
 
     if (html === null && options?.daemonInvoke) {
       try {
-        const record = await options.daemonInvoke<{
-          compiled_html?: unknown;
-          compiledHtml?: unknown;
-        }>('flint_spark_get', { request: { sparkId } });
-        const candidate = record?.compiled_html ?? record?.compiledHtml;
-        if (typeof candidate === 'string' && candidate.length > 0) {
-          html = candidate;
-        }
+        const record = await options.daemonInvoke<RuntimeRecord>('flint_spark_get', { request: { sparkId } });
+        if (record) applyRecord(record);
       } catch {
         html = null;
       }
@@ -947,14 +1014,19 @@ export async function handleSparkProtocolRequest(
       return new Response('Spark not found', { status: 404 });
     }
 
-    const csp = [
-      "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
-      "img-src 'self' data: blob: https: http:",
-      "media-src 'self' data: blob: https: http:",
-      "font-src 'self' data:",
-      "style-src 'self' 'unsafe-inline' data:",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:",
-      "connect-src 'self' data: blob: https: http: ws: wss:",
+    // A meta CSP only applies after Chromium parses it. Reviewed packages
+    // receive their strict policy as a response header, before any source HTML.
+    const csp = marketStrict ? [
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'",
+      "img-src data: blob:; font-src data:; media-src 'none'; frame-src 'none'; child-src 'none'",
+      "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      `frame-ancestors ${buildFrameAncestors()}`,
+    ].join('; ') : [
+      "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'",
+      ["img-src 'self' data: blob:", ...network].join(' '),
+      ["media-src 'self' data: blob:", ...network].join(' '),
+      "font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
+      ["connect-src 'self'", ...network].join(' '),
       `frame-ancestors ${buildFrameAncestors()}`,
     ].join('; ');
 
@@ -963,6 +1035,7 @@ export async function handleSparkProtocolRequest(
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': csp,
+        'x-dns-prefetch-control': 'off',
         'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
         'cross-origin-resource-policy': 'cross-origin',
         'cache-control': 'no-store',
@@ -979,7 +1052,7 @@ interface HtmlPreviewReadReply {
   ok?: boolean;
   error?: { code?: string; message?: string };
   resource?: {
-    metadata?: { mimeType?: string };
+    metadata?: { mimeType?: string; scriptsAllowed?: boolean };
     dataBase64?: string | null;
   };
 }
@@ -1036,7 +1109,7 @@ export async function handleFlintPreviewProtocolRequest(
       request: {
         sessionId,
         ...(resourcePath ? { resourcePath } : {}),
-        metadataOnly: false,
+        metadataOnly: method === 'HEAD',
         offset: 0,
       },
     });
@@ -1060,14 +1133,15 @@ export async function handleFlintPreviewProtocolRequest(
       ? null
       : Buffer.from(reply.resource.dataBase64 ?? '', 'base64');
 
+  // Only the session owner can opt in. Neither the URL nor preview markup
+  // controls this policy. It applies equally to the entry and to subresources.
+  const scripts = reply.resource.metadata?.scriptsAllowed === true;
   const csp = [
-    "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
-    "img-src 'self' data: blob: https: http:",
-    "media-src 'self' data: blob: https: http:",
-    "font-src 'self' data: https: http:",
-    "style-src 'self' 'unsafe-inline' data: https: http:",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:",
-    "connect-src 'self' data: blob: https: http: ws: wss:",
+    scripts ? "sandbox allow-scripts" : "sandbox",
+    "default-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'",
+    "form-action 'none'; base-uri 'none'; img-src 'self' data:; media-src 'self' data:",
+    "font-src 'self' data:; style-src 'self' 'unsafe-inline'",
+    scripts ? "script-src 'self' 'unsafe-inline'" : "script-src 'none'",
     `frame-ancestors ${buildFrameAncestors()}`,
   ].join('; ');
 
@@ -1076,6 +1150,7 @@ export async function handleFlintPreviewProtocolRequest(
     headers: {
       'content-type': contentType,
       'content-security-policy': csp,
+      'x-dns-prefetch-control': 'off',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
@@ -1090,7 +1165,7 @@ export function registerFlintAppProtocolHandler(options?: ProtocolHandlerOptions
   }
   flintProtocolsRegistered = true;
 
-  protocol.handle(FLINT_APP_SCHEME, request => handleFlintAppProtocolRequest(request, options));
+  protocol.handle(FLINT_APP_SCHEME, createFlintAppProtocolHandler(options));
   protocol.handle(SPARK_SCHEME, request => handleSparkProtocolRequest(request, options));
   protocol.handle(FLINT_PREVIEW_SCHEME, request =>
     handleFlintPreviewProtocolRequest(request, options),
@@ -1301,7 +1376,46 @@ export class FlintWindowManager {
     return pathToFileURL(distIndex).toString();
   }
 
-  openAuxiliaryWindow(options: OpenAuxiliaryWindowPayload): WindowSummaryPayload {
+  private async loadSparkPip(
+    entry: ManagedWindowEntry,
+    url: string,
+    focus: boolean | undefined,
+  ): Promise<WindowSummaryPayload> {
+    const win = entry.window;
+    entry.cancelPipNavigation?.();
+    const cancelled = () => new Error('Spark PiP navigation superseded or window closed');
+    let cancel!: () => void;
+    const ownsWindow = () => entry.cancelPipNavigation === cancel &&
+      this.registry.get(entry.label) === entry && !win.isDestroyed();
+    try {
+      // The loadURL promise belongs to this navigation. Window-wide finish/fail
+      // events cannot distinguish two requests, especially for the same URL.
+      await new Promise<void>((resolve, reject) => {
+        cancel = () => reject(cancelled());
+        entry.cancelPipNavigation = cancel;
+        if (win.isVisible()) win.hide();
+        win.loadURL(url).then(resolve, reject);
+      });
+      if (!ownsWindow()) throw cancelled();
+      if (win.isMinimized()) win.restore();
+      win.show();
+      if (focus !== false) win.focus();
+      return toSummary(entry);
+    } catch (error) {
+      // A failed reuse may have replaced the old document with an error page.
+      // Retire it rather than claiming either document is still visible.
+      if (ownsWindow()) win.destroy();
+      throw error;
+    } finally {
+      if (entry.cancelPipNavigation === cancel) delete entry.cancelPipNavigation;
+    }
+  }
+
+  openAuxiliaryWindow(options: OpenAuxiliaryWindowPayload & {
+    kind: Exclude<AuxiliaryWindowKind, 'spark-pip'>;
+  }): WindowSummaryPayload;
+  openAuxiliaryWindow(options: OpenAuxiliaryWindowPayload): WindowSummaryPayload | Promise<WindowSummaryPayload>;
+  openAuxiliaryWindow(options: OpenAuxiliaryWindowPayload): WindowSummaryPayload | Promise<WindowSummaryPayload> {
     const label = options.label?.trim();
     if (!label) {
       throw new Error('Auxiliary window label cannot be empty');
@@ -1320,6 +1434,7 @@ export class FlintWindowManager {
 
     const kind = inferWindowKind(label, options.kind);
     const validatedUrl = options.url ? validateWindowUrl(options.url) : undefined;
+    if (kind === 'spark-pip' && !validatedUrl) throw new Error('Spark PiP requires a target URL');
     const role = auxiliaryRole(label, kind, validatedUrl);
 
     const existing = this.registry.get(label);
@@ -1346,15 +1461,16 @@ export class FlintWindowManager {
               : Math.max(80, Math.round(options.height));
           win.setContentSize(width, height);
         }
-        if (validatedUrl) {
-          void win.loadURL(validatedUrl);
-        } else if (options.query) {
-          this.loadRenderer(win, options.query);
-        }
         if (options.corner) {
           positionWindowAtCorner(win, options.corner);
         } else if (typeof options.x === 'number' && typeof options.y === 'number') {
           win.setPosition(Math.round(options.x), Math.round(options.y));
+        }
+        if (validatedUrl) {
+          if (kind === 'spark-pip') return this.loadSparkPip(existing, validatedUrl, options.focus);
+          void win.loadURL(validatedUrl);
+        } else if (options.query) {
+          this.loadRenderer(win, options.query);
         }
         if (win.isMinimized()) win.restore();
         win.show();
@@ -1381,6 +1497,13 @@ export class FlintWindowManager {
     };
     this.registry.set(label, entry);
     this.attachCommonWindowEvents(entry);
+
+    if (kind === 'spark-pip') {
+      if (options.corner || (options.x === undefined && options.y === undefined)) {
+        positionWindowAtCorner(win, options.corner ?? 'br');
+      }
+      return this.loadSparkPip(entry, validatedUrl!, options.focus);
+    }
 
     let initialLoadCompleted = false;
     win.webContents.once('did-finish-load', () => {
@@ -1410,8 +1533,6 @@ export class FlintWindowManager {
       beforeShow: () => {
         if (options.corner) {
           positionWindowAtCorner(win, options.corner);
-        } else if (kind === 'spark-pip' && options.x === undefined && options.y === undefined) {
-          positionWindowAtCorner(win, 'br');
         }
       },
     });
@@ -1448,6 +1569,7 @@ export class FlintWindowManager {
   }
 
   focusWindowByLabel(label: string): boolean {
+    if (this.registry.get(label)?.cancelPipNavigation) return false;
     const win = this.getWindowByLabel(label);
     if (!win) {
       return false;
@@ -1552,6 +1674,24 @@ export class FlintWindowManager {
       return { action: 'deny' };
     });
 
+    // CSP fetch directives do not govern a frame navigating itself (links,
+    // location or meta refresh). A preview may stay within its own session only.
+    const guardPreviewNavigation = (event: Electron.Event & {
+      url: string; frame?: Electron.WebFrameMain | null; initiator?: Electron.WebFrameMain | null;
+    }) => {
+      for (const from of [event.initiator?.url, event.frame?.url]) {
+        if (!from?.startsWith('flint-preview:')) continue;
+        try {
+          const dest = new URL(event.url);
+          if (dest.protocol === 'flint-preview:' && dest.host === new URL(from).host) continue;
+        } catch { /* fail closed */ }
+        event.preventDefault();
+        return;
+      }
+    };
+    win.webContents.on('will-frame-navigate', guardPreviewNavigation);
+    win.webContents.on('will-redirect', guardPreviewNavigation);
+
     if (bridgeWindow) {
       win.webContents.on('will-navigate', (event, url) => {
         if (this.isBridgeDocument(entry, url)) return;
@@ -1599,7 +1739,8 @@ export class FlintWindowManager {
       if (current?.window === win) {
         this.registry.delete(label);
       }
-      if (kind === 'spark-pip') {
+      entry.cancelPipNavigation?.();
+      if (kind === 'spark-pip' && current === entry) {
         this.broadcastHostEvent({ event: 'spark-pip-closed', payload: null });
       } else if (kind === 'desktop-card') {
         this.broadcastHostEvent({ event: 'desktop-card://closed', payload: { label } });
