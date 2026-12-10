@@ -41,7 +41,7 @@ function parseTypeScriptSet(source, name) {
   return new Set(Array.from(match[1].replace(/\/\/[^\n]*/g, '').matchAll(/"([^"]+)"/g), m => m[1]));
 }
 
-export function checkPeerCommandPolicySync(root) {
+export function checkPeerCommandPolicySync(root, { includeCli = true } = {}) {
   const failures = [];
 
   const read = (relativePath) => {
@@ -49,7 +49,7 @@ export function checkPeerCommandPolicySync(root) {
       return readFileSync(join(root, relativePath), 'utf8');
     } catch {
       failures.push({
-        path: relativePath,
+        path: join(root, relativePath),
         line: 1,
         message:
           'Peer command policy check could not read this file; update scripts/core-boundaries/peer-command-policy.mjs if it moved',
@@ -59,10 +59,11 @@ export function checkPeerCommandPolicySync(root) {
   };
 
   for (const relativePath of MIGRATED_FILES) {
+    if (relativePath === CLI_HOST && !includeCli) continue;
     const source = read(relativePath);
     if (source && HAND_WRITTEN_TABLE.test(source)) {
       failures.push({
-        path: relativePath,
+        path: join(root, relativePath),
         line: 1,
         message:
           'This peer surface derives its controller-owned command set from the Product Operation Registry; ' +
@@ -83,7 +84,7 @@ export function checkPeerCommandPolicySync(root) {
     registry = JSON.parse(registrySource);
   } catch (error) {
     failures.push({
-      path: REGISTRY_EXPORT,
+      path: join(root, REGISTRY_EXPORT),
       line: 1,
       message: `Product Operation Registry export is not valid JSON: ${error.message}`,
     });
@@ -101,7 +102,7 @@ export function checkPeerCommandPolicySync(root) {
   const generatedLocal = parseTypeScriptSet(generatedSource, 'PEER_CONTROLLER_LOCAL_COMMANDS');
   if (!generatedLocal) {
     failures.push({
-      path: FE_GENERATED,
+      path: join(root, FE_GENERATED),
       line: 1,
       message:
         'Could not parse PEER_CONTROLLER_LOCAL_COMMANDS; regenerate with `pnpm run capabilities:generate`',
@@ -111,7 +112,7 @@ export function checkPeerCommandPolicySync(root) {
     const missing = [...controllerLocal].filter(command => !generatedLocal.has(command));
     if (stale.length || missing.length) {
       failures.push({
-        path: FE_GENERATED,
+        path: join(root, FE_GENERATED),
         line: 1,
         message:
           `Generated controller-local set drifted from the registry export (stale: ${stale.sort().join(', ') || '-'}; ` +
@@ -125,7 +126,7 @@ export function checkPeerCommandPolicySync(root) {
     const kind = operation?.peer?.kind;
     if (!operation || !kinds.includes(kind)) {
       failures.push({
-        path: REGISTRY_EXPORT,
+        path: join(root, REGISTRY_EXPORT),
         line: 1,
         message: `Registry row '${command}' must have peer stance ${kinds.join('|')} (found ${kind ?? 'no row'}): ${why}`,
       });

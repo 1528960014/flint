@@ -97,9 +97,6 @@ jobs:
       - name: Verify release and version-generation contracts
         run: node --test scripts/release-channel.test.mjs scripts/tauri-release-manifest.test.mjs scripts/linux-binaries-manifest.test.mjs scripts/version-generation.test.mjs
 
-      - name: Validate Relay deployment and packaging contracts
-        run: node --test scripts/relay/*.test.mjs
-
       - name: Verify minisign download fallback
         run: |
           set -euo pipefail
@@ -220,7 +217,7 @@ jobs:
       - name: Create Tauri resource directories
         shell: bash
         run: |
-          mkdir -p dist src/mobile-web/dist src/apps/extension-host/dist
+          mkdir -p dist src/apps/extension-host/dist
           touch src/apps/extension-host/dist/extension-host.js
 
       - name: Install Linux system dependencies (Tauri)
@@ -624,9 +621,11 @@ jobs:
           path: ${{ steps.bun-cache-target.outputs.path }}
           key: ${{ steps.bun-cache-target.outputs.key }}
 
-      - name: Setup Rust for release projection preflight
-        if: needs.build-impact.outputs.frontend_required != 'false'
+      - name: Setup Rust for capability contracts and release projection
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate interactive capability contract
+        run: pnpm run capabilities:check && pnpm run capabilities:test
 
       - name: Verify committed release metadata
         if: needs.build-impact.outputs.frontend_required != 'false'
@@ -671,47 +670,9 @@ jobs:
         if: needs.build-impact.outputs.frontend_required != 'false'
         run: pnpm run build:web
 
-      - name: Type-check mobile web
+      - name: Validate shared client protocol version
         if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm --dir src/mobile-web run type-check
-
-      - name: Validate mobile-web build cache contract
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: node --test scripts/mobile-web-build.test.mjs scripts/mobile-client-build.contract.test.mjs
-
-      - name: Test mobile web account login and reload
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm --dir src/mobile-web run test:account-login
-
-      - name: Test mobile web browser account persistence and concurrency
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        timeout-minutes: 5
-        run: pnpm --dir src/mobile-web run test:account-browser
-
-      - name: Test mobile web conversation and input layouts
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        timeout-minutes: 3
-        run: |
-          pnpm --dir src/mobile-web run test:prompt-suggestion-browser
-          pnpm --dir src/mobile-web run test:rollback-browser
-          pnpm --dir src/mobile-web run test:session-model-browser
-          pnpm --dir src/mobile-web run test:chat-transcript-browser
-
-      - name: Upload mobile input layout screenshots
-        if: always() && needs.build-impact.outputs.frontend_required != 'false'
-        uses: actions/upload-artifact@v6
-        with:
-          name: mobile-input-layout-screenshots
-          path: |
-            /tmp/mobile-prompt-suggestion-*.png
-            /tmp/mobile-edit-*.png
-            /tmp/mobile-rollback-*.png
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Build mobile web
-        if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm run build:mobile-web
+        run: node --test scripts/mobile-client-build.contract.test.mjs
 
       - name: Project a Nightly version
         if: needs.build-impact.outputs.frontend_required != 'false'

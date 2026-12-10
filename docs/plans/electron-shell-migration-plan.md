@@ -1,6 +1,6 @@
 # Flint 桌面壳 Electron + Rust Daemon 迁移准备方案
 
-> 状态：**Prep Wave 1 已启动**（与 Phase 5B bitfun 引擎拆除并行推进，零破坏当前 Tauri 桌面构建）。
+> **归档：从 Tauri 迁出的准备方案。** 下文的命令数与勾选项是迁移时的记录，行为等价是目标。现有 Electron 主进程通过 stdio 连接 `flint-daemon`；当前链路见[桌面运行时](../architecture/desktop-runtime.md)，已接入的命令见 [daemon 路由](../../src/crates/flint/daemon-rpc/src/lib.rs)。
 > 决策背景：不在意 Electron 带来的数十 MB 安装包体增量，核心目标是用**单 Chromium 内核**消灭 Windows WebView2 / macOS WKWebView / Linux WebKitGTK 的渲染与交互分裂，并在 bitfun 引擎彻底清空后同步推进前端现代化收口。
 
 ---

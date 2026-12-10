@@ -358,16 +358,18 @@
       "reason": "Test-only fixture; never built into the runtime."
     }
   ],
+  "src/crates/flint/daemon-rpc/src/relay_bridge.rs": [
+    {
+      "line": "\"https://remote.openbitfun.com/relay\",",
+      "count": 1,
+      "reason": "Test-only fixture; never built into the runtime."
+    }
+  ],
   "src/crates/services/services-integrations/src/remote_connect/account.rs": [
     {
       "line": "/// `remote.openbitfun.com` endpoint is retired whatever path it uses, so the",
       "count": 1,
       "reason": "Negative-match compatibility guard, prevents credential replay to the retired host."
-    },
-    {
-      "line": "\"https://remote.openbitfun.com/v/1.0.2\",",
-      "count": 1,
-      "reason": "Test-only fixture; never built into the runtime."
     },
     {
       "line": "\"https://remote.openbitfun.com\",",
@@ -376,7 +378,7 @@
     },
     {
       "line": "\"https://remote.openbitfun.com/relay\",",
-      "count": 1,
+      "count": 2,
       "reason": "Test-only fixture; never built into the runtime."
     },
     {

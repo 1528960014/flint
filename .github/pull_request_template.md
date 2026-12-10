@@ -1,6 +1,6 @@
 ## Summary
 
-<!-- Briefly describe what changed. -->
+<!-- Briefly describe what changed and why. -->
 
 Fixes #
 
@@ -12,7 +12,7 @@ Type:
 
 Areas:
 
-<!-- Rust core, desktop/Tauri, web UI, mobile web, server/relay, AI adapters, installer, docs, etc. -->
+<!-- web-ui-next / Electron shell / flint-daemon / flint-kernel & harness / ACP bridge / Super-Agent / Memory 2.0 / Spark runtime / web-ui / docs & CI / other. -->
 
 ## Motivation / Impact
 
@@ -20,15 +20,15 @@ Areas:
 
 ## Verification
 
-<!-- List exact commands, manual checks, and outcomes. For docs-only or template-only changes, use the lightest relevant checks or explain why runtime checks were skipped. -->
+<!-- List exact commands, manual checks, and outcomes. Distinguish verified vs skipped checks clearly. -->
 
 ## Reviewer Notes
 
-<!-- Optional: screenshots, architecture notes, compatibility risks, migration notes, or rollback guidance. -->
+<!-- Optional: redacted UI screenshots, architecture notes, compatibility risks, migration notes, or rollback guidance. -->
 
 ## Checklist
 
-- [ ] This PR is focused and does not include secrets, personal paths/hostnames, temporary prompts, generated scratch files, or unrelated artifacts.
+- [ ] This PR is focused and does not include secrets, tokens, personal paths, internal hostnames, non-doc IPs, temporary prompts, or build artifacts.
 - [ ] Relevant verification is recorded above, or skipped checks are explained.
 - [ ] User-facing strings, docs, and locales are updated where applicable.
-- [ ] If AI-assisted, the contributor has reviewed the diff and confirmed every change follows `AGENTS.md` / `AGENTS-CN.md`.
+- [ ] If AI-assisted, the contributor has reviewed the full diff and confirmed every change follows `AGENTS.md` / `AGENTS-CN.md`.

@@ -15,7 +15,6 @@ export function setBuildVersion(root, version) {
     'package.json',
     'OpenBitFun-Installer/package.json',
     'src/web-ui/package.json',
-    'src/mobile-web/package.json',
   ]) {
     const file = path.join(root, relative);
     const data = JSON.parse(readFileSync(file, 'utf8'));
@@ -29,25 +28,15 @@ export function setBuildVersion(root, version) {
     `version = "${version}" # x-release-please-version`,
   );
   replaceVersion(
-    path.join(root, 'src/apps/relay-server/Cargo.toml'),
-    /^version = "[^"]+" # x-release-please-version$/m,
-    `version = "${version}" # x-release-please-version`,
-  );
-  replaceVersion(
     path.join(root, 'OpenBitFun-Installer/src-tauri/Cargo.toml'),
     /^version = "[^"]+"$/m,
     `version = "${version}"`,
   );
-  for (const relative of [
-    'src/crates/services/relay-service/Cargo.toml',
-    'src/crates/services/page-function-runtime/Cargo.toml',
-  ]) {
-    replaceVersion(
-      path.join(root, relative),
-      /^version = "[^"]+"$/m,
-      `version = "${version}"`,
-    );
-  }
+  replaceVersion(
+    path.join(root, 'src/crates/services/page-function-runtime/Cargo.toml'),
+    /^version = "[^"]+"$/m,
+    `version = "${version}"`,
+  );
 
   syncCargoLock(root);
 }

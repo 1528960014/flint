@@ -64,8 +64,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--suite' && argv[i + 1]) {
       opts.suite = argv[++i];
-    } else if (arg === '--daemon-bin' && argv[i + 1]) {
-      opts.daemonBin = argv[++i];
+    } else if (arg === '--daemon-bin' || arg.startsWith('--daemon-bin=')) {
+      const value = arg === '--daemon-bin' ? argv[++i] : arg.slice('--daemon-bin='.length);
+      if (!value || value.startsWith('--')) throw new Error('--daemon-bin requires a path');
+      opts.daemonBin = value;
     } else if (arg === '--out-dir' && argv[i + 1]) {
       opts.outDir = argv[++i];
     } else if (arg === '--keep-sandbox') {
@@ -103,20 +105,14 @@ function parseArgs(argv) {
 // ---------------------------------------------------------------------------
 
 function resolveDaemonBinary(explicitPath) {
-  const candidates = [];
-  if (explicitPath) candidates.push(path.resolve(explicitPath));
-  if (process.env.FLINT_DAEMON_BIN) candidates.push(path.resolve(process.env.FLINT_DAEMON_BIN));
-  candidates.push(path.join(ELECTRON_DIR, 'dist', 'bin', DAEMON_EXE_NAME));
-  if (process.env.CARGO_TARGET_DIR) {
-    candidates.push(path.join(process.env.CARGO_TARGET_DIR, 'release', DAEMON_EXE_NAME));
-    candidates.push(path.join(process.env.CARGO_TARGET_DIR, 'debug', DAEMON_EXE_NAME));
+  const bin = explicitPath || process.env.FLINT_DAEMON_BIN;
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(REPO_ROOT, 'target');
+  const candidates = bin
+    ? [path.resolve(bin)]
+    : ['release', 'debug'].map(profile => path.resolve(targetDir, profile, DAEMON_EXE_NAME));
+  if (!bin && !process.env.CARGO_TARGET_DIR) {
+    candidates.unshift(path.join(ELECTRON_DIR, 'dist', 'bin', DAEMON_EXE_NAME));
   }
-  if (IS_WIN) {
-    candidates.push(path.join('E:\\DevCache\\cargo-target\\release', DAEMON_EXE_NAME));
-    candidates.push(path.join('E:\\DevCache\\cargo-target\\debug', DAEMON_EXE_NAME));
-  }
-  candidates.push(path.join(REPO_ROOT, 'target', 'release', DAEMON_EXE_NAME));
-  candidates.push(path.join(REPO_ROOT, 'target', 'debug', DAEMON_EXE_NAME));
 
   for (const candidate of candidates) {
     if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
@@ -899,7 +895,7 @@ async function runDaemonLayer(report, daemonBin, sandboxRoot, timeoutMs) {
           await daemon.invoke('flint_kernel_open_session', {
             request: {
               sessionId: 'sandbox-ssh-blocked',
-              workspacePath: '/home/dev/remote-project',
+              workspacePath: '/srv/remote-project',
               remoteConnectionId: 'ssh-dev@devbox-01',
             },
           });

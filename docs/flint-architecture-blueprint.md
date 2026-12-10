@@ -1,5 +1,7 @@
 # 燧石 · Flint Architecture Blueprint
 
+> **Historical roadmap.** Offline startup and cross-engine parity are design goals here, not guarantees for every host. The later Items and Super-Agent notes describe individual workflows. For the current Electron shell, renderers and Rust daemon, see [Desktop runtime](architecture/desktop-runtime.md).
+
 **燧石 · Flint** (`YunMengXue42/flint`) is a local-first, dual-engine AI engineering workspace derived from MIT-licensed OpenBitFun. Its goal is to strip away hosted platform lock-in, legacy migration debt, and non-engineering UI bloat while strengthening dual-engine execution, clean visual theming, and asynchronous multi-agent orchestration.
 
 ---

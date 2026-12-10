@@ -3951,6 +3951,19 @@ export const rustWebUiSourceBoundaryRule = {
       wholeFile: true,
       ignoreRustComments: true,
       allowLines: [
+        // Installed Electron resources, not a dependency on renderer source.
+        {
+          path: 'src/crates/flint/daemon-rpc/src/infra_ext.rs',
+          text: 'install_dir.join("resources").join("web-ui").join("dist").join("version.json"),',
+        },
+        {
+          path: 'src/crates/flint/daemon-rpc/src/infra_ext.rs',
+          text: 'fs::create_dir_all(electron_root.join("resources").join("web-ui").join("dist")).unwrap();',
+        },
+        {
+          path: 'src/crates/flint/daemon-rpc/src/infra_ext.rs',
+          text: '.join("web-ui")',
+        },
         {
           path: 'src/crates/assembly/core/src/agentic/tools/implementations/code_review_tool.rs',
           text: 'touched_files: vec!["src/web-ui/src/flow_chat/utils/codeReviewReport.ts".to_string()],',

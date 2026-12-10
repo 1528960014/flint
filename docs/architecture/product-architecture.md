@@ -1,5 +1,7 @@
 # OpenBitFun 产品架构
 
+> **适用范围：OpenBitFun 的 4+1 设计。** 领域职责和依赖方向仍可参照；文中 Tauri、CLI/TUI 和 Server 的部署图与交付状态不代表当前 Flint 的可运行入口。Flint 的 Electron 壳、渲染器与 Rust daemon 见[桌面运行时](desktop-runtime.md)。
+
 本文件定义 OpenBitFun 产品架构的稳定边界，并通过 4+1 视图分别描述逻辑职责、代码组织、运行协作、部署拓扑和关键场景。生产实现以已接线代码为事实基线；专题设计如需改变本文边界，必须同步更新本文件。提案、静态发现和未形成生产闭环的能力不得表述为已交付接口。
 
 | 专题 | 详细设计 |
@@ -916,7 +918,7 @@ Data Tools 是独立发布的本地离线工具，不依赖 Core、Product Assem
 WorkspaceInfo/WorkspaceIdentity 的运行操作由 Core 的 runtime extension traits 保留，稳定记录无需导入这些能力。
 原 Core 存储入口保留错误映射；可选 legacy-migration facade 保留旧导入路径，但不再由 product-full 启用。
 远程四种场景不提供迁移工具的执行入口；仅转换本机保存的连接记录，不连接远端。
-使用与发行契约以 [独立数据工具说明](../../src/apps/data-tools/README.zh-CN.md) 为准。
+当时的独立数据工具说明位于 `src/apps/data-tools/README.zh-CN.md`；该工具不是当前 [Flint Cargo 工作区](../../Cargo.toml) 的成员。
 
 
 ## Agent 身份与产品概念

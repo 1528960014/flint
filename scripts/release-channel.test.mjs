@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -60,121 +60,88 @@ test('release public key export accepts raw and legacy base64 values', () => {
   assert.throws(() => decodeMinisignPublicKey('not-a-key'));
 });
 
-test('build version projection and verification work without npm workspace lockfiles', () => {
+test('build version projection and verification work without npm workspace lockfiles', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'openbitfun-build-version-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const version = '1.1.0-beta.2';
+  const pageRuntime = 'src/crates/services/page-function-runtime';
   const jsonFiles = [
     'package.json',
     'OpenBitFun-Installer/package.json',
     'src/web-ui/package.json',
-    'src/mobile-web/package.json',
   ];
   for (const relative of jsonFiles) {
-    const file = path.join(root, relative);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ version: '1.0.0' }));
+    writeFixture(root, relative, JSON.stringify({ version: '1.0.0' }));
   }
+  writeFixture(root, '.release-please-manifest.json', JSON.stringify({ '.': '1.0.0' }));
   writeFixture(
     root,
     'Cargo.toml',
-    `[package]
-name = "build-version-fixture"
-version = "1.0.0" # x-release-please-version
-edition = "2021"
+    `[workspace]
+members = ["inherited", "${pageRuntime}"]
+exclude = ["OpenBitFun-Installer/src-tauri"]
+resolver = "2"
 
-[workspace]
-members = []
-exclude = ["src/apps/relay-server", "OpenBitFun-Installer/src-tauri"]
+[workspace.package]
+version = "1.0.0" # x-release-please-version
 `,
   );
-  writeFixture(root, 'src/lib.rs', 'pub fn fixture() {}\n');
   writeFixture(
     root,
-    'src/apps/relay-server/Cargo.toml',
-    'version = "1.0.0" # x-release-please-version\n',
+    'inherited/Cargo.toml',
+    `[package]
+name = "build-version-fixture"
+version.workspace = true
+edition = "2021"
+`,
   );
+  writeFixture(root, 'inherited/src/lib.rs', 'pub fn fixture() {}\n');
   writeFixture(root, 'OpenBitFun-Installer/src-tauri/Cargo.toml', 'version = "1.0.0"\n');
-  writeFixture(root, 'src/crates/services/relay-service/Cargo.toml', 'version = "1.0.0"\n');
   writeFixture(
     root,
-    'src/crates/services/page-function-runtime/Cargo.toml',
-    'version = "1.0.0"\n',
+    `${pageRuntime}/Cargo.toml`,
+    `[package]
+name = "page-function-runtime-fixture"
+version = "1.0.0"
+edition = "2021"
+`,
   );
-  writeFixture(
-    root,
-    'src/apps/mobile/android/app/build.gradle.kts',
-    '        versionName = "1.0.0"\n',
-  );
-  writeFixture(
-    root,
-    'src/apps/mobile/ios/OpenBitFun/Info.plist',
-    '<key>CFBundleShortVersionString</key>\n<string>1.0.0</string>\n',
-  );
-  writeFixture(
-    root,
-    'src/apps/mobile/harmonyos/AppScope/app.json5',
-    '{\n  "app": {\n    "versionName": "1.0.0"\n  }\n}\n',
-  );
-  const initialLock = spawnSync('cargo', ['generate-lockfile'], {
+  writeFixture(root, `${pageRuntime}/src/lib.rs`, 'pub fn fixture() {}\n');
+  const initialLock = spawnSync('cargo', ['generate-lockfile', '--offline'], {
     cwd: root,
     encoding: 'utf8',
     windowsHide: true,
   });
   assert.equal(initialLock.status, 0, initialLock.stderr);
 
-  setBuildVersion(root, '1.1.0-beta.2');
+  setBuildVersion(root, version);
 
   for (const relative of jsonFiles) {
     const data = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
-    assert.equal(data.version, '1.1.0-beta.2');
+    assert.equal(data.version, version, relative);
+    const lock = path.join(path.dirname(relative), 'package-lock.json');
+    assert.equal(existsSync(path.join(root, lock)), false, lock);
   }
-  for (const relative of [
-    'package-lock.json',
-    'OpenBitFun-Installer/package-lock.json',
-    'src/mobile-web/package-lock.json',
-    'tests/e2e/package-lock.json',
-  ]) {
-    assert.equal(existsSync(path.join(root, relative)), false, relative);
-  }
-  const versionCheck = spawnSync(process.execPath, [
-    path.resolve('scripts/verify-release-version-sync.mjs'),
-    '--version', '1.1.0-beta.2',
+  const verifyVersion = () => spawnSync(process.execPath, [
+    path.join(import.meta.dirname, 'verify-release-version-sync.mjs'),
+    '--version', version,
   ], { cwd: root, encoding: 'utf8', windowsHide: true });
+  const versionCheck = verifyVersion();
   assert.equal(versionCheck.status, 0, versionCheck.stderr);
-  assert.match(readFileSync(path.join(root, 'Cargo.toml'), 'utf8'), /1\.1\.0-beta\.2/);
-  assert.match(
-    readFileSync(path.join(root, 'src/apps/relay-server/Cargo.toml'), 'utf8'),
-    /1\.1\.0-beta\.2/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'src/crates/services/relay-service/Cargo.toml'), 'utf8'),
-    /1\.1\.0-beta\.2/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'src/crates/services/page-function-runtime/Cargo.toml'), 'utf8'),
-    /1\.1\.0-beta\.2/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'src/apps/mobile/android/app/build.gradle.kts'), 'utf8'),
-    /versionName = "1\.0\.0"/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'src/apps/mobile/ios/OpenBitFun/Info.plist'), 'utf8'),
-    /<string>1\.0\.0<\/string>/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'src/apps/mobile/harmonyos/AppScope/app.json5'), 'utf8'),
-    /"versionName": "1\.0\.0"/,
-  );
-  assert.match(
-    readFileSync(path.join(root, 'Cargo.lock'), 'utf8'),
-    /name = "build-version-fixture"\nversion = "1\.1\.0-beta\.2"/,
-  );
-  const lockedMetadata = spawnSync('cargo', ['metadata', '--locked', '--no-deps'], {
+  const cargoLock = readFileSync(path.join(root, 'Cargo.lock'), 'utf8');
+  assert.match(cargoLock, /name = "build-version-fixture"\nversion = "1\.1\.0-beta\.2"/);
+  assert.match(cargoLock, /name = "page-function-runtime-fixture"\nversion = "1\.1\.0-beta\.2"/);
+  const lockedMetadata = spawnSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1'], {
     cwd: root,
     encoding: 'utf8',
     windowsHide: true,
   });
   assert.equal(lockedMetadata.status, 0, lockedMetadata.stderr);
+
+  writeFixture(root, 'OpenBitFun-Installer/src-tauri/Cargo.toml', 'version = "1.0.0"\n');
+  const staleInstaller = verifyVersion();
+  assert.equal(staleInstaller.status, 1);
+  assert.match(staleInstaller.stderr, /OpenBitFun-Installer\/src-tauri\/Cargo\.toml: expected 1\.1\.0-beta\.2, found 1\.0\.0/);
 });
 
 function writeFixture(root, relative, content) {

@@ -800,13 +800,22 @@ function checkExplicitIntegrationTestTopology(root, {
   const crateDir = join(root, ...cratePath.split('/'));
   const testsDir = join(crateDir, 'tests');
   const manifestPath = join(crateDir, 'Cargo.toml');
+  let manifestText;
+  let entries;
+  try {
+    manifestText = readFileSync(manifestPath, 'utf8');
+    entries = readdirSync(testsDir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    return [{ path: error.path, line: 1, message: 'Missing required integration test input' }];
+  }
   const topLevelRustFiles = [];
   const leafRustFiles = [];
   const rootSources = new Map();
   const leafSources = new Map();
   const ignoredDirectorySet = new Set(ignoredDirectories);
 
-  for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
+  for (const entry of entries) {
     if (entry.isFile() && entry.name.endsWith('.rs')) {
       const repoPath = `tests/${entry.name}`;
       topLevelRustFiles.push(repoPath);
@@ -826,7 +835,7 @@ function checkExplicitIntegrationTestTopology(root, {
   }
 
   return validateExplicitIntegrationTestTopology({
-    manifestText: readFileSync(manifestPath, 'utf8'),
+    manifestText,
     expectedTargets,
     topLevelRustFiles,
     rootSources,

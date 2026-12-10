@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Locates flint-daemon.exe (checking -DaemonBin, FLINT_DAEMON_BIN, CARGO_TARGET_DIR,
-  E:\DevCache\cargo-target, and <repo>\target), ensures src/apps/electron dependencies
+  and <repo>\target), ensures src/apps/electron dependencies
   are installed and dist/main.js + dist/preload.js are built when missing or stale,
   configures FLINT_RENDERER_URL or the built web-ui dist bundle, and launches Electron.
 
@@ -120,26 +120,22 @@ if ($NeedsBuild) {
 
 # 3. Locate flint-daemon.exe.
 $ProfileOrder = if ($Release.IsPresent) { @('release', 'debug') } else { @('debug', 'release') }
-$DaemonCandidates = New-Object System.Collections.Generic.List[string]
-
-if ($DaemonBin) {
-    $DaemonCandidates.Add($DaemonBin)
-}
-if ($env:FLINT_DAEMON_BIN) {
-    $DaemonCandidates.Add($env:FLINT_DAEMON_BIN)
-}
-foreach ($Profile in $ProfileOrder) {
-    if ($env:CARGO_TARGET_DIR) {
-        $DaemonCandidates.Add((Join-Path $env:CARGO_TARGET_DIR "$Profile\flint-daemon.exe"))
+$HasDaemonBin = $PSBoundParameters.ContainsKey('DaemonBin')
+$DaemonCandidates = if ($HasDaemonBin) {
+    $DaemonBin
+} elseif ($env:FLINT_DAEMON_BIN) {
+    $env:FLINT_DAEMON_BIN
+} else {
+    $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $RepoRoot 'target' }
+    foreach ($Profile in $ProfileOrder) {
+        Join-Path $TargetDir "$Profile\flint-daemon.exe"
     }
-    $DaemonCandidates.Add((Join-Path 'E:\DevCache\cargo-target' "$Profile\flint-daemon.exe"))
-    $DaemonCandidates.Add((Join-Path $RepoRoot "target\$Profile\flint-daemon.exe"))
 }
 
 $ResolvedDaemon = $null
 foreach ($Candidate in $DaemonCandidates) {
-    if ($Candidate -and (Test-Path $Candidate -PathType Leaf)) {
-        $ResolvedDaemon = (Resolve-Path $Candidate).Path
+    if ($Candidate -and (Test-Path -LiteralPath $Candidate -PathType Leaf)) {
+        $ResolvedDaemon = (Resolve-Path -LiteralPath $Candidate).Path
         break
     }
 }
@@ -148,8 +144,8 @@ if ($ResolvedDaemon) {
     $env:FLINT_DAEMON_BIN = $ResolvedDaemon
     Write-Host "[flint-electron] Daemon:   $ResolvedDaemon" -ForegroundColor Green
 } else {
-    if ($SmokeTest.IsPresent) {
-        Write-Error 'flint-daemon.exe not found. Build it first with: cargo build -p flint-daemon'
+    if ($SmokeTest.IsPresent -or $HasDaemonBin -or $env:FLINT_DAEMON_BIN -or $env:CARGO_TARGET_DIR) {
+        Write-Error 'flint-daemon.exe not found at the selected source. Check -DaemonBin, FLINT_DAEMON_BIN or the Cargo target.'
         exit 1
     }
     Write-Warning 'flint-daemon.exe not found; launching in UI-only preview mode. Build with: cargo build -p flint-daemon'

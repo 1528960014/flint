@@ -13,7 +13,7 @@ import {
   crateLayoutRules,
   cratePathForName,
 } from './rules/crate-layout.mjs';
-import { checkTuiLegacyBackendRatchet } from './tui-boundary-ratchet.mjs';
+import { checkTuiLegacyBackendRatchet, cliSurfaceIncluded } from './tui-boundary-ratchet.mjs';
 import {
   acpClosedFeatureProfileRules,
   coreClosedFeatureProfileRules,
@@ -311,12 +311,13 @@ function parseWorkspaceMembers() {
   return members;
 }
 
-function checkCrateLayoutRules() {
+function checkCrateLayoutRules(members) {
   const manifestPath = join(ROOT, 'Cargo.toml');
+  let ownersPresent = true;
   const requiredCrateNames = new Set(['core', ...noCoreDependencyCrates]);
   const layoutCrateNames = new Set();
   const layoutPaths = new Set();
-  const workspaceMembers = new Set(parseWorkspaceMembers());
+  const workspaceMembers = new Set(members);
   const expectedWorkspaceCratePaths = new Set(crateLayoutRules.map((rule) => rule.path));
 
   for (const rule of crateLayoutRules) {
@@ -346,6 +347,7 @@ function checkCrateLayoutRules() {
 
     const crateManifestPath = repoPathToFsPath(`${rule.path}/Cargo.toml`);
     if (!existsSync(crateManifestPath)) {
+      ownersPresent = false;
       failures.push({
         path: manifestPath,
         line: 1,
@@ -399,6 +401,7 @@ function checkCrateLayoutRules() {
       });
     }
   }
+  return ownersPresent;
 }
 
 function forbiddenRuleTextForPath(path) {
@@ -841,10 +844,22 @@ function createFacadeLineChecker(importPrefix) {
   return checker;
 }
 
+function readBoundarySource(path) {
+  try {
+    return readText(path);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    failures.push({ path, line: 1, message: 'Missing source required by a boundary rule' });
+    return null;
+  }
+}
+
 function checkFacadeOnlyFile(repoPath, importPrefix, reason) {
   const path = repoPathToFsPath(repoPath);
   const acceptsLine = createFacadeLineChecker(importPrefix);
-  const lines = readText(path).split(/\r?\n/);
+  const text = readBoundarySource(path);
+  if (text === null) return;
+  const lines = text.split(/\r?\n/);
   lines.forEach((line, index) => {
     if (!acceptsLine(line)) {
       failures.push({
@@ -866,7 +881,9 @@ function checkFacadeOnlyFile(repoPath, importPrefix, reason) {
 
 function checkForbiddenContent(repoPath, patterns) {
   const path = repoPathToFsPath(repoPath);
-  const lines = readText(path).split(/\r?\n/);
+  const text = readBoundarySource(path);
+  if (text === null) return;
+  const lines = text.split(/\r?\n/);
   lines.forEach((line, index) => {
     for (const pattern of patterns) {
       if (pattern.regex.test(line)) {
@@ -881,9 +898,12 @@ function checkForbiddenContent(repoPath, patterns) {
 }
 function checkRequiredContent(repoPath, patterns, reason) {
   const path = repoPathToFsPath(repoPath);
+  const textByPath = new Map();
   for (const pattern of patterns) {
     const patternPath = pattern.path ? repoPathToFsPath(pattern.path) : path;
-    const text = readText(patternPath);
+    if (!textByPath.has(patternPath)) textByPath.set(patternPath, readBoundarySource(patternPath));
+    const text = textByPath.get(patternPath);
+    if (text === null) continue;
     if (!pattern.regex.test(text)) {
       failures.push({
         path: patternPath,
@@ -1031,7 +1051,8 @@ function compareSymbolAllowlist(path, actualSymbols, allowedSymbols, reason) {
 
 function checkPublicApiAllowlist(rule) {
   const path = repoPathToFsPath(rule.path);
-  const text = readText(path);
+  const text = readBoundarySource(path);
+  if (text === null) return;
   checkPublicApiEntryMetadata(path, rule.allowedSymbolEntries, rule.reason);
   checkPublicApiEntryMetadata(path, rule.allowedPluginReexportEntries, rule.reason);
   if (rule.allowedSymbols || rule.allowedSymbolEntries) {
@@ -1068,6 +1089,14 @@ function checkForbiddenContentUnder(repoDir, patterns, reason, trackedRustRepoPa
       message: `${reason}; ${finding.message}`,
     });
   }
+}
+
+function reportFailures() {
+  console.error('Core boundary check failed.');
+  for (const failure of failures) {
+    console.error(`${toRepoPath(failure.path)}:${failure.line}: ${failure.message}`);
+  }
+  process.exitCode = 1;
 }
 
 export function runCoreBoundaryCheck() {
@@ -1110,14 +1139,41 @@ export function runCoreBoundaryCheck() {
     return;
   }
 
-  checkCrateLayoutRules();
-  failures.push(...checkTuiLegacyBackendRatchet(ROOT));
-  failures.push(...checkCargoDependencyBoundariesSafely({ root: ROOT, crateLayoutRules }));
+  const members = parseWorkspaceMembers();
+  const ownersPresent = checkCrateLayoutRules(members);
+  const includeCli = cliSurfaceIncluded(ROOT, members);
+  const includesRuleOwner = ({ path }) => includeCli || !path.startsWith('src/apps/cli/');
+  if (includeCli) {
+    failures.push(...checkTuiLegacyBackendRatchet(ROOT), ...checkCliIntegrationTestTopology(ROOT));
+  }
+  failures.push(...checkPeerCommandPolicySync(ROOT, { includeCli }));
   failures.push(...checkAgentRuntimeIntegrationTestTopology(ROOT));
-  failures.push(...checkCliIntegrationTestTopology(ROOT));
   failures.push(...checkExternalSourceIntegrationTestTopologies(ROOT), ...checkReviewedIntegrationTestTopologies(ROOT));
-  failures.push(...checkPeerCommandPolicySync(ROOT));
+
   const trackedRustRepoPaths = listTrackedRustRepoPaths(ROOT);
+  for (const rule of forbiddenContentUnderRules) {
+    checkForbiddenContentUnder(rule.path, rule.patterns, rule.reason, trackedRustRepoPaths);
+  }
+
+  for (const facade of facadeOnlyFiles) {
+    checkFacadeOnlyFile(facade.path, facade.importPrefix, facade.reason);
+  }
+  for (const rule of forbiddenContentRules.filter(includesRuleOwner)) {
+    checkForbiddenContent(rule.path, rule.patterns);
+  }
+  for (const rule of requiredContentRules.filter(includesRuleOwner)) {
+    checkRequiredContent(rule.path, rule.patterns, rule.reason);
+  }
+  for (const rule of publicApiAllowlistRules) {
+    checkPublicApiAllowlist(rule);
+  }
+
+  // Manifest checks below need the crate owners registered in the layout.
+  if (!ownersPresent) {
+    reportFailures();
+    return;
+  }
+  failures.push(...checkCargoDependencyBoundariesSafely({ root: ROOT, crateLayoutRules }));
 
   for (const rule of forbiddenManifestDependencyRules) {
     checkForbiddenManifestDependencyRule(rule);
@@ -1159,31 +1215,9 @@ export function runCoreBoundaryCheck() {
     checkOwnerCrateFeatureAssembly(rule);
   }
 
-  for (const facade of facadeOnlyFiles) {
-    checkFacadeOnlyFile(facade.path, facade.importPrefix, facade.reason);
-  }
-
-  for (const rule of forbiddenContentRules) {
-    checkForbiddenContent(rule.path, rule.patterns);
-  }
-
-  for (const rule of forbiddenContentUnderRules) {
-    checkForbiddenContentUnder(rule.path, rule.patterns, rule.reason, trackedRustRepoPaths);
-  }
-
-  for (const rule of requiredContentRules) {
-    checkRequiredContent(rule.path, rule.patterns, rule.reason);
-  }
-  for (const rule of publicApiAllowlistRules) {
-    checkPublicApiAllowlist(rule);
-  }
-
   if (failures.length > 0) {
-    console.error('Core boundary check failed.');
-    for (const failure of failures) {
-      console.error(`${toRepoPath(failure.path)}:${failure.line}: ${failure.message}`);
-    }
-    process.exit(1);
+    reportFailures();
+    return;
   }
 
   console.log('Core boundary check passed.');

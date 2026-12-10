@@ -1,189 +1,150 @@
-# 贡献指南
+# 参与贡献 · Contributing to Flint Desktop
 
-[English](./CONTRIBUTING.md)
+[English](CONTRIBUTING.md) · **中文**
 
-感谢你对 OpenBitFun 的兴趣！OpenBitFun 是一个由 Rust 与 TypeScript 驱动的多端 AI 编程环境，桌面端/CLI/Server 共享核心逻辑。本指南说明如何高效参与贡献。
+感谢你参与共建 **燧石（Flint Desktop）**！项目总览请先查阅 [中文 README](README.zh-CN.md) 或 [English README](README.md)；进行跨层改动前，建议先阅读 [Flint Desktop 现代架构文档](docs/architecture/FLINT_ARCHITECTURE.md) 与 [桌面运行时导览](docs/architecture/desktop-runtime.md)。
 
-## 行为准则
+本指南面向现代 **Electron + Rust `flint-daemon` + `web-ui-next` / `web-ui`** 架构的日常源码开发、本地跑测与 PR 提交流程。
 
-请保持尊重、友善与建设性沟通。我们欢迎不同背景与经验的贡献者。
+---
 
-## 快速开始
+## 1. 开发环境要求
 
-### 环境准备
+- **Git**
+- **Node.js 24 LTS**（根目录 `package.json` 最低要求 `>=22.12.0`；推荐使用 Node 24，因 `src/apps/electron` 单元测试依赖 Node 原生 TypeScript 执行与模块 mock 能力）
+- **pnpm 10.15.0**（根目录 `package.json` 中由 `packageManager` 锁定，建议通过 `corepack enable` 启用）
+- **Rust 稳定版工具链**（通过 `rustup` 安装）及对应平台的 C/C++ 编译链接环境：
+  - **Windows：** Visual Studio Build Tools（MSVC 工具链）
+  - **macOS：** Xcode Command Line Tools
+  - **Linux：** `build-essential`、`cmake`、`pkg-config` 以及发行版自带的 Chromium/Electron 桌面运行库（Electron 架构**不需要** WebKitGTK）
 
-- Node.js 22.12+（建议 LTS 版本）
-- pnpm 10.15.0（建议通过 Corepack 使用）
-- Rust toolchain（通过 rustup 安装）
-- 桌面端开发需准备 Tauri 依赖
+### 安装依赖并编译 `flint-daemon`
 
-OpenBitFun 将本地 JavaScript 构建和 CI 统一到 Node.js 22.12+。仓库里的
-GitHub Actions 升级使用的是兼容 Node.js 24 的 action runtime，但项目脚本
-默认仍以 Node.js 22.12+ 为基线，除非局部指南另有说明。从旧 Node.js 版本切换
-后，请重新运行 `pnpm install`。
+在仓库根目录执行：
 
-#### 构建前置检查
-
-当 `cargo check --workspace`、`cargo check -p openbitfun-desktop` 或 pnpm 构建
-命令报出难以理解的错误（如 "resource path doesn't exist"）时，运行前置检查
-以识别缺失的依赖并获取可操作的修复命令：
-
-```bash
-pnpm run check:build-prereqs           # 仅检查
-pnpm run check:build-prereqs -- --fix  # 尝试自动修复缺失的前置依赖
+```sh
+corepack enable
+pnpm install --frozen-lockfile
+npm --prefix src/apps/electron install --no-package-lock
+cargo build --locked -p flint-daemon-rpc --bin flint-daemon
 ```
 
-检查项包括：
+- [pnpm 工作区](pnpm-workspace.yaml) 覆盖 `src/web-ui-next`、`src/web-ui`、`design-system` 与共享包。
+- `src/apps/electron` 是**独立 Electron 宿主包**（不在根 pnpm workspace 内），根目录 `pnpm install` 不会安装 Electron 本体；请勿在根目录或 `src/apps/electron` 提交多余的 `package-lock.json`。
 
-- 缺少 `node_modules`（修复：`pnpm install`）
-- 缺少 `src/mobile-web/dist`（修复：`pnpm run prepare:mobile-web` —
-  openbitfun-desktop 的 Tauri 构建脚本将该目录作为资源引用，缺失时
-  `cargo check -p openbitfun-desktop` 和 `cargo check --workspace` 会失败）
+---
 
-### 安装依赖
+## 2. 仓库目录导览
 
-```bash
-pnpm install
-```
-
-pnpm 工作区统一使用根目录的 `pnpm-lock.yaml`，不要为工作区包提交
-`package-lock.json`。独立的 `packages/dsh-acp` npm 包与
-`src/apps/extension-host` Bun 宿主保留各自的锁文件和准备命令。
-Tauri 生成的 `gen/` 目录以及本地实施过程记录不进入 Git。
-
-### 常用命令
-
-```bash
-# Desktop（日常开发推荐）
-pnpm run desktop:dev                # 完整热更新：Vite HMR + Rust 自动重编译并重启
-pnpm run desktop:dev -- --isolated-data # 显式使用当前仓库的独立测试数据
-pnpm run prepare:dsh-profile        # 可选：编译 DeepSeek Harness 桥，供本地会话使用
-
-# Desktop（轻量预览，无 Rust 自动重编译）
-pnpm run desktop:preview:debug      # 复用预构建二进制 + Vite HMR；Rust 改动需手动重启
-
-# Desktop（生产构建）
-pnpm run desktop:build
-
-# E2E
-pnpm run e2e:test
-```
-
-> **`desktop:dev` 与 `desktop:preview:debug` 的区别**：`desktop:dev` 运行 `tauri dev`，提供**完整热更新** — 前端改动通过 Vite HMR 即时生效，Rust/后端改动会触发增量重编译并自动重启应用，是日常开发的首选方式。`desktop:preview:debug` 启动预构建的 debug 二进制和 Vite dev server；前端编辑仍可 HMR，但 **Rust 侧改动不会自动重编译** — 需要手动停止并重新运行命令（或使用 `--force-rebuild`）。适合仅需迭代前端代码、或希望跳过 `tauri dev` 初始化以更快冷启动的场景。
-
-两种启动器默认使用安装版的日常数据，包括已有模型设置、工作区和会话。
-需要独立测试数据时，显式添加 `--isolated-data`，数据保存在当前仓库的
-`.openbitfun/desktop-dev/` 下。显式设置的数据目录环境变量仍优先生效；
-`--shared-data` 保留为默认模式的兼容写法。
-
-> 完整脚本列表见 [`package.json`](package.json)。agent 专用命令、验证与架构规则见 [`AGENTS-CN.md`](AGENTS-CN.md)。
-
-### 桌面端调试工具
-
-桌面端 dev 构建会启用 `devtools` Cargo feature。`F12` 打开原生 webview
-DevTools；`Cmd/Ctrl + Shift + I` 切换 OpenBitFun 元素检查器，`Cmd/Ctrl + Shift + J`
-也可以打开原生 DevTools。面向最终用户的 `release` 构建不会启用这些工具。
-
-## 代码规范与架构约束
-
-仓库级规则、分层边界和验证选择方式以 [`AGENTS-CN.md`](AGENTS-CN.md) 为准。面向贡献者只需把握：
-
-- 日志只使用英文，并保持必要、可读。
-- 用户可见文案走项目 i18n 流程；不要把 Web UI locale catalog 共享给较小产品形态。
-- shared core 必须保持平台无关；Desktop/Tauri 细节属于 app adapter，并通过类型化能力接口回流；需要事件投递时使用已有生产 transport adapter。
-- Tauri command 使用 `snake_case` 命令名和结构化 `request` 参数。
-- core 拆解、feature 边界、依赖边界和构建提速重构必须遵循
-  `docs/architecture/product-architecture.md` 和
-  `docs/architecture/rust-build-dependency-boundaries.md`。
-- 功能级规则应放在离代码最近的模块 `AGENTS.md` 中。
-
-## 重点关注的贡献方向
-
-1. 贡献好的想法/创意（功能、交互、视觉等），提交 Issue
-   > 欢迎产品经理、UI 设计师通过 PI 快速提交创意，我们会帮助完善开发
-2. 优化 Agent 系统和效果
-3. 对提升系统稳定性和完善基础能力
-4. 扩展生态（Skills、MCP，或者对某些垂域开发场景的更好支持）
-
-## 贡献流程与 PR 约定
-
-### 除功能/修复外的贡献方向
-
-我们欢迎不仅限于功能或修复的 PR。示例包括：
-
-| 贡献方向 | 位置/文件 | 示例说明 |
-| --- | --- | --- |
-| Prompts | `src/crates/assembly/agent-content/prompts/agents/` | 新增或优化内置提示词；选择逻辑与运行时策略仍由现有模块负责 |
-| Tools | `src/crates/assembly/core/src/agentic/tools/implementations/`、`src/crates/assembly/core/src/agentic/tools/registry.rs` | 新增工具实现，并在工具注册表中注册 |
-| Subagents | `src/crates/assembly/core/src/agentic/agents/definitions/`、`src/crates/assembly/core/src/agentic/agents/registry/` | 新增子代理定义，并在所属注册表中注册 |
-| 模式贡献 | `src/crates/assembly/core/src/agentic/agents/definitions/`、`src/crates/assembly/agent-content/prompts/agents/`、`src/web-ui/src/locales/` | 同步模式策略、内置提示词及所属界面文案 |
-| Playbook 与场景指南 | `src/shared/interactive-capabilities/catalog.json`、所属应用 README | 维护源目录并运行 `pnpm run capabilities:generate`；`website/` 消费生成的目录 |
-
-### 开始前
-
-- 先开 Issue 说明问题或方案，尤其是较大改动，以避免重复与设计冲突
-- 新功能或 UI 变更建议先讨论设计方向，确保符合产品体验
-- 将 Issue 和 PR 模板作为填写指引；保持 PR 聚焦，必要时说明跳过了哪些验证以及原因。
-
-### PR 标题与描述
-
-建议使用 Conventional Commits 风格，便于维护版本记录与自动化流程：
-
-- `feat:` 新功能
-- `fix:` 修复问题
-- `docs:` 文档变更
-- `chore:` 维护/依赖
-- `refactor:` 重构且不改行为
-- `test:` 测试相关
-
-UI 改动请附前后对比截图或短录屏，方便快速评审。
-
-如为 AI 辅助产出，请在 PR 中注明并说明测试程度（未测/轻测/已测），便于评审风险。
-
-不要提交临时 AI prompt、本地绝对路径、生成的草稿文件、配对密钥、token、证书或无关产物。PR 应聚焦于本次产品或维护改动。
-
-Repository Object Sizes 检查会拒绝超过 5 MiB 的 Git 文件对象，包括在中间提交中加入、
-最终又删除的文件。构建产物应放在 Git 仓库之外。现有内置中文字体在
-`scripts/git-object-size-policy.json` 中按精确对象 ID 列出例外，修改例外需要审查。
-提交前可运行 `node scripts/check-git-object-sizes.mjs --base origin/main --head HEAD`，
-省略 `--base` 则检查全部可达历史。检查器的验证命令为
-`node --test scripts/check-git-object-sizes.test.mjs`。
-
-### 分支管理
-
-**`main` 分支为默认协作分支，并接受特性 PR。** 本仓库欢迎产品经理、开发者使用 AI 生成代码进行快速验证或提交想法，因此 **所有 PR 请直接提交到 `main` 分支**。
-
-### 变更范围
-
-保持 PR 小而聚焦，避免混杂无关改动。
-
-## 测试与验证
-
-按改动文件和行为选择最小检查。完整构建和大范围测试由 CI 保护；只有改动影响构建、打包、发布行为，
-或 CI 无法覆盖对应路径时，才在本地运行更重命令。
-
-常见本地检查：
-
-| 改动类型 | 常用验证 |
+| 目录路径 | 职责说明 |
 | --- | --- |
-| 仓库元信息或 GitHub 配置 | `pnpm run check:repo-hygiene && pnpm run check:github-config && git diff --check` |
-| 前端运行时或 UI | `pnpm run check:web`；行为变化时再加最近的 focused test |
-| Mobile web | `pnpm --dir src/mobile-web run type-check` |
-| Rust 共享 runtime 或 services | 遵循最近模块的 `AGENTS.md`，选择单个包/测试目标和最小所需 feature |
-| Desktop/Tauri 集成 | `cargo check -p openbitfun-desktop` |
-| i18n 资源 | `pnpm run i18n:audit` |
-| i18n 契约或共享术语 | `pnpm run i18n:generate && pnpm run i18n:contract:test && pnpm run i18n:audit` |
+| `src/apps/electron/` | Electron 桌面宿主壳（`main.ts`、`preload.ts`、`windows.ts`、`daemonClient.ts`、`tray.ts`、`passiveDesktopCard.ts`、`notificationOverlay.ts`） |
+| `src/web-ui-next/` | 新一代前端渲染器（React 19 + Tailwind CSS v4 + Base UI + Zustand v5，`--ui-next`，零 `@tauri-apps/*`、零 `.scss`） |
+| `src/web-ui/` | 默认现役生产工作台渲染器 |
+| `src/crates/flint/daemon-rpc/` | 独立 Rust 守护进程 `flint-daemon`（`stdio` NDJSON JSON-RPC 2.0 路由、ACP 桥接、语音运行时、SSH 转发、Spark 桥接） |
+| `src/crates/flint/kernel/` | 原生 Rust 智能体核心引擎（模型/工具循环、会话树、Steering 队列、上下文压缩） |
+| `src/crates/flint/harness/` | `flint-kernel` 进程内工具与预设装配层 |
+| `src/crates/flint/freehand/` | 面向原生 Kernel + Harness 的独立 CLI 与 ACP 适配器 |
+| `src/crates/flint/super-agent/` | Super-Agent L2 Chief / L1 助手 / L0 Worker 三层编排、统一审批门禁与串行合并队列 |
+| `src/crates/flint/memory2/` | Markdown 优先的四作用域持久记忆 + 可重建 SQLite FTS5 / 可选混合向量索引 |
+| `src/crates/flint/items/` | 带乐观锁版本控制的持久化工作台账 |
+| `src/crates/flint/mcp-orchestration/` | 提供多智能体编排、Worker、Items、Memory、后台任务与指纹浏览器工具的 MCP 服务 |
+| `src/crates/flint/spark-runtime/` | 本地 Spark 小程序清单校验、CSP、宿主分发与权限策略 |
+| `src/crates/flint/channel-sync/` 与 `host-paths/` | 多 ACP 通道同步与受限宿主路径抽象 |
+| `src/crates/interfaces/acp/` | `flint-daemon` 使用的 Agent Client Protocol（ACP）客户端 |
+| `src/crates/{assembly,contracts,execution,services,adapters}/` | 共享领域契约、核心服务、Git/终端/SSH 集成与 AI 适配器 |
+| `src/apps/desktop/` | 过渡期保留的遗留 Tauri v2 桌面壳（仅配合 `src/web-ui`） |
+| `products/flint/` | Flint 产品身份与定制清单（`product.jsonc`） |
+| `scripts/qa/` | 质量与红线检查脚本（`brand-scan.mjs`、`outbound-allowlist-check.mjs`、`outbound-hosts-check.mjs`、`electron-sandbox-verify.mjs`、`flint-gate.mjs`） |
+| `docs/architecture/` | 架构设计文档，含 [FLINT_ARCHITECTURE.md](docs/architecture/FLINT_ARCHITECTURE.md) 与 [desktop-runtime.md](docs/architecture/desktop-runtime.md) |
 
-UI 改动在有帮助时附截图或短录屏。无法运行相关检查时，在 PR 中说明原因，并提供风险更低的手动验证路径。
+---
 
-`pnpm run check:web` 会组合执行 Web UI 类型检查，以及 CI 针对前端改动运行的 Appearance contract、
-主题颜色和主题视觉治理门禁。
+## 3. 本地开发调试（双终端工作流）
 
-## 安全与合规
+在仓库根目录打开两个终端：终端 A 启动一个 Vite 开发服务器并保持运行，终端 B 启动 Electron 宿主。
 
-- 不要提交密钥、Token、证书或任何敏感信息
-- 新增依赖请确认许可证兼容并说明用途
+### 新一代渲染器（`src/web-ui-next`）
 
-## 感谢
+```sh
+# 终端 A
+pnpm run dev:web-next
+```
 
-每一份贡献都很重要，欢迎提交 Issue、PR 或建议！
+```sh
+# 终端 B（根快捷命令会自动注入 FLINT_UI_NEXT=1 与 FLINT_UI_NEXT_URL=http://localhost:1423）
+pnpm run electron:dev:next
+```
+
+*（等价显式启动命令：`pnpm exec cross-env FLINT_UI_NEXT_URL=http://localhost:1423 pnpm --dir src/apps/electron run dev --ui-next`。）*
+
+### 默认渲染器（`src/web-ui`）
+
+```sh
+# 终端 A
+pnpm run generate-version:dev
+pnpm run dev:web
+```
+
+```sh
+# 终端 B（地址与终端 A 中 Vite 输出的本地源保持一致）
+pnpm exec cross-env FLINT_RENDERER_URL=http://localhost:1422 pnpm --dir src/apps/electron run dev --ui-legacy
+```
+
+### 运行注意事项
+
+- **双轨解析优先级：** 启动参数 `--ui-next` / `--ui-legacy` > 环境变量 `FLINT_UI_NEXT` > 已保存偏好 `config/ui-track.json` > 默认 `web-ui`。
+- **守护进程托管：** Electron 启动时会自动拉起 `flint-daemon --stdio`，**切勿手动额外启动第二个 daemon**。若使用自定义 Cargo 构建目录，请将 `FLINT_DAEMON_BIN` 指向编译好的 `flint-daemon` 可执行文件。
+- **热更新范围：** 前端渲染器支持 Vite HMR；修改 `src/apps/electron/src/*.ts` 后需重新运行终端 B 命令；修改 Rust 代码后需重新 `cargo build --locked -p flint-daemon-rpc --bin flint-daemon` 并重启 Electron。
+- **遗留 Tauri 调试：** 根目录 `pnpm run desktop:dev` 启动的是遗留 Tauri 壳而非 Electron，需先安装 [Tauri v2 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+
+---
+
+## 4. 本地跑测与验证规范
+
+请按实际改动范围运行精准测试；不要把仅通过类型检查当作端到端运行验证。
+
+| 改动模块 | 推荐本地验证命令 |
+| --- | --- |
+| **`web-ui-next`** | `pnpm --dir src/web-ui-next run type-check`<br/>`pnpm --dir src/web-ui-next run lint`<br/>`pnpm --dir src/web-ui-next run test`<br/>`pnpm --dir src/web-ui-next run build` |
+| **Electron 桌面壳** | `npm --prefix src/apps/electron run type-check`<br/>`npm --prefix src/apps/electron run build`<br/>`npm --prefix src/apps/electron test` *（Node 内置测试运行器）* |
+| **Electron + Next 冒烟** | `pnpm run electron:smoke:next` *（构建 `web-ui-next` + Electron 并跑冒烟回归）* |
+| **隔离沙箱 QA 套件** | `npm --prefix src/apps/electron run qa:sandbox` *（在临时隔离目录运行，绝不污染真实配置）* |
+| **`flint-daemon`（Rust）** | `cargo check --locked -p flint-daemon-rpc --bin flint-daemon`<br/>`cargo test --locked -p flint-daemon-rpc` |
+| **Flint 核心 crates（Rust）** | `cargo test --locked -p flint-kernel -p flint-harness -p flint-freehand -p flint-memory2 -p flint-items -p flint-super-agent -p flint-mcp-orchestration -p flint-spark-runtime -p flint-host-paths -p flint-channel-sync` |
+| **ACP 客户端（Rust）** | `cargo test --locked -p openbitfun-acp --no-default-features --features client --lib` |
+| **现役 `web-ui`** | `pnpm --dir src/web-ui run type-check`<br/>`pnpm --dir src/web-ui run test:run src/infrastructure/desktop-host/desktopHost.test.ts` *（省略路径则运行完整套件）* |
+| **隐私、品牌与契约检查** | `pnpm run product:check`<br/>`node scripts/check-repo-hygiene.mjs`<br/>`node scripts/qa/outbound-allowlist-check.mjs`<br/>`node scripts/qa/brand-scan.mjs`<br/>`git diff --check` |
+| **Git 对象体积门禁** | `node scripts/check-git-object-sizes.mjs --base origin/main --head HEAD` |
+
+CI 通过 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)、[`.github/workflows/privacy.yml`](.github/workflows/privacy.yml) 与 [`.github/workflows/repository-size.yml`](.github/workflows/repository-size.yml) 持续守护上述每一层。
+
+---
+
+## 5. 代码规范与架构约束
+
+请同时遵守 [AGENTS-CN.md](AGENTS-CN.md) 与就近模块的 `AGENTS.md`：
+
+- **清晰的分层边界：** 操作系统与窗口管理留在 `src/apps/electron`，跨进程 DTO 显式定义在契约层，可复用业务与存储逻辑留在 Rust crates，避免在渲染层堆叠宿主逻辑。
+- **`web-ui-next` 工程红线：** 禁止引入任何 `@tauri-apps/*` 依赖或 `.scss` 样式文件；颜色与表面统一消费 `--flint-*` / Tailwind v4 语义变量，禁止硬编码裸色值；重型能力（Monaco、xterm、Mermaid、PDF.js、ECharts、KaTeX）保持按需懒加载。
+- **日志与国际化：** 诊断日志统一使用简洁清晰的英文；所有用户可见界面文案走 i18n 语料目录管理。
+- **持久化兼容：** 保持现有持久化格式（Memory 2.0 Markdown 记录、会话树、用户配置）的向后兼容与崩溃恢复能力。
+
+---
+
+## 6. PR 提交流程与脱敏红线
+
+1. **大改动先讨论：** 涉及跨模块重构、新交互形态或协议变更时，请先开 Issue 对齐设计方案。
+2. **统一提交到 `main` 分支：** 保持每个 PR 目标单一、范围聚焦，避免混入无关改动。
+3. **遵循 Conventional Commits 标题规范：** 例如 `feat(web-ui-next): ...`、`fix(daemon-rpc): ...`、`docs(architecture): ...`、`ci: ...`、`refactor(super-agent): ...`、`test(electron): ...`。
+4. **完整填写 [PR 模板](.github/pull_request_template.md)：**
+   - 写明实际运行的校验命令和结果，明确区分已测与跳过的场景。
+   - 涉及可见 UI 改动时，附上**已脱敏**的前后对比截图或短录屏。
+   - 如为 AI 辅助产出，请贡献者亲自审阅完整 diff 并说明测试覆盖范围。
+5. **严格隐私与脱敏红线：**
+   - 严禁提交密钥、Token、证书、SSH 别名、私有或内网主机名、真实私网/公网 IP、本地个人绝对路径、Memory 2.0 个人记录、临时提示词或构建产物。
+   - 文档与测试示例统一使用仓库相对路径、`localhost` 或 RFC 5737 文档保留网段（`192.0.2.x`、`198.51.100.x`、`203.0.113.x`）。
+   - 安全漏洞请通过 [SECURITY_CN.md](SECURITY_CN.md) 私下报告。
+6. **大文件与许可证合规：**
+   - `Repository Object Sizes` 会检查包括中间提交在内的所有 Git 对象，拒绝超过 **5 MiB** 的文件。
+   - 新增依赖须兼容 [MIT 许可证](LICENSE)，必要时同步更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

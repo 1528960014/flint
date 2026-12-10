@@ -1,5 +1,7 @@
 # Flint 自研内核 `flint-kernel` & 多模式 Harness 架构设计方案
 
+> **迁移设计，不是当前 crate 清单。** [daemon 的依赖清单](../../src/crates/flint/daemon-rpc/Cargo.toml)已同时引用 `flint-kernel`、`flint-harness` 和部分 `openbitfun-*` crate。下文的规模估算与旧引擎拆除目标不是完成记录；宿主接线见[桌面运行时](../architecture/desktop-runtime.md)。
+
 > **定位**：以纯 Rust 吸收 **Pi** 微内核原语与 **DeepSeek Harness (`dsh`)** 多模式插件哲学，基于现有零依赖自研底座 `src/crates/flint/freehand` 提纯共享物理内核 `flint-kernel`，并在其上构建可插拔的 `flint-harness` 模式矩阵，采用绞杀者模式分阶段彻底替换旧 `openbitfun` 内置执行引擎。
 
 ---

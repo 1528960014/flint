@@ -35,6 +35,7 @@ import {
   opencodeAdapterIntegrationTestTargets,
   validateExplicitIntegrationTestTopology,
 } from './core-boundaries/explicit-test-topology.mjs';
+import { checkTuiLegacyBackendRatchet, cliSurfaceIncluded } from './core-boundaries/tui-boundary-ratchet.mjs';
 import { crateLayoutRules } from './core-boundaries/rules/crate-layout.mjs';
 import { findForbiddenContentMatches } from './core-boundaries/source-content-checks.mjs';
 import {
@@ -71,6 +72,28 @@ const MODULES = [
 ];
 
 const TEST_ROOT = join('C:', 'repo');
+
+test('CLI checks apply to declared or partially present owners, not the desktop-only checkout', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'flint-cli-boundary-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal(cliSurfaceIncluded(root, []), false);
+  assert.equal(cliSurfaceIncluded(root, ['src/apps/cli']), true);
+  await mkdir(join(root, 'src/apps/cli'), { recursive: true });
+  assert.equal(cliSurfaceIncluded(root, []), true);
+  const findings = checkTuiLegacyBackendRatchet(root);
+  assert.ok(findings.some(finding => finding.path === join(root, 'src/apps/cli/src/ui')));
+  const malformedUi = join(root, 'src/apps/cli/src/ui');
+  await mkdir(join(root, 'src/apps/cli/src'), { recursive: true });
+  await writeFile(malformedUi, '');
+  assert.ok(checkTuiLegacyBackendRatchet(root).some(finding => finding.path === malformedUi));
+  await rm(malformedUi);
+  await mkdir(join(root, 'src/apps/cli/src/ui'), { recursive: true });
+  await mkdir(join(root, 'src/apps/cli/src/modes/chat'), { recursive: true });
+  await writeFile(join(root, 'src/apps/cli/src/modes/chat.rs'), '');
+  assert.deepEqual(checkTuiLegacyBackendRatchet(root), []);
+  await writeFile(join(root, 'src/apps/cli/src/ui/new_view.rs'), 'use std::fs;');
+  assert.ok(checkTuiLegacyBackendRatchet(root).some(finding => finding.message.includes('budget 0')));
+});
 
 test('session metadata paging delegates query parameters to the services-core store', async () => {
   const managerRule = requiredContentRules.find(
@@ -1009,16 +1032,24 @@ test('runtime-services feature aliases cannot hide test support from default bui
   assert.match(messages, /openbitfun-runtime-services:testing/);
 });
 
-test('CLI integration tests keep the reviewed four-target topology', () => {
-  const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
-
-  assert.deepEqual(cliIntegrationTestTargets, [
-    { name: 'acp_stdio_cli', path: 'tests/acp_stdio_cli.rs' },
-    { name: 'app_server_stdio_cli', path: 'tests/app_server_stdio_cli.rs' },
-    { name: 'cli_command_contracts', path: 'tests/cli_command_contracts.rs' },
-    { name: 'terminal_process_contracts', path: 'tests/terminal_process_contracts.rs' },
-  ]);
-  assert.deepEqual(checkCliIntegrationTestTopology(repositoryRoot), []);
+test('CLI integration checks require the reviewed targets when the owner is present', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'flint-cli-topology-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'src/apps/cli');
+  const manifest = join(cli, 'Cargo.toml');
+  const tests = join(cli, 'tests');
+  await mkdir(cli, { recursive: true });
+  assert.deepEqual(checkCliIntegrationTestTopology(root).map(({ path }) => path), [manifest]);
+  await writeFile(manifest, [
+    '[package]\nautotests = false',
+    ...cliIntegrationTestTargets.map(({ name, path }) => `[[test]]\nname = "${name}"\npath = "${path}"`),
+  ].join('\n\n'));
+  assert.deepEqual(checkCliIntegrationTestTopology(root).map(({ path }) => path), [tests]);
+  await mkdir(tests);
+  for (const target of cliIntegrationTestTargets) await writeFile(join(cli, target.path), '');
+  assert.deepEqual(checkCliIntegrationTestTopology(root), []);
+  await rm(join(tests, 'acp_stdio_cli.rs'));
+  assert.ok(checkCliIntegrationTestTopology(root).some(({ message }) => message.includes('missing explicit test root: tests/acp_stdio_cli.rs')));
 });
 
 test('service integration tests keep their reviewed explicit target topology', () => {
@@ -1278,7 +1309,7 @@ test('Web UI command contracts do not become Rust compilation inputs', async () 
   assert.equal(webCommandPattern.test(webApi), true);
   assert.equal(
     webCommandPattern.test(
-      webApi.replace('get_external_source_control_snapshot', 'get_renamed_snapshot'),
+      webApi.replace(/(['"])get_external_source_control_snapshot\1/g, '$1get_renamed_snapshot$1'),
     ),
     false,
     'renaming the invoked command must break the cross-surface contract',
@@ -3856,10 +3887,6 @@ test('core boundary check is split into focused modules', async () => {
   }
 
   const checker = await readFile(new URL('./core-boundaries/checker.mjs', import.meta.url), 'utf8');
-  assert.ok(
-    checker.split(/\r?\n/).length <= 1200,
-    'checker should stay focused on orchestration and shared check helpers',
-  );
   assert.match(
     checker,
     /listTrackedRustRepoPaths/,

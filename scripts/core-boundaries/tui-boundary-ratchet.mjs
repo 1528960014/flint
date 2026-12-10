@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { join, relative } from 'path';
 
 import {
@@ -7,10 +7,18 @@ import {
   tuiForbiddenSurfaceServiceMarkers,
 } from './rules/tui-boundary-rules.mjs';
 
+const cliRoot = 'src/apps/cli';
+
+// A desktop-only checkout omits the entire CLI. A declared member or a
+// partially present CLI still owns its checks; a missing ui/ isn't an opt-out.
+export function cliSurfaceIncluded(root, workspaceMembers) {
+  return workspaceMembers.includes(cliRoot) || existsSync(join(root, cliRoot));
+}
+
 const scanRoots = [
-  'src/apps/cli/src/ui',
-  'src/apps/cli/src/modes/chat.rs',
-  'src/apps/cli/src/modes/chat',
+  ['src/apps/cli/src/ui', 'directory'],
+  ['src/apps/cli/src/modes/chat.rs', 'file'],
+  ['src/apps/cli/src/modes/chat', 'directory'],
 ];
 
 function countLiteral(text, marker) {
@@ -38,7 +46,7 @@ export function checkTuiLegacyBackendRatchet(root) {
   const failures = [];
   const seenPaths = new Set();
 
-  for (const scanRoot of scanRoots) {
+  for (const [scanRoot, kind] of scanRoots) {
     const path = join(root, ...scanRoot.split('/'));
     const visit = (filePath) => {
       if (!filePath.endsWith('.rs')) return;
@@ -72,8 +80,14 @@ export function checkTuiLegacyBackendRatchet(root) {
       }
     };
 
-    if (statSync(path).isDirectory()) walkFiles(path, visit);
-    else visit(path);
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (kind === 'directory' ? !stat?.isDirectory() : !stat?.isFile()) {
+      failures.push({ path, line: 1, message: `Expected CLI TUI scan root to be a ${kind}` });
+    } else if (kind === 'directory') {
+      walkFiles(path, visit);
+    } else {
+      visit(path);
+    }
   }
 
   return failures;

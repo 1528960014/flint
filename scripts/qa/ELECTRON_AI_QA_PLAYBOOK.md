@@ -27,12 +27,9 @@ node scripts/qa/electron-sandbox-verify.mjs --suite all --headless --out-dir .tm
 本地渲染层使用 `pnpm --dir src/web-ui run build:desktop`，产物入口是仓库根目录的 `dist/index.html`。
 
 ### 指定最新 `flint-daemon.exe`
-脚本按以下优先级自动寻找二进制，也支持 `--daemon-bin <path>` 或 `FLINT_DAEMON_BIN`：
-1. `--daemon-bin` / `FLINT_DAEMON_BIN`
-2. `src/apps/electron/dist/bin/flint-daemon.exe`
-3. `%CARGO_TARGET_DIR%\{release,debug}\flint-daemon.exe`
-4. `E:\DevCache\cargo-target\{release,debug}\flint-daemon.exe`
-5. `<repo>\target\{release,debug}\flint-daemon.exe`
+- 指定 `--daemon-bin <path>` 时只检查该文件；否则，若设置了 `FLINT_DAEMON_BIN`，只检查环境变量指定的文件。
+- 未指定文件但设置了 `CARGO_TARGET_DIR` 时，只在该目录的 `release`、`debug` 下依次查找。显式指定的文件或目录找不到对应二进制时，脚本报错，不会回退。
+- 两者均未配置时，沙盒 QA 先检查 `src/apps/electron/dist/bin/flint-daemon.exe`，再查找 `<repo>\target\{release,debug}\flint-daemon.exe`。发布打包不会使用这个 QA 暂存文件作为默认来源。
 
 > 注意：如果修改了 `src/crates/flint/daemon-rpc/` 下的 Rust 代码，必须先重编 `flint-daemon.exe` 再跑沙盒验收，否则跑到的仍是旧二进制。
 

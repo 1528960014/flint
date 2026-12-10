@@ -1,0 +1,58 @@
+name: Privacy guard
+
+on:
+  pull_request:
+    branches: [main, 1.0.0-explore]
+  push:
+    branches: [main, 1.0.0-explore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: privacy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-surface:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check repository paths, key material and sensitive filenames before generating assets
+        run: |
+          node --test scripts/check-repo-hygiene.test.mjs
+          node scripts/check-repo-hygiene.mjs
+
+      - name: Check first-party runtime references against the outbound allowlist
+        run: node scripts/qa/outbound-hosts-check.mjs
+
+      - name: Check added public examples without printing their contents
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # checkout uses the PR merge commit; its first parent is the tested base.
+          if [[ "$GITHUB_EVENT_NAME" == push && -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}"; then
+            base="$BEFORE"
+          elif [[ "$GITHUB_EVENT_NAME" != push ]] && git rev-parse --verify 'HEAD^1' >/dev/null 2>&1; then
+            base='HEAD^1'
+          else
+            # First push, unavailable pre-force-push base, or root commit: inspect the snapshot.
+            base=$(git hash-object -t tree /dev/null)
+          fi
+          git diff --no-ext-diff --no-textconv --no-color --unified=0 \
+            --output-indicator-new='>' "$base" HEAD -- \
+            ':(top,glob)README*.md' ':(top,glob)CONTRIBUTING*.md' docs .github/workflows |
+            python3 -B .github/workflows/checks/public_examples.py
