@@ -327,6 +327,7 @@ struct AcpRemoteSession {
     activity_scope: Option<activity::Attachment>,
     metadata: watch::Sender<Option<AcpSessionOptions>>,
     active: Option<ActiveSession<'static, Agent>>,
+    bound_cwd: Option<PathBuf>,
     models: Option<SessionModelState>,
     config_options: Vec<SessionConfigOption>,
     context_usage: Option<AcpSessionContextUsage>,
@@ -415,6 +416,7 @@ impl AcpRemoteSession {
         Self {
             metadata,
             active: None,
+            bound_cwd: None,
             activity_scope: None,
             stop_requested: watch::channel(()).0,
             models: None,
@@ -478,6 +480,7 @@ impl AcpSessionHandle {
 impl AcpRemoteSession {
     fn detach(&mut self) {
         self.active = None;
+        self.bound_cwd = None;
         self.activity_scope = None;
     }
 
@@ -1529,6 +1532,26 @@ impl AcpClientService {
             .load_session_metadata(session_storage_path, session_id)
             .await?
             .and_then(|metadata| metadata.execution_target))
+    }
+
+    pub async fn load_flow_session_workspace_path(
+        &self,
+        session_storage_path: &Path,
+        session_id: &str,
+    ) -> OpenBitFunResult<Option<String>> {
+        Ok(self
+            .session_persistence
+            .manager
+            .load_session_metadata(session_storage_path, session_id)
+            .await?
+            .and_then(|metadata| {
+                metadata
+                    .workspace_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            }))
     }
 
     pub async fn initialize_all(self: &Arc<Self>) -> OpenBitFunResult<()> {
@@ -4048,7 +4071,18 @@ impl AcpClientService {
         session: &mut AcpRemoteSession,
     ) -> OpenBitFunResult<()> {
         if session.active.is_some() {
-            return Ok(());
+            let cwd_changed = session
+                .bound_cwd
+                .as_deref()
+                .is_some_and(|bound| !cwd_paths_equivalent(bound, cwd));
+            if !cwd_changed {
+                return Ok(());
+            }
+            // Detach the previous ActiveSession before re-attaching on a new cwd so
+            // its DynamicHandlerRegistration is unregistered on the connection first
+            // and cannot steal session/update notifications from the replacement.
+            session.detach();
+            client.cancel_handles.remove(session_key);
         }
         let cx = client.connection().await?;
         let recovery_id = self.required_restores.get(session_key).map(|id| id.clone());
@@ -4486,6 +4520,7 @@ impl AcpClientService {
             }
             session.activity_scope = Some(client.activity.attach(&remote_session_id));
             session.active = Some(active);
+            session.bound_cwd = Some(cwd.to_path_buf());
             session.antigravity_capabilities = client.antigravity_capabilities.get().copied();
         }
         if client.antigravity {
@@ -5475,13 +5510,41 @@ fn parse_config_value(value: serde_json::Value) -> OpenBitFunResult<AcpClientCon
     Ok(config)
 }
 
-fn build_session_key(openbitfun_session_id: &str, client_id: &str, cwd: &Path) -> String {
-    format!(
-        "{}:{}:{}",
-        openbitfun_session_id,
-        client_id,
-        cwd.to_string_lossy()
-    )
+fn normalize_cwd_for_compare(path: &Path) -> String {
+    let trimmed = path.to_string_lossy().trim().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        let mut s = trimmed.replace('/', "\\");
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            s = rest.to_string();
+        }
+        while s.len() > 3 && s.ends_with('\\') {
+            s.pop();
+        }
+        s.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut s = trimmed;
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    }
+}
+
+fn cwd_paths_equivalent(a: &Path, b: &Path) -> bool {
+    normalize_cwd_for_compare(a) == normalize_cwd_for_compare(b)
+}
+
+/// Key a per-session ACP handle by `(openbitfun_session_id, client_id)` rather than
+/// raw `cwd`. Each live connection is already owned by one `(client_id, session_id)`;
+/// keying by `cwd` allowed two `ActiveSession`s for the same `remote_session_id` to
+/// coexist on one connection (e.g. UI `get_acp_session_options` with the assistant
+/// workspace vs delegated `prompt_agent_stream` with the project repo), causing the
+/// stale `ActiveSessionHandler` to silently swallow all `session/update` events.
+fn build_session_key(openbitfun_session_id: &str, client_id: &str, _cwd: &Path) -> String {
+    format!("{}:{}", openbitfun_session_id, client_id)
 }
 
 fn session_client_connection_id(client_id: &str, openbitfun_session_id: &str) -> String {
@@ -7366,5 +7429,138 @@ This was the earlier failure."
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn prompt_after_different_cwd_attach_detaches_stale_handler_and_receives_updates() {
+        use crate::client::prompt::tests::Harness;
+        use agent_client_protocol::schema::{
+            AgentCapabilities, SessionCapabilities, SessionResumeCapabilities,
+        };
+        use openbitfun_core::service::config::ConfigManagerSettings;
+
+        let root = tempfile::tempdir().unwrap();
+        let assistant_dir = root.path().join("assistant-ws");
+        let project_dir = root.path().join("project-repo");
+        std::fs::create_dir_all(&assistant_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let paths = Arc::new(PathManager::with_user_root_for_tests(
+            root.path().join("user"),
+        ));
+        let config = ConfigService::with_settings(ConfigManagerSettings {
+            path_manager: Some(paths.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let service = AcpClientService::new(Arc::new(config), paths).unwrap();
+        let mut agent = Harness::new().await;
+        let id = session_client_connection_id("omp", "dlg-reused");
+        let client = Arc::new(AcpClientConnection::new(
+            id.clone(),
+            "omp".into(),
+            default_config_for_builtin_client("omp").unwrap(),
+            None,
+        ));
+        let cx = agent.active.connection();
+
+        // Simulate `get_acp_session_options` attaching the remote session under `assistant_dir`.
+        let session = AcpSessionHandle::new();
+        {
+            let mut guard = session.protocol.lock().await;
+            guard.active = Some(
+                cx.attach_session(NewSessionResponse::new("remote-reused-1"), vec![])
+                    .unwrap(),
+            );
+            guard.bound_cwd = Some(assistant_dir.clone());
+        }
+        client.sessions.insert(
+            build_session_key("dlg-reused", "omp", &assistant_dir),
+            session,
+        );
+        // Same canonical key across cwds prevents duplicate ActiveSessionHandlers on one connection.
+        assert_eq!(
+            build_session_key("dlg-reused", "omp", &assistant_dir),
+            build_session_key("dlg-reused", "omp", &project_dir),
+        );
+
+        *client.connection.write().await = Some(cx);
+        *client.agent_capabilities.write().await = Some(
+            AgentCapabilities::new().session_capabilities(
+                SessionCapabilities::new().resume(SessionResumeCapabilities::new()),
+            ),
+        );
+        *client.status.write().await = AcpClientStatus::Running;
+        service.clients.insert(id, client);
+
+        // Now send a delegated prompt for the same session under `project_dir`.
+        // The old ActiveSession bound to `assistant_dir` must be detached first so
+        // `session/update` notifications are delivered to this prompt stream instead of
+        // being swallowed by the stale handler.
+        let mut chunks = Vec::new();
+        let (result, ()) = tokio::join!(
+            service.prompt_agent_stream(
+                "omp",
+                vec!["continue in project".into()],
+                None,
+                Some(project_dir.display().to_string()),
+                Some("offline-fixture".into()),
+                "dlg-reused".into(),
+                None,
+                None,
+                Some(5),
+                |event| {
+                    if let AcpClientStreamEvent::AgentText(text) = event {
+                        chunks.push(text);
+                    }
+                    Ok(())
+                },
+            ),
+            async {
+                let new_req = agent.request().await;
+                assert_eq!(new_req["method"], "session/new");
+                assert_eq!(new_req["params"]["cwd"], project_dir.display().to_string());
+                agent
+                    .send(json!({
+                        "jsonrpc": "2.0",
+                        "id": new_req["id"],
+                        "result": {
+                            "sessionId": "remote-reused-1",
+                            "models": {
+                                "currentModelId": "test-model",
+                                "availableModels": [{"modelId": "test-model", "name": "Test"}]
+                            }
+                        }
+                    }))
+                    .await;
+
+                let prompt_req = agent.request().await;
+                assert_eq!(prompt_req["method"], "session/prompt");
+                assert_eq!(prompt_req["params"]["sessionId"], "remote-reused-1");
+                agent
+                    .send(json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "remote-reused-1",
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "stream-delivered-ok"}
+                            }
+                        }
+                    }))
+                    .await;
+                agent
+                    .send(json!({
+                        "jsonrpc": "2.0",
+                        "id": prompt_req["id"],
+                        "result": {"stopReason": "end_turn"}
+                    }))
+                    .await;
+            }
+        );
+        result.unwrap();
+        assert_eq!(chunks, vec!["stream-delivered-ok".to_string()]);
     }
 }

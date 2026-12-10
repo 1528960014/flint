@@ -1793,6 +1793,25 @@ async fn resolve_acp_turn_scope(
         .map_err(|error| error.to_string())?
     {
         scope.workspace_path = target.root_path;
+    } else if scope.is_assistant && persona.is_none() {
+        // Cross-project delegated sessions stored under an assistant workspace persist
+        // their delegated project directory in `metadata.workspace_path` even without a
+        // separate `execution_target`. Preserve that cwd when the UI inspects options or
+        // continues the session so UI calls and delegated turns stay on the same cwd.
+        if let Some(persisted_cwd) = service
+            .load_flow_session_workspace_path(&scope.session_storage_path, session_id)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            if Path::new(&persisted_cwd).is_absolute()
+                && !workspace_store
+                    .find_workspace_by_path(&persisted_cwd)
+                    .await
+                    .is_some_and(|ws| ws.has_remote_identity())
+            {
+                scope.workspace_path = persisted_cwd;
+            }
+        }
     }
     Ok(Some(scope))
 }
