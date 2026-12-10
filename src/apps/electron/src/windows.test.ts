@@ -873,3 +873,16 @@ test('document navigation pins both positive and negative workbench lookups', as
     assert.equal(probes, nav);
   }
 });
+
+test('sameLocalFileIdentity tolerates Windows libuv lstat dev=0n while enforcing ino/size/mtimeNs', async () => {
+  const { sameLocalFileIdentity } = await import('./windows.ts');
+  const lstatWin = { dev: 0n, ino: 1125899907134064n, size: 30859n, mtimeNs: 1796901061000000000n };
+  const openedWin = { dev: 1346253263n, ino: 1125899907134064n, size: 30859n, mtimeNs: 1796901061000000000n };
+  assert.equal(sameLocalFileIdentity(lstatWin, openedWin, 'win32'), true);
+  assert.equal(sameLocalFileIdentity(lstatWin, { ...openedWin, ino: 999n }, 'win32'), false);
+  assert.equal(sameLocalFileIdentity(lstatWin, { ...openedWin, size: 30860n }, 'win32'), false);
+  assert.equal(sameLocalFileIdentity(lstatWin, { ...openedWin, mtimeNs: 1n }, 'win32'), false);
+  assert.equal(sameLocalFileIdentity({ ...lstatWin, ino: 0n }, { ...openedWin, ino: 0n }, 'win32'), false);
+  assert.equal(sameLocalFileIdentity(lstatWin, openedWin, 'linux'), false);
+});
+

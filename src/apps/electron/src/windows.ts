@@ -597,6 +597,25 @@ export function resolveSafeChildPath(
 // not from assets/: either the Spark or assets directory can itself be a junction.
 class UnsafeLocalResource extends Error {}
 
+// Windows libuv in Electron 35 (Node 22) leaves `dev = 0n` on `lstat`, while
+// `FileHandle.stat()` populates the real volume serial number. Both populate
+// the NTFS file ID (`ino`), size, and mtimeNs.
+export function sameLocalFileIdentity(
+  lstatInfo: Pick<fs.BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs'>,
+  openedInfo: Pick<fs.BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs'>,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (lstatInfo.ino !== openedInfo.ino) return false;
+  if (platform === 'win32' && lstatInfo.dev === 0n && openedInfo.dev !== 0n) {
+    return (
+      openedInfo.ino !== 0n &&
+      lstatInfo.size === openedInfo.size &&
+      lstatInfo.mtimeNs === openedInfo.mtimeNs
+    );
+  }
+  return lstatInfo.dev === openedInfo.dev;
+}
+
 async function readLocalResource(
   rootDir: string,
   relativePath: string,
@@ -635,7 +654,10 @@ async function readLocalResource(
       // component between inspection and open must not hand us another file.
       const opened = await handle.stat({ bigint: true });
       const after = await checkChain();
-      if (!opened.isFile() || [before.stat, after.stat].some(s => s.dev !== opened.dev || s.ino !== opened.ino)) {
+      if (
+        !opened.isFile() ||
+        [before.stat, after.stat].some(s => !sameLocalFileIdentity(s, opened))
+      ) {
         throw new UnsafeLocalResource();
       }
       return metadataOnly ? Buffer.alloc(0) : await handle.readFile();
