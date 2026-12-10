@@ -16,6 +16,11 @@ static GLOBAL_CONFIG_SERVICE: OnceLock<Arc<RwLock<Option<Arc<ConfigService>>>>> 
 static CONFIG_UPDATE_SENDER: OnceLock<tokio::sync::broadcast::Sender<ConfigUpdateEvent>> =
     OnceLock::new();
 
+/// Serializes concurrent `GlobalConfigManager::initialize` callers so they
+/// never race on `OnceLock::set` or leave `CONFIG_UPDATE_SENDER` poisoned if
+/// `ConfigService::new()` fails.
+static INIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Configuration update events.
 #[derive(Debug, Clone)]
 pub enum ConfigUpdateEvent {
@@ -88,17 +93,16 @@ impl GlobalConfigManager {
             return Ok(());
         }
 
-        let (sender, _) = tokio::sync::broadcast::channel(100);
-        CONFIG_UPDATE_SENDER.set(sender).map_err(|_| {
-            OpenBitFunError::config("Failed to initialize config update sender".to_string())
-        })?;
+        let _guard = INIT_LOCK.lock().await;
+        if Self::is_initialized() {
+            debug!("Global config service already initialized, skipping");
+            return Ok(());
+        }
 
         let config_service = Arc::new(ConfigService::new().await?);
+        let _ = CONFIG_UPDATE_SENDER.get_or_init(|| tokio::sync::broadcast::channel(100).0);
         let service_wrapper = Arc::new(RwLock::new(Some(Arc::clone(&config_service))));
-
-        GLOBAL_CONFIG_SERVICE.set(service_wrapper).map_err(|_| {
-            OpenBitFunError::config("Failed to initialize global config service".to_string())
-        })?;
+        let _ = GLOBAL_CONFIG_SERVICE.set(service_wrapper);
 
         #[cfg(feature = "web-tools")]
         {
